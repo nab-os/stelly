@@ -1757,6 +1757,8 @@ fn BrowseScreen() -> Element {
 
     let blocklist = use_context::<Blocklist>();
     let view = library.view.read().clone();
+    let home = matches!(view, View::Favourites { .. });
+    let generator = use_context::<super::Generator>();
     let searching = matches!(view, View::Search { .. });
     // Home or a search with no chip lit: tracks, albums and artists in one
     // list, sorted together, rather than a section for each.
@@ -1850,31 +1852,44 @@ fn BrowseScreen() -> Element {
             ViewToggle {}
         }
 
-        if any_tracks {
+        if any_tracks || home {
             div { class: "actions",
-                button {
-                    class: "chip",
-                    onclick: move |_| {
-                        let queue = library.shelf.peek().visible_tracks(&blocklist);
-                        play_list(player, queue, 0);
-                    },
-                    "play all"
+                if any_tracks {
+                    button {
+                        class: "chip",
+                        onclick: move |_| {
+                            let queue = library.shelf.peek().visible_tracks(&blocklist);
+                            play_list(player, queue, 0);
+                        },
+                        "play all"
+                    }
+                    button {
+                        class: "chip",
+                        onclick: move |_| {
+                            let queue = library.shelf.peek().visible_tracks(&blocklist);
+                            play_next(player, queue);
+                        },
+                        "next"
+                    }
+                    button {
+                        class: "chip",
+                        onclick: move |_| {
+                            let queue = library.shelf.peek().visible_tracks(&blocklist);
+                            enqueue(player, queue);
+                        },
+                        "queue"
+                    }
                 }
-                button {
-                    class: "chip",
-                    onclick: move |_| {
-                        let queue = library.shelf.peek().visible_tracks(&blocklist);
-                        play_next(player, queue);
-                    },
-                    "next"
-                }
-                button {
-                    class: "chip",
-                    onclick: move |_| {
-                        let queue = library.shelf.peek().visible_tracks(&blocklist);
-                        enqueue(player, queue);
-                    },
-                    "queue"
+                // Home is what you know: the way out of it starts here.
+                if home {
+                    button {
+                        class: "chip",
+                        title: "a walk from what you like and play to somewhere next to it you haven't been",
+                        disabled: *generator.busy.read(),
+                        onclick: move |_| generator.explore(),
+                        {icons::excursion()}
+                        "somewhere new"
+                    }
                 }
             }
         }

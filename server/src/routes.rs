@@ -849,7 +849,7 @@ async fn space_search(
 
 async fn space_generate(
     State(state): State<AppState>,
-    _: PlayAuth,
+    PlayAuth(device): PlayAuth,
     Json(mut body): Json<GenerateRequest>,
 ) -> Reply<Vec<Step>> {
     // Clamped rather than refused, so a client asking for more still gets a
@@ -861,8 +861,14 @@ async fn space_generate(
         Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
         _ => None,
     };
+    // Whose ears it is for: radio steers away from what they have heard,
+    // and an excursion leaves from what they know.
+    let history = match &body.recipe {
+        Recipe::Radio { .. } | Recipe::Excursion { .. } => state.hub.history(device.user_id).await?,
+        _ => Default::default(),
+    };
     Ok(Json(
-        on_space(&state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice))).await?,
+        on_space(&state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await?,
     ))
 }
 

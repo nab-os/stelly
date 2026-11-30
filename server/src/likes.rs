@@ -145,6 +145,15 @@ pub fn list<T: DeserializeOwned>(conn: &mut SqliteConnection, user_id: i64, kind
         .collect())
 }
 
+/// The ids of one person's likes of one kind, in no order.
+pub fn ids(conn: &mut SqliteConnection, user_id: i64, kind: &str) -> Result<Vec<String>> {
+    Ok(likes::table
+        .filter(likes::user_id.eq(user_id))
+        .filter(likes::kind.eq(kind))
+        .select(likes::ref_id)
+        .load::<String>(conn)?)
+}
+
 /// Everything anyone in the family likes, once each, for the crawl to seed
 /// from. Whose it was does not matter there.
 pub fn family(conn: &mut SqliteConnection) -> Result<Vec<Liked>> {

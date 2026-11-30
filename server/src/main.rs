@@ -198,6 +198,7 @@ pub enum Command {
     Models(cli::Models),
     Status(cli::Status),
     Evaluate(cli::Evaluate),
+    Coverage(cli::Coverage),
     Demo(cli::Demo),
 
     Block(cli::Block),

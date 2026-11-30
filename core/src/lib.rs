@@ -11,6 +11,8 @@ pub mod session;
 pub mod vectors;
 
 #[cfg(feature = "engine")]
+pub mod atlas;
+#[cfg(feature = "engine")]
 pub mod db;
 #[cfg(feature = "engine")]
 pub mod engine;

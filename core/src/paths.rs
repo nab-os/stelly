@@ -1,6 +1,7 @@
-//! Navigation: neighbours, paths, drift, radio.
+//! Navigation: neighbours, paths, drift, radio, excursions.
 
 pub use crate::api::Step;
+use crate::atlas::Atlas;
 use crate::db::Catalog;
 use crate::space::{dot, dots, pool, ranked, Request, WeightedSpace};
 use rayon::prelude::*;
@@ -42,6 +43,47 @@ const CORRIDOR_WIDTH: usize = 384;
 /// first one taken is almost always in here. More are sorted when it is not.
 const RANKED_FIRST: usize = 64;
 
+/// The share of a track's crowding radio takes off its similarity, see
+/// `atlas`. On the 182k track space, over 300 walks of 50: none gave 10,570
+/// distinct tracks, 45% of them from the most crowded tenth, at 0.932 from
+/// one step to the next; 0.35 gave 12,202, 27%, at 0.902; 0.5 gave 12,691,
+/// 18%, at 0.877; 1.0 went off into the outliers and stayed there.
+pub const CROWDING_PULL: f32 = 0.35;
+
+/// Taken off a track's similarity for each time it has played for whoever
+/// asked, on a log scale: a track heard once loses 0.014, heard twenty
+/// times 0.061, about what separates a nearest track from its tenth.
+pub const HEARD_PULL: f32 = 0.02;
+
+/// A region an excursion may be aimed at holds at least this many tracks:
+/// fewer and it is a few strays, not somewhere to look around.
+const REGION_MIN: usize = 20;
+
+/// How much each track a listener knows counts towards knowing its region.
+/// A track they like or have heard, fully; one off an album they like, a
+/// quarter, as they have likely heard it; one by an artist they like,
+/// hardly: liking an artist says little about the rest of their catalogue,
+/// and the crawl grows the space out of liked artists, so counted fully
+/// they cover a fifth of it and every region looks known.
+const KNOWN_TRACK: f32 = 1.0;
+const KNOWN_ALBUM: f32 = 0.25;
+const KNOWN_ARTIST: f32 = 0.02;
+
+/// The regions holding this share of what a listener knows are their core,
+/// which an excursion stays close to.
+const CORE_SHARE: f32 = 0.5;
+
+/// What one listener has been near: what they like, and how often each
+/// track has played for them.
+#[derive(Debug, Clone, Default)]
+pub struct History {
+    /// Times each track has played for them, by track id.
+    pub heard: HashMap<i64, u32>,
+    pub liked_tracks: Vec<i64>,
+    pub liked_albums: Vec<String>,
+    pub liked_artists: Vec<i64>,
+}
+
 /// One request's view of the space: its weighting, and the catalogue as it
 /// stood when the request came in. Every part is shared, so making one costs
 /// three reference counts, and nothing in it changes under a walk.
@@ -49,6 +91,8 @@ pub struct Navigator {
     pub space: Arc<WeightedSpace>,
     pub catalog: Arc<Catalog>,
     pub index_of: Arc<HashMap<i64, usize>>,
+    /// Crowding and regions, once worked out.
+    pub atlas: Option<Arc<Atlas>>,
 }
 
 impl Navigator {
@@ -121,17 +165,21 @@ impl Navigator {
     }
 
     /// Radio: a greedy walk that jumps to the most similar track not yet
-    /// played. Deterministic: the same start gives the same walk.
+    /// played. Deterministic: the same start, and the same listening behind
+    /// it, gives the same walk.
     ///
     /// `artist_penalty` is subtracted once per time that artist appears in the
     /// walk, so the pull away from a discography grows. It reaches back over
     /// the whole walk, over the cooldown window alone it changes nothing.
+    /// Crowded tracks and ones `history` has heard are pulled back too, see
+    /// `CROWDING_PULL` and `HEARD_PULL`.
     pub fn radio_nearest(
         &self,
         from_id: i64,
         steps: usize,
         artist_penalty: f32,
         c: &Constraints,
+        history: &History,
     ) -> Vec<Step> {
         let _request = Request::start();
         let Some(&start) = self.index_of.get(&from_id) else {
@@ -141,29 +189,65 @@ impl Navigator {
             return Vec::new();
         }
 
-        let mut chosen = vec![start];
-        let mut used: HashSet<usize> = HashSet::new();
-        self.take(&mut used, start);
-        let mut similarity: Vec<Option<f32>> = vec![None];
+        let mut walk = Walk::new(self, &[start]);
+        self.walk_on(&mut walk, steps, artist_penalty, &self.pulls(history), None, c);
+        walk.steps(self)
+    }
 
+    /// What is taken off each row's similarity on every step of a walk:
+    /// its crowding's share, and what having heard it costs. Zero for every
+    /// row before the atlas is ready and with nothing heard.
+    fn pulls(&self, history: &History) -> Vec<f32> {
+        let mut pulls = match &self.atlas {
+            Some(atlas) if atlas.crowding.len() == self.space.n_tracks => {
+                atlas.crowding.iter().map(|crowd| CROWDING_PULL * crowd).collect()
+            }
+            _ => vec![0.0; self.space.n_tracks],
+        };
+        for (id, &times) in &history.heard {
+            if let Some(&i) = self.index_of.get(id) {
+                pulls[i] += HEARD_PULL * (1.0 + times as f32).ln();
+            }
+        }
+        pulls
+    }
+
+    /// Carry a walk on from its last row until it holds `steps`, each step
+    /// to the best track not yet used that the constraints accept, its
+    /// similarity less its `pulls` and the artist penalty. Only rows `within`
+    /// marks, when given. Stops early when nothing is left to take.
+    fn walk_on(
+        &self,
+        walk: &mut Walk,
+        steps: usize,
+        artist_penalty: f32,
+        pulls: &[f32],
+        within: Option<&[bool]>,
+        c: &Constraints,
+    ) {
         let mut sims = vec![0.0f32; self.space.n_tracks];
         let mut order = Vec::new();
-        // Times each artist has come up in the walk so far.
-        let mut times = vec![0u16; self.catalog.artist_count()];
-        if let Some(artist) = self.catalog.artist(start) {
-            times[artist as usize] = 1;
-        }
-        while chosen.len() < steps {
-            let current = *chosen.last().expect("seeded above");
+        while walk.chosen.len() < steps {
+            let current = *walk.chosen.last().expect("a walk starts somewhere");
             self.space.similarities_into(self.space.row(current), &mut sims);
-            for &i in &used {
+            for (score, pull) in sims.iter_mut().zip(pulls) {
+                *score -= pull;
+            }
+            for &i in &walk.used {
                 sims[i] = f32::NEG_INFINITY;
             }
             self.mask_blocked(&mut sims);
+            if let Some(within) = within {
+                for (score, &inside) in sims.iter_mut().zip(within) {
+                    if !inside {
+                        *score = f32::NEG_INFINITY;
+                    }
+                }
+            }
 
             if artist_penalty > 0.0 {
                 for (score, &artist) in sims.iter_mut().zip(self.catalog.artist_rows()) {
-                    match times.get(artist as usize) {
+                    match walk.times.get(artist as usize) {
                         Some(&n) if n > 0 => *score -= artist_penalty * n as f32,
                         _ => {}
                     }
@@ -173,22 +257,178 @@ impl Navigator {
             // The first candidate the constraints accept, in descending order.
             let pick = ranked(&sims, &mut order, RANKED_FIRST)
                 .take_while(|&j| sims[j].is_finite())
-                .find(|&j| self.allowed(j, &chosen, c));
+                .find(|&j| self.allowed(j, &walk.chosen, c));
 
             let Some(pick) = pick else { break };
-            similarity.push(Some(sims[pick]));
-            chosen.push(pick);
-            self.take(&mut used, pick);
-            if let Some(artist) = self.catalog.artist(pick) {
-                times[artist as usize] = times[artist as usize].saturating_add(1);
-            }
+            // The pulls only steer: what is reported is the similarity as it
+            // always was, the artist penalty in it.
+            walk.push(self, pick, Some(sims[pick] + pulls[pick]));
+        }
+    }
+
+    /// An excursion: somewhere in the space this listener has hardly been,
+    /// but next to where they mostly are. Their likes and listens, and the
+    /// seed when there is one, say how well they know each region; of the
+    /// less familiar half, the one nearest their core is the destination,
+    /// or the `skip`th nearest, so asking again goes somewhere else. The list
+    /// walks there by the shortest path from whichever of their tracks is
+    /// closest, at most half of `count` on the way, and spends the rest
+    /// looking around inside, as radio would, walking on outside it if the
+    /// region runs out first.
+    ///
+    /// Empty when there is nothing to start from: no seed and nothing liked
+    /// or heard.
+    #[allow(clippy::too_many_arguments)]
+    pub fn excursion(
+        &self,
+        seed: Option<i64>,
+        skip: u32,
+        count: usize,
+        artist_penalty: f32,
+        history: &History,
+        atlas: &Atlas,
+        c: &Constraints,
+        budget: Duration,
+    ) -> Vec<Step> {
+        let _request = Request::start();
+        let n = self.space.n_tracks;
+        if atlas.region.len() != n || count == 0 {
+            return Vec::new();
         }
 
-        chosen
-            .into_iter()
-            .zip(similarity)
-            .map(|(i, sim)| self.step(i, sim))
-            .collect()
+        let home = self.home(seed, history);
+        if home.is_empty() {
+            return Vec::new();
+        }
+        let known = self.familiarity(&home, atlas);
+        let mut size = vec![0usize; atlas.n_regions];
+        for i in self.catalog.visible() {
+            size[atlas.region[i] as usize] += 1;
+        }
+        let density: Vec<f32> = (0..atlas.n_regions).map(|r| known[r] / size[r].max(1) as f32).collect();
+
+        // The core: the most familiar regions, enough to hold half of it.
+        let mut by_known: Vec<usize> = (0..atlas.n_regions).collect();
+        by_known.sort_by(|&a, &b| known[b].total_cmp(&known[a]).then(a.cmp(&b)));
+        let total: f32 = known.iter().sum();
+        let mut core = Vec::new();
+        let mut held = 0.0;
+        for r in by_known {
+            if held >= CORE_SHARE * total || known[r] <= 0.0 {
+                break;
+            }
+            held += known[r];
+            core.push(r);
+        }
+
+        // Where to go: the less familiar half of the regions, nearest the
+        // core first.
+        let mut sorted = density.clone();
+        sorted.sort_by(f32::total_cmp);
+        let median = sorted[sorted.len() / 2];
+        let mut unknown: Vec<(usize, f32)> = (0..atlas.n_regions)
+            .filter(|&r| size[r] >= REGION_MIN && (density[r] < median || density[r] == 0.0))
+            .map(|r| {
+                let near = core
+                    .iter()
+                    .map(|&c| dot(atlas.centroid(r), atlas.centroid(c)))
+                    .fold(f32::NEG_INFINITY, f32::max);
+                (r, near)
+            })
+            .collect();
+        if unknown.is_empty() {
+            return Vec::new();
+        }
+        unknown.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let target = unknown[skip as usize % unknown.len()].0 as u16;
+
+        // The region as this weighting places it: its rows, and their middle.
+        let within: Vec<bool> = (0..n)
+            .map(|i| atlas.region[i] == target && !self.catalog.is_blocked(i))
+            .collect();
+        let d = self.space.n_dims;
+        let mut middle = vec![0.0f32; d];
+        for i in (0..n).filter(|&i| within[i]) {
+            for (m, v) in middle.iter_mut().zip(self.space.row(i)) {
+                *m += v;
+            }
+        }
+        let closest = |rows: &mut dyn Iterator<Item = usize>| {
+            rows.map(|i| (i, dot(self.space.row(i), &middle)))
+                .max_by(|a, b| a.1.total_cmp(&b.1).then(b.0.cmp(&a.0)))
+                .map(|(i, _)| i)
+        };
+        let Some(arrival) = closest(&mut (0..n).filter(|&i| within[i])) else {
+            return Vec::new();
+        };
+        // From the seed, or else the nearest track they actually know, not
+        // just one by an artist they like, when there is one.
+        let best_known = home.iter().map(|&(_, weight)| weight).fold(0.0, f32::max);
+        let start = match seed.and_then(|id| self.index_of.get(&id).copied()) {
+            Some(start) if !self.catalog.is_blocked(start) => start,
+            _ => match closest(&mut home.iter().filter(|&&(_, weight)| weight >= best_known.min(KNOWN_ALBUM)).map(|&(i, _)| i)) {
+                Some(start) => start,
+                None => return Vec::new(),
+            },
+        };
+
+        // On the way: the shortest path, thinned evenly to half the list.
+        let id = |i: usize| self.catalog.get(i).track_id;
+        let path: Vec<usize> = self
+            .graph_path(id(start), id(arrival), 16, count, budget)
+            .iter()
+            .filter_map(|step| self.index_of.get(&step.track.track_id).copied())
+            .collect();
+        let path = if path.is_empty() { vec![start] } else { path };
+        let way = thin(&path, (count / 2).max(2).min(count));
+
+        let mut walk = Walk::new(self, &way);
+        let pulls = self.pulls(history);
+        self.walk_on(&mut walk, count, artist_penalty, &pulls, Some(&within), c);
+        self.walk_on(&mut walk, count, artist_penalty, &pulls, None, c);
+        walk.steps(self)
+    }
+
+    /// The rows a listener knows, each with how well, see `KNOWN_TRACK`:
+    /// the seed, the tracks they like or have heard, and those of the albums
+    /// and artists they like. Hidden ones left out.
+    pub fn home(&self, seed: Option<i64>, history: &History) -> Vec<(usize, f32)> {
+        let mut weight: HashMap<usize, f32> = HashMap::new();
+        let mut know = |i: usize, w: f32| {
+            let slot = weight.entry(i).or_insert(0.0);
+            *slot = slot.max(w);
+        };
+        if !history.liked_albums.is_empty() || !history.liked_artists.is_empty() {
+            let albums: HashSet<&str> = history.liked_albums.iter().map(String::as_str).collect();
+            let artists: HashSet<i64> = history.liked_artists.iter().copied().collect();
+            for i in 0..self.catalog.len() {
+                let track = self.catalog.get(i);
+                if !track.album_id.is_empty() && albums.contains(track.album_id.as_str()) {
+                    know(i, KNOWN_ALBUM);
+                } else if artists.contains(&track.artist_id) {
+                    know(i, KNOWN_ARTIST);
+                }
+            }
+        }
+        for id in seed.iter().chain(&history.liked_tracks).chain(history.heard.keys()) {
+            if let Some(&i) = self.index_of.get(id) {
+                know(i, KNOWN_TRACK);
+            }
+        }
+        let mut rows: Vec<(usize, f32)> = weight.into_iter().filter(|&(i, _)| !self.catalog.is_blocked(i)).collect();
+        rows.sort_unstable_by_key(|&(i, _)| i);
+        rows
+    }
+
+    /// How much of `home` each region holds.
+    pub fn familiarity(&self, home: &[(usize, f32)], atlas: &Atlas) -> Vec<f32> {
+        let mut known = vec![0.0f32; atlas.n_regions];
+        for &(i, weight) in home {
+            if let Some(&r) = atlas.region.get(i) {
+                known[r as usize] += weight;
+            }
+        }
+        known
     }
 
     fn allowed(&self, candidate: usize, chosen: &[usize], c: &Constraints) -> bool {
@@ -766,6 +1006,52 @@ pub fn text_baseline(clap: &[f32], dims: usize, phrases: &[Vec<f32>]) -> Vec<(f3
         .collect()
 }
 
+/// A walk under way: the rows so far, with the similarity each was reached
+/// at, the rows no longer to be taken, and how often each artist has come up.
+struct Walk {
+    chosen: Vec<usize>,
+    similarity: Vec<Option<f32>>,
+    used: HashSet<usize>,
+    times: Vec<u16>,
+}
+
+impl Walk {
+    /// A walk that has already been through `rows`, in order.
+    fn new(nav: &Navigator, rows: &[usize]) -> Self {
+        let mut walk = Walk {
+            chosen: Vec::with_capacity(rows.len()),
+            similarity: Vec::with_capacity(rows.len()),
+            used: HashSet::new(),
+            times: vec![0u16; nav.catalog.artist_count()],
+        };
+        for &i in rows {
+            walk.push(nav, i, None);
+        }
+        walk
+    }
+
+    fn push(&mut self, nav: &Navigator, i: usize, similarity: Option<f32>) {
+        self.chosen.push(i);
+        self.similarity.push(similarity);
+        nav.take(&mut self.used, i);
+        if let Some(artist) = nav.catalog.artist(i) {
+            self.times[artist as usize] = self.times[artist as usize].saturating_add(1);
+        }
+    }
+
+    fn steps(self, nav: &Navigator) -> Vec<Step> {
+        self.chosen.into_iter().zip(self.similarity).map(|(i, sim)| nav.step(i, sim)).collect()
+    }
+}
+
+/// `keep` rows of `rows`, spread evenly, the first and last among them.
+fn thin(rows: &[usize], keep: usize) -> Vec<usize> {
+    if rows.len() <= keep || keep < 2 {
+        return rows.iter().copied().take(keep.max(rows.len().min(1))).collect();
+    }
+    (0..keep).map(|k| rows[k * (rows.len() - 1) / (keep - 1)]).collect()
+}
+
 /// Min-heap entry for Dijkstra. BinaryHeap is a max-heap, so the ordering is
 /// reversed on cost.
 struct Entry {
@@ -830,6 +1116,7 @@ mod tests {
             }),
             catalog: Arc::new(Catalog::new(tracks, None, 0, HashSet::new())),
             index_of: Arc::new(index_of),
+            atlas: None,
         }
     }
 
@@ -1042,7 +1329,7 @@ mod tests {
     #[test]
     fn radio_never_plays_a_song_twice() {
         let nav = with_twins(&TWINS);
-        let walk = nav.radio_nearest(1, 5, 0.0, &loose());
+        let walk = nav.radio_nearest(1, 5, 0.0, &loose(), &History::default());
         assert_eq!(ids(&walk), vec![1, 3, 5, 7, 8]);
     }
 
@@ -1081,6 +1368,109 @@ mod tests {
         let nav = with_twins(&[(1, 0.0, "a"), (2, 4.0, "a - Remastered"), (3, 6.0, "b"), (4, 20.0, "c")]);
         let path = nav.graph_path(1, 3, 1, 6, Duration::MAX);
         assert_eq!(ids(&path), vec![1, 3]);
+    }
+
+    /// An atlas over the fixture as given: no crowding unless said, and
+    /// every row's region.
+    fn with_atlas(nav: &mut Navigator, crowding: Vec<f32>, region: Vec<u16>, centroids_deg: &[f32]) {
+        let centroids = centroids_deg.iter().flat_map(|a| [a.to_radians().cos(), a.to_radians().sin()]).collect();
+        nav.atlas = Some(Arc::new(Atlas {
+            built_at: "t".into(),
+            crowding,
+            region,
+            centroids,
+            n_regions: centroids_deg.len(),
+            n_dims: 2,
+        }));
+    }
+
+    /// 11 at 10° is a hair nearer 10 than 12 at 10.5°, but sits in a crowd:
+    /// radio takes 12 first once it knows.
+    #[test]
+    fn radio_steps_around_a_crowd() {
+        let mut nav = navigator(&[(10, 0.0), (11, 10.0), (12, 10.5), (13, 90.0)]);
+        let first = |nav: &Navigator| nav.radio_nearest(10, 2, 0.0, &loose(), &History::default())[1].track.track_id;
+        assert_eq!(first(&nav), 11);
+        with_atlas(&mut nav, vec![0.0, 0.9, 0.0, 0.0], vec![0; 4], &[0.0]);
+        assert_eq!(first(&nav), 12);
+        let similarity = nav.radio_nearest(10, 2, 0.0, &loose(), &History::default())[1].similarity.unwrap();
+        assert!((similarity - 10.5f32.to_radians().cos()).abs() < 1e-5, "reported as it always was: {similarity}");
+    }
+
+    #[test]
+    fn radio_passes_over_what_was_heard_lately() {
+        let nav = navigator(&[(10, 0.0), (11, 10.0), (12, 10.5), (13, 90.0)]);
+        let history = History {
+            heard: HashMap::from([(11, 5)]),
+            ..History::default()
+        };
+        assert_eq!(nav.radio_nearest(10, 2, 0.0, &loose(), &history)[1].track.track_id, 12);
+    }
+
+    /// Three regions of 20 tracks round the circle: the liked one at 0° to
+    /// 19°, a near one from 40°, a far one from 180°.
+    fn regions() -> Navigator {
+        let mut rows = Vec::new();
+        let mut region = Vec::new();
+        for (r, from) in [(0u16, 0.0f32), (1, 40.0), (2, 180.0)] {
+            for k in 0..20 {
+                rows.push((100 * (r as i64 + 1) + k, from + k as f32));
+                region.push(r);
+            }
+        }
+        let mut nav = navigator(&rows);
+        let n = rows.len();
+        with_atlas(&mut nav, vec![0.0; n], region, &[9.5, 49.5, 189.5]);
+        nav
+    }
+
+    fn excursion(nav: &Navigator, seed: Option<i64>, skip: u32, history: &History) -> Vec<i64> {
+        let atlas = nav.atlas.clone().unwrap();
+        nav.excursion(seed, skip, 10, 0.0, history, &atlas, &loose(), Duration::MAX)
+            .iter()
+            .map(|step| step.track.track_id)
+            .collect()
+    }
+
+    #[test]
+    fn an_excursion_goes_next_door_and_looks_around() {
+        let nav = regions();
+        let liked = History {
+            liked_tracks: vec![100, 105],
+            ..History::default()
+        };
+        let ids = excursion(&nav, None, 0, &liked);
+        assert_eq!(ids.len(), 10);
+        assert!(ids[0] < 200, "leaves from home: {ids:?}");
+        let inside = ids.iter().filter(|&&id| (200..300).contains(&id)).count();
+        assert!(inside >= 5, "most of it in the near region: {ids:?}");
+        assert!(!ids.iter().any(|&id| id >= 300), "never as far as the far one: {ids:?}");
+    }
+
+    #[test]
+    fn asking_again_goes_one_further() {
+        let nav = regions();
+        let ids = excursion(&nav, Some(103), 1, &History::default());
+        assert_eq!(ids[0], 103);
+        assert!(ids.iter().filter(|&&id| id >= 300).count() >= 5, "{ids:?}");
+    }
+
+    /// What has been heard counts as known: with the near region listened
+    /// to, the far one is next door.
+    #[test]
+    fn listening_somewhere_makes_it_known() {
+        let nav = regions();
+        let history = History {
+            liked_tracks: vec![100],
+            heard: HashMap::from([(210, 1)]),
+            ..History::default()
+        };
+        assert!(excursion(&nav, None, 0, &history).iter().any(|&id| id >= 300));
+    }
+
+    #[test]
+    fn an_excursion_needs_somewhere_to_leave_from() {
+        assert!(excursion(&regions(), None, 0, &History::default()).is_empty());
     }
 
     /// Two pairs that are each other's only neighbour: no corridor joins 1 to

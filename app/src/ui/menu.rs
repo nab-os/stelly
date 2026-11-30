@@ -584,6 +584,15 @@ fn GenerationItems(track_id: i64) -> Element {
         }
         button {
             class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Excursion, track_id);
+                menu.set(None);
+            },
+            "Go somewhere new from here"
+        }
+        button {
+            class: "menu-item",
             disabled: from == Some(track_id),
             onclick: move |_| {
                 generator.set_path_end(PathEnd::A, track_id);

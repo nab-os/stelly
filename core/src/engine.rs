@@ -4,12 +4,13 @@
 //! space never changes once loaded, the catalogue is swapped whole when the
 //! block list does, and each weighting asked for is built once and kept.
 
+use crate::atlas::Atlas;
 use crate::db::Catalog;
 use crate::paths::Navigator;
 use crate::space::{Space, WeightedSpace};
 use anyhow::Result;
 use std::collections::{HashMap, HashSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 /// At most this many weightings besides the default are kept, fewer when a
@@ -41,6 +42,11 @@ pub struct Engine {
     default: (Key, Arc<WeightedSpace>),
     /// Other weightings.
     weighted: Weightings,
+    /// Crowding and regions, see `atlas`. Worked out in the background
+    /// after a load, or read back from beside the space; until then radio
+    /// walks without it.
+    atlas: OnceLock<Arc<Atlas>>,
+    data_dir: PathBuf,
 }
 
 impl Engine {
@@ -57,7 +63,45 @@ impl Engine {
             catalog: RwLock::new(Arc::new(catalog)),
             default,
             weighted: Weightings::new(capacity),
+            atlas: OnceLock::new(),
+            data_dir: data_dir.to_path_buf(),
         })
+    }
+
+    /// The atlas, if it is ready.
+    pub fn atlas(&self) -> Option<Arc<Atlas>> {
+        self.atlas.get().cloned()
+    }
+
+    /// The atlas, read from `atlas.bin` when that was worked out from this
+    /// build, otherwise worked out now and written there. Whoever asks first
+    /// does it; whoever asks meanwhile waits for them. On half the cores,
+    /// and not the scan threads: requests keep those, and a minute of this
+    /// queued ahead of them would hold every one of them up.
+    pub fn atlas_or_build(&self) -> Arc<Atlas> {
+        self.atlas
+            .get_or_init(|| {
+                let manifest = &self.space.manifest;
+                let path = self.data_dir.join("atlas.bin");
+                if let Some(atlas) = Atlas::load(&path, &manifest.built_at, manifest.n_tracks, manifest.n_dims) {
+                    return Arc::new(atlas);
+                }
+                let started = std::time::Instant::now();
+                let catalog = self.catalog();
+                let threads = std::thread::available_parallelism().map_or(2, |n| n.get() / 2).max(1);
+                let atlas = Atlas::build(&self.default.1, &manifest.built_at, |i| catalog.twins(i), threads);
+                eprintln!(
+                    "atlas: {} tracks in {} regions, in {:.0?}",
+                    manifest.n_tracks,
+                    atlas.n_regions,
+                    started.elapsed()
+                );
+                if let Err(err) = atlas.save(&path) {
+                    eprintln!("atlas: not kept: {err:#}");
+                }
+                Arc::new(atlas)
+            })
+            .clone()
     }
 
     /// The catalogue as it stands.
@@ -85,6 +129,7 @@ impl Engine {
             space: self.weighted(&weights),
             catalog: self.catalog(),
             index_of: self.space.index_of.clone(),
+            atlas: self.atlas(),
         }
     }
 

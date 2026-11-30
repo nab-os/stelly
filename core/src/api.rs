@@ -393,6 +393,15 @@ pub enum Recipe {
     Path { a: i64, b: i64, even: bool },
     Drift { seed: i64, phrase: String },
     Mood { phrase: String },
+    /// Somewhere next to what the listener knows, but not yet in it: from
+    /// `seed`, or from their own nearest track. `skip` passes over that many
+    /// nearer destinations, which is how a reroll goes somewhere new.
+    Excursion {
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        skip: u32,
+    },
 }
 
 /// Weights are sent with every request rather than held per device: the
