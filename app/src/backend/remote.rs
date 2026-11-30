@@ -6,7 +6,7 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixQueue, MixSelect, MixState,
-    OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex, SpaceInfo, SpaceSearch,
+    Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex, SpaceInfo, SpaceSearch,
     SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -618,6 +618,11 @@ impl Remote {
             urlencode(query)
         ))
         .await
+    }
+
+    /// This user's likes and listens among the space's tracks.
+    pub async fn space_mine(&self) -> Result<Mine> {
+        self.get("/api/space/mine").await
     }
 
     /// The map's points, `map::payload`'s binary; `None` when the ones at

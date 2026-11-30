@@ -55,8 +55,28 @@
   const cloud = {
     canvas: null, ctx: null, img: null, bgRow: null,
     w: 0, h: 0, offX: 0, offY: 0,
-    scale: 0, dpr: 0, dim: false, everyDot: false, valid: false,
+    scale: 0, dpr: 0, dim: false, everyDot: false, lit: 0, valid: false,
   };
+
+  // The tracks picked out by the map's "likes" or "heard" chip, by point
+  // index, everything else drawn faint; `litIds` is the track ids Rust gave,
+  // to find them again in new points. `litVersion` moves with every change,
+  // for the cloud to know it is stale. Up here, with `cloud`, because the
+  // initial `bindPoints` marks them before the rest of the file is reached.
+  let lit = new Uint8Array(0);
+  // Set before this ran when the chip was switched on first.
+  let litIds = window.stellyHighlight || null;
+  let litVersion = 0;
+  function markLit() {
+    lit = new Uint8Array(n || 0);
+    if (litIds) {
+      for (const id of litIds) {
+        const i = byId.get(id);
+        if (i !== undefined) lit[i] = 1;
+      }
+    }
+    litVersion++;
+  }
 
   // Groups standing in for dense patches of points, rebuilt with the cloud;
   // see the cloud layer. `hidden[i]` is set for every point inside one, so
@@ -151,6 +171,7 @@
     for (let i = 0; i < n; i++) rank[i] = rankOf(ids[i]);
     buildGrid();
     findRegions();
+    markLit();
     cloud.valid = false;
   }
 
@@ -624,10 +645,12 @@
   }
 
   // A circular coverage kernel, supersampled for a soft edge and premultiplied
-  // by the layer's alpha. Rebuilt only when the radius or the dimming changes.
-  let stamp = null;
+  // by the layer's alpha. Rebuilt only when the radius or the dimming changes;
+  // two kept, for a cloud drawn faint around the points it picks out.
+  let stamps = [];
   function stampFor(radius, alpha) {
-    if (stamp && stamp.radius === radius && stamp.alpha === alpha) return stamp;
+    const kept = stamps.find((k) => k.radius === radius && k.alpha === alpha);
+    if (kept) return kept;
     const side = Math.ceil(radius * 2) + 2;
     const half = side / 2;
     const cov = new Uint8Array(side * side);
@@ -654,7 +677,8 @@
       rowFrom[y] = from < 0 ? 0 : from;
       rowTo[y] = from < 0 ? 0 : to;
     }
-    stamp = { radius, alpha, side, cov, rowFrom, rowTo, off: Math.floor(side / 2) };
+    const stamp = { radius, alpha, side, cov, rowFrom, rowTo, off: Math.floor(side / 2) };
+    stamps = [stamp, ...stamps.slice(0, 1)];
     return stamp;
   }
 
@@ -700,7 +724,8 @@
     const rowBytes = cw * 4;
     for (let y = 0; y < ch; y++) d.set(cloud.bgRow, y * rowBytes);
 
-    const dim = route.length > 0;
+    const marking = litIds !== null;
+    const dim = route.length > 0 || marking;
     // Set by Rust from the map's "every dot" chip: no thinning, no groups.
     const everyDot = window.stellyEveryDot === true;
     const S = view.scale * dpr;
@@ -714,8 +739,10 @@
     if (grid && n > 0) {
       const { side: gside, start, order } = grid;
       const radius = everyDot ? everyDotRadius(view.scale) : pointRadius(view.scale);
-      const k = stampFor(radius * dpr, dim ? 0.18 : 0.8);
-      const { side, cov, rowFrom, rowTo, off } = k;
+      // Picked out, the rest is barely there; under a route, only dimmed.
+      const faint = stampFor(radius * dpr, marking ? 0.1 : dim ? 0.18 : 0.8);
+      const bright = stampFor(radius * dpr, 0.9);
+      const side = Math.max(faint.side, bright.side);
 
       // Layout-space extent of the buffer, widened by one stamp so a point
       // just outside still contributes the half of itself that shows.
@@ -769,7 +796,15 @@
       const cursor = binStart.slice(0, bins);
       for (let q = 0; q < m; q++) binOrder[cursor[visibleBin[q]]++] = visible[q];
 
-      const stampPoint = (i) => {
+      // Picked-out points are kept back and drawn last, on top, and never
+      // thinned away into a group.
+      const picked = [];
+      const stampPoint = (i, k = faint) => {
+        if (k === faint && lit[i]) {
+          picked.push(i);
+          return;
+        }
+        const { side, cov, rowFrom, rowTo, off } = k;
         const x0 = Math.round(xy[i * 2] * S + offX) - off;
         const y0 = Math.round(xy[i * 2 + 1] * S + offY) - off;
         if (x0 + side <= 0 || y0 + side <= 0 || x0 >= cw || y0 >= ch) return;
@@ -847,7 +882,7 @@
           if (y > maxY) maxY = y;
           const g = genre[i];
           if (++tally[g] > tally[lead]) lead = g;
-          if (rank[i] < keep) stampPoint(i);
+          if (rank[i] < keep || lit[i]) stampPoint(i);
           else hidden[i] = 1;
         }
         const share = tally[lead] / count;
@@ -864,6 +899,8 @@
           minX, maxX, minY, maxY,
         });
       }
+
+      for (const i of picked) stampPoint(i, bright);
     }
 
     cloud.ctx.putImageData(cloud.img, 0, 0);
@@ -874,6 +911,7 @@
     cloud.dpr = dpr;
     cloud.dim = dim;
     cloud.everyDot = everyDot;
+    cloud.lit = litVersion;
     cloud.valid = true;
     builtAt = performance.now();
 
@@ -905,7 +943,8 @@
   function cloudStale() {
     if (!cloud.valid) return true;
     if (cloud.dpr !== ratio()) return true;
-    if (cloud.dim !== (route.length > 0)) return true;
+    if (cloud.dim !== (route.length > 0 || litIds !== null)) return true;
+    if (cloud.lit !== litVersion) return true;
     if (cloud.everyDot !== (window.stellyEveryDot === true)) return true;
     if (cloud.scale !== view.scale) return true;
     return !cloudCovers();
@@ -989,7 +1028,7 @@
     const dim = route.length > 0;
 
     // Under the route and the markers, which are about one track and win.
-    drawRegions(dim);
+    drawRegions(dim || litIds !== null);
 
     // The route's own points stay at full strength while the rest is dimmed.
     // A handful of points, so the normal canvas API is fine here.
@@ -1555,6 +1594,17 @@
   // Rust has set `window.stellyEveryDot`. Rebuilt on the next frame rather
   // than once the map is idle, it is a click on the map itself.
   window.stellySetEveryDot = () => {
+    cloud.valid = false;
+    schedule();
+  };
+
+  // Rust calls this when the "likes" or "heard" chip changes: the track ids
+  // to pick out, or null for none. Rebuilt on the next frame, like
+  // `stellySetEveryDot`, it is a click on the map itself.
+  window.stellySetHighlight = (trackIds) => {
+    litIds = trackIds;
+    if (n === undefined) return;
+    markLit();
     cloud.valid = false;
     schedule();
   };

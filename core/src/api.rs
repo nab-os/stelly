@@ -341,6 +341,15 @@ pub fn is_binary_map_meta(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAP_META_MAGIC)
 }
 
+/// What the map can light up for one listener: the space's tracks they
+/// like, or that are off an album they like, and those that have played for
+/// them. Track ids, in no order.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Mine {
+    pub liked: Vec<i64>,
+    pub heard: Vec<i64>,
+}
+
 /// The space's own tracks matching a phrase, and the albums and artists
 /// behind them, for a search narrowed to the space.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
