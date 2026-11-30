@@ -272,6 +272,21 @@ pub struct Status {}
 #[argh(subcommand, name = "evaluate")]
 pub struct Evaluate {}
 
+/// How much of the space each member of the family has been played, and
+/// how many of its regions they know. Works out the atlas first, when the
+/// server has not yet.
+#[derive(FromArgs)]
+#[argh(subcommand, name = "coverage")]
+pub struct Coverage {
+    /// only listens from the last this many days for "lately"
+    #[argh(option, default = "30")]
+    days: i64,
+    /// also walk an excursion of this many tracks for each of them, and
+    /// list it
+    #[argh(option, default = "0")]
+    sample: usize,
+}
+
 /// Build a synthetic corpus, no Qobuz needed.
 #[derive(FromArgs)]
 #[argh(subcommand, name = "demo")]
@@ -365,6 +380,7 @@ pub fn run(command: Command, paths: &Paths) -> Result<()> {
         })),
         Command::Status(_) => status(paths),
         Command::Evaluate(_) => evaluate(paths),
+        Command::Coverage(args) => coverage(args, paths),
         Command::Demo(args) => block(Box::pin(demo_command(args))),
         Command::Block(args) => block_command(args, paths),
         Command::Unblock(args) => unblock_command(args, paths),
@@ -609,6 +625,88 @@ fn status(paths: &Paths) -> Result<()> {
 /// Space sanity: do tracks from one album land near each other? If not, the
 /// space is noise and no path logic will rescue it. Worth watching whenever
 /// the weights or labels change.
+fn coverage(args: Coverage, paths: &Paths) -> Result<()> {
+    use crate::{likes, listens};
+    let engine = stelly_core::engine::Engine::load(&paths.data_dir, &paths.db_path)?;
+    let atlas = engine.atlas_or_build();
+    let n = engine.space.manifest.n_tracks;
+    let mut sizes = vec![0usize; atlas.n_regions];
+    for &r in &atlas.region {
+        sizes[r as usize] += 1;
+    }
+    sizes.sort_unstable();
+    let mean_crowding = atlas.crowding.iter().sum::<f32>() / atlas.crowding.len().max(1) as f32;
+    println!("tracks in the space   : {n}");
+    println!(
+        "regions               : {} (tracks each: {} smallest, {} median, {} largest)",
+        atlas.n_regions,
+        sizes.first().unwrap_or(&0),
+        sizes.get(sizes.len() / 2).unwrap_or(&0),
+        sizes.last().unwrap_or(&0)
+    );
+    println!("mean crowding         : {mean_crowding:.3}");
+
+    let navigator = engine.navigator(&HashMap::new());
+    let since = listens::unix_now() - args.days * 86_400;
+    let users = crate::auth::AuthStore::new(&paths.db_path)?.users()?;
+    let conn = &mut db::open_for_write(&paths.db_path)?;
+    let share = |part: usize| 100.0 * part as f64 / n.max(1) as f64;
+    for user in users {
+        let numbers = |ids: Vec<String>| ids.iter().filter_map(|id| id.parse().ok()).collect();
+        let history = stelly_core::paths::History {
+            heard: listens::heard(conn, user.id, 0)?,
+            liked_tracks: numbers(likes::ids(conn, user.id, "track")?),
+            liked_albums: likes::ids(conn, user.id, "album")?,
+            liked_artists: numbers(likes::ids(conn, user.id, "artist")?),
+        };
+        let index_of = &engine.space.index_of;
+        let heard = history.heard.keys().filter(|id| index_of.contains_key(id)).count();
+        let lately = listens::heard(conn, user.id, since)?.keys().filter(|id| index_of.contains_key(id)).count();
+        let plays: u32 = history.heard.values().sum();
+        let home = navigator.home(None, &history);
+        let touched: std::collections::HashSet<u16> = home.iter().filter(|&&(_, weight)| weight >= 0.25).map(|&(i, _)| atlas.region[i]).collect();
+        let mut known = navigator.familiarity(&home, &atlas);
+        known.sort_by(|a, b| b.total_cmp(a));
+        let total: f32 = known.iter().sum();
+        let core = known.iter().scan(0.0, |held, k| {
+            let before = *held;
+            *held += k;
+            (before < 0.5 * total && *k > 0.0).then_some(())
+        }).count();
+        println!();
+        println!("{}", user.name);
+        println!("  plays               : {plays}");
+        println!("  tracks heard        : {heard} ({:.2}% of the space)", share(heard));
+        println!("  heard, last {:>3} days: {lately} ({:.2}%)", args.days, share(lately));
+        println!("  regions with a track: {} of {} (liked, heard, or off a liked album)", touched.len(), atlas.n_regions);
+        println!("  core regions        : {core} (holding half of what they know)");
+        if args.sample > 0 {
+            for skip in 0..2 {
+                let steps = navigator.excursion(
+                    None,
+                    skip,
+                    args.sample,
+                    0.10,
+                    &history,
+                    &atlas,
+                    &stelly_core::paths::Constraints::default(),
+                    std::time::Duration::from_millis(500),
+                );
+                println!("  excursion, skip {skip}  :");
+                if steps.is_empty() {
+                    println!("    nowhere to go");
+                }
+                for step in steps {
+                    let i = index_of[&step.track.track_id];
+                    let how = home.iter().find(|&&(row, _)| row == i).map_or("", |&(_, w)| if w >= 1.0 { " (known)" } else { " (liked artist/album)" });
+                    println!("    region {:>3}  {} - {}{how}", atlas.region[i], step.track.artist, step.track.title);
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
 fn evaluate(paths: &Paths) -> Result<()> {
     let space = stelly_core::space::Space::load(&paths.data_dir)?;
     let weighted = space.weighted(&space.default_weights());

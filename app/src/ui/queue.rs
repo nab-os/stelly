@@ -415,6 +415,7 @@ fn heading(recipe: &Recipe) -> (Element, String) {
         Recipe::Path { a, b, .. } => (Mode::Path, format!("{} → {}", title_for(*a), title_for(*b))),
         Recipe::Drift { seed, phrase } => (Mode::Drift, format!("{} → “{phrase}”", title_for(*seed))),
         Recipe::Mood { phrase } => (Mode::Mood, format!("“{phrase}”")),
+        Recipe::Excursion { seed, .. } => (Mode::Excursion, seed.map_or_else(|| "somewhere new".into(), title_for)),
     };
     (mode.icon(), format!("{} · {from}", mode.title()))
 }

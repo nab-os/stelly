@@ -178,6 +178,26 @@ impl Tracker {
     }
 }
 
+#[derive(QueryableByName)]
+struct Heard {
+    #[diesel(sql_type = BigInt)]
+    track_id: i64,
+    #[diesel(sql_type = BigInt)]
+    times: i64,
+}
+
+/// How many times each track has played for `user_id` since `since`, in
+/// Unix seconds, however long for: a skip still came up.
+pub fn heard(conn: &mut SqliteConnection, user_id: i64, since: i64) -> Result<std::collections::HashMap<i64, u32>> {
+    let rows: Vec<Heard> = diesel::sql_query(
+        "SELECT track_id, COUNT(*) AS times FROM listens WHERE user_id = ? AND started_at >= ? GROUP BY track_id",
+    )
+    .bind::<BigInt, _>(user_id)
+    .bind::<BigInt, _>(since)
+    .load(conn)?;
+    Ok(rows.into_iter().map(|row| (row.track_id, row.times.clamp(0, u32::MAX as i64) as u32)).collect())
+}
+
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }

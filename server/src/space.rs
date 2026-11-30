@@ -22,7 +22,7 @@ use stelly_core::api::{
 use stelly_core::db::Catalog;
 use stelly_core::engine::Engine;
 use stelly_core::map;
-use stelly_core::paths::Constraints;
+use stelly_core::paths::{Constraints, History};
 use stelly_core::phrases::{self, Phrases, PhrasesHead};
 use stelly_core::vectors::{quantise, Key, VectorBlock, Vectors, VectorsHead};
 use stelly_mix::mix::Mix;
@@ -175,6 +175,12 @@ impl SpaceService {
         if let Some(vocabulary) = vocabulary {
             loaded.prepare(vocabulary);
         }
+        // Read back, or a minute's work after a rebuild: radio walks without
+        // it until then, and an excursion waits for it.
+        let atlas = loaded.clone();
+        std::thread::spawn(move || {
+            atlas.engine.atlas_or_build();
+        });
         Ok(())
     }
 
@@ -359,8 +365,9 @@ impl SpaceService {
     }
 
     /// Run a recipe. Drift and mood need the phrase embedded first, which is
-    /// the caller's to do: it is async, and this blocks.
-    pub fn generate(&self, request: &GenerateRequest, embedding: Option<&[f32]>) -> Option<Vec<Step>> {
+    /// the caller's to do: it is async, and this blocks. `history` is the
+    /// asker's, for radio and excursions.
+    pub fn generate(&self, request: &GenerateRequest, embedding: Option<&[f32]>, history: &History) -> Option<Vec<Step>> {
         let loaded = self.loaded()?;
         let navigator = loaded.engine.navigator(&request.weights);
         let count = request.count;
@@ -381,7 +388,7 @@ impl SpaceService {
                 }
                 None => Vec::new(),
             },
-            (Recipe::Radio { seed }, _) => navigator.radio_nearest(*seed, count, request.penalty, &constraints),
+            (Recipe::Radio { seed }, _) => navigator.radio_nearest(*seed, count, request.penalty, &constraints, history),
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
             (Recipe::Path { a, b, even: false }, _) => navigator.graph_path(*a, *b, 16, count, PATH_BUDGET),
             (Recipe::Drift { seed, .. }, Some(embedding)) => {
@@ -389,6 +396,10 @@ impl SpaceService {
             }
             (Recipe::Mood { .. }, Some(embedding)) => navigator.mood(embedding, count, request.penalty, &constraints),
             (Recipe::Drift { .. } | Recipe::Mood { .. }, None) => Vec::new(),
+            (Recipe::Excursion { seed, skip }, _) => {
+                let atlas = navigator.atlas.clone().unwrap_or_else(|| loaded.engine.atlas_or_build());
+                navigator.excursion(*seed, *skip, count, request.penalty, history, &atlas, &constraints, PATH_BUDGET)
+            }
         })
     }
 

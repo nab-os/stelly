@@ -257,6 +257,24 @@ pub fn radio() -> Element {
     })
 }
 
+/// Out from a cluster of known dots, along a dashed way, to a place not
+/// yet been, with a little in it.
+pub fn excursion() -> Element {
+    stroked(rsx! {
+        g { fill: "currentColor", stroke: "none",
+            circle { cx: "4.5", cy: "19", r: "2.4" }
+            circle { cx: "8.6", cy: "20.2", r: "1.2" }
+            circle { cx: "4", cy: "14.4", r: "1.2" }
+        }
+        path { stroke_width: "1.5", stroke_dasharray: "2 2.4", d: "M8.5 16.5c1.5-5.5 4.2-8.4 7.4-9.4" }
+        circle { stroke_width: "1.5", cx: "18", cy: "6.5", r: "4" }
+        g { fill: "currentColor", stroke: "none",
+            circle { cx: "16.9", cy: "5.7", r: "1" }
+            circle { cx: "19.3", cy: "7.6", r: "1" }
+        }
+    })
+}
+
 /// From A to a hollow B, in even steps.
 pub fn path() -> Element {
     stroked(rsx! {

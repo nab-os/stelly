@@ -4,13 +4,15 @@
 //! the queue as a group of its own, after the generated ones already there or
 //! else after what is playing, which can be rerolled, saved, moved or stopped
 //! from its header there. The group is the session's, so it outlives a
-//! reload. Five modes, because they differ only in how the sequence is
+//! reload. Six modes, because they differ only in how the sequence is
 //! chosen:
 //!   - **neighbours**: the k most similar tracks.
 //!   - **radio**: a greedy walk, pushed away from artists already used.
 //!   - **path**: A to B, shortest route or evenly paced.
 //!   - **drift**: away from a track, towards a phrase.
 //!   - **mood**: whatever sounds like a phrase, no track needed.
+//!   - **excursion**: from what you know to somewhere next to it you have
+//!     not been, and a look around there. No track needed either.
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -30,6 +32,7 @@ pub enum Mode {
     Path,
     Drift,
     Mood,
+    Excursion,
 }
 
 impl Mode {
@@ -40,6 +43,7 @@ impl Mode {
             Mode::Path => "path",
             Mode::Drift => "drift",
             Mode::Mood => "mood",
+            Mode::Excursion => "excursion",
         }
     }
 
@@ -50,6 +54,7 @@ impl Mode {
             Mode::Path => icons::path(),
             Mode::Drift => icons::drift(),
             Mode::Mood => icons::mood(),
+            Mode::Excursion => icons::excursion(),
         }
     }
 
@@ -60,6 +65,7 @@ impl Mode {
             Mode::Path => "Walk here from the path's start",
             Mode::Drift => "Away, towards a phrase",
             Mode::Mood => "Whatever sounds like a phrase",
+            Mode::Excursion => "Somewhere next door you haven't been",
         }
     }
 
@@ -71,6 +77,7 @@ impl Mode {
             Mode::Path => "Path",
             Mode::Drift => "Drift",
             Mode::Mood => "Mood",
+            Mode::Excursion => "Excursion",
         }
     }
 
@@ -118,6 +125,9 @@ pub struct Generator {
     /// The track whose page should show drift's phrase box, asked for from
     /// a row's menu, which has no room to type in.
     pub drift_for: Signal<Option<i64>>,
+    /// How many nearer places the next excursion passes over: none for a
+    /// new one, one more each time it is rerolled.
+    pub skip: Signal<u32>,
 }
 
 impl Generator {
@@ -143,6 +153,7 @@ impl Generator {
             tower: Signal::new(false),
             weights: Signal::new(HashMap::new()),
             drift_for: Signal::new(None),
+            skip: Signal::new(0),
         }
     }
 
@@ -153,6 +164,8 @@ impl Generator {
 
     /// Produce a sequence, queued as a new group.
     pub fn run(self, selected: Option<i64>) {
+        let mut skip = self.skip;
+        skip.set(0);
         self.produce(selected, None);
     }
 
@@ -172,6 +185,7 @@ impl Generator {
         let even = *self.even.peek();
         let phrase = self.phrase.peek().clone();
         let (from, to) = (*self.from.peek(), *self.to.peek());
+        let skip = *self.skip.peek();
 
         // Built from the same peeked inputs the walk uses, so the label can
         // never describe a different run than the rows below it.
@@ -189,6 +203,7 @@ impl Generator {
             Mode::Mood => Some(Recipe::Mood {
                 phrase: phrase.clone(),
             }),
+            Mode::Excursion => Some(Recipe::Excursion { seed: selected, skip }),
         };
 
         let weights = self.weights.peek().clone();
@@ -225,10 +240,10 @@ impl Generator {
             super::remember(produced.iter().map(|step| &step.track));
             if produced.is_empty() {
                 generator.status.set(Some(
-                    if mode == Mode::Mood {
-                        "nothing found, try other words"
-                    } else {
-                        "nothing found, try a different start"
+                    match mode {
+                        Mode::Mood => "nothing found, try other words",
+                        Mode::Excursion => "nowhere to go yet: like or play a few tracks first",
+                        _ => "nothing found, try a different start",
                     }
                     .into(),
                 ));
@@ -257,8 +272,13 @@ impl Generator {
 
     /// Make a group again from what made it. The rows still to come are
     /// swapped for the new ones; those already played stay where they are.
+    /// An excursion goes one place further instead: the same one again is
+    /// not what asking twice means.
     pub fn reroll(self, group: u64, recipe: &Recipe) {
-        self.rerun(recipe, Some(group));
+        match recipe {
+            Recipe::Excursion { seed, skip } => self.rerun(&Recipe::Excursion { seed: *seed, skip: skip + 1 }, Some(group)),
+            _ => self.rerun(recipe, Some(group)),
+        }
     }
 
     /// Take what is left of a group out of the queue, and forget it. What is
@@ -360,7 +380,20 @@ impl Generator {
                 generator.phrase.set(phrase.clone());
                 generator.produce(None, replace);
             }
+            Recipe::Excursion { seed, skip } => {
+                generator.mode.set(Mode::Excursion);
+                generator.skip.set(*skip);
+                generator.produce(*seed, replace);
+            }
         }
+    }
+
+    /// An excursion from what you like and have played, with no track to
+    /// leave from.
+    pub fn explore(self) {
+        let mut generator = self;
+        generator.mode.set(Mode::Excursion);
+        generator.run(None);
     }
 
     /// Run mood on a phrase, from a preset or the box.
@@ -422,6 +455,8 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
             format!("Drift from {} towards “{phrase}”", label(Some(*seed)))
         }
         Recipe::Mood { phrase } => format!("Sounds like “{phrase}”"),
+        Recipe::Excursion { seed: Some(seed), .. } => format!("Excursion from {}", label(Some(*seed))),
+        Recipe::Excursion { seed: None, .. } => "Excursion somewhere new".into(),
     }
 }
 

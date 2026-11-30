@@ -289,6 +289,22 @@ impl Hub {
         self.provider().each_capabilities().await
     }
 
+    /// What `user_id` has been near: their likes, and how often each track
+    /// has played for them. What radio and excursions steer by.
+    pub async fn history(&self, user_id: i64) -> Result<stelly_core::paths::History> {
+        self.db
+            .read(move |conn| {
+                let numbers = |ids: Vec<String>| ids.iter().filter_map(|id| id.parse().ok()).collect();
+                Ok(stelly_core::paths::History {
+                    heard: crate::listens::heard(conn, user_id, 0)?,
+                    liked_tracks: numbers(likes::ids(conn, user_id, "track")?),
+                    liked_albums: likes::ids(conn, user_id, "album")?,
+                    liked_artists: numbers(likes::ids(conn, user_id, "artist")?),
+                })
+            })
+            .await
+    }
+
     /// One person's likes, from the database alone. Named favourites on the
     /// wire, which is what they were when they were the account's.
     pub async fn favourite_tracks(&self, user_id: i64, cap: usize) -> Result<Vec<RemoteTrack>> {
