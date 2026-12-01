@@ -16,7 +16,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use std::time::Duration;
 use stelly_core::api::{
-    BlockWeight, GenerateRequest, OrderRequest, Recipe, SpaceAlbum, SpaceArtist, SpaceIndex,
+    BlockWeight, GenerateRequest, Mine, OrderRequest, Recipe, SpaceAlbum, SpaceArtist, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Step, TrackMeta, Word,
 };
 use stelly_core::db::Catalog;
@@ -310,6 +310,31 @@ impl SpaceService {
                 .map(|&row| catalog.get(row).clone())
                 .collect(),
         )
+    }
+
+    /// Which of the space's tracks `history` likes, directly or through an
+    /// album, and which it has heard. Hidden ones left out. Not through a
+    /// liked artist: the crawl grows the space out of those, so they would
+    /// light up a fifth of it.
+    pub fn mine(&self, history: &History) -> Option<Mine> {
+        let loaded = self.loaded()?;
+        let index_of = &loaded.engine.space.index_of;
+        let catalog = loaded.engine.catalog();
+        let shown = |id: &i64| index_of.get(id).is_some_and(|&i| !catalog.is_blocked(i));
+        let albums: HashSet<&str> = history.liked_albums.iter().map(String::as_str).collect();
+        let mut liked: HashSet<i64> = history.liked_tracks.iter().copied().filter(|id| shown(id)).collect();
+        if !albums.is_empty() {
+            for i in catalog.visible() {
+                let track = catalog.get(i);
+                if !track.album_id.is_empty() && albums.contains(track.album_id.as_str()) {
+                    liked.insert(track.track_id);
+                }
+            }
+        }
+        Some(Mine {
+            liked: liked.into_iter().collect(),
+            heard: history.heard.keys().copied().filter(|id| shown(id)).collect(),
+        })
     }
 
     pub fn search(&self, query: &str, sort: SpaceSort, descending: bool, limit: usize) -> Option<SpaceSearch> {
@@ -731,6 +756,41 @@ mod tests {
         fn contains(&self, term: &str) -> bool {
             self.artist.contains(term) || self.title.contains(term) || self.album.contains(term)
         }
+    }
+
+    /// The map's "likes" lights a liked track, every track off a liked
+    /// album, and nothing by a liked artist alone; "heard" what has played.
+    /// Ids the space does not hold are left out. Over a built space,
+    /// `STELLY_DATA_DIR`.
+    #[test]
+    #[ignore = "needs a built space"]
+    fn mine_is_likes_through_albums_and_what_has_played() {
+        let data_dir = std::path::PathBuf::from(std::env::var("STELLY_DATA_DIR").expect("STELLY_DATA_DIR"));
+        let space = super::SpaceService::new(data_dir.clone(), data_dir.join("stelly.db"));
+        space.reload().unwrap();
+        let catalog = space.loaded().unwrap().engine.catalog();
+        let mut rows = catalog.visible();
+        let (a, b, c) = (rows.next().unwrap(), rows.next().unwrap(), rows.next().unwrap());
+        let (a, b, c) = (catalog.get(a).clone(), catalog.get(b).clone(), catalog.get(c).clone());
+        let album: Vec<i64> = catalog
+            .visible()
+            .map(|i| catalog.get(i))
+            .filter(|t| t.album_id == b.album_id)
+            .map(|t| t.track_id)
+            .collect();
+        let history = stelly_core::paths::History {
+            heard: [(c.track_id, 3), (-1, 1)].into(),
+            liked_tracks: vec![a.track_id, -1],
+            liked_albums: vec![b.album_id.clone()],
+            liked_artists: vec![c.artist_id],
+        };
+        let mine = space.mine(&history).unwrap();
+        let liked: std::collections::HashSet<i64> = mine.liked.iter().copied().collect();
+        assert!(liked.contains(&a.track_id));
+        assert!(album.iter().all(|id| liked.contains(id)));
+        assert_eq!(liked.len(), mine.liked.len(), "no id twice");
+        assert!(!liked.contains(&-1));
+        assert_eq!(mine.heard, vec![c.track_id]);
     }
 
     fn haystack(artist: &str, title: &str, album: &str) -> Haystack {

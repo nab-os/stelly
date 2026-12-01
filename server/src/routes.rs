@@ -16,7 +16,7 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
 use stelly_core::api::{
-    BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, OrderRequest, PairingGrant,
+    BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
     Lyrics, Target, TrackMeta, TracksRequest, User, Word,
 };
@@ -88,6 +88,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/space", get(space_info))
         .route("/api/space/tracks", post(space_tracks))
         .route("/api/space/search", get(space_search))
+        .route("/api/space/mine", get(space_mine))
         .route("/api/space/generate", post(space_generate))
         .route("/api/space/order", post(space_order))
         .route("/api/space/describe/{id}", get(space_describe))
@@ -845,6 +846,13 @@ async fn space_search(
     Ok(Json(
         on_space(&state, move |space| space.search(&query.q, query.sort, query.desc, query.limit)).await?,
     ))
+}
+
+/// The asker's likes and listens among the space's tracks, for the map to
+/// pick out.
+async fn space_mine(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Mine> {
+    let history = state.hub.history(device.user_id).await?;
+    Ok(Json(on_space(&state, move |space| space.mine(&history)).await?))
 }
 
 async fn space_generate(

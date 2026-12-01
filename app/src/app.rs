@@ -1041,6 +1041,38 @@ fn Shell() -> Element {
         ));
     });
 
+    // What the map picks out, the rest dimmed: none, the likes, or what has
+    // played. Asked again on each switch and each opening of the map, so a
+    // like or a listen since shows without a store of its own to keep up.
+    let mut lit = use_signal(|| None::<Lit>);
+    use_effect(move || {
+        let which = lit();
+        let open = map_open();
+        let Some(which) = which else {
+            document::eval("window.stellyHighlight = null; window.stellySetHighlight && window.stellySetHighlight(null);");
+            return;
+        };
+        if !open {
+            return;
+        }
+        spawn(async move {
+            let Ok(mine) = backend().space_mine().await else { return };
+            // Switched again while this was asked.
+            if *lit.peek() != Some(which) {
+                return;
+            }
+            let ids = match which {
+                Lit::Liked => mine.liked,
+                Lit::Heard => mine.heard,
+            };
+            let ids = serde_json::to_string(&ids).unwrap_or_else(|_| "[]".into());
+            document::eval(&format!(
+                "window.stellyHighlight = {ids}; window.stellySetHighlight && window.stellySetHighlight(window.stellyHighlight);"
+            ));
+        });
+    });
+    let mut light = move |which: Lit| lit.set(if lit() == Some(which) { None } else { Some(which) });
+
     // Once, after the first render: the window has the app in it now.
     use_effect(|| crate::timings::mark("shell-rendered", ""));
 
@@ -1072,8 +1104,21 @@ fn Shell() -> Element {
                                 "showing a route ×"
                             }
                         }
+                        div { class: "map-chips",
                         button {
-                            class: if every_dot() { "chip active map-every-dot" } else { "chip map-every-dot" },
+                            class: if lit() == Some(Lit::Liked) { "chip active" } else { "chip" },
+                            title: "pick out the tracks you like, and those off albums you like",
+                            onclick: move |_| light(Lit::Liked),
+                            "likes"
+                        }
+                        button {
+                            class: if lit() == Some(Lit::Heard) { "chip active" } else { "chip" },
+                            title: "pick out the tracks you have played",
+                            onclick: move |_| light(Lit::Heard),
+                            "heard"
+                        }
+                        button {
+                            class: if every_dot() { "chip active" } else { "chip" },
                             title: if every_dot() {
                                 "group crowded patches again"
                             } else {
@@ -1085,6 +1130,7 @@ fn Shell() -> Element {
                                 crate::ui::prefs::update(|prefs| prefs.every_dot = on);
                             },
                             "every dot"
+                        }
                         }
                     }
 
@@ -1118,6 +1164,13 @@ fn Shell() -> Element {
             TourView {}
         }
     }
+}
+
+/// What the map picks out, see `lit` in `App`.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum Lit {
+    Liked,
+    Heard,
 }
 
 /// The space as last heard of, for the next start to open with.
