@@ -8,9 +8,15 @@ Each step is one PR; the PR that does a step marks it here.
 ## The shape
 
 - **Energy is a blend, ranked.** CLAP's `mood.energy` axis ("energetic,
-  intense" against "calm, gentle") 0.40, integrated loudness 0.25, tempo as
-  detected (log2, not the space's folded tempo, which puts 174 BPM drum and
-  bass with 87 BPM downtempo) 0.20, `mood.danceability` 0.15. Each z-scored
+  intense" against "calm, gentle") 0.40, integrated loudness 0.25, tempo
+  0.20, `mood.danceability` 0.15. Tempo is the stelly-mix beat grid's, read
+  from `mix.bpm` through its own index, never the entries: the excerpt's
+  detected tempo agrees with the grid on only 61% of tracks (half time on
+  17%, 3:2 on 15%), gives ambient a median of 118 BPM and drum and bass 115,
+  where the grid gives 173. On the 228k track space the grid covers 64%;
+  the rest count as the mean tempo until analysed. Against a calm to intense
+  ordering of 18 genres, the energy's genre medians agree at 0.975 with the
+  grid's tempo, 0.967 with the excerpt's. Each z-scored
   over the space, an unknown one counting as the mean, then the blend ranked
   into a percentile: 0 the calmest track, 1 the most intense. Worked out the
   first time a wave asks, in about 7 ms on 156k tracks. On the production
@@ -52,10 +58,11 @@ Each step is one PR; the PR that does a step marks it here.
 |---|---|---|---|
 | 1 | Core: `energy` (the blend, the shapes), `Navigator::wave`, `Engine::energy` | M | this one |
 | 2 | `Recipe::Wave { seed, shape, reach, skip }`, served by `/api/space/generate`; the app's wave mode: sine or saw, the reach slider, rerolls | M | |
+| 3 | Tempo from the stelly-mix grid: `mix.bpm`, its index, filled on store and once from the entries | S | |
 
 ## Later
 
 - Under a wave's queue header, the energy it aimed at and the energy it got.
-- Tempo as detected is sometimes half the real one (dance music at 85 BPM),
-  which reads it calmer than it is; a better tempo, or folding it only
-  upwards, would sharpen the blend.
+- Mix analyses for the 36% of the space without one (trance is at 9%), so
+  their tempo counts; and energy re-read when they land, not at the next
+  load of the space.

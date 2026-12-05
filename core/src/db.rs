@@ -44,6 +44,42 @@ const LOAD_BATCH: usize = 10_000;
 /// An artist number for a track without an artist.
 pub const NO_ARTIST: u32 = u32::MAX;
 
+/// Every track's tempo from its stelly-mix analysis, row-aligned with
+/// `track_ids`, NaN for a track without one. Read from `idx_mix_tempo`
+/// alone, never the entries, which are gigabytes. Empty, rather than an
+/// error, for a database from before the column: the server adds it.
+pub fn mix_tempo(db_path: &Path, track_ids: &[i64]) -> Vec<f32> {
+    use diesel::sql_types::{BigInt, Double, Nullable};
+
+    #[derive(QueryableByName)]
+    struct Tempo {
+        #[diesel(sql_type = BigInt)]
+        track_id: i64,
+        #[diesel(sql_type = Nullable<Double>)]
+        bpm: Option<f64>,
+    }
+
+    let mut out = vec![f32::NAN; track_ids.len()];
+    let rows = open(db_path).and_then(|mut conn| {
+        Ok(diesel::sql_query("SELECT track_id, bpm FROM mix INDEXED BY idx_mix_tempo WHERE bpm IS NOT NULL")
+            .load::<Tempo>(&mut conn)?)
+    });
+    let rows = match rows {
+        Ok(rows) => rows,
+        Err(err) => {
+            eprintln!("energy: no tempos from the mix analyses: {err:#}");
+            return out;
+        }
+    };
+    let at: HashMap<i64, usize> = track_ids.iter().enumerate().map(|(i, &id)| (id, i)).collect();
+    for row in rows {
+        if let (Some(&i), Some(bpm)) = (at.get(&row.track_id), row.bpm) {
+            out[i] = bpm as f32;
+        }
+    }
+    out
+}
+
 /// Read only, and in one go: waits for a stage's lock rather than failing at
 /// once, and reads the embeddings straight from the mapped file rather than
 /// through SQLite's cache.

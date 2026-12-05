@@ -50,6 +50,7 @@ pub struct Engine {
     /// first time a wave asks: a sort of the space, well under a second.
     energy: OnceLock<Arc<Vec<f32>>>,
     data_dir: PathBuf,
+    db_path: PathBuf,
 }
 
 impl Engine {
@@ -69,6 +70,7 @@ impl Engine {
             atlas: OnceLock::new(),
             energy: OnceLock::new(),
             data_dir: data_dir.to_path_buf(),
+            db_path: db_path.to_path_buf(),
         })
     }
 
@@ -108,10 +110,17 @@ impl Engine {
             .clone()
     }
 
-    /// Every track's energy, as its percentile in the space.
+    /// Every track's energy, as its percentile in the space. The tempos
+    /// in it are the mix analyses' as they stood when it was first asked
+    /// for: one analysed since counts from the next load of the space.
     pub fn energy(&self) -> Arc<Vec<f32>> {
         self.energy
-            .get_or_init(|| Arc::new(crate::energy::energy(&self.space, &self.catalog())))
+            .get_or_init(|| {
+                let tempo = crate::db::mix_tempo(&self.db_path, &self.space.manifest.track_ids);
+                let known = tempo.iter().filter(|t| t.is_finite()).count();
+                eprintln!("energy: {} tracks, {known} with a tempo from their mix analysis", tempo.len());
+                Arc::new(crate::energy::energy(&self.space, &tempo))
+            })
             .clone()
     }
 

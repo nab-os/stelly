@@ -2,14 +2,14 @@
 //!
 //! A track's energy is a blend of what the space already holds: CLAP's
 //! "energetic, intense" against "calm, gentle", how loud it is mastered,
-//! how fast it goes and how much it grooves. None of them is enough alone:
+//! how much it grooves, and how fast it goes, as its stelly-mix analysis
+//! has it. None of them is enough alone:
 //! CLAP's axis is zero-shot and noisy, loudness hears a loud ballad as
 //! intense, tempo a slow heavy track as calm. Each is put on one scale by
 //! z-scoring it over the space, blended, and the blend ranked, so what a
 //! wave aims at is a percentile, 0 the calmest track and 1 the most intense.
 
 use crate::api::Shape;
-use crate::db::Catalog;
 use crate::space::Space;
 
 /// (block, column, weight) of what is blended from the space.
@@ -19,9 +19,13 @@ const FROM_SPACE: [(&str, &str, f32); 3] = [
     ("mood", "danceability", 0.15),
 ];
 
-/// The weight of tempo. Taken from the analysis as detected, not the
-/// space's tempo block: that one folds every tempo into one octave, so 174
-/// BPM drum and bass sits with 87 BPM downtempo.
+/// The weight of tempo. Taken from the stelly-mix analysis's beat grid,
+/// where a track has one. Not the excerpt's tempo the space is built from:
+/// against the grid it is right on 61% of tracks, half the tempo on 17%
+/// and off by 3:2 on 15%, and outside dance music it is hardly a tempo at
+/// all (its median for ambient is 118 BPM). Nor the space's tempo block,
+/// which folds every tempo into one octave, so 174 BPM drum and bass sits
+/// with 87 BPM downtempo.
 const TEMPO: f32 = 0.20;
 
 /// Where a wave starts and how high it goes, as percentiles: the very ends
@@ -29,8 +33,9 @@ const TEMPO: f32 = 0.20;
 const LOW: f32 = 0.10;
 const HIGH: f32 = 0.95;
 
-/// Every track's energy, as its percentile in the space.
-pub fn energy(space: &Space, catalog: &Catalog) -> Vec<f32> {
+/// Every track's energy, as its percentile in the space. `tempo` is each
+/// track's BPM, NaN where it is not known.
+pub fn energy(space: &Space, tempo: &[f32]) -> Vec<f32> {
     let n = space.manifest.n_tracks;
     let d = space.manifest.n_dims;
     let raw = space.raw();
@@ -43,8 +48,8 @@ pub fn energy(space: &Space, catalog: &Catalog) -> Vec<f32> {
         })
         .collect();
     let tempo = (0..n)
-        .map(|i| match catalog.tracks.get(i).and_then(|t| t.bpm) {
-            Some(bpm) if bpm > 0.0 => bpm.clamp(50.0, 220.0).log2(),
+        .map(|i| match tempo.get(i) {
+            Some(&bpm) if bpm > 0.0 => bpm.clamp(50.0, 220.0).log2(),
             _ => f32::NAN,
         })
         .collect();

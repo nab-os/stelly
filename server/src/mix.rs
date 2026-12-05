@@ -19,7 +19,7 @@ use crate::provider::{Provider, Quality};
 use crate::space::SpaceService;
 use anyhow::{bail, Context, Result};
 use diesel::prelude::*;
-use diesel::sql_types::{BigInt, Integer, Nullable, Text};
+use diesel::sql_types::{BigInt, Double, Integer, Nullable, Text};
 use std::collections::{HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
@@ -456,15 +456,17 @@ fn stored(conn: &mut SqliteConnection, id: i64) -> Result<Option<Track>> {
 
 fn store(conn: &mut SqliteConnection, id: i64, track: &Track) -> Result<()> {
     diesel::sql_query(
-        "INSERT INTO mix (track_id, version, entry_json, analysed_at, drops) VALUES (?, ?, ?, ?, ?)
+        "INSERT INTO mix (track_id, version, entry_json, analysed_at, drops, bpm) VALUES (?, ?, ?, ?, ?, ?)
          ON CONFLICT(track_id) DO UPDATE SET version = excluded.version,
-           entry_json = excluded.entry_json, analysed_at = excluded.analysed_at, drops = excluded.drops",
+           entry_json = excluded.entry_json, analysed_at = excluded.analysed_at, drops = excluded.drops,
+           bpm = excluded.bpm",
     )
     .bind::<BigInt, _>(id)
     .bind::<Integer, _>(VERSION as i32)
     .bind::<Text, _>(serde_json::to_string(track)?)
     .bind::<Text, _>(crate::db::utc_now())
     .bind::<Nullable<Integer>, _>(track.analysis.drops.as_ref().map(|d| d.version as i32))
+    .bind::<Nullable<Double>, _>(track.bpm())
     .execute(conn)?;
     diesel::sql_query("DELETE FROM mix_failures WHERE track_id = ?").bind::<BigInt, _>(id).execute(conn)?;
     Ok(())

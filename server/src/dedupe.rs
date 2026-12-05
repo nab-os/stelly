@@ -229,8 +229,8 @@ pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32)
     // The same recording, so its mix analysis is `into`'s when `into` has
     // none, renamed for it: the entry names the track it was made for.
     text(
-        "INSERT OR IGNORE INTO mix (track_id, version, entry_json, analysed_at)
-         SELECT ?, version, json_set(entry_json, '$.origin.item.id', ?), analysed_at FROM mix WHERE track_id = ?",
+        "INSERT OR IGNORE INTO mix (track_id, version, entry_json, analysed_at, bpm)
+         SELECT ?, version, json_set(entry_json, '$.origin.item.id', ?), analysed_at, bpm FROM mix WHERE track_id = ?",
     )
     .bind::<BigInt, _>(into)
     .bind::<Text, _>(&into_s)

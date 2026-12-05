@@ -127,13 +127,18 @@ CREATE TABLE IF NOT EXISTS mix (
     -- stelly_mix::drops::VERSION the entry's drops were found by, null when
     -- it has none; rows with another have them found again, from the audio
     -- and the beats already here, nothing else redone.
-    drops        INTEGER
+    drops        INTEGER,
+    -- The tempo of the entry's beat grid, null without one: what a wave's
+    -- energy reads, without the entries.
+    bpm          REAL
 );
 
 -- What is up to date, without reading the rows: `drops` sits after
 -- `entry_json`, so filtering on it from the table walks every entry's
 -- overflow pages, seconds under the write lock for each mix queue claim.
 CREATE INDEX IF NOT EXISTS idx_mix_current ON mix(version, drops);
+-- Every track's tempo, read from the index alone for the same reason.
+CREATE INDEX IF NOT EXISTS idx_mix_tempo ON mix(track_id, bpm);
 
 -- Tracks the mix analysis failed on, apart from `failures`, which stops
 -- `analyse` retrying: a track can fail one and not the other.
