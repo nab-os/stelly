@@ -416,6 +416,10 @@ fn heading(recipe: &Recipe) -> (Element, String) {
         Recipe::Drift { seed, phrase } => (Mode::Drift, format!("{} → “{phrase}”", title_for(*seed))),
         Recipe::Mood { phrase } => (Mode::Mood, format!("“{phrase}”")),
         Recipe::Excursion { seed, .. } => (Mode::Excursion, seed.map_or_else(|| "somewhere new".into(), title_for)),
+        Recipe::Wave { seed, shape, .. } => (
+            Mode::Wave,
+            format!("{} · {}", super::generate::shape_label(*shape), seed.map_or_else(|| "what you know".into(), title_for)),
+        ),
     };
     (mode.icon(), format!("{} · {from}", mode.title()))
 }

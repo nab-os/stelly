@@ -4,6 +4,7 @@
 
 use super::generate::{failure, Generator};
 use super::{space_row_or_glimpse, Space, Weights};
+use crate::api::Shape;
 use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -88,11 +89,12 @@ pub fn GenerateRow() -> Element {
         })
     };
     let even = *generator.even.read();
+    let shape = *generator.shape.read();
 
     rsx! {
         section { class: "panel setting generate-setting",
             h2 { "Generate" }
-            p { class: "muted", "How a radio, path, drift or mood comes out, from the next one on." }
+            p { class: "muted", "How a radio, path, wave, drift or mood comes out, from the next one on." }
 
             div { class: "slider",
                 label { "tracks" }
@@ -140,6 +142,43 @@ pub fn GenerateRow() -> Element {
                     title: "the track count, spaced evenly from start to end",
                     onclick: move |_| { let mut even = generator.even; even.set(true); },
                     "evenly paced"
+                }
+            }
+            div { class: "field",
+                span { class: "muted", "wave" }
+                for (option, word, title) in [
+                    (Shape::Sine, "sine", "up, a gentle cool-down, then up higher"),
+                    (Shape::Saw, "saw", "a climb, a drop, then a climb higher"),
+                ] {
+                    button {
+                        key: "{word}",
+                        class: if shape == option { "chip active" } else { "chip" },
+                        title: "{title}",
+                        onclick: move |_| { let mut shape = generator.shape; shape.set(option); },
+                        "{word}"
+                    }
+                }
+            }
+            div { class: "slider",
+                label { title: "how a wave measures energy: against the tracks around where it starts, or against everything", "wave reach" }
+                input {
+                    r#type: "range",
+                    min: "0",
+                    max: "1",
+                    step: "0.05",
+                    value: "{generator.reach}",
+                    oninput: move |event| {
+                        if let Ok(value) = event.value().parse::<f32>() {
+                            let mut reach = generator.reach;
+                            reach.set(value);
+                        }
+                    },
+                }
+                span { class: "muted",
+                    {
+                        let reach = *generator.reach.read();
+                        if reach < 0.2 { "near".to_string() } else if reach > 0.8 { "everywhere".to_string() } else { format!("{reach:.2}") }
+                    }
                 }
             }
 

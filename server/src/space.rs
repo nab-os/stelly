@@ -425,6 +425,10 @@ impl SpaceService {
                 let atlas = navigator.atlas.clone().unwrap_or_else(|| loaded.engine.atlas_or_build());
                 navigator.excursion(*seed, *skip, count, request.penalty, history, &atlas, &constraints, PATH_BUDGET)
             }
+            (Recipe::Wave { seed, shape, reach, skip }, _) => {
+                let energy = loaded.engine.energy();
+                navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)
+            }
         })
     }
 

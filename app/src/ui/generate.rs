@@ -4,7 +4,7 @@
 //! the queue as a group of its own, after the generated ones already there or
 //! else after what is playing, which can be rerolled, saved, moved or stopped
 //! from its header there. The group is the session's, so it outlives a
-//! reload. Six modes, because they differ only in how the sequence is
+//! reload. Seven modes, because they differ only in how the sequence is
 //! chosen:
 //!   - **neighbours**: the k most similar tracks.
 //!   - **radio**: a greedy walk, pushed away from artists already used.
@@ -13,6 +13,9 @@
 //!   - **mood**: whatever sounds like a phrase, no track needed.
 //!   - **excursion**: from what you know to somewhere next to it you have
 //!     not been, and a look around there. No track needed either.
+//!   - **wave**: energy rising and falling, calm at the start and at its
+//!     peak at the end, as a sine or a saw. From a track, or from what you
+//!     know.
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -20,7 +23,7 @@ use crate::backend::backend;
 use super::icons;
 use super::player::{drop_group, queue_section, Player};
 pub use crate::api::Recipe;
-use crate::api::{GenerateRequest, Step, TrackMeta};
+use crate::api::{GenerateRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
 use crate::catalogue::RemoteTrack;
 use crate::session::GroupKind;
 use std::collections::{HashMap, HashSet};
@@ -33,6 +36,7 @@ pub enum Mode {
     Drift,
     Mood,
     Excursion,
+    Wave,
 }
 
 impl Mode {
@@ -44,6 +48,7 @@ impl Mode {
             Mode::Drift => "drift",
             Mode::Mood => "mood",
             Mode::Excursion => "excursion",
+            Mode::Wave => "wave",
         }
     }
 
@@ -55,6 +60,7 @@ impl Mode {
             Mode::Drift => icons::drift(),
             Mode::Mood => icons::mood(),
             Mode::Excursion => icons::excursion(),
+            Mode::Wave => icons::wave(),
         }
     }
 
@@ -66,6 +72,7 @@ impl Mode {
             Mode::Drift => "Away, towards a phrase",
             Mode::Mood => "Whatever sounds like a phrase",
             Mode::Excursion => "Somewhere next door you haven't been",
+            Mode::Wave => "Starts slow, ends high",
         }
     }
 
@@ -78,6 +85,7 @@ impl Mode {
             Mode::Drift => "Drift",
             Mode::Mood => "Mood",
             Mode::Excursion => "Excursion",
+            Mode::Wave => "Wave",
         }
     }
 
@@ -125,9 +133,15 @@ pub struct Generator {
     /// The track whose page should show drift's phrase box, asked for from
     /// a row's menu, which has no room to type in.
     pub drift_for: Signal<Option<i64>>,
-    /// How many nearer places the next excursion passes over: none for a
-    /// new one, one more each time it is rerolled.
+    /// How many nearer places the next excursion passes over, or calm
+    /// openers the next wave: none for a new one, one more each time it is
+    /// rerolled.
     pub skip: Signal<u32>,
+    /// How a wave's energy moves.
+    pub shape: Signal<Shape>,
+    /// How a wave measures energy: 0 against the tracks around its start,
+    /// 1 against the whole space.
+    pub reach: Signal<f32>,
 }
 
 impl Generator {
@@ -154,6 +168,8 @@ impl Generator {
             weights: Signal::new(HashMap::new()),
             drift_for: Signal::new(None),
             skip: Signal::new(0),
+            shape: Signal::new(Shape::default()),
+            reach: Signal::new(DEFAULT_REACH),
         }
     }
 
@@ -186,6 +202,7 @@ impl Generator {
         let phrase = self.phrase.peek().clone();
         let (from, to) = (*self.from.peek(), *self.to.peek());
         let skip = *self.skip.peek();
+        let (shape, reach) = (*self.shape.peek(), *self.reach.peek());
 
         // Built from the same peeked inputs the walk uses, so the label can
         // never describe a different run than the rows below it.
@@ -204,6 +221,7 @@ impl Generator {
                 phrase: phrase.clone(),
             }),
             Mode::Excursion => Some(Recipe::Excursion { seed: selected, skip }),
+            Mode::Wave => Some(Recipe::Wave { seed: selected, shape, reach, skip }),
         };
 
         let weights = self.weights.peek().clone();
@@ -243,6 +261,7 @@ impl Generator {
                     match mode {
                         Mode::Mood => "nothing found, try other words",
                         Mode::Excursion => "nowhere to go yet: like or play a few tracks first",
+                        Mode::Wave if selected.is_none() => "nowhere to start yet: like or play a few tracks first",
                         _ => "nothing found, try a different start",
                     }
                     .into(),
@@ -272,11 +291,15 @@ impl Generator {
 
     /// Make a group again from what made it. The rows still to come are
     /// swapped for the new ones; those already played stay where they are.
-    /// An excursion goes one place further instead: the same one again is
-    /// not what asking twice means.
+    /// An excursion goes one place further instead, and a wave opens one
+    /// track further: the same one again is not what asking twice means.
     pub fn reroll(self, group: u64, recipe: &Recipe) {
         match recipe {
             Recipe::Excursion { seed, skip } => self.rerun(&Recipe::Excursion { seed: *seed, skip: skip + 1 }, Some(group)),
+            Recipe::Wave { seed, shape, reach, skip } => self.rerun(
+                &Recipe::Wave { seed: *seed, shape: *shape, reach: *reach, skip: skip + 1 },
+                Some(group),
+            ),
             _ => self.rerun(recipe, Some(group)),
         }
     }
@@ -385,6 +408,13 @@ impl Generator {
                 generator.skip.set(*skip);
                 generator.produce(*seed, replace);
             }
+            Recipe::Wave { seed, shape, reach, skip } => {
+                generator.mode.set(Mode::Wave);
+                generator.shape.set(*shape);
+                generator.reach.set(*reach);
+                generator.skip.set(*skip);
+                generator.produce(*seed, replace);
+            }
         }
     }
 
@@ -393,6 +423,14 @@ impl Generator {
     pub fn explore(self) {
         let mut generator = self;
         generator.mode.set(Mode::Excursion);
+        generator.run(None);
+    }
+
+    /// A wave from what you like and have played, with no track to start
+    /// from.
+    pub fn wave_home(self) {
+        let mut generator = self;
+        generator.mode.set(Mode::Wave);
         generator.run(None);
     }
 
@@ -457,6 +495,16 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
         Recipe::Mood { phrase } => format!("Sounds like “{phrase}”"),
         Recipe::Excursion { seed: Some(seed), .. } => format!("Excursion from {}", label(Some(*seed))),
         Recipe::Excursion { seed: None, .. } => "Excursion somewhere new".into(),
+        Recipe::Wave { seed: Some(seed), shape, .. } => format!("Wave ({}) from {}", shape_label(*shape), label(Some(*seed))),
+        Recipe::Wave { seed: None, shape, .. } => format!("Wave ({}) from what you know", shape_label(*shape)),
+    }
+}
+
+/// A wave's shape in a word.
+pub(crate) fn shape_label(shape: Shape) -> &'static str {
+    match shape {
+        Shape::Sine => "sine",
+        Shape::Saw => "saw",
     }
 }
 

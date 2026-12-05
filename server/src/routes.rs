@@ -870,9 +870,9 @@ async fn space_generate(
         _ => None,
     };
     // Whose ears it is for: radio steers away from what they have heard,
-    // and an excursion leaves from what they know.
+    // and an excursion, or a wave without a seed, leaves from what they know.
     let history = match &body.recipe {
-        Recipe::Radio { .. } | Recipe::Excursion { .. } => state.hub.history(device.user_id).await?,
+        Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } => state.hub.history(device.user_id).await?,
         _ => Default::default(),
     };
     Ok(Json(

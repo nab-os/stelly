@@ -1890,6 +1890,14 @@ fn BrowseScreen() -> Element {
                         {icons::excursion()}
                         "somewhere new"
                     }
+                    button {
+                        class: "chip",
+                        title: "a wave from what you like and play: calm at the start, its energy rising and falling, at its highest at the end",
+                        disabled: *generator.busy.read(),
+                        onclick: move |_| generator.wave_home(),
+                        {icons::wave()}
+                        "slow to high"
+                    }
                 }
             }
         }

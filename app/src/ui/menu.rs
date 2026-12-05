@@ -593,6 +593,15 @@ fn GenerationItems(track_id: i64) -> Element {
         }
         button {
             class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Wave, track_id);
+                menu.set(None);
+            },
+            "Start a wave here"
+        }
+        button {
+            class: "menu-item",
             disabled: from == Some(track_id),
             onclick: move |_| {
                 generator.set_path_end(PathEnd::A, track_id);

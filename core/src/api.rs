@@ -411,6 +411,21 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// Energy rising and falling along the list, calm at the start and at
+    /// its highest at the end, in the shape asked for. From `seed`, or from
+    /// a calm track the listener knows. `reach` is how energy is measured,
+    /// from 0, against the tracks around the start, to 1, against the whole
+    /// space. `skip` opens on that many tracks further down, for a reroll.
+    Wave {
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        shape: Shape,
+        #[serde(default = "default_reach")]
+        reach: f32,
+        #[serde(default)]
+        skip: u32,
+    },
 }
 
 /// How a wave's energy moves.
@@ -427,6 +442,10 @@ pub enum Shape {
 /// How far a wave measures energy by default: mostly against what is
 /// around it, so it stays somewhere near its start.
 pub const DEFAULT_REACH: f32 = 0.3;
+
+fn default_reach() -> f32 {
+    DEFAULT_REACH
+}
 
 /// Weights are sent with every request rather than held per device: the
 /// sliders are the client's, and the server has nowhere to keep them.
