@@ -15,6 +15,8 @@ pub mod atlas;
 #[cfg(feature = "engine")]
 pub mod db;
 #[cfg(feature = "engine")]
+pub mod energy;
+#[cfg(feature = "engine")]
 pub mod engine;
 #[cfg(feature = "engine")]
 pub mod map;

@@ -413,6 +413,21 @@ pub enum Recipe {
     },
 }
 
+/// How a wave's energy moves.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Shape {
+    /// Up, a gentle cool-down, then up higher: a smooth wave and a half.
+    #[default]
+    Sine,
+    /// Up, a drop, then up higher: two ramps.
+    Saw,
+}
+
+/// How far a wave measures energy by default: mostly against what is
+/// around it, so it stays somewhere near its start.
+pub const DEFAULT_REACH: f32 = 0.3;
+
 /// Weights are sent with every request rather than held per device: the
 /// sliders are the client's, and the server has nowhere to keep them.
 #[derive(Clone, Debug, Serialize, Deserialize)]
