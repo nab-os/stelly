@@ -334,18 +334,19 @@ fn shared(a: &[String], b: &[String]) -> usize {
     a.iter().zip(b).take_while(|(a, b)| a == b).count()
 }
 
-/// Where a render of a plan takes over from an old render's stream: from
-/// `track` on it is rendered, alone, and its stream is the old one's up to
-/// MP3 frame `frame`, its own from there.
+/// Where a stretch of a render starts that is not rendered from the top:
+/// from `track` on it is rendered, alone, and its own frames start at MP3
+/// frame `frame`, what comes before being another stretch's, or an old
+/// render's when it takes over from one.
 ///
-/// The tracks before `track` are not rendered, so the new sum is short of
-/// them, and wrong, until the last of them has faded out; the limiter over
-/// it is right again `SETTLE` later. Its encoder is fed from there, at a
-/// frame's start, so its frames fall where the old one's do, and the first
-/// `WARM_FRAMES` of what it encodes are dropped. Up to the frame after the
-/// splice the old render must sound as the new one does, which holds up to
-/// where the last track the two share starts mixing out in either, and its
-/// stream must be written that far.
+/// The tracks before `track` are not rendered with it, so its sum is short
+/// of them, and wrong, until the last of them has faded out; the limiter
+/// over it is right again `SETTLE` later. Its encoder is fed from there, at
+/// a frame's start, so its frames fall where the ones before do, and the
+/// first `WARM_FRAMES` of what it encodes are dropped. Each stretch's limiter
+/// starts afresh at each track's part, as a render from the top's does, so
+/// past that the two are the same; what differs is the encoder's state,
+/// which the warming brings close, see the tests.
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Splice {
     track: usize,
@@ -353,22 +354,39 @@ struct Splice {
 }
 
 impl Splice {
+    /// Where a stretch from `track` on can start, `track` above 0.
+    fn entry(plan: &Plan, track: usize) -> Option<Self> {
+        let faded = (0..track).map(|k| samples(plan.timeline.leaves[k])).max()?;
+        let frame = (faded + samples(SETTLE)).div_ceil(FRAME_SAMPLES) + WARM_FRAMES;
+        Some(Self { track, frame })
+    }
+
     /// The best place to take over from a render that shares `shared` first
     /// tracks with `plan`, whose last shared track starts mixing out at
     /// `old_mixes_out`, the set's seconds, and which has `written` bytes of
     /// its stream: as late as can be, so that as little as can be is
-    /// rendered again. None when nothing can be taken.
+    /// rendered again. Up to the frame after the splice the old render must
+    /// sound as the new one does, which holds up to where the last track the
+    /// two share starts mixing out in either, and its stream must be written
+    /// that far. None when nothing can be taken.
     fn find(plan: &Plan, shared: usize, old_mixes_out: f64, written: u64) -> Option<Self> {
         let last = shared.checked_sub(1)?;
         let timeline = &plan.timeline;
         let mixes_out = timeline.windows.get(last).map_or(timeline.end(), |window| window.0);
         let agrees = samples(old_mixes_out.min(mixes_out));
         (1..=last).rev().find_map(|track| {
-            let faded = (0..track).map(|k| samples(timeline.leaves[k])).max()?;
-            let frame = (faded + samples(SETTLE)).div_ceil(FRAME_SAMPLES) + WARM_FRAMES;
-            let fits = (frame + 2) * FRAME_SAMPLES <= agrees && frame * FRAME_BYTES <= written;
-            fits.then_some(Self { track, frame })
+            let splice = Self::entry(plan, track)?;
+            let fits = (splice.frame + 2) * FRAME_SAMPLES <= agrees && splice.bytes() <= written;
+            fits.then_some(splice)
         })
+    }
+
+    /// The stretch that renders byte `byte` of `plan`'s stream soonest: from
+    /// the last track whose stretch starts at or before it. None for the
+    /// first track's, which is the render from the top.
+    fn reaching(plan: &Plan, byte: u64) -> Option<Self> {
+        let frame = byte / FRAME_BYTES;
+        (1..plan.ids.len()).rev().find_map(|track| Self::entry(plan, track).filter(|entry| entry.frame <= frame))
     }
 
     /// The render's first sample fed to the encoder.
@@ -376,7 +394,7 @@ impl Splice {
         (self.frame - WARM_FRAMES) * FRAME_SAMPLES
     }
 
-    /// The bytes taken from the old stream.
+    /// Where its own frames start, the bytes before being another's.
     fn bytes(&self) -> u64 {
         self.frame * FRAME_BYTES
     }
@@ -451,6 +469,7 @@ impl Timeline {
         ids.iter()
             .enumerate()
             .map(|(k, &track_id)| MixCue {
+                own: Some((self.offsets[k] + delay, self.rates[k])),
                 track_id,
                 enters: if k == 0 { 0.0 } else { self.enters[k] + delay },
                 leaves: self.leaves[k] + delay,
@@ -745,48 +764,69 @@ impl Encoder {
     }
 }
 
-/// A stream file as it is written, never past the audio's declared length.
+/// A stream file made ready to be written anywhere: as long as it will be,
+/// its tag at its end already, the rest written where each stretch of it is
+/// rendered, see `Stretch`.
+fn prepare(file: &std::fs::File, audio_bytes: u64) -> Result<()> {
+    file.set_len(audio_bytes + TRAILER_LEN)?;
+    write_at(file, audio_bytes, &trailer())
+}
+
+fn write_at(file: &std::fs::File, at: u64, bytes: &[u8]) -> Result<()> {
+    use std::io::Seek;
+    let mut file = file;
+    file.seek(std::io::SeekFrom::Start(at))?;
+    file.write_all(bytes)?;
+    Ok(())
+}
+
+/// One encoder's frames of a stream, written in order from byte `at` up to
+/// `stop`, never past it.
 struct Output {
-    file: std::fs::File,
     encoder: Encoder,
-    written: u64,
-    limit: u64,
+    at: u64,
+    stop: u64,
     /// Encoded bytes still to be dropped rather than written: a warming
     /// encoder's, see `Splice`.
     skip: u64,
 }
 
 impl Output {
-    fn new(file: std::fs::File, limit: u64) -> Result<Self> {
-        Ok(Self { file, encoder: Encoder::new()?, written: 0, limit, skip: 0 })
+    fn new(at: u64, stop: u64) -> Result<Self> {
+        Ok(Self { encoder: Encoder::new()?, at, stop, skip: 0 })
     }
 
-    fn encode(&mut self, left: &[f32], right: &[f32]) -> Result<()> {
+    fn done(&self) -> bool {
+        self.at >= self.stop
+    }
+
+    /// The bytes written, from where to where.
+    fn encode(&mut self, file: &std::fs::File, left: &[f32], right: &[f32]) -> Result<(u64, u64)> {
         let bytes = self.encoder.encode(left, right)?;
         let dropped = (self.skip as usize).min(bytes.len());
         self.skip -= dropped as u64;
         let bytes = &bytes[dropped..];
-        let room = self.limit.saturating_sub(self.written) as usize;
+        let room = self.stop.saturating_sub(self.at) as usize;
         let bytes = &bytes[..bytes.len().min(room)];
-        self.file.write_all(bytes)?;
-        self.written += bytes.len() as u64;
-        Ok(())
+        let from = self.at;
+        write_at(file, from, bytes)?;
+        self.at += bytes.len() as u64;
+        Ok((from, self.at))
     }
 
     /// Silence until the declared length, which takes LAME's last frames out
-    /// without a flush's partial one, then the tag.
-    fn finish(&mut self) -> Result<()> {
+    /// without a flush's partial one.
+    fn finish(&mut self, file: &std::fs::File) -> Result<(u64, u64)> {
+        let from = self.at;
         let silence = vec![0f32; FRAME_SAMPLES as usize];
         for _ in 0..64 {
-            if self.written >= self.limit {
+            if self.done() {
                 break;
             }
-            self.encode(&silence, &silence)?;
+            self.encode(file, &silence, &silence)?;
         }
-        ensure!(self.written == self.limit, "the stream came to {} bytes rather than {}", self.written, self.limit);
-        self.file.write_all(&trailer())?;
-        self.file.sync_data()?;
-        Ok(())
+        ensure!(self.at == self.stop, "the stream came to {} bytes rather than {}", self.at, self.stop);
+        Ok((from, self.at))
     }
 }
 
@@ -859,17 +899,57 @@ impl Meta {
     }
 }
 
-/// How far a render has got, as its readers see it.
+/// How far a render has got, as its readers see it: which stretches of its
+/// stream are written, which need not be one from the top, see `Stretch`.
 #[derive(Debug, Clone, Default)]
 struct Progress {
-    written: u64,
+    /// What is written, byte ranges in order, none touching another.
+    written: Vec<(u64, u64)>,
     done: bool,
     failed: Option<String>,
 }
 
-/// How far its listeners have got, which a render keeps ahead of.
+impl Progress {
+    /// Bytes `from` to `to` written.
+    fn add(&mut self, from: u64, to: u64) {
+        if from >= to {
+            return;
+        }
+        self.written.push((from, to));
+        self.written.sort_unstable();
+        let mut merged: Vec<(u64, u64)> = Vec::with_capacity(self.written.len());
+        for &(from, to) in &self.written {
+            match merged.last_mut() {
+                Some(last) if from <= last.1 => last.1 = last.1.max(to),
+                _ => merged.push((from, to)),
+            }
+        }
+        self.written = merged;
+    }
+
+    /// Where what is written from `byte` on ends, when it is written.
+    fn written_from(&self, byte: u64) -> Option<u64> {
+        self.written.iter().find(|(from, to)| *from <= byte && byte < *to).map(|(_, to)| *to)
+    }
+
+    /// How much is written from the top without a gap.
+    fn prefix(&self) -> u64 {
+        self.written_from(0).unwrap_or(0)
+    }
+}
+
+/// How long a reader waits on a part of the stream not rendered before the
+/// render goes there rather than on in order: a player probing a stream's
+/// end for its length, as some do, moves on at once, and should not send
+/// the render there for nothing.
+const WANT_SETTLE: Duration = Duration::from_millis(500);
+
+/// Where its listeners are, which a render keeps ahead of.
 struct Listening {
-    served: u64,
+    /// The byte last asked for, or read up to.
+    at: u64,
+    /// A byte not rendered yet that a listener waits for, since when.
+    wanted: Option<(u64, Instant)>,
     touched: Instant,
     abandoned: bool,
 }
@@ -889,7 +969,7 @@ impl Live {
             key,
             meta,
             progress: watch::channel(Progress::default()).0,
-            listening: Mutex::new(Listening { served: 0, touched: Instant::now(), abandoned: false }),
+            listening: Mutex::new(Listening { at: 0, wanted: None, touched: Instant::now(), abandoned: false }),
             heard: Condvar::new(),
         }
     }
@@ -897,7 +977,20 @@ impl Live {
     /// A listener has the stream up to `byte`, or wants it from there.
     fn serve(&self, byte: u64) {
         let mut listening = lock(&self.listening);
-        listening.served = listening.served.max(byte.min(self.meta.audio_bytes));
+        listening.at = byte.min(self.meta.audio_bytes);
+        listening.touched = Instant::now();
+        self.heard.notify_all();
+    }
+
+    /// A listener waits for `byte`, not rendered yet: a reader stuck there,
+    /// or the app saying it is there, `at_once`.
+    fn want(&self, byte: u64, at_once: bool) {
+        let mut listening = lock(&self.listening);
+        let since = if at_once { Instant::now().checked_sub(WANT_SETTLE).unwrap_or_else(Instant::now) } else { Instant::now() };
+        match listening.wanted {
+            Some((wanted, _)) if wanted == byte && !at_once => {}
+            _ => listening.wanted = Some((byte, since)),
+        }
         listening.touched = Instant::now();
         self.heard.notify_all();
     }
@@ -912,39 +1005,55 @@ impl Live {
         self.progress.send_modify(|p| p.failed = Some("the render was set aside; ask for it again".into()));
     }
 
-    fn status(&self) -> MixRender {
-        status(&self.key, &self.meta, &self.progress.borrow())
+    fn status(&self, at: Option<u64>) -> MixRender {
+        status(&self.key, &self.meta, &self.progress.borrow(), at)
     }
 
-    /// Wait until the listener is near enough the rendered end to want more,
-    /// `resting` once it has been far enough ahead to stop. False once the
-    /// render is no longer wanted at all.
-    fn wait_for_listener(&self, written: u64) -> bool {
-        let mut resting = false;
-        let mut listening = lock(&self.listening);
-        loop {
-            if listening.abandoned {
-                return false;
-            }
-            let lead = seconds_of(written) - seconds_of(listening.served);
-            if lead < if resting { RESUME } else { AHEAD } {
-                return true;
-            }
-            if listening.touched.elapsed() > IDLE {
-                return false;
-            }
-            resting = true;
-            listening = self.heard.wait_timeout(listening, Duration::from_secs(60)).unwrap_or_else(|e| e.into_inner()).0;
+    /// Where the listener is, a byte not rendered that one has waited for
+    /// long enough, see `WANT_SETTLE`, and whether one is waiting for less
+    /// long. None once the render is no longer wanted at all.
+    fn listener(&self) -> Option<(u64, Option<u64>, bool)> {
+        let listening = lock(&self.listening);
+        if listening.abandoned || listening.touched.elapsed() > IDLE {
+            return None;
         }
+        let settled = |since: &Instant| since.elapsed() >= WANT_SETTLE;
+        let wanted = listening.wanted.filter(|(_, since)| settled(since)).map(|(byte, _)| byte);
+        let settling = listening.wanted.is_some_and(|(_, since)| !settled(&since));
+        Some((listening.at, wanted, settling))
+    }
+
+    /// Wait for the listener to move, a minute at most, or until a reader
+    /// that started waiting has waited long enough. False once the render is
+    /// no longer wanted at all.
+    fn rest(&self) -> bool {
+        let listening = lock(&self.listening);
+        if listening.abandoned {
+            return false;
+        }
+        let wait = match listening.wanted {
+            Some((_, since)) => WANT_SETTLE.saturating_sub(since.elapsed()).max(Duration::from_millis(10)),
+            None => Duration::from_secs(60),
+        };
+        let listening = self.heard.wait_timeout(listening, wait).unwrap_or_else(|e| e.into_inner()).0;
+        !listening.abandoned && listening.touched.elapsed() <= IDLE
     }
 }
 
-fn status(key: &str, meta: &Meta, progress: &Progress) -> MixRender {
+/// What a render's status says, `rendered` as seen from byte `at` when a
+/// listener is there: how far the stream is written on from there, else
+/// from the top.
+fn status(key: &str, meta: &Meta, progress: &Progress, at: Option<u64>) -> MixRender {
+    let rendered = match at.and_then(|at| progress.written_from(at)) {
+        Some(to) => to,
+        None if progress.done => meta.audio_bytes,
+        None => progress.prefix(),
+    };
     MixRender {
         key: key.to_string(),
         stream: format!("/api/mix/render/{key}/stream/{}", meta.secret),
         seconds: seconds_of(meta.audio_bytes),
-        rendered: seconds_of(progress.written),
+        rendered: seconds_of(rendered),
         done: progress.done,
         failed: progress.failed.clone(),
         tracks: meta.tracks.clone(),
@@ -979,48 +1088,169 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// Render `plan` into `output`, a track at a time as its listener needs it,
-/// from where `splice` takes over when the output starts with an old
-/// render's stream. True when it is all there, false when it stopped for
-/// want of a listener.
-fn render_all(plan: &Plan, live: &Live, output: &mut Output, source: &dyn Source, slots: &Slots, splice: Option<Splice>) -> Result<bool> {
-    let mut renderer = match splice {
-        Some(splice) => Renderer::from(plan, splice.track),
-        None => Renderer::new(plan),
-    };
-    let fed_from = splice.map_or(0, |splice| splice.fed_from());
-    while !renderer.done() {
-        if !live.wait_for_listener(output.written) {
-            return Ok(false);
+/// A stretch of the stream rendered in order, a track at a time, and
+/// encoded by an encoder of its own: the render from the top, or one from a
+/// later track, see `Splice`, which a listener far ahead of the render, or
+/// a render taking over from another's stream, starts. Each ends where the
+/// next one starts.
+struct Stretch<'a> {
+    renderer: Renderer<'a>,
+    output: Output,
+    /// Where its own frames start.
+    from: u64,
+    /// The first sample its encoder is fed.
+    fed_from: u64,
+}
+
+impl<'a> Stretch<'a> {
+    fn top(plan: &'a Plan, stop: u64) -> Result<Self> {
+        Ok(Self { renderer: Renderer::new(plan), output: Output::new(0, stop)?, from: 0, fed_from: 0 })
+    }
+
+    fn at(plan: &'a Plan, splice: Splice, stop: u64) -> Result<Self> {
+        let mut output = Output::new(splice.bytes(), stop)?;
+        output.skip = WARM_FRAMES * FRAME_BYTES;
+        Ok(Self { renderer: Renderer::from(plan, splice.track), output, from: splice.bytes(), fed_from: splice.fed_from() })
+    }
+
+    /// Its next track rendered and what is final with it encoded, or, all
+    /// rendered, the last frames.
+    fn advance(&mut self, plan: &Plan, file: &std::fs::File, live: &Live, source: &dyn Source, slots: &Slots) -> Result<()> {
+        if self.renderer.done() {
+            let (from, to) = self.output.finish(file)?;
+            live.progress.send_modify(|p| p.add(from, to));
+            return Ok(());
         }
-        let from = renderer.base;
+        let from = self.renderer.base;
         let slot = slots.take();
-        let part = renderer.render_next(|k| fetch(source, plan.ids[k]))?;
+        let part = self.renderer.render_next(|k| fetch(source, plan.ids[k]))?;
         drop(slot);
-        let Some((left, right)) = part else { break };
-        // What comes before the encoder's first sample is wrong, or the old
-        // stream's already.
-        let skip = (fed_from.saturating_sub(from) as usize).min(left.len());
+        let Some((left, right)) = part else { return Ok(()) };
+        // What comes before the encoder's first sample is wrong, or another
+        // stretch's already.
+        let skip = (self.fed_from.saturating_sub(from) as usize).min(left.len());
         let (left, right) = (&left[skip..], &right[skip..]);
         for (left, right) in left.chunks(ENCODE_SECONDS * RATE as usize).zip(right.chunks(ENCODE_SECONDS * RATE as usize)) {
-            output.encode(left, right)?;
-            live.progress.send_modify(|p| p.written = output.written);
+            if self.output.done() {
+                break;
+            }
+            let (from, to) = self.output.encode(file, left, right)?;
+            live.progress.send_modify(|p| p.add(from, to));
+        }
+        Ok(())
+    }
+}
+
+/// What a render does next.
+#[derive(Debug, PartialEq)]
+enum Step {
+    /// Render the next track of stretch k, for the listener.
+    Go(usize),
+    /// Render the next track of stretch k, a gap behind or ahead, while the
+    /// listener is far enough ahead.
+    Fill(usize),
+    /// Start a stretch after stretch k, which ends where it starts.
+    Jump(usize, Splice),
+    /// Nothing wanted: wait for the listener.
+    Rest,
+}
+
+/// What to render next, of `stretches`, each as where it starts, where it
+/// has got to and its next track: where a listener waits beyond what is
+/// rendered, the stretch that gets there, or a new one from the track there
+/// when the one there has other tracks to render first; else ahead of the
+/// listener, at `at`, up to `AHEAD`, and, `resting` there, on again once it
+/// is within `RESUME`; else a gap a stretch left behind it, which there is
+/// time for. A listener that has only just started waiting somewhere a new
+/// stretch would start is waited for, `settling`, rather than the render
+/// going on elsewhere for a whole track.
+fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u64, wanted: Option<u64>, settling: bool, resting: bool) -> Step {
+    // The stretch at a byte: the last starting at or before it.
+    let reaching = |byte: u64| stretches.iter().rposition(|&(from, _, _)| from <= byte).unwrap_or(0);
+    // A new stretch for what is wanted at `byte`, when the one there would
+    // render other tracks first.
+    let jump = |byte: u64| {
+        let k = reaching(byte);
+        let (_, written, next) = stretches[k];
+        Splice::reaching(plan, byte).filter(|jump| jump.bytes() > written && jump.track > next).map(|jump| (k, jump))
+    };
+    if let Some(wanted) = wanted.filter(|&byte| progress.written_from(byte).is_none()) {
+        return match jump(wanted) {
+            Some((k, jump)) => Step::Jump(k, jump),
+            None => Step::Go(reaching(wanted)),
+        };
+    }
+    if settling && progress.written_from(at).is_none() && jump(at).is_some() {
+        return Step::Rest;
+    }
+    let k = reaching(at);
+    let lead = seconds_of(stretches[k].1) - seconds_of(at);
+    if lead < if resting { RESUME } else { AHEAD } {
+        return Step::Go(k);
+    }
+    match (0..stretches.len()).find(|&other| other != k) {
+        Some(gap) => Step::Fill(gap),
+        None => Step::Rest,
+    }
+}
+
+/// Render `plan` into `file` as its listeners need it, see `step`, from
+/// where `splice` takes over when the start of the file is an old render's
+/// stream. True when it is all there, false when it stopped for want of a
+/// listener.
+fn render_all(plan: &Plan, live: &Live, file: &std::fs::File, source: &dyn Source, slots: &Slots, splice: Option<Splice>) -> Result<bool> {
+    let end = live.meta.audio_bytes;
+    let mut stretches = vec![match splice {
+        Some(splice) => Stretch::at(plan, splice, end)?,
+        None => Stretch::top(plan, end)?,
+    }];
+    let mut resting = false;
+    loop {
+        stretches.retain(|stretch| !stretch.output.done());
+        if stretches.is_empty() {
+            break;
+        }
+        let Some((at, wanted, settling)) = live.listener() else { return Ok(false) };
+        let progress = live.progress.borrow().clone();
+        let laid: Vec<(u64, u64, usize)> = stretches.iter().map(|s| (s.from, s.output.at, s.renderer.next)).collect();
+        let step = step(plan, &laid, &progress, at, wanted, settling, resting);
+        match step {
+            Step::Go(k) | Step::Fill(k) => {
+                resting = matches!(step, Step::Fill(_));
+                stretches[k].advance(plan, file, live, source, slots)?;
+            }
+            Step::Jump(k, splice) => {
+                let stop = stretches[k].output.stop;
+                stretches[k].output.stop = splice.bytes();
+                stretches.insert(k + 1, Stretch::at(plan, splice, stop)?);
+                resting = false;
+                stretches[k + 1].advance(plan, file, live, source, slots)?;
+            }
+            Step::Rest => {
+                resting = true;
+                if !live.rest() {
+                    return Ok(false);
+                }
+            }
         }
     }
-    output.finish()?;
+    file.sync_data()?;
+    let written = live.progress.borrow().prefix();
+    ensure!(written == end, "the stream came to {written} bytes without a gap rather than {end}");
     Ok(true)
 }
 
 /// The start of an old render's stream, up to where `splice` takes over,
-/// copied into `output`, whose encoder is set to drop what it warms up on.
-fn take_over(output: &mut Output, old: &Path, splice: Splice) -> Result<()> {
-    use std::io::Read;
+/// copied into `file`.
+fn take_over(file: &std::fs::File, live: &Live, old: &Path, splice: Splice) -> Result<()> {
+    use std::io::{Read, Seek};
     let bytes = splice.bytes();
     let mut from = std::fs::File::open(old).with_context(|| format!("opening {}", old.display()))?;
-    let copied = std::io::copy(&mut (&mut from).take(bytes), &mut output.file)?;
+    let mut to = file;
+    to.seek(std::io::SeekFrom::Start(0))?;
+    let copied = std::io::copy(&mut (&mut from).take(bytes), &mut to)?;
     ensure!(copied == bytes, "the old stream had {copied} bytes of the {bytes} taken from it");
-    output.written = bytes;
-    output.skip = WARM_FRAMES * FRAME_BYTES;
+    live.progress.send_modify(|p| p.add(0, bytes));
     Ok(())
 }
 
@@ -1098,7 +1328,7 @@ impl RenderService {
             Splice::find(plan, shared, mixes_out, written)
         };
         let going = live.values().filter(|job| job.progress.borrow().failed.is_none()).filter_map(|job| {
-            let found = splice(&job.meta, job.progress.borrow().written)?;
+            let found = splice(&job.meta, job.progress.borrow().prefix())?;
             Some((audio_path(&self.dir, &job.key, &job.meta.secret), found))
         });
         let kept = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter_map(|entry| {
@@ -1123,7 +1353,7 @@ impl RenderService {
         if let Some(job) = live.get(&key) {
             if job.progress.borrow().failed.is_none() {
                 job.touch();
-                return Ok(job.status());
+                return Ok(job.status(None));
             }
             // Failed: rendered again, from the top. Whoever still reads the
             // old one keeps the file they opened.
@@ -1131,8 +1361,7 @@ impl RenderService {
             live.remove(&key);
         }
         if let Some((_, meta)) = self.finished(&key) {
-            let written = meta.audio_bytes;
-            return Ok(status(&key, &meta, &Progress { written, done: true, failed: None }));
+            return Ok(status(&key, &meta, &Progress { written: vec![(0, meta.audio_bytes)], done: true, failed: None }, None));
         }
 
         std::fs::create_dir_all(&self.dir).with_context(|| format!("creating {}", self.dir.display()))?;
@@ -1149,42 +1378,24 @@ impl RenderService {
         let taken = self.taken_over(&plan, &live);
         let path = audio_path(&self.dir, &key, &meta.secret);
         let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        prepare(&file, meta.audio_bytes)?;
         write_meta(&self.meta_path(&key), &meta)?;
-        let output = Output::new(file, meta.audio_bytes)?;
         let job = Arc::new(Live::new(key.clone(), meta));
         live.insert(key.clone(), job.clone());
         make_room(&mut live, &key);
         drop(live);
 
         let (dir, source, slots, all) = (self.dir.clone(), self.source.clone(), self.slots.clone(), self.live.clone());
-        let started = job.status();
+        let started = job.status(None);
         let thread = job.clone();
         let spawned = std::thread::Builder::new().name(format!("stelly-render-{}", &key[..8])).spawn(move || {
             let job = thread;
-            let mut output = output;
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                let splice = match taken {
-                    Some((old, splice)) => match take_over(&mut output, &old, splice) {
-                        Ok(()) => {
-                            job.progress.send_modify(|p| p.written = output.written);
-                            Some(splice)
-                        }
-                        // The old render went meanwhile: this one is
-                        // rendered whole.
-                        Err(_) => {
-                            use std::io::Seek;
-                            output.file.set_len(0)?;
-                            output.file.rewind()?;
-                            output.written = 0;
-                            output.skip = 0;
-                            None
-                        }
-                    },
-                    None => None,
-                };
-                render_all(&plan, &job, &mut output, source.as_ref(), &slots, splice)
+                // The old render gone meanwhile, this one is rendered whole.
+                let splice = taken.and_then(|(old, splice)| take_over(&file, &job, &old, splice).ok().map(|()| splice));
+                render_all(&plan, &job, &file, source.as_ref(), &slots, splice)
             }));
-            drop(output);
+            drop(file);
             let mut meta = job.meta.clone();
             match rendered {
                 Ok(Ok(true)) => {
@@ -1218,14 +1429,22 @@ impl RenderService {
     /// second the listener is at, keeps the render ahead of it.
     pub fn status(&self, key: &str, at: Option<f64>) -> Option<MixRender> {
         if let Some(job) = lock(&self.live).get(key).cloned() {
-            match at {
-                Some(at) => job.serve(samples(at) / FRAME_SAMPLES * FRAME_BYTES),
+            let byte = at.map(|at| (samples(at) / FRAME_SAMPLES * FRAME_BYTES).min(job.meta.audio_bytes));
+            match byte {
+                Some(byte) => {
+                    job.serve(byte);
+                    // Said by the app, which is there or about to be: a place
+                    // not rendered yet is rendered next.
+                    if job.progress.borrow().written_from(byte).is_none() {
+                        job.want(byte, true);
+                    }
+                }
                 None => job.touch(),
             }
-            return Some(job.status());
+            return Some(job.status(byte));
         }
         let (_, meta) = self.finished(key)?;
-        Some(status(key, &meta, &Progress { written: meta.audio_bytes, done: true, failed: None }))
+        Some(status(key, &meta, &Progress { written: vec![(0, meta.audio_bytes)], done: true, failed: None }, None))
     }
 
     /// The stream of `key`, if `secret` is its own.
@@ -1489,14 +1708,18 @@ impl Reading {
         let Some(progress) = &mut self.progress else { return Ok(audio_bytes) };
         loop {
             let now = progress.borrow_and_update().clone();
-            if now.written > self.pos {
-                return Ok(now.written);
+            if let Some(to) = now.written_from(self.pos) {
+                return Ok(to);
             }
             if now.done {
                 return Ok(audio_bytes);
             }
             if let Some(failed) = now.failed {
                 return Err(std::io::Error::other(failed));
+            }
+            // Waiting here: the render comes here next if this goes on.
+            if let Some(live) = &self.live {
+                live.want(self.pos, false);
             }
             match tokio::time::timeout(READ_WAIT, progress.changed()).await {
                 Ok(Ok(())) => continue,
@@ -1757,11 +1980,13 @@ pub(crate) mod tests {
         let path = dir.join("a.mp3");
         let n = RATE as u64 * 3 + 777;
         let tone: Vec<f32> = (0..n).map(|i| (0.3 * (i as f64 * 0.05).sin()) as f32).collect();
-        let mut output = Output::new(std::fs::File::create(&path).unwrap(), audio_bytes(n)).unwrap();
+        let file = std::fs::File::create(&path).unwrap();
+        prepare(&file, audio_bytes(n)).unwrap();
+        let mut output = Output::new(0, audio_bytes(n)).unwrap();
         for chunk in tone.chunks(10_000) {
-            output.encode(chunk, chunk).unwrap();
+            output.encode(&file, chunk, chunk).unwrap();
         }
-        output.finish().unwrap();
+        output.finish(&file).unwrap();
         let bytes = std::fs::read(&path).unwrap();
         assert_eq!(bytes.len() as u64, audio_bytes(n) + TRAILER_LEN);
         assert_eq!(&bytes[bytes.len() - 128..][..3], b"TAG");
@@ -1929,7 +2154,7 @@ pub(crate) mod tests {
         let sought = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
         assert_eq!(sought.len(), 10_000);
         assert_eq!(sought[0], 0xff, "a frame starts there");
-        assert!(service.status(&key, None).unwrap().rendered >= past);
+        assert!(service.status(&key, Some(past)).unwrap().rendered >= past, "rendered there");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1953,12 +2178,14 @@ pub(crate) mod tests {
     /// status, once it is all there.
     fn rendered(service: &RenderService, plan: Plan) -> (Vec<u8>, MixRender) {
         let key = plan.key.clone();
-        let started = service.start(plan).unwrap();
-        // Told the listener is at the end, so it renders on to there.
-        let end = started.seconds;
+        service.start(plan).unwrap();
+        // Told the listener is just behind what is rendered from the top, so
+        // it renders on in order, all of it.
+        let mut at = 0.0;
         let deadline = Instant::now() + Duration::from_secs(300);
         loop {
-            let status = service.status(&key, Some(end)).unwrap();
+            let status = service.status(&key, Some(at)).unwrap();
+            at = (status.rendered - 1.0).max(0.0);
             assert!(status.failed.is_none(), "{status:?}");
             if status.done {
                 let secret = status.stream.rsplit('/').next().unwrap();
@@ -2037,6 +2264,7 @@ pub(crate) mod tests {
                 }
             }
         }
+        println!("a carried-on render strays {:.4} at most from a render from the top", worst.0);
         assert!(
             worst.0 < 0.05,
             "{:.1}s in, {:.1}s from the splice, the stream strays {:.4} from a render from the top",
@@ -2044,6 +2272,117 @@ pub(crate) mod tests {
             (worst.1 as f64 - spliced as f64) / second as f64,
             worst.0
         );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&scratch_dir);
+    }
+
+    /// Stretches as `step` sees them, where each starts, has got to, and its
+    /// next track.
+    #[test]
+    fn the_render_goes_where_it_is_waited_for() {
+        let (ids, tracks, ways, _) = set_of(6, 80.0, 2);
+        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let mut progress = Progress::default();
+        progress.add(0, 100 * FRAME_BYTES);
+        let top = [(0, 100 * FRAME_BYTES, 1)];
+        let last = Splice::entry(&plan, 5).unwrap();
+        let beyond = last.bytes() + 50 * FRAME_BYTES;
+
+        // Waited for far ahead: a stretch from the track there.
+        assert_eq!(step(&plan, &top, &progress, beyond, Some(beyond), false, false), Step::Jump(0, last));
+        // Just started waiting there: waited for, rather than a track
+        // rendered elsewhere first.
+        assert_eq!(step(&plan, &top, &progress, beyond, None, true, false), Step::Rest);
+        // Waited for where the render from the top goes next: on with it.
+        let near = Splice::entry(&plan, 1).unwrap().bytes();
+        assert_eq!(step(&plan, &top, &progress, near, Some(near), false, false), Step::Go(0));
+        // Nothing waited for: ahead of the listener, then, far enough ahead,
+        // a gap left behind, then rest.
+        assert_eq!(step(&plan, &top, &progress, 0, None, false, false), Step::Go(0));
+        let mut far = progress.clone();
+        let ahead = (AHEAD + 1.0) as u64 * RATE as u64 / FRAME_SAMPLES * FRAME_BYTES;
+        far.add(last.bytes(), last.bytes() + ahead);
+        let two = [(0, 100 * FRAME_BYTES, 1), (last.bytes(), last.bytes() + ahead, 6)];
+        assert_eq!(step(&plan, &two, &far, last.bytes(), None, false, false), Step::Fill(0));
+        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false), Step::Rest);
+    }
+
+    /// A source that says which tracks it was asked for, in order.
+    struct Counted {
+        audio: HashMap<i64, Stereo>,
+        asked: Mutex<Vec<i64>>,
+    }
+
+    impl Source for Counted {
+        fn stereo(&self, id: i64) -> Result<Stereo> {
+            self.asked.lock().unwrap().push(id);
+            self.audio.get(&id).cloned().context("no such track")
+        }
+    }
+
+    /// A listener skipping to the last track waits for that track's render,
+    /// not for every one before it; the gap is filled afterwards, and the
+    /// whole stream is the render from the top's up to where the stretch
+    /// for the last track starts, and sounds as it does after.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_far_skip_waits_for_one_track_and_the_gap_is_filled_after() {
+        let (ids, tracks, ways, audio) = set_of(6, 80.0, 2);
+        let dir = std::env::temp_dir().join(format!("stelly-render-skip-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let counted = Arc::new(Counted { audio: audio.clone(), asked: Mutex::new(Vec::new()) });
+        let renders = RenderService::new(dir.clone(), u64::MAX, counted.clone());
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let last = Splice::entry(&plan, 5).unwrap();
+        let key = plan.key.clone();
+        let started = renders.start(plan).unwrap();
+        let secret = started.stream.rsplit('/').next().unwrap().to_string();
+
+        // Into the last track's own part, as a skip there seeks.
+        let byte = last.bytes() + 100 * FRAME_BYTES;
+        let range = format!("bytes={byte}-{}", byte + 9999);
+        let response = respond(renders.open(&key, &secret).unwrap(), Some(&range)).await;
+        let sought = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
+        assert_eq!(sought.len(), 10_000);
+        assert_eq!(sought[0], 0xff, "a frame starts there");
+        let asked = counted.asked.lock().unwrap().clone();
+        assert!(asked.contains(&ids[5]), "{asked:?}");
+        assert!(asked.len() <= 2, "the first track, being rendered when asked, and the last: {asked:?}");
+
+        // The rest follows, and it is all there in the end.
+        let deadline = Instant::now() + Duration::from_secs(300);
+        let status = loop {
+            let status = renders.status(&key, None).unwrap();
+            if status.done {
+                break status;
+            }
+            assert!(status.failed.is_none(), "{status:?}");
+            assert!(Instant::now() < deadline, "filled in time");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        };
+        let bytes = std::fs::read(audio_path(&dir, &key, &secret)).unwrap();
+
+        let (scratch_dir, scratch) = service("skip-scratch", audio);
+        let (whole, whole_status) = rendered(&scratch, Plan::new(ids, tracks, &ways).unwrap());
+        assert_eq!(bytes.len(), whole.len());
+        assert_eq!(status.tracks, whole_status.tracks);
+        let at = last.bytes() as usize;
+        assert_eq!(bytes[..at], whole[..at], "the render from the top's up to the last track's stretch");
+        assert_eq!(&bytes[bytes.len() - 128..][..3], b"TAG");
+        let decode = |bytes: &[u8], name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            stelly_audio::decode::decode_file_stereo(&path).unwrap()
+        };
+        let (ours, theirs) = (decode(&bytes, "ours.mp3"), decode(&whole, "theirs.mp3"));
+        let second = RATE as usize;
+        let mut worst = 0.0f64;
+        for start in (0..ours.len().min(theirs.len()) - second).step_by(second / 4) {
+            let (a, b) = (&ours.left[start..start + second], &theirs.left[start..start + second]);
+            let difference: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
+            worst = worst.max(rms(&difference) / rms(b).max(1e-6));
+        }
+        println!("a skip's stretch strays {worst:.4} at most from a render from the top");
+        assert!(worst < 0.05, "the stream strays {worst:.4} from a render from the top");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&scratch_dir);
     }
@@ -2066,6 +2405,21 @@ pub(crate) mod tests {
         let started = Instant::now();
         rendered(&scratch, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
         println!("9 tracks from the top: {:?}", started.elapsed());
+
+        // A skip to the last track's own part, as soon as the render starts.
+        let (skip_dir, skipped) = service("saves-skip", audio.clone());
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let last = Splice::entry(&plan, 8).unwrap();
+        let key = plan.key.clone();
+        let started = Instant::now();
+        let stream = skipped.start(plan).unwrap().stream;
+        let opened = skipped.open(&key, stream.rsplit('/').next().unwrap()).unwrap();
+        let range = format!("bytes={}-{}", last.bytes() + 100 * FRAME_BYTES, last.bytes() + 100 * FRAME_BYTES + 9999);
+        let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
+        let sought = runtime.block_on(async { body_of(respond(opened, Some(&range)).await).await });
+        assert_eq!(sought.len(), 10_000);
+        println!("a skip to the last of 9 tracks heard after: {:?}", started.elapsed());
+        let _ = std::fs::remove_dir_all(&skip_dir);
 
         // Signal to noise of a minute of the first track, with hats of
         // noise on its off-beats, the transients the reservoir is for, with

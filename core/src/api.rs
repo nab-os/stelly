@@ -724,6 +724,12 @@ pub struct MixCue {
     /// to the next one's; none for the last.
     pub transition: Option<(f64, f64)>,
     pub swap: Option<f64>,
+    /// Where the track's own seconds lie along the stream: its second `x` is
+    /// the stream's `own.0 + x * own.1`, the second its tempo matched to the
+    /// mix's. What a player playing the track itself while the stream is not
+    /// rendered there yet goes by. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<(f64, f64)>,
 }
 
 /// A planned mix as the server renders it: one stream, the tracks along it,

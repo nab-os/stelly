@@ -2069,7 +2069,7 @@ mod tests {
     /// A mix of tracks 11 to 14 over 400 seconds, the third transition
     /// without a swap.
     fn mix() -> MixSegment {
-        let cue = |track_id, enters, leaves, transition, swap| MixCue { track_id, enters, leaves, transition, swap };
+        let cue = |track_id, enters, leaves, transition, swap| MixCue { own: None, track_id, enters, leaves, transition, swap };
         MixSegment {
             from: "track 11".into(),
             like: None,
@@ -2226,6 +2226,7 @@ mod tests {
     /// after the one before.
     fn run() -> MixRun {
         let cue = |track_id, enters, transition: Option<(f64, f64)>| MixCue {
+            own: None,
             track_id,
             enters,
             leaves: transition.map_or(300.0, |(_, end)| end),
@@ -2329,6 +2330,7 @@ mod tests {
             let last = k == rest.len();
             let out = (at + 90.0, at + 120.0);
             cues.push(MixCue {
+                own: None,
                 track_id,
                 enters: at,
                 leaves: if last { at + 120.0 } else { out.1 },
@@ -2429,7 +2431,7 @@ mod tests {
 
         // One grown too long starts another rather than be joined onto.
         let mut long = mix();
-        long.cues = (0..MIX_JOINED_UP_TO as i64).map(|k| MixCue { track_id: 100 + k, enters: 0.0, leaves: 0.0, transition: None, swap: None }).collect();
+        long.cues = (0..MIX_JOINED_UP_TO as i64).map(|k| MixCue { own: None, track_id: 100 + k, enters: 0.0, leaves: 0.0, transition: None, swap: None }).collect();
         let mut session = loaded(&[1], 0);
         apply(&mut session, Op::Append {
             tracks: tracks(&(100..100 + MIX_JOINED_UP_TO as i64).collect::<Vec<_>>()),

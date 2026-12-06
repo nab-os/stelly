@@ -233,7 +233,7 @@ mod tests {
     }
 
     fn cue(track_id: i64, enters: f64, transition: Option<(f64, f64)>) -> MixCue {
-        MixCue { track_id, enters, leaves: transition.map_or(400.0, |(_, end)| end), transition, swap: transition.map(|(a, b)| (a + b) / 2.0) }
+        MixCue { own: None, track_id, enters, leaves: transition.map_or(400.0, |(_, end)| end), transition, swap: transition.map(|(a, b)| (a + b) / 2.0) }
     }
 
     /// A rendered run or mix of 2, 3 and 4, each 100 seconds in and mixing

@@ -268,6 +268,7 @@ mod tests {
                 let start = k as f64 * 200.0;
                 let transition = (k + 1 < n).then_some((start + 170.0, start + 200.0));
                 MixCue {
+                    own: None,
                     track_id,
                     enters: (start - 30.0).max(0.0),
                     leaves: transition.map_or(n as f64 * 200.0, |(_, end)| end),
