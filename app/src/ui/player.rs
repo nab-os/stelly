@@ -1542,6 +1542,7 @@ mod tests {
             id: 1,
             kind: GroupKind::Generated { recipe: crate::api::Recipe::Radio { seed: 1 } },
             tracks: vec![1],
+            continued: false,
         };
         assert!(moved(&before, &Session { groups: vec![group], ..before.clone() }));
     }

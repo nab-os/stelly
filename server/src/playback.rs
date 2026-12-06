@@ -64,6 +64,9 @@ struct Inner {
     /// stream before the old one is noticed closed.
     connected: HashMap<i64, (String, usize)>,
     tracker: Tracker,
+    /// An endless queue's keeper is running for this session, see
+    /// `endless`, so a second one is not started.
+    kept: bool,
 }
 
 impl Inner {
@@ -187,6 +190,36 @@ impl Playback {
             }
         }
         Ok(())
+    }
+
+    /// Every change from now on, as the devices see them.
+    pub fn subscribe(&self) -> watch::Receiver<Arc<Published>> {
+        self.published.subscribe()
+    }
+
+    /// Become this session's endless keeper, unless one already is.
+    pub fn claim_keeper(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.kept, true)
+    }
+
+    pub fn release_keeper(&self) {
+        self.inner.lock().unwrap().kept = false;
+    }
+
+    /// Put an endless queue's next segment at its end, see `Op::Carry`.
+    /// Whether the queue changed: it does not when every track was in it
+    /// already.
+    pub fn carry(&self, tracks: Vec<stelly_core::catalogue::RemoteTrack>, kind: stelly_core::session::GroupKind) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.clocked.session.queue_version;
+        // No device made it: the server's own, `0`, is never one's id.
+        if self.apply(&mut inner, Op::Carry { tracks, kind }, before, 0).is_err() {
+            return false;
+        }
+        let changed = inner.clocked.session.queue_version != before;
+        self.publish(&mut inner);
+        changed
     }
 
     pub fn snapshot(&self) -> Session {

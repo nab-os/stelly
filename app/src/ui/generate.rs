@@ -237,6 +237,7 @@ impl Generator {
                         count,
                         penalty,
                         weights,
+                        exclude: Vec::new(),
                     };
                     match backend().generate(&request).await {
                         Ok(steps) => Some(steps),
@@ -520,25 +521,7 @@ fn dedup_by_recording(steps: Vec<Step>) -> Vec<Step> {
 
 /// Present a space track to the player, which speaks in Qobuz terms.
 pub(crate) fn as_remote(meta: &TrackMeta) -> RemoteTrack {
-    RemoteTrack {
-        id: meta.track_id,
-        title: meta.title.clone(),
-        artist: meta.artist.clone(),
-        artist_id: Some(meta.artist_id).filter(|id| *id >= 0),
-        album: meta.album.clone(),
-        album_id: Some(meta.album_id.clone()).filter(|id| !id.is_empty()),
-        duration: None,
-        streamable: true,
-        hires: false,
-        image: meta.image.clone(),
-        isrc: meta.isrc.clone(),
-        // Neither travels through the space, `TrackMeta` carries a release
-        // *year*, folded into the era block, not the full date, and never
-        // carried a credit string at all.
-        released: None,
-        performers: None,
-        liked_at: None,
-    }
+    meta.as_remote()
 }
 
 

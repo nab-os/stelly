@@ -53,6 +53,11 @@ pub struct Session {
     /// than it.
     #[serde(default)]
     pub volume: Option<f64>,
+    /// The queue keeps itself going: when what is queued nearly runs out,
+    /// the server adds more in the last segment's mode, see `wants_more`.
+    /// Absent from servers older than it.
+    #[serde(default)]
+    pub endless: bool,
     /// Runs of the queue that came in together and are shown, moved and
     /// dropped as one: an album, a generated list. Last, after the queue:
     /// the server cuts the session's JSON at the queue, and only fields
@@ -73,6 +78,10 @@ pub struct Group {
     /// The members still in the queue, in no particular order: the queue's
     /// is theirs.
     pub tracks: Vec<i64>,
+    /// Added by the server to keep an endless queue going, rather than asked
+    /// for. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continued: bool,
 }
 
 /// One run of a group's rows in the queue, see `Session::segments`.
@@ -118,7 +127,27 @@ pub enum GroupKind {
     Other,
 }
 
+/// How many tracks may be left after the current one before an endless
+/// queue gets more: enough that a slow generate never runs it dry.
+pub const ENDLESS_AHEAD: usize = 3;
+
 impl GroupKind {
+    /// What carries a segment of this kind on from `last`, its last track:
+    /// more of the same where that means something, radio where it does
+    /// not, an album or a path having nowhere further to go.
+    pub fn carried_on(&self, last: i64) -> Recipe {
+        match self {
+            GroupKind::Generated { recipe } => match recipe {
+                Recipe::Drift { phrase, .. } => Recipe::Drift { seed: last, phrase: phrase.clone() },
+                Recipe::Mood { phrase } => Recipe::Mood { phrase: phrase.clone() },
+                Recipe::Excursion { .. } => Recipe::Excursion { seed: Some(last), skip: 0 },
+                Recipe::Wave { shape, reach, .. } => Recipe::Wave { seed: Some(last), shape: *shape, reach: *reach, skip: 0 },
+                Recipe::Radio { .. } | Recipe::Neighbours { .. } | Recipe::Path { .. } => Recipe::Radio { seed: last },
+            },
+            GroupKind::Album { .. } | GroupKind::Added | GroupKind::Other => Recipe::Radio { seed: last },
+        }
+    }
+
     pub fn album(album: &RemoteAlbum) -> Self {
         GroupKind::Album {
             album_id: album.id.clone(),
@@ -175,6 +204,16 @@ pub enum Op {
     DropGroup { group: u64 },
     /// Replace everything after the current track, the drawer's sort.
     Upcoming { tracks: Vec<RemoteTrack> },
+    /// More of a group: `tracks` go in right after its last row and join it.
+    /// Its rows elsewhere stay where they are.
+    Extend { group: u64, tracks: Vec<RemoteTrack> },
+    /// On to whatever follows a group: play the row after its last one.
+    SkipGroup { group: u64 },
+    /// Keep the queue going, or stop doing so, see `Session::endless`.
+    Endless { on: bool },
+    /// The server's own: an endless queue's next segment, at the end, marked
+    /// as continued.
+    Carry { tracks: Vec<RemoteTrack>, kind: GroupKind },
     Clear,
     Remove { at: usize },
     Move { from: usize, to: usize },
@@ -393,6 +432,24 @@ impl Session {
                 self.queue_changed();
             }
             Op::Section { tracks, kind, replace } => self.section(tracks, kind, replace, from),
+            Op::Extend { group, tracks } => self.extend(group, tracks),
+            Op::SkipGroup { group } => {
+                if let Some(last) = self.last_row_of(group) {
+                    if last + 1 < self.queue.len() {
+                        self.jump(last + 1, from);
+                    }
+                }
+            }
+            Op::Endless { on } => self.endless = on,
+            Op::Carry { tracks, kind } => {
+                let tracks = unduplicated(tracks, &mut identities(&self.queue));
+                if !tracks.is_empty() {
+                    let id = self.fresh_group_id();
+                    self.groups.push(Group { id, kind, tracks: ids(&tracks), continued: true });
+                    self.queue.extend(tracks);
+                    self.queue_changed();
+                }
+            }
             Op::MoveGroup { group, to } => self.move_group(group, to),
             Op::DropGroup { group } => self.drop_group(group),
             Op::Clear => {
@@ -517,7 +574,7 @@ impl Session {
             }
             None if !tracks.is_empty() => {
                 let id = self.fresh_group_id();
-                self.groups.push(Group { id, kind, tracks });
+                self.groups.push(Group { id, kind, tracks, continued: false });
             }
             None => {}
         }
@@ -561,7 +618,7 @@ impl Session {
                 Some(group) if group.kind == GroupKind::Added => group.tracks.extend(stray),
                 _ => {
                     let id = self.fresh_group_id();
-                    self.groups.push(Group { id, kind: GroupKind::Added, tracks: stray });
+                    self.groups.push(Group { id, kind: GroupKind::Added, tracks: stray, continued: false });
                 }
             }
             at = end;
@@ -676,6 +733,40 @@ impl Session {
             }
             _ => 0,
         }
+    }
+
+    /// The last row of a group's, in queue order.
+    fn last_row_of(&self, group: u64) -> Option<usize> {
+        let members = self.members(group);
+        self.queue.iter().rposition(|track| members.contains(&track.id))
+    }
+
+    /// See `Op::Extend`.
+    fn extend(&mut self, group: u64, tracks: Vec<RemoteTrack>) {
+        let Some(last) = self.last_row_of(group) else { return };
+        let tracks = unduplicated(tracks, &mut identities(&self.queue));
+        if tracks.is_empty() {
+            return;
+        }
+        let new = ids(&tracks);
+        self.queue.splice(last + 1..last + 1, tracks);
+        if let Some(group) = self.groups.iter_mut().find(|candidate| candidate.id == group) {
+            group.tracks.extend(new);
+        }
+        self.queue_changed();
+    }
+
+    /// What an endless queue needs next: when it is on and three tracks or
+    /// fewer are left after the current one, the last segment's group, and
+    /// the recipe that carries it on from its last track. Nothing when the
+    /// queue is empty, there being nothing to go on from.
+    pub fn wants_more(&self) -> Option<(u64, Recipe)> {
+        if !self.endless || self.queue.is_empty() || self.queue.len() - self.index - 1 > ENDLESS_AHEAD {
+            return None;
+        }
+        let last = self.queue.last()?;
+        let group = self.group_of(last.id)?;
+        Some((group.id, group.kind.carried_on(last.id)))
     }
 
     /// See `Op::MoveGroup`.
@@ -1358,7 +1449,7 @@ mod tests {
     fn segments_made_together_have_ids_of_their_own() {
         let mut session = Session {
             queue: tracks(&[1, 2, 3, 4, 5]),
-            groups: vec![Group { id: 0, kind: album("a"), tracks: vec![3] }],
+            groups: vec![Group { id: 0, kind: album("a"), tracks: vec![3], continued: false }],
             ..Session::default()
         };
         apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
@@ -1394,5 +1485,61 @@ mod tests {
         assert!(album.timed);
         assert_eq!((radio.rows.clone(), radio.total, radio.played, radio.playing), (3..5, 2, 0, false));
         assert_eq!(radio.seconds_left, 200.0);
+    }
+
+    #[test]
+    fn a_segment_extends_after_its_last_row() {
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Append { tracks: tracks(&[2, 3]), group: Some(radio(1)) });
+        apply(&mut session, Op::Append { tracks: tracks(&[4]), group: None });
+        let group = session.groups.iter().find(|g| g.kind == radio(1)).unwrap().id;
+        apply(&mut session, Op::Extend { group, tracks: tracks(&[5, 2, 6]) });
+        assert_eq!(ids(&session), vec![1, 2, 3, 5, 6, 4], "2 is queued already");
+        assert_eq!(runs(&session), vec![vec![2, 3, 5, 6]]);
+    }
+
+    #[test]
+    fn skipping_a_segment_plays_what_follows_it() {
+        let mut session = Session::default();
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[4]), group: None });
+        let group = session.groups[0].id;
+        apply(&mut session, Op::SkipGroup { group });
+        assert_eq!(session.current().map(|t| t.id), Some(4));
+        // Nothing after the last one: it stays.
+        let last = session.group_of(4).unwrap().id;
+        apply(&mut session, Op::SkipGroup { group: last });
+        assert_eq!(session.current().map(|t| t.id), Some(4));
+    }
+
+    #[test]
+    fn an_endless_queue_wants_more_near_its_end_in_its_last_mode() {
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        let wave = GroupKind::Generated {
+            recipe: Recipe::Wave { seed: None, shape: crate::api::Shape::Saw, reach: 0.5, skip: 2 },
+        };
+        apply(&mut session, Op::Append { tracks: tracks(&[7, 8]), group: Some(wave) });
+        assert_eq!(session.wants_more(), None, "not endless");
+        apply(&mut session, Op::Endless { on: true });
+        assert_eq!(session.wants_more(), None, "seven tracks to go");
+        apply(&mut session, Op::Jump { index: 4 });
+        let (group, recipe) = session.wants_more().expect("three to go");
+        assert_eq!(group, session.group_of(8).unwrap().id);
+        assert_eq!(recipe, Recipe::Wave { seed: Some(8), shape: crate::api::Shape::Saw, reach: 0.5, skip: 0 });
+
+        apply(&mut session, Op::Carry { tracks: tracks(&[9, 8, 10]), kind: GroupKind::Generated { recipe } });
+        assert_eq!(ids(&session), vec![1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert!(session.group_of(10).unwrap().continued);
+        assert_eq!(session.wants_more(), None, "five to go again");
+    }
+
+    #[test]
+    fn what_has_nowhere_further_to_go_carries_on_as_radio() {
+        assert_eq!(album("a").carried_on(4), Recipe::Radio { seed: 4 });
+        assert_eq!(GroupKind::Added.carried_on(4), Recipe::Radio { seed: 4 });
+        let path = GroupKind::Generated { recipe: Recipe::Path { a: 1, b: 2, even: true } };
+        assert_eq!(path.carried_on(4), Recipe::Radio { seed: 4 });
+        let mood = GroupKind::Generated { recipe: Recipe::Mood { phrase: "rain".into() } };
+        assert_eq!(mood.carried_on(4), Recipe::Mood { phrase: "rain".into() });
     }
 }

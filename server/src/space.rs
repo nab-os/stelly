@@ -396,9 +396,10 @@ impl SpaceService {
         let loaded = self.loaded()?;
         let navigator = loaded.engine.navigator(&request.weights);
         let count = request.count;
-        let constraints = Constraints::default();
+        let exclude: std::collections::HashSet<i64> = request.exclude.iter().copied().collect();
+        let constraints = Constraints { exclude: exclude.clone(), ..Constraints::default() };
 
-        Some(match (&request.recipe, embedding) {
+        let mut steps = match (&request.recipe, embedding) {
             // Led by the seed itself, as radio and path are: the list then
             // plays as "this, and what sounds like it" rather than starting
             // somewhere other than the track that was asked about.
@@ -431,7 +432,14 @@ impl SpaceService {
                 let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)
             }
-        })
+        };
+        // The walks keep to the constraints, but each starts on its seed,
+        // which, carrying a segment on from its last track, is queued
+        // already; and neighbours take no constraints at all.
+        if !exclude.is_empty() {
+            steps.retain(|step| !exclude.contains(&step.track.track_id));
+        }
+        Some(steps)
     }
 
     /// The words a track sounds like more than the rest of the space does,

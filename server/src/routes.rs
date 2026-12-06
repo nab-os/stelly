@@ -362,11 +362,15 @@ async fn session_command(
     PlayAuth(device): PlayAuth,
     Json(command): Json<Command>,
 ) -> Reply<serde_json::Value> {
+    let endless = matches!(command.op, stelly_core::session::Op::Endless { on: true });
     state
         .playback
         .of(device.user_id)
         .command(&device, command)
         .map_err(|_| Failure::conflict("the session changed before this reached it"))?;
+    if endless {
+        crate::endless::keep(state.clone(), device.user_id);
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -858,8 +862,14 @@ async fn space_mine(State(state): State<AppState>, PlayAuth(device): PlayAuth) -
 async fn space_generate(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
-    Json(mut body): Json<GenerateRequest>,
+    Json(body): Json<GenerateRequest>,
 ) -> Reply<Vec<Step>> {
+    Ok(Json(generate_for(&state, device.user_id, body).await?))
+}
+
+/// Generate for one listener: what the route does, and what an endless
+/// queue asks for on its own, see `endless`.
+pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: GenerateRequest) -> Result<Vec<Step>, Failure> {
     // Clamped rather than refused, so a client asking for more still gets a
     // list.
     body.count = body.count.min(GENERATE_CAP);
@@ -867,18 +877,16 @@ async fn space_generate(
     // trip and 512 floats each way.
     let embedding = match &body.recipe {
         Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
-        Recipe::Wave { .. } => energy_axes(&state).await.map(std::sync::Arc::new),
+        Recipe::Wave { .. } => energy_axes(state).await.map(std::sync::Arc::new),
         _ => None,
     };
     // Whose ears it is for: radio steers away from what they have heard,
     // and an excursion, or a wave without a seed, leaves from what they know.
     let history = match &body.recipe {
-        Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } => state.hub.history(device.user_id).await?,
+        Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } => state.hub.history(user_id).await?,
         _ => Default::default(),
     };
-    Ok(Json(
-        on_space(&state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await?,
-    ))
+    on_space(state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await
 }
 
 /// CLAP's energy and danceability directions, one after the other, as a

@@ -251,6 +251,31 @@ pub struct TrackMeta {
     pub y: Option<f32>,
 }
 
+impl TrackMeta {
+    /// The track as the queue holds it, which speaks in the provider's terms.
+    pub fn as_remote(&self) -> crate::catalogue::RemoteTrack {
+        crate::catalogue::RemoteTrack {
+            id: self.track_id,
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            artist_id: Some(self.artist_id).filter(|id| *id >= 0),
+            album: self.album.clone(),
+            album_id: Some(self.album_id.clone()).filter(|id| !id.is_empty()),
+            duration: None,
+            streamable: true,
+            hires: false,
+            image: self.image.clone(),
+            isrc: self.isrc.clone(),
+            // Neither travels through the space, `TrackMeta` carries a
+            // release *year*, folded into the era block, not the full date,
+            // and never carried a credit string at all.
+            released: None,
+            performers: None,
+            liked_at: None,
+        }
+    }
+}
+
 /// One row of a generated sequence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
@@ -457,6 +482,10 @@ pub struct GenerateRequest {
     pub penalty: f32,
     #[serde(default)]
     pub weights: HashMap<String, f32>,
+    /// Tracks not to pick, the ones already queued: more of a segment, or an
+    /// endless queue's next one, must not play anything twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]

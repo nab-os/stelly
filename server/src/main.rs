@@ -26,6 +26,7 @@ mod cli;
 mod crawl;
 mod dedupe;
 mod db;
+mod endless;
 mod hub;
 mod legacy;
 mod likes;
@@ -84,6 +85,11 @@ pub struct Failure {
 }
 
 impl Failure {
+    /// What went wrong, for a log line.
+    pub fn message(&self) -> &str {
+        &self.message
+    }
+
     pub fn unauthorised(message: impl Into<String>) -> Self {
         Self {
             status: StatusCode::UNAUTHORIZED,
