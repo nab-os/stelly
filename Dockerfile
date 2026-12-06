@@ -71,18 +71,20 @@ RUN set -eu; \
 
 # The corpus, the space, the device tokens and the model weights all live in
 # /data, it is the only thing here worth a backup. /cache holds fetched
-# excerpts, evicted as analyse runs, and rendered mixes, evicted past
-# STELLY_MIX_CACHE_GB (4 by default). Catalogue credentials are the music
+# excerpts, evicted as analyse runs, rendered mixes, evicted past
+# STELLY_MIX_CACHE_GB (4 by default), and DJ exports, a mix's whole tracks
+# held until the app has fetched them, an hour at most. Catalogue credentials are the music
 # provider's, in its own image.
 ENV HOME=/home/stelly \
     STELLY_DATA_DIR=/data \
     STELLY_ENV_DIR=/data \
     STELLY_MODEL_DIR=/data/models \
     STELLY_CACHE_DIR=/cache/audio \
-    STELLY_MIX_DIR=/cache/mixes
+    STELLY_MIX_DIR=/cache/mixes \
+    STELLY_EXPORT_DIR=/cache/exports
 
 RUN set -eu; \
-    mkdir -p /data/models /cache/audio /cache/mixes; \
+    mkdir -p /data/models /cache/audio /cache/mixes /cache/exports; \
     chown -R stelly:stelly /data /cache
 
 WORKDIR /data

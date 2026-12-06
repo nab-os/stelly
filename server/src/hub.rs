@@ -89,6 +89,8 @@ pub struct Hub {
     mix: Arc<crate::mix::MixService>,
     /// Planned mixes rendered as streams.
     render: Arc<crate::render::RenderService>,
+    /// Saved mixes written for DJ software, waiting for the app to fetch them.
+    exports: Arc<crate::export::ExportService>,
     /// The waveforms of mix-analysed tracks, made for those from before
     /// they were kept.
     peaks: Arc<crate::peaks::PeaksService>,
@@ -193,6 +195,7 @@ impl Hub {
         Self {
             mix: Arc::new(crate::mix::MixService::new(paths.clone(), space.clone(), log.clone())),
             render: Arc::new(crate::render::RenderService::from_paths(&paths)),
+            exports: Arc::new(crate::export::ExportService::new(paths.export_dir.clone())),
             peaks: Arc::new(crate::peaks::PeaksService::new(db::Db::shared(&paths.db_path), log.clone())),
             space,
             env_dir: paths.env_dir.clone(),
@@ -221,6 +224,16 @@ impl Hub {
 
     pub fn render(&self) -> &Arc<crate::render::RenderService> {
         &self.render
+    }
+
+    pub fn exports(&self) -> &Arc<crate::export::ExportService> {
+        &self.exports
+    }
+
+    /// Where a DJ export fetches its tracks: the provider's bulk lane, in
+    /// `quality` as far as the provider allows.
+    pub fn export_fetch(&self, quality: Quality) -> Result<crate::export::ProviderFetch> {
+        crate::export::ProviderFetch::new(self.provider(), quality)
     }
 
     /// A mix-analysed track's waveform, `None` for a track with no mix

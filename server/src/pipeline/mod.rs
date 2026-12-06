@@ -136,12 +136,17 @@ pub struct Paths {
     /// Rendered mixes. Disposable too, but beside the excerpts rather than
     /// among them: their cache evicts every MP3 under it.
     pub mix_dir: PathBuf,
+    /// DJ exports being written and fetched: whole tracks, held for an hour
+    /// at most. Apart from both of the above, whose caches would delete
+    /// them.
+    pub export_dir: PathBuf,
 }
 
 impl Paths {
     /// `STELLY_DATA_DIR`, `STELLY_MODEL_DIR`, `STELLY_CACHE_DIR`,
-    /// `STELLY_MIX_DIR` and `STELLY_ENV_DIR`, each falling back to a place in
-    /// the checkout; the mixes, to `mixes` beside the excerpts.
+    /// `STELLY_MIX_DIR`, `STELLY_EXPORT_DIR` and `STELLY_ENV_DIR`, each
+    /// falling back to a place in the checkout; the mixes and the exports, to
+    /// `mixes` and `exports` beside the excerpts.
     pub fn from_env() -> Self {
         let repo_root = crate::provider::repo_root();
         let var = |name: &str| std::env::var_os(name).map(PathBuf::from);
@@ -152,6 +157,7 @@ impl Paths {
             model_dir: var("STELLY_MODEL_DIR")
                 .unwrap_or_else(|| repo_root.join("data").join("models")),
             mix_dir: var("STELLY_MIX_DIR").unwrap_or_else(|| cache_dir.with_file_name("mixes")),
+            export_dir: var("STELLY_EXPORT_DIR").unwrap_or_else(|| cache_dir.with_file_name("exports")),
             cache_dir,
             env_dir: var("STELLY_ENV_DIR").unwrap_or_else(|| repo_root.clone()),
             data_dir,
@@ -167,6 +173,7 @@ impl Paths {
             db_path: data_dir.join("stelly.db"),
             cache_dir: root.join("cache"),
             mix_dir: root.join("mixes"),
+            export_dir: root.join("exports"),
             data_dir,
             model_dir: shared.model_dir,
             env_dir: shared.env_dir,

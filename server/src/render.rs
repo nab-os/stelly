@@ -1275,7 +1275,7 @@ impl Reading {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const SOURCE_RATE: u32 = 44_100;
@@ -1312,7 +1312,7 @@ mod tests {
     }
 
     /// A track of `seconds` at `bpm`, its phrases eight bars long from 0.
-    fn track(bpm: f64, seconds: f64) -> Track {
+    pub(crate) fn track(bpm: f64, seconds: f64) -> Track {
         let mut track: Track = serde_json::from_value(serde_json::json!({
             "path": "synthetic", "size": 0, "modified": 0, "version": 1, "segments": [],
             "analysis": {
@@ -1356,7 +1356,7 @@ mod tests {
         Stereo { left: samples.clone(), right: samples, rate: SOURCE_RATE }
     }
 
-    fn way(tracks: &[Track], ids: &[i64], k: usize, out: usize, into: usize) -> Way {
+    pub(crate) fn way(tracks: &[Track], ids: &[i64], k: usize, out: usize, into: usize) -> Way {
         let transition = Transition {
             to: k + 1,
             out,

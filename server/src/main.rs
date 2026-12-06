@@ -27,6 +27,7 @@ mod crawl;
 mod dedupe;
 mod db;
 mod endless;
+mod export;
 mod hub;
 mod legacy;
 mod likes;
@@ -169,10 +170,11 @@ impl IntoResponse for Failure {
     note = "Users and devices are stored in the same database as the catalogue. A token
 is shown once, at pairing, and only its hash is kept.
 
-STELLY_DATA_DIR, STELLY_MODEL_DIR, STELLY_CACHE_DIR and STELLY_MIX_DIR move
-the corpus, the model weights, the excerpt cache and the rendered mixes,
-kept up to STELLY_MIX_CACHE_GB and rendered STELLY_MIX_RENDERING tracks at
-a time (default 1, half a gigabyte each); STELLY_ENV_DIR, the .env. The
+STELLY_DATA_DIR, STELLY_MODEL_DIR, STELLY_CACHE_DIR, STELLY_EXPORT_DIR and
+STELLY_MIX_DIR move the corpus, the model weights, the excerpt cache, the DJ
+exports being fetched, and the rendered mixes, kept up to
+STELLY_MIX_CACHE_GB and rendered STELLY_MIX_RENDERING tracks at a time
+(default 1, half a gigabyte each); STELLY_ENV_DIR, the .env. The
 music is a provider's, at STELLY_PROVIDER_URL (default
 http://127.0.0.1:7710) with STELLY_PROVIDER_TOKEN if it wants one; the
 older STELLY_QOBUZ_URL and STELLY_QOBUZ_TOKEN still count. The environment

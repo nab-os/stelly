@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    Lyrics, SaveMix, SavedMix, Target, TrackMeta, TracksRequest, User, Word,
+    ExportJob, ExportRequest, ExportTarget, Lyrics, SaveMix, SavedMix, Target, TrackMeta, TracksRequest, User, Word,
 };
 use stelly_core::session::{Command, Session};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
@@ -114,6 +114,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/analyse/stop", post(mix_stop))
         .route("/api/mixes", get(saved_mixes).post(save_mix))
         .route("/api/mixes/{id}", get(saved_mix).put(rename_mix).delete(delete_mix))
+        .route("/api/mixes/{id}/export", post(export_mix))
+        .route("/api/mix/exports/targets", get(export_targets))
+        .route("/api/mix/exports/{job}", get(export_status).delete(export_forget))
         // ---------------------------------------------------------- devices
         .route("/api/devices", get(devices).post(pair_device))
         .route("/api/devices/{id}", delete(revoke_device))
@@ -139,6 +142,8 @@ pub fn router(state: AppState) -> Router {
                 // Audio, and served by byte range, which compression would
                 // undo.
                 .route("/api/mix/render/{key}/stream/{secret}", get(mix_render_stream))
+                // Whole tracks, mostly FLAC, which compression gains nothing on.
+                .route("/api/mix/exports/{job}/files/{n}", get(export_file))
                 .with_state(state),
         )
 }
@@ -1279,6 +1284,106 @@ async fn delete_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
         return Err(Failure::not_found(format!("you have no saved mix {id}")));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ------------------------------------------------------------- DJ exports
+
+/// The programs a saved mix can be exported for, and what each needs next.
+async fn export_targets(_: PlayAuth) -> Reply<Vec<ExportTarget>> {
+    Ok(Json(crate::export::targets()))
+}
+
+/// Export one of the asking user's saved mixes for DJ software, as a job:
+/// its tracks fetched, the folder written, then fetched a file at a time
+/// from `/api/mix/exports/{job}/files/{n}`. The same export asked for again
+/// is the one already going or written.
+async fn export_mix(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<ExportRequest>,
+) -> Reply<ExportJob> {
+    let target: stelly_mix::export::Target = request.target.parse().map_err(Failure::unprocessable)?;
+    let saved = state
+        .hub
+        .saved_mix(device.user_id, id)
+        .await?
+        .ok_or_else(|| Failure::not_found(format!("you have no saved mix {id}")))?;
+    let plan = saved.plan.unwrap_or_default();
+    let mix = state.hub.mix().mix().await?;
+    let fetch = std::sync::Arc::new(state.hub.export_fetch(request.quality)?);
+    // Checked as the render checks it, so a plan the tracks' analyses have
+    // moved on from is refused in the same words, before anything is fetched.
+    let asked = tokio::task::spawn_blocking(move || {
+        let render: crate::render::RenderRequest =
+            serde_json::from_value(serde_json::to_value(&plan).map_err(anyhow::Error::from)?).map_err(anyhow::Error::from)?;
+        crate::render::Plan::of(&mix, &render).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let tracks = render.tracks.iter().filter_map(|&track| mix.track(track).cloned()).collect();
+        Ok::<_, Failure>(crate::export::Asked {
+            user_id: device.user_id,
+            mix: id,
+            name: saved.name,
+            target,
+            quality: request.quality,
+            ids: render.tracks,
+            tracks,
+            ways: render.ways,
+        })
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    let started = state.hub.exports().start(asked, fetch).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+    Ok(Json(started))
+}
+
+/// How an export is getting on, and its files once it is written.
+async fn export_status(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(job): Path<String>) -> Reply<ExportJob> {
+    state
+        .hub
+        .exports()
+        .status(device.user_id, &job)
+        .map(Json)
+        .ok_or_else(|| Failure::not_found(format!("no export {job}; ask for it again")))
+}
+
+/// Done with an export, fetched or not wanted: its folder goes.
+async fn export_forget(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(job): Path<String>) -> Reply<serde_json::Value> {
+    if !state.hub.exports().forget(device.user_id, &job) {
+        return Err(Failure::not_found(format!("no export {job}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// One file of a written export, read from the disk as it is sent.
+async fn export_file(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path((job, n)): Path<(String, usize)>,
+) -> Result<Response, Failure> {
+    use tokio::io::AsyncReadExt;
+    let path = state
+        .hub
+        .exports()
+        .file(device.user_id, &job, n)
+        .ok_or_else(|| Failure::not_found(format!("export {job} has no file {n}")))?;
+    let file = tokio::fs::File::open(&path).await.map_err(|_| Failure::not_found(format!("export {job}'s file {n} is gone")))?;
+    let length = file.metadata().await.map_err(anyhow::Error::from)?.len();
+    let body = futures_util::stream::unfold(file, |mut file| async move {
+        let mut piece = vec![0; 256 * 1024];
+        match file.read(&mut piece).await {
+            Ok(0) => None,
+            Ok(read) => {
+                piece.truncate(read);
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(piece)), file))
+            }
+            Err(err) => Some((Err(err), file)),
+        }
+    });
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, length)
+        .body(axum::body::Body::from_stream(body))
+        .map_err(anyhow::Error::from)?)
 }
 
 /// How far a render has got, and its cues.

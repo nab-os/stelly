@@ -239,7 +239,7 @@ pub fn decode_any_stereo(bytes: Vec<u8>, mime_type: Option<&str>) -> Result<stel
 }
 
 /// The file extension the decoder knows a MIME type's audio by.
-fn extension_of(mime_type: Option<&str>) -> &'static str {
+pub(crate) fn extension_of(mime_type: Option<&str>) -> &'static str {
     let Some(mime) = mime_type.map(|m| m.split(';').next().unwrap_or(m).trim().to_ascii_lowercase()) else {
         return "mp3";
     };

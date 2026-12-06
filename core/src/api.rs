@@ -762,6 +762,88 @@ pub struct SaveMix {
     pub seconds: f64,
 }
 
+// --------------------------------------------------------------- DJ exports
+
+/// A program a saved mix can be exported for, as `/api/mix/exports/targets`
+/// lists them, in stelly-mix's words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportTarget {
+    /// What `/api/mixes/{id}/export` is asked for: "rekordbox", "traktor",
+    /// "engine", "serato", "mixxx" or "plain".
+    pub id: String,
+    /// For people: "Rekordbox", "Engine DJ", "Anything".
+    pub title: String,
+    /// What it will not manage, in a sentence, if anything.
+    pub caveat: Option<String>,
+    /// What to do with the folder once it is written.
+    pub next: String,
+    /// Whether its mix points are written into the files themselves, which
+    /// only a FLAC takes: CD quality or better.
+    pub in_files: bool,
+}
+
+/// A saved mix to export, as `/api/mixes/{id}/export` takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExportRequest {
+    /// An `ExportTarget`'s id.
+    pub target: String,
+    /// The quality the tracks are fetched in, as the provider allows it.
+    #[serde(default)]
+    pub quality: crate::catalogue::Quality,
+}
+
+/// How far an export has got on the server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportStage {
+    /// Behind another export: the server writes one at a time.
+    #[default]
+    Waiting,
+    /// Fetching the tracks from the provider, `done` of `total`.
+    Fetching,
+    /// Writing the folder: the tracks copied in and their cues, `done` of
+    /// `total`, then the playlist and the target's own files.
+    Writing,
+    /// The folder is written, its files to fetch.
+    Ready,
+    Failed,
+}
+
+/// One file of an export's folder, as `/api/mix/exports/{job}/files/{n}`
+/// serves it, `n` its place in `ExportJob::files`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportFile {
+    /// Its name in the folder.
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// A saved mix being exported, as the server reports it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportJob {
+    /// What it is asked about by. Long and random: it also lets its files
+    /// be fetched, by whoever asked for it.
+    pub id: String,
+    /// The saved mix exported.
+    pub mix: i64,
+    pub target: String,
+    pub stage: ExportStage,
+    pub done: usize,
+    pub total: usize,
+    pub error: Option<String>,
+    /// The folder's name, the mix's, as stelly-mix made it safe.
+    pub folder: String,
+    /// The folder's path on the server, which the target's own files name
+    /// their tracks by, and which `export::relocate` turns into wherever it
+    /// lands.
+    pub dir: String,
+    /// Once it is `Ready`.
+    pub files: Vec<ExportFile>,
+}
+
 // ----------------------------------------------------------------- the auth
 
 /// What a device is allowed to do. `Play` is every device; `Admin` is the
