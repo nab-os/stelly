@@ -65,7 +65,10 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
     and one of 60 tracks or more is no longer joined onto, a new mix
     following it instead with a cut where the streams meet, so that
     catching up stays well inside that. Too late all the same, the player
-    moves to the new stream itself, a short gap rather than a cut.
+    moves to the new stream itself, a short gap rather than a cut. Since a
+    render takes the old one's stream where the two agree (see the mixed
+    queue), catching up is rendering the old last track and the new ones,
+    not the whole mix again; the margins are left as they were.
 
 ## Mixing in Stelly
 
@@ -160,9 +163,10 @@ missing is an app that shows any of it, and a way to play it.
     without a gap. When that cannot be done in time, or the shared part
     runs out first, or the mix is paused, the element is sent to the new
     stream itself at the same moment, a load's short gap, and a wait for
-    the render if it is not there yet. Nothing playing is cut. Rendering
-    the kept part again is the cost: the server does not yet start a
-    render from another's bytes.
+    the render if it is not there yet. Nothing playing is cut. The new
+    render takes the old one's stream up to a little before where they part
+    rather than rendering the kept part again, see "A render takes over
+    from another" under the mixed queue.
 - **Kept and handed over.** A mix can be saved, listed under Library,
   played again, exported to the provider as a playlist, or exported for DJ
   software as stelly-mix does today: Rekordbox and Engine XML, Traktor
@@ -213,6 +217,111 @@ missing is an app that shows any of it, and a way to play it.
   Stelly's mood; the rest is above. The stelly-mix library stays, as the
   server's, with its command line for analysis and evaluation.
 
+## The mixed queue
+
+Mix segments mix their own tracks; the rest of the queue plays tracks
+whole, one after the other. With *mixed* on, the whole queue is mixed:
+every two neighbours that mix are mixed into each other, the rest cut.
+
+- **On for every device.** `Session::mixed`, a chip beside *endless* in
+  the queue's head, and `Session::cut`, the style, in Settings beside the
+  generate knobs: *like a DJ*, from the best way out of a track to the best
+  way into the next wherever they are, so tracks play in part as in a mix
+  segment, or *mostly whole*, only from one of a track's last two phrases
+  into one of the next one's first two. In the session rather than a
+  device's settings because the server renders the mix, so every device
+  hears the same one. Both after the queue in the session's JSON, the cut
+  style a kebab-case word that a build not knowing it reads as *like a DJ*.
+- **The server keeps it mixed** (`server/src/mixer.rs`), one mixer per
+  session as there is one endless keeper, started by the op that turns it
+  on, ending when it is turned off. It lays the next ten minutes of the
+  queue out (`stelly_core::mixing::lay_out`) whenever the queue, the track
+  playing, the segments or the style change, never on a report of the
+  position: from row to row, whether each track mixes into the next, by the
+  server's own ranking of ways (`bridges::way`) at the run's tempo, a run
+  playing at its first track's as every render does. Those that mix are
+  chained into a run, rendered as a mix segment's plan is; where two do not,
+  the tempo out of reach, no pair of phrases going, a track not analysed for
+  mixing, or a run grown to 60 tracks, the first is cut into the next. The
+  runs and the tracks cut out of are laid over the rows,
+  `Session::mixing` and `Session::cuts`, rather than changing the segments:
+  a row that still follows a run's order plays from its stream, see
+  `Session::streamed`, and a row moved out of it plays as it would without
+  it. A track already playing plainly when the queue is mixed stays so, and
+  is cut out of: the first run starts with the next row.
+- **Mix segments keep their ways.** A segment's rows that still follow its
+  plan go into a run with the ways they were planned with, its stretch
+  carried on past the ten minutes, so a run over a whole segment is the
+  segment's plan and its render the segment's own; joins between it and
+  its neighbours are mixed as any other.
+- **What is heard is never changed.** A run, or a segment, being heard is
+  carried on rather than laid anew: kept as it is up to the first track
+  whose way out can still change (`MixSegment::open_from`), as an edit of a
+  segment is, and the session refuses one that would change more. Being the
+  same first track, it is the same stream to the player, which hands over
+  from the old render to the new one as it does for an edit; a render that
+  starts as another does takes that one's stream rather than rendering it
+  again, see below, so carrying a run on costs a track or two.
+- **Gapless cuts.** Where the queue goes from one source to another, a
+  run's end into a plain track, a plain track into the next, a plain track
+  into a run, the player sets the next source up in a second element as
+  soon as it knows it, which fetches it from half a minute before the end
+  and plays it the moment the first one ends; the session moves on to the
+  next row, found there rather than loaded. Only while the queue is mixed.
+- **The queue says how its rows join**: under a row, a short line where it
+  is mixed into the next, a dashed one where it is cut, nothing where the
+  server has not got there yet; the chip says "mixing…" until it has said
+  how the track playing goes on.
+
+What renders need, which the mixed queue leans on most, the endless keeper's
+joins and the edits of a mix too:
+
+- **A render takes over from another.** Two plans that share their first
+  tracks and the ways between them are laid out alike up to where the last
+  of those starts mixing out, so their sums are the same there. A new
+  render looks among the renders going on and kept for the one it shares
+  most with (each render's meta keeps its plan's marks, track by track),
+  copies its stream up to a little before where they part, and renders on
+  from the track there, alone. Its sum is short of the tracks before until
+  the last of them has faded out, and the limiter, which starts afresh at
+  each track's part, is right a second after: the new stream takes over at
+  the first frame after that, its encoder fed sixteen frames early on the
+  same audio, which are dropped, so that it is in the old one's state where
+  it takes over. Splicing at a frame is safe because every frame is encoded
+  without LAME's bit reservoir, which costs about 1.5 dB of signal to noise
+  on a beat with noise hats at 192 kbps, nothing on tones, and no time.
+  Measured on 32 cores with tracks of four minutes: nine tracks from the top
+  47 s, the same carried on by one from a render of eight 13 s. Spliced, a
+  stream is byte for byte the old one's up to the splice, as long as a
+  render from the top, and decodes as one does: in the tests, the same to
+  within a hundredth of a percent, the warmed encoder having caught up.
+- **A skip far ahead waits for a track, not for every one before it.** A
+  stream is rendered in stretches: the one from the top, and one from any
+  track a listener waits for beyond what is rendered, which starts as a
+  render taking over does, after the tracks before it have faded out, and
+  ends where the next stretch starts. The file is as long as the stream
+  from the start, each stretch's frames written where they fall; readers
+  are served what is written from where they are, and the render's status
+  says how far that goes from where the listener is. A listener waiting
+  half a second somewhere a new stretch would start, a reader stuck there
+  or the app saying it is there, has the render go there next; once it is
+  ahead of them by ten minutes, it fills the gaps, then rests. A skip into
+  a track's own part waits for that track's render, into its way in for
+  that and the one before. Measured as above: a skip to the last of nine
+  tracks as the render starts is heard after 8 s, against 47 s for the
+  render from the top to get there, and the whole stream decodes as the
+  render from the top does, joins and all.
+- **Nothing waits on the client.** When the output is to play a row of a
+  stream not rendered where the session is, it plays the track itself from
+  the provider at the matching moment (each cue says where the track's own
+  seconds lie along the stream, `MixCue::own`), says "mixing in…", and asks
+  every few seconds how the render is getting on, the server rendering
+  there first; once it is twenty seconds past, a second element starts the
+  stream a little ahead, at the moment the track will be at, and takes over
+  when the track gets there, as for an edit. The track itself is at its own
+  tempo and level, the stream at the mix's, so the hand-over is a step in
+  tempo and level rather than a gap.
+
 ## Steps
 
 | # | Step | Cost | PR |
@@ -230,6 +339,8 @@ missing is an app that shows any of it, and a way to play it.
 | 11 | Saved mixes under Library: play again, export to the provider as a playlist | M | #231 |
 | 12 | DJ exports from the desktop app: the server fetches the tracks and writes the folder with stelly-mix's export, the app saves it where it is asked, its library paths moved there | L | #231 |
 | 13 | Retire stelly-mix's app: README pointing to Stelly, `app/` removed, library and command line kept | S | mix |
+| 14 | The mixed queue: `mixed` and the cut style on the session, the server's mixer laying runs over the queue, runs played as mix segments are, gapless cuts between sources, the chip, the setting and the row marks | L | mixed-queue |
+| 15 | Renders take over another's stream where their plans agree, frames without the bit reservoir; stretches rendered out of order for a far skip; the track itself played until its stream is there | L | mixed-queue |
 
 ## Open questions
 
