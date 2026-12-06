@@ -30,7 +30,7 @@ use super::player::{drop_group, queue_section, Player};
 pub use crate::api::Recipe;
 use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
 use crate::catalogue::RemoteTrack;
-use crate::session::{GroupKind, MixSegment};
+use crate::session::{Carry, GroupKind, MixSegment, Session};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -377,21 +377,36 @@ impl Generator {
         }
     }
 
-    /// More of a segment: its mode carried on from its last track, as an
-    /// endless queue would, landing right after it and picking nothing
-    /// already queued. See `GroupKind::carried_on`.
+    /// More of a segment, carried on from its last track as an endless queue
+    /// would, in the mode of the last list or mix up to it, see
+    /// `Session::onward`: a list lands right after it and joins it, picking
+    /// nothing already queued; a mix is joined onto, or a new one follows
+    /// the segment, see `mix_edit::carry_on`.
     pub fn extend(self, group: u64) {
         let mut generator = self;
         let player = self.player;
-        let queue = player.queue.peek().clone();
-        let Some(kind) = player.groups.peek().iter().find(|g| g.id == group).map(|g| (g.kind.clone(), g.tracks.clone())) else {
+        let session = Session {
+            queue: player.queue.peek().clone(),
+            groups: player.groups.peek().clone(),
+            index: *player.index.peek(),
+            ..Session::default()
+        };
+        let Some(members) = session.groups.iter().find(|g| g.id == group).map(|g| g.tracks.clone()) else {
             return;
         };
-        let Some(last) = queue.iter().rev().find(|track| kind.1.contains(&track.id)).map(|track| track.id) else {
+        let Some(onward) = session.queue.iter().rposition(|track| members.contains(&track.id)).and_then(|row| session.onward(row)) else {
             return;
         };
+        let recipe = match onward.carry {
+            Carry::Generate(recipe) => recipe,
+            Carry::JoinMix | Carry::NewMix { .. } => {
+                super::mix_edit::carry_on(player, generator, group, onward);
+                return;
+            }
+        };
+        let queue = session.queue;
         let request = GenerateRequest {
-            recipe: kind.0.carried_on(last),
+            recipe,
             count: *self.count.peek(),
             penalty: *self.artist_penalty.peek(),
             weights: self.weights.peek().clone(),

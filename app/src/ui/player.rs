@@ -1103,6 +1103,11 @@ pub fn extend_group(player: Player, group: u64, tracks: Vec<RemoteTrack>) {
     commit(player, Op::Extend { group, tracks });
 }
 
+/// A new segment right after a group's last row, see `Op::After`.
+pub fn queue_after(player: Player, group: u64, tracks: Vec<RemoteTrack>, kind: GroupKind) {
+    commit(player, Op::After { group, tracks, kind });
+}
+
 /// Have the server keep the queue going, or stop it.
 pub fn set_endless(player: Player, on: bool) {
     commit(player, Op::Endless { on });

@@ -699,7 +699,7 @@ fn not_built() -> Failure {
 
 /// Run something against the loaded space off the async threads: a radio
 /// walk scans the corpus once per step.
-async fn on_space<T: Send + 'static>(
+pub(crate) async fn on_space<T: Send + 'static>(
     state: &AppState,
     work: impl FnOnce(&crate::space::SpaceService) -> Option<T> + Send + 'static,
 ) -> Result<T, Failure> {
@@ -1228,6 +1228,12 @@ async fn mix_set(
     _: PlayAuth,
     Json(request): Json<stelly_mix::api::SetRequest>,
 ) -> Reply<stelly_mix::api::SetPlan> {
+    Ok(Json(plan_set(&state, request).await?))
+}
+
+/// Plan a set: what `/api/mix/set` does, and an endless queue carrying a mix
+/// on, see `endless`.
+pub(crate) async fn plan_set(state: &AppState, request: stelly_mix::api::SetRequest) -> Result<stelly_mix::api::SetPlan, Failure> {
     let mix = state.hub.mix().mix().await?;
     let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(description) => {
@@ -1243,7 +1249,7 @@ async fn mix_set(
     })
         .await
         .map_err(anyhow::Error::from)??;
-    Ok(Json(plan))
+    Ok(plan)
 }
 
 #[derive(Deserialize)]
@@ -1275,15 +1281,30 @@ async fn mix_render(
     _: PlayAuth,
     Json(request): Json<crate::render::RenderRequest>,
 ) -> Reply<stelly_core::api::MixRender> {
+    Ok(Json(render_plan(&state, request, None).await?))
+}
+
+/// Start a planned mix's render, or find it: what `/api/mix/render` does,
+/// and an endless queue carrying a mix on, which says with `at` where in it
+/// the listener already is, so it renders on up to there and past.
+pub(crate) async fn render_plan(
+    state: &AppState,
+    request: crate::render::RenderRequest,
+    at: Option<f64>,
+) -> Result<stelly_core::api::MixRender, Failure> {
     let mix = state.hub.mix().mix().await?;
     let render = state.hub.render().clone();
     let started = tokio::task::spawn_blocking(move || {
         let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
-        render.start(plan).map_err(Failure::from)
+        let started = render.start(plan).map_err(Failure::from)?;
+        Ok::<_, Failure>(match at {
+            Some(at) => render.status(&started.key, Some(at)).unwrap_or(started),
+            None => started,
+        })
     })
     .await
     .map_err(anyhow::Error::from)??;
-    Ok(Json(started))
+    Ok(started)
 }
 
 #[derive(Deserialize)]

@@ -26,17 +26,17 @@
 //! by the ways the server weighed it there with, the rest as it was.
 
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
-use super::player::{queue_section, remove_at, Player};
+use super::player::{queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{GroupKind, MixSegment, Session};
+use crate::session::{Carry, GroupKind, MixSegment, Onward, Session};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use std::future::Future;
-use stelly_core::mix_edit::{bridged, dropped, first_change, inserted, joined, unrepeated, way_to, Gap};
+use stelly_core::mix_edit::{bridged, dropped, extended, first_change, inserted, joined, started_after, unrepeated, way_to, Gap};
 
 /// How many of a track's best ways out are asked for when looking for the
 /// way into one track: enough to reach most of those within its tempo.
@@ -70,17 +70,10 @@ fn name(session: &Session, id: i64) -> String {
     session.queue.iter().find(|track| track.id == id).map_or_else(|| title_for(id), |track| track.title.clone())
 }
 
-/// The first of the mix's tracks an edit may still change the way out of:
-/// the one the stream is on, unless it is already mixing out, when the mix
-/// is playing; else the first of its tracks still to come.
+/// The first of the mix's tracks an edit may still change the way out of,
+/// see `Session::mix_open_from`.
 fn open_from(session: &Session, group: u64, mix: &MixSegment) -> Option<usize> {
-    match session.stream_at(group) {
-        Some(at) => Some(mix.open_from(at)),
-        None => session.queue[(session.index + 1).min(session.queue.len())..]
-            .iter()
-            .filter_map(|track| mix.span_of(track.id).map(|(cue, _)| cue))
-            .min(),
-    }
+    session.mix_open_from(group, mix)
 }
 
 /// The tracks of the queue up to the one playing, which a new plan must not
@@ -121,6 +114,92 @@ async fn planned_on(mix: &MixSegment, from: i64, count: usize, taken: &HashSet<i
         return Err(format!("nothing new mixes well enough from {}", title_for(from)));
     }
     Ok(rest)
+}
+
+/// A set from `from`, sounding like `like`, of about `count` tracks after it.
+async fn set_from(from: i64, like: Option<String>, count: usize) -> Result<MixPlan, String> {
+    let request = MixSetRequest::from(from, like, (count + SPARE) as f64 * MIX_MINUTES_PER_TRACK);
+    backend().mix_set(&request).await.map_err(|err| mix_failure(from, &err))
+}
+
+/// A segment's extend when the mode it goes on in is a mix's, see
+/// `Session::onward`, as an endless queue does it on the server: the mix
+/// itself has a set planned on from its last track joined onto it, as many
+/// tracks as a list holds, rendered and landed as an edit is, the player
+/// handing over from the old stream to the new one; any other segment is
+/// followed by a new mix planned on from its last track, starting with the
+/// one after it. A mix takes what is queued still to come, never what has
+/// played or another mix's tracks.
+pub fn carry_on(player: Player, generator: Generator, group: u64, onward: Onward) {
+    let session = snapshot(player);
+    let count = *generator.count.peek();
+    let taken = session.not_to_mix();
+    let from = onward.from;
+    let doing = format!("planning on from {}…", name(&session, from));
+    match onward.carry {
+        Carry::JoinMix => {
+            let Some(mix) = onward.navigation.and_then(|mix| segment(&session, mix)) else { return };
+            let plan = async move {
+                let rest = set_from(from, mix.like.clone(), count).await?;
+                extended(mix.plan(), rest, &taken, count).ok_or_else(|| format!("nothing new mixes well enough from {}", title_for(from)))
+            };
+            edit(player, generator, onward.navigation.unwrap_or(group), doing, plan, None);
+        }
+        Carry::NewMix { like } => mix_after(player, generator, group, from, like, count, taken, doing),
+        Carry::Generate(_) => {}
+    }
+}
+
+/// A new mix right after segment `group`, planned on from its last track,
+/// `from`, the pending card saying what it is doing meanwhile and the
+/// segment's card any failure.
+#[allow(clippy::too_many_arguments)]
+fn mix_after(player: Player, generator: Generator, group: u64, from: i64, like: Option<String>, count: usize, taken: HashSet<i64>, doing: String) {
+    let mut generator = generator;
+    let mut player = player;
+    generator.status.set(None);
+    generator.failed.set(false);
+    generator.about.set(Some(group));
+    generator.busy.set(true);
+    let after = title_for(from);
+    let what = match &like {
+        Some(like) => format!("Mix · after {after} → “{like}”"),
+        None => format!("Mix · after {after}"),
+    };
+    let image = super::side::cover_for(from);
+    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image }));
+    player.queue_open.set(true);
+    spawn_forever(async move {
+        let done = async {
+            let rest = set_from(from, like.clone(), count).await?;
+            let plan = started_after(rest, &taken, count).ok_or_else(|| format!("nothing new mixes well enough from {after}"))?;
+            let mut pending = generator.pending;
+            if let Some(pending) = pending.write().as_mut() {
+                pending.doing = "rendering it…".into();
+            }
+            let first = plan.tracks.first().copied().unwrap_or_default();
+            let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(first, &err))?;
+            let known = player.queue.peek().clone();
+            let tracks = mix_rows(&plan.tracks, &known).await;
+            let kind = GroupKind::Mix(MixSegment {
+                from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
+                like,
+                key: render.key,
+                stream: render.stream,
+                seconds: render.seconds,
+                cues: render.tracks,
+                ways: plan.ways,
+            });
+            queue_after(player, group, tracks, kind);
+            Ok::<(), String>(())
+        };
+        if let Err(message) = done.await {
+            generator.status.set(Some(message));
+            generator.failed.set(true);
+        }
+        generator.busy.set(false);
+        generator.pending.set(None);
+    });
 }
 
 /// The best ways out of `from`. `None` when it has no mix analysis.

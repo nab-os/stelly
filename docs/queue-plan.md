@@ -35,17 +35,37 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
 - **Infinite: the server keeps it going.** The session lives on the
   server, which plays on while every app is shut and a phone asleep, so
   that is where it is topped up. With `endless` on, when the last segment
-  has three tracks or fewer to go, the server generates the next one from
-  the last track, in the same mode: radio walks on, a wave starts another
-  wave, an excursion goes one place further, a mood keeps its phrase, a
-  drift its phrase from where it got to; after an album, a path, a mix or
-  what was added by hand, radio. Nothing already in the session is picked
-  again. Each such segment says it was continued. A mix does not plan
-  another mix yet: one planned from its last track would be a second
-  stream starting on the track the first one ends with, heard twice where
-  the two meet, and joining them is replanning a mix's rest, step 8's.
-  Step 8 made that possible: carrying a mix on would be its last track
-  kept and a set planned on from it, a step 8 replan without the replan.
+  has three tracks or fewer to go, the server carries it on from the last
+  track in the mode of the last list generated or mix made, in queue
+  order: an album or tracks added by hand after it change nothing
+  (`Session::onward`). Radio walks on, neighbours go on as the last
+  track's neighbours, a wave starts another wave, an excursion goes one
+  place further, a mood keeps its phrase, a drift its phrase from where it
+  got to; a path, whose destination is behind it, goes on as radio, and so
+  does a queue that has neither. Nothing already in the session is picked
+  again. Each such segment says it was continued. A segment's extend goes
+  on the same way from its own last track.
+  - *A mix keeps mixing.* When it ends the queue, a set is planned on from
+    its last track, as `like` as the mix and as long as a segment, and
+    joined onto its plan (`mix_edit::extended`), so its last track now
+    mixes into the first new one; the joined plan is rendered, the render
+    told where the listener is in it, and landed as the same segment, its
+    rest replaced by the old rest and the new tracks. Its old and new
+    renders sound alike up to where that last track starts mixing out, so
+    the player hands over from one to the other as for an edit. A mix
+    followed by something else, an album say, cannot be joined onto, its
+    last track playing before the end of the queue: a new mix starts after
+    the queue's last track, planned on from it and starting with the track
+    after it (`started_after`). Either takes tracks queued still to come
+    into itself, never what has played or any mix's own. Should the set or
+    the render fail, the last track not analysed for mixing say, radio.
+  - *Its time.* The joined mix renders from its first track, so it has to
+    catch up with the old one before it can take over: a mix asks for more
+    with five tracks to go rather than three, a quarter of an hour or so,
+    and one of 60 tracks or more is no longer joined onto, a new mix
+    following it instead with a cut where the streams meet, so that
+    catching up stays well inside that. Too late all the same, the player
+    moves to the new stream itself, a short gap rather than a cut.
 
 ## Mixing in Stelly
 

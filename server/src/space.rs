@@ -409,7 +409,13 @@ impl SpaceService {
                         track: navigator.catalog.get(i).clone(),
                         similarity: None,
                     }];
-                    steps.extend(navigator.neighbours(*seed, count.saturating_sub(1), false));
+                    // Neighbours take no constraints, so as many more are
+                    // asked for as could be left out below, and the list is
+                    // cut back to its length after: carried on from a
+                    // queue's last track, the nearest are mostly queued.
+                    steps.extend(navigator.neighbours(*seed, count.saturating_sub(1) + exclude.len(), false));
+                    steps.retain(|step| !exclude.contains(&step.track.track_id));
+                    steps.truncate(count);
                     steps
                 }
                 None => Vec::new(),

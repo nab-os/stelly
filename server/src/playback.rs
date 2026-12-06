@@ -222,6 +222,36 @@ impl Playback {
         changed
     }
 
+    /// Put an endless queue's mix carried on in place of what is left of mix
+    /// `group`, see `Op::Section`: `mix` is its new plan and render, `tracks`
+    /// its rows, and `changed` the first of its tracks whose way out differs
+    /// from the old plan's, whose key was `old_key`. Refused when the mix has
+    /// been edited meanwhile, or the stream has got to where the two differ,
+    /// which the new one would cut into. Whether it landed.
+    pub fn rejoin(&self, group: u64, old_key: &str, changed: usize, tracks: Vec<RemoteTrack>, mix: stelly_core::session::MixSegment) -> bool {
+        use stelly_core::session::GroupKind;
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.clocked.snapshot();
+        let old = session.groups.iter().find(|candidate| candidate.id == group).and_then(|group| match &group.kind {
+            GroupKind::Mix(old) if old.key == old_key => Some(old.clone()),
+            _ => None,
+        });
+        let Some(old) = old else { return false };
+        if session.mix_open_from(group, &old).is_none_or(|open| open > changed) {
+            return false;
+        }
+        let played = (session.index + 1).min(session.queue.len());
+        let played: std::collections::HashSet<i64> = session.queue[..played].iter().map(|track| track.id).collect();
+        let tracks = tracks.into_iter().filter(|track| !played.contains(&track.id)).collect();
+        let before = session.queue_version;
+        let op = Op::Section { tracks, kind: GroupKind::Mix(mix), replace: Some(group) };
+        if self.apply(&mut inner, op, before, 0).is_err() {
+            return false;
+        }
+        self.publish(&mut inner);
+        true
+    }
+
     pub fn snapshot(&self) -> Session {
         self.inner.lock().unwrap().clocked.snapshot()
     }

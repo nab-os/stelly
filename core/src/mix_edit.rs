@@ -12,7 +12,7 @@
 //! without being cut, see `MixSegment::agrees_with`.
 
 use crate::api::{MixBridge, MixPlan, MixWay};
-use crate::session::MixSegment;
+use crate::session::{MixSegment, Session};
 use std::collections::HashSet;
 
 impl MixSegment {
@@ -84,6 +84,59 @@ pub fn joined(kept: MixPlan, rest: MixPlan) -> Option<MixPlan> {
 pub fn unrepeated(rest: MixPlan, taken: &HashSet<i64>) -> MixPlan {
     let keep = rest.tracks.iter().skip(1).position(|track| taken.contains(track)).map_or(rest.tracks.len(), |at| at + 1);
     rest.first(keep)
+}
+
+/// More of a mix: `rest`, a set planned on from the last track of `plan`,
+/// cut before anything in `taken` or in the mix already, at most `count`
+/// tracks of it, and joined on, so that last track mixes into the first new
+/// one. `None` when nothing new is left of it.
+pub fn extended(plan: MixPlan, rest: MixPlan, taken: &HashSet<i64>, count: usize) -> Option<MixPlan> {
+    let mut taken = taken.clone();
+    taken.extend(plan.tracks.iter().copied());
+    let rest = unrepeated(rest, &taken).first(count + 1);
+    if rest.tracks.len() < 2 {
+        return None;
+    }
+    joined(plan, rest)
+}
+
+/// A new mix from `rest`, a set planned on from a track queued already, so
+/// without that track: cut before anything in `taken`, at most `count`
+/// tracks. `None` when fewer than two are left, which is no mix.
+pub fn started_after(rest: MixPlan, taken: &HashSet<i64>, count: usize) -> Option<MixPlan> {
+    let rest = unrepeated(rest, taken).first(count + 1);
+    dropped(rest, 0, None)
+}
+
+impl Session {
+    /// The first of mix `group`'s tracks, `mix` as it was, whose way out an
+    /// edit may still change: the one the stream is on, unless it is already
+    /// mixing out, when the mix is playing; else the first of its tracks
+    /// still to come. `None` when none is.
+    pub fn mix_open_from(&self, group: u64, mix: &MixSegment) -> Option<usize> {
+        match self.stream_at(group) {
+            Some(at) => Some(mix.open_from(at)),
+            None => self.queue[(self.index + 1).min(self.queue.len())..]
+                .iter()
+                .filter_map(|track| mix.span_of(track.id).map(|(cue, _)| cue))
+                .min(),
+        }
+    }
+
+    /// What a mix carried on must not hold: what the queue has played, and
+    /// every mix's tracks, played or not, which a mix would take out of the
+    /// stream they play in. The rest of what is queued a mix may take, its
+    /// rows moving into it.
+    pub fn not_to_mix(&self) -> HashSet<i64> {
+        let played = (self.index + 1).min(self.queue.len());
+        let mut taken: HashSet<i64> = self.queue[..played].iter().map(|track| track.id).collect();
+        for group in &self.groups {
+            if let crate::session::GroupKind::Mix(mix) = &group.kind {
+                taken.extend(mix.tracks());
+            }
+        }
+        taken
+    }
 }
 
 /// The plan without its track at `at`, the track before it mixed into the
@@ -263,6 +316,30 @@ mod tests {
         assert_eq!(rest.tracks, vec![3, 8], "its own first is the kept track");
         assert_eq!(ways_to(&rest), vec![8]);
         assert_eq!(unrepeated(plan(&[3, 8]), &taken).tracks, vec![3, 8]);
+    }
+
+    #[test]
+    fn a_mix_carried_on_joins_a_set_from_its_last_track() {
+        let mix = plan(&[1, 2, 3]);
+        let played: HashSet<i64> = [7].into();
+        // The set comes back to one of the mix's own tracks after 9, and is
+        // cut there; what the queue holds still to come may be taken.
+        let more = extended(mix.clone(), plan(&[3, 8, 9, 2, 10]), &played, 20).unwrap();
+        assert_eq!(more.tracks, vec![1, 2, 3, 8, 9]);
+        assert_eq!(ways_to(&more), vec![2, 3, 8, 9], "3 now mixes into 8");
+        assert_eq!(first_change(&mix, &more), Some(2), "the old part is as it was up to 3's way out");
+        assert_eq!(extended(mix.clone(), plan(&[3, 8, 9, 10]), &played, 1).unwrap().tracks, vec![1, 2, 3, 8]);
+        assert_eq!(extended(mix.clone(), plan(&[3, 7, 8]), &played, 20), None, "nothing new before what has played");
+        assert_eq!(extended(mix, plan(&[4, 8]), &played, 20), None, "not from the mix's end");
+    }
+
+    #[test]
+    fn a_new_mix_starts_after_the_track_it_was_planned_from() {
+        let taken: HashSet<i64> = [5, 9].into();
+        let new = started_after(plan(&[5, 6, 7, 8, 9]), &taken, 20).unwrap();
+        assert_eq!((new.tracks.clone(), ways_to(&new)), (vec![6, 7, 8], vec![7, 8]));
+        assert_eq!(started_after(plan(&[5, 6, 7, 8]), &taken, 2).unwrap().tracks, vec![6, 7]);
+        assert_eq!(started_after(plan(&[5, 6, 9]), &taken, 20), None, "one track is no mix");
     }
 
     #[test]

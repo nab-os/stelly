@@ -663,9 +663,6 @@ fn CardHead(
     let seconds = segment.length;
 
     let generated = matches!(group.kind, GroupKind::Generated { .. });
-    // More of a mix would have to be planned on from it, which editing a
-    // mix is for.
-    let extends = !matches!(group.kind, GroupKind::Mix(_));
     let recipe = match &group.kind {
         GroupKind::Generated { recipe } => Some(recipe.clone()),
         _ => None,
@@ -714,10 +711,12 @@ fn CardHead(
             div { class: "section-actions card-actions",
                 // More of the same from its last track, and on to the
                 // next segment: the two a segment is most often wanted for.
-                if !done && extends {
+                // A mix is planned on from its last track and mixes on into
+                // what is joined onto it.
+                if !done {
                     button {
                         class: "link",
-                        title: "more of the same, carried on from its last track",
+                        title: "more, carried on from its last track in the mode of the last list or mix up to it",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.extend(id),
                         "extend"
