@@ -67,6 +67,20 @@ pub fn queue() -> Element {
     })
 }
 
+/// Lines with a plus beside them, what was added to the queue by hand.
+pub fn added() -> Element {
+    stroked(rsx! {
+        path { d: "M4 6h12M4 12h12M4 18h7M18 15v6M15 18h6" }
+    })
+}
+
+/// A chevron pointing down, at what opens below it.
+pub fn chevron() -> Element {
+    stroked(rsx! {
+        path { d: "M6 9l6 6 6-6" }
+    })
+}
+
 /// A speaker cabinet, where the sound comes out.
 pub fn speaker() -> Element {
     stroked(rsx! {

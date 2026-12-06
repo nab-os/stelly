@@ -1,6 +1,6 @@
 // Gestures for the queue drawer: reorder by dragging a row, move a whole
-// group (an album, a generated list) by dragging its header, remove a row by
-// swiping it away, close the drawer by its handle.
+// segment (an album, a generated list) by dragging its card's head, remove a
+// row by swiping it away, close the drawer by its handle.
 //
 // A mouse drags a row as soon as it moves a few pixels with the button held;
 // a plain click still plays it. A finger has to hold still first (a long
@@ -15,8 +15,14 @@
 //
 // Nothing here reorders the DOM. Rows are translated to show where the
 // dragged one would land, then `{from, to}` goes to Rust, which owns the
-// queue and re-renders it in the new order. A group goes as
+// queue and re-renders it in the new order. A segment goes as
 // `{group, to}`, `to` being the row it lands before.
+//
+// A folded card's rows are not in the page, so nothing here counts `li`s to
+// find a row's place in the queue: each row says it, as `data-row`, and each
+// card says where a card dropped onto it lands, as `data-first`. A row moves
+// among the rows of its own card, which are one unbroken run of the queue,
+// and a card among the cards of the list, past those still to play.
 
 window.stellyQueueSend = (message) => dioxus.send(message);
 
@@ -32,54 +38,35 @@ if (!window.stellyQueueGesturesInstalled) {
   const rowsOf = (list) =>
     Array.from(list.children).filter((node) => node.tagName === "LI");
 
+  // A row's place in the queue, which its place in the page is not.
+  const indexOf = (row) => Number(row.dataset.row);
+
   // Buttons and names inside a row do their own thing; a press on one of
   // them is never the start of a drag.
   const rowFor = (target) => {
     if (!target.closest || target.closest("button, .clickable")) return null;
-    const row = target.closest(".queue-list > li");
+    const row = target.closest(".card-rows > li");
     return row || null;
   };
 
-  // A group's header, which drags the group.
-  const headFor = (target) => {
+  // A card, by its head, which drags its segment. Only the cards of the list
+  // itself: those of what has played sit apart and stay put, and rows in no
+  // segment have no group to move.
+  const cardFor = (target) => {
     if (!target.closest || target.closest("button, .clickable")) return null;
-    return target.closest(".queue-list > .group-head");
+    const head = target.closest(".queue-list > .queue-card[data-group] > .card-head");
+    return head ? head.parentElement : null;
   };
 
-  // What a press can drag: a row, or a group by its header.
-  const grabFor = (target) => rowFor(target) || headFor(target);
+  // What a press can drag: a row, or a segment by its card.
+  const grabFor = (target) => rowFor(target) || cardFor(target);
 
-  // The list as what a group can be dragged past: each group's run, its
-  // header, whatever follows it, and its rows, as one; each row outside a
-  // group on its own. `first` is the unit's first row among the `li`s.
-  const unitsOf = (list) => {
-    const units = [];
-    let rows = 0;
-    const children = Array.from(list.children);
-    for (let i = 0; i < children.length; i++) {
-      const node = children[i];
-      if (node.classList.contains("group-head")) {
-        const nodes = [node];
-        let j = i + 1;
-        while (j < children.length && children[j].tagName !== "LI" && !children[j].classList.contains("group-head")) {
-          nodes.push(children[j++]);
-        }
-        const count = Number(node.dataset.rows) || 0;
-        for (let k = 0; k < count && j < children.length && children[j].tagName === "LI"; k++) {
-          nodes.push(children[j++]);
-        }
-        units.push({ nodes, first: rows, head: node });
-        rows += nodes.filter((n) => n.tagName === "LI").length;
-        i = j - 1;
-      } else if (node.tagName === "LI") {
-        units.push({ nodes: [node], first: rows });
-        rows += 1;
-      } else if (units.length) {
-        units[units.length - 1].nodes.push(node);
-      }
-    }
-    return { units, rows };
-  };
+  // The cards a card can be dragged past, each with the row a card dropped
+  // onto it lands before.
+  const cardsOf = (list) =>
+    Array.from(list.children)
+      .filter((node) => node.classList.contains("queue-card"))
+      .map((card) => ({ nodes: [card], first: Number(card.dataset.first) }));
 
   const height = (nodes) => nodes.reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
 
@@ -101,24 +88,24 @@ if (!window.stellyQueueGesturesInstalled) {
 
   let drag = null;
 
-  // A row, or with a header a group, picked up at `y`. Either way the drag is
-  // of one unit among others: rows among rows, or a group among the groups
-  // and loose rows around it.
+  // A row, or a card, picked up at `y`. Either way the drag is of one unit
+  // among others: a row among its card's rows, or a card among the cards.
+  // `first` is each unit's row in the queue.
   function startDrag(grabbed, y) {
+    // A long press outlives a redraw: the card may have been folded, or the
+    // row taken out, while the finger was held down.
+    if (!grabbed.isConnected) return false;
     const list = grabbed.parentElement;
     let units;
-    let from;
     let rows = 0;
-    if (grabbed.classList.contains("group-head")) {
-      const all = unitsOf(list);
-      units = all.units;
-      rows = all.rows;
-      from = units.findIndex((unit) => unit.head === grabbed);
+    if (grabbed.classList.contains("queue-card")) {
+      units = cardsOf(list);
+      rows = Number(list.dataset.rows);
     } else {
-      units = rowsOf(list).map((row, i) => ({ nodes: [row], first: i }));
-      from = units.findIndex((unit) => unit.nodes[0] === grabbed);
+      units = rowsOf(list).map((row) => ({ nodes: [row], first: indexOf(row) }));
     }
-    if (from < 0) return false;
+    const from = units.findIndex((unit) => unit.nodes[0] === grabbed);
+    if (from < 0 || Number.isNaN(rows) || units.some((unit) => Number.isNaN(unit.first))) return false;
     drag = {
       grabbed,
       group: grabbed.dataset.group,
@@ -186,7 +173,9 @@ if (!window.stellyQueueGesturesInstalled) {
     });
     if (from === to) return;
     if (group === undefined) {
-      send({ type: "move", from, to });
+      // A card's rows are one unbroken run of the queue, so the row dropped
+      // on is the place the dragged one takes.
+      send({ type: "move", from: units[from].first, to: units[to].first });
     } else {
       // The row it lands before: the dropped-on unit's first going up, the
       // one after it going down, or past the end.
@@ -310,7 +299,7 @@ if (!window.stellyQueueGesturesInstalled) {
       setTimeout(() => { swallowClick = false; }, 300);
       const width = row.getBoundingClientRect().width || 1;
       if (Math.abs(dx) > width * 0.35) {
-        const index = rowsOf(row.parentElement).indexOf(row);
+        const index = indexOf(row);
         row.style.transition = "transform 140ms ease, opacity 140ms ease";
         row.style.transform = `translateX(${dx > 0 ? width : -width}px)`;
         row.style.opacity = "0";

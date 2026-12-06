@@ -2,14 +2,17 @@
 //! a drawer over it.
 //!
 //! Opened and closed by the player's queue button; on a phone it also has a
-//! handle to drag it back down by. Rows reorder by dragging (after a long
-//! press, on a touch screen), and leave by a swipe or the red cross that
-//! shows on hover. The gestures live in `queue-drag.js`.
+//! handle to drag it back down by.
 //!
-//! An album, or what generating produced, is a group of it, under a header
-//! that says what it is and how much of it is left. Dragged by its header, a
-//! group moves whole; generated ones also reroll, save or stop from there.
-//! Groups are the session's, see `Session::groups`, so they outlive a reload.
+//! The queue is a run of segments, each drawn as a card: an album, what
+//! generating produced, what was added by hand. A card says what made it,
+//! how far along it is and what plays next in it, and is folded by default;
+//! opened, it shows its actions and its tracks. Dragged by its head, a card
+//! moves its segment whole. Its rows reorder by dragging (after a long press,
+//! on a touch screen), and leave by a swipe or the red cross that shows on
+//! hover. The gestures live in `queue-drag.js`. What has played folds into
+//! one line above the playing segment. Segments are the session's, see
+//! `Session::groups` and `Session::segments`, so they outlive a reload.
 
 use super::generate::{describe, Generator, Recipe};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
@@ -19,8 +22,9 @@ use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Group, GroupKind};
-use std::collections::HashMap;
+use crate::session::{Group, GroupKind, Segment, Session};
+use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use dioxus::core::Task;
 use dioxus::prelude::*;
 
@@ -107,6 +111,7 @@ const SLIDE: std::time::Duration = std::time::Duration::from_millis(200);
 pub fn QueueView() -> Element {
     let player = use_context::<Player>();
     let mut queue_open = player.queue_open;
+    use_context_provider(|| Folds { open: Signal::new(HashSet::new()), played: Signal::new(false) });
 
     // Long-lived: this component stays mounted whether or not the drawer is
     // open, so the channel outlives any one gesture. The script delegates
@@ -180,6 +185,9 @@ pub fn QueueView() -> Element {
                     span { class: "muted queue-where", "{(current + 1).min(total)} of {total}" }
                 }
                 span { class: "spacer" }
+                // Step 4 of docs/queue-plan.md puts the `endless` toggle
+                // here, first among the chips: the queue keeping itself
+                // going, which is the session's and not this drawer's.
                 button {
                     class: "chip",
                     title: "reorder what follows by the shortest route through the space",
@@ -207,105 +215,282 @@ pub fn QueueView() -> Element {
     }
 }
 
-/// The queue's rows. Apart from the drawer, and propless, so the drawer
-/// following the track to keep its head right does not draw them all again:
-/// what is playing is read here without subscribing, and its highlight is
-/// moved like any list's, see `use_playing_highlight`.
+/// Which cards are open. Kept by the drawer, which stays mounted, so a card
+/// stays open across the redraws a change of track or a reorder brings; and
+/// not in the session, since what one device has opened is nothing to
+/// another's.
+#[derive(Clone, Copy)]
+struct Folds {
+    /// Groups opened to show their tracks, by id. Every run of a group opens
+    /// with it.
+    open: Signal<HashSet<u64>>,
+    /// Whether what has played is shown as its cards rather than one line.
+    played: Signal<bool>,
+}
+
+/// One run of rows, drawn as one card: a segment, or rows in no group at
+/// all, which a session saved before every track had one can still hold.
+#[derive(Clone, Debug, PartialEq)]
+struct Run {
+    rows: Range<usize>,
+    /// Its group, and how far along that is. `None` for rows in no group.
+    segment: Option<(Group, Segment)>,
+    /// Which of its group's runs this is, counted from the top, so a card
+    /// keeps its key while the cards around it come and go.
+    nth: usize,
+}
+
+/// The queue cut into runs, in its order: the session's segments, with
+/// whatever rows fall between them as runs of their own.
+fn runs(length: usize, segments: Vec<Segment>, groups: &[Group]) -> Vec<Run> {
+    let mut out = Vec::new();
+    let mut seen: HashMap<u64, usize> = HashMap::new();
+    let mut at = 0;
+    for segment in segments {
+        if segment.rows.start > at {
+            out.push(Run { rows: at..segment.rows.start, segment: None, nth: 0 });
+        }
+        at = segment.rows.end;
+        let Some(group) = groups.iter().find(|group| group.id == segment.group) else {
+            out.push(Run { rows: segment.rows, segment: None, nth: 0 });
+            continue;
+        };
+        let nth = seen.entry(group.id).or_insert(0);
+        *nth += 1;
+        out.push(Run { rows: segment.rows.clone(), segment: Some((group.clone(), segment)), nth: *nth });
+    }
+    if at < length {
+        out.push(Run { rows: at..length, segment: None, nth: 0 });
+    }
+    out
+}
+
+/// Time left, as a card has room for: whole minutes, rounded up, so the last
+/// seconds of a segment still read as a minute rather than as none.
+fn minutes(seconds: f64) -> String {
+    let minutes = (seconds.max(0.0) / 60.0).ceil() as u64;
+    match (minutes / 60, minutes % 60) {
+        (0, minutes) => format!("{minutes} min"),
+        (hours, 0) => format!("{hours} h"),
+        (hours, minutes) => format!("{hours} h {minutes} min"),
+    }
+}
+
+/// How far along a segment is, in words: which of its tracks is playing, or
+/// how many have played, and what is left of it when every duration still
+/// to play is known.
+fn progress_line(segment: &Segment, seconds_left: f64) -> String {
+    let Segment { total, played, playing, timed, .. } = *segment;
+    let tracks = if total == 1 { "1 track".to_string() } else { format!("{total} tracks") };
+    let counted = if playing {
+        format!("{} of {total}", played + 1)
+    } else if played == 0 {
+        tracks
+    } else if played >= total {
+        format!("{tracks}, played")
+    } else {
+        format!("{played} of {total} played")
+    };
+    if !timed || played >= total {
+        counted
+    } else if playing || played > 0 {
+        format!("{counted} · {} left", minutes(seconds_left))
+    } else {
+        format!("{counted} · {}", minutes(seconds_left))
+    }
+}
+
+/// The queue as cards. Apart from the drawer, and propless, so the drawer
+/// following the track to keep its head right does not draw it again for
+/// nothing. It does follow the track itself, since which segments have
+/// played and which one is playing depend on it; folded, that is a few
+/// cards, not every row of a 500-track "play all".
+///
+/// What has played folds into one line at the top, which opens to show it as
+/// cards. Below it come the playing segment and those still to come.
 #[component]
 fn QueueRows() -> Element {
     let player = use_context::<Player>();
-    let library = use_context::<Library>();
-    let mut menu = use_context::<ContextMenu>().0;
+    let mut played_open = use_context::<Folds>().played;
 
     let queue = player.queue.read().clone();
     let groups = player.groups.read().clone();
-    let now_playing = player.current().map(|track| track.id);
-    let keys = super::row_keys(queue.iter().map(|track| track.id));
-
-    // Each run of a group's rows has its header over it. Usually one run a
-    // group, but rows can be dragged in and out of it.
-    let group_of: HashMap<i64, &Group> =
-        groups.iter().flat_map(|group| group.tracks.iter().map(move |id| (*id, group))).collect();
-    let member: Vec<Option<u64>> = queue.iter().map(|track| group_of.get(&track.id).map(|group| group.id)).collect();
-    let heads: Vec<Option<(Group, usize)>> = (0..queue.len())
-        .map(|at| {
-            let id = member[at]?;
-            if at > 0 && member[at - 1] == Some(id) {
-                return None;
-            }
-            let rows = member[at..].iter().take_while(|other| **other == Some(id)).count();
-            Some(((*group_of[&queue[at].id]).clone(), rows))
-        })
-        .collect();
-    let head_after = |at: usize| heads.get(at + 1).cloned().flatten();
+    let index = *player.index.read();
+    // The session's own account of its segments, from this device's copy of
+    // it, as of the top of the current track: the playing card adds how far
+    // into it the track is, see `Progress`.
+    let segments = Session { queue: queue.clone(), groups: groups.clone(), index, ..Session::default() }.segments();
+    let (played, ahead): (Vec<Run>, Vec<Run>) =
+        runs(queue.len(), segments, &groups).into_iter().partition(|run| run.rows.end <= index);
+    let played_rows: usize = played.iter().map(|run| run.rows.len()).sum();
+    let card = |run: Run| {
+        let tracks = queue[run.rows.clone()].to_vec();
+        let key = match &run.segment {
+            Some((group, _)) => format!("{}:{}", group.id, run.nth),
+            None => format!("loose:{}", run.rows.start),
+        };
+        rsx! { SegmentCard { key: "{key}", run, tracks, index } }
+    };
 
     rsx! {
-        // The headers are not `li`s: queue-drag.js counts only those as rows.
-        // Each is drawn after the row before its run, the row being what each
-        // turn of the loop is keyed by.
-        ol { class: "queue-list",
-            if let Some((group, rows)) = heads.first().cloned().flatten() {
-                GroupHead { group, rows }
+        // `data-rows` is the queue's length, where a card dragged past the
+        // last one lands; see queue-drag.js.
+        div { class: "queue-list", "data-rows": "{queue.len()}",
+            if !played.is_empty() {
+                // Not a card, so not among what a card is dragged past:
+                // nothing is moved in among what has already played.
+                div { class: "queue-played",
+                    div {
+                        class: if played_open() { "played-fold open" } else { "played-fold" },
+                        title: if played_open() { "fold what has played" } else { "show what has played" },
+                        onclick: move |_| played_open.toggle(),
+                        span { class: "section-icon", {icons::history()} }
+                        span { class: "ellipsis",
+                            "Played · "
+                            if played.len() == 1 { "1 segment" } else { "{played.len()} segments" }
+                            if played_rows == 1 { ", 1 track" } else { ", {played_rows} tracks" }
+                        }
+                        span { class: "spacer" }
+                        span { class: "chevron", {icons::chevron()} }
+                    }
+                    if played_open() {
+                        for run in played {
+                            {card(run)}
+                        }
+                    }
+                }
             }
-            for ((index, track), key) in queue.into_iter().enumerate().zip(keys) {
-                li {
-                    key: "{key}",
-                    class: match (now_playing == Some(track.id), member[index].is_some()) {
-                        (true, true) => "queue-row playing grouped",
-                        (true, false) => "queue-row playing",
-                        (false, true) => "queue-row grouped",
-                        (false, false) => "queue-row",
-                    },
-                    "data-track": "{track.id}",
-                    onclick: move |_| play_at(player, index),
-                    // Right-click only: a long press here starts a
-                    // drag, see queue-drag.js.
-                    oncontextmenu: move |event: Event<MouseData>| {
-                        event.prevent_default();
-                        open_menu(&mut menu, &event, MenuTarget::QueueEntry(index));
-                    },
-                    Cover { url: track.image.clone(), class: "thumb" }
-                    div { class: "queue-text",
-                        span { class: "title", "{track.title}" }
-                        div { class: "queue-sub",
-                            {artist_link(library, track.artist_id, track.artist.clone(), "muted")}
-                            if !track.album.is_empty() {
-                                span { class: "muted", "·" }
-                                {album_link(library, &track, "muted")}
+            for run in ahead {
+                {card(run)}
+            }
+        }
+    }
+}
+
+/// A segment as a card: its head, which says what made it, how far along it
+/// is and what plays next in it, and, opened, its actions and its rows.
+///
+/// Its rows are in the page only while it is open, so a row's place among
+/// the `li`s there is not its place in the queue. Each row carries its queue
+/// index as `data-row`, and the card the row a card dropped onto it lands
+/// before as `data-first`; queue-drag.js reads those instead of counting
+/// what is in the page. A row is dragged among the other rows of its card,
+/// a card among the other cards, and either way what reaches Rust is a
+/// queue index. Dragged by its head, a card moves its whole group, any other
+/// run of it included, as `Op::MoveGroup` does.
+#[component]
+fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
+    let player = use_context::<Player>();
+    let library = use_context::<Library>();
+    let mut menu = use_context::<ContextMenu>().0;
+    let open = use_context::<Folds>().open;
+
+    let rows = run.rows.clone();
+    let playing = rows.contains(&index);
+    let done = rows.end <= index;
+    let group = run.segment.as_ref().map(|(group, _)| group.id);
+    // Rows in no group have nothing to fold them under.
+    let opened = group.is_none_or(|id| open.read().contains(&id));
+    // Where a card dropped onto this one lands. Onto the playing one, it
+    // lands after the current track: nothing goes in before what is playing,
+    // and a segment dropped there plays next.
+    let first = if playing { index + 1 } else { rows.start };
+    let at = |row: usize| tracks[row - rows.start].clone();
+    let current = playing.then(|| at(index));
+    let next = rows.clone().find(|row| *row > index).map(at);
+
+    let class = match (playing, done, opened) {
+        (true, _, true) => "queue-card playing open",
+        (true, _, false) => "queue-card playing",
+        (_, true, true) => "queue-card played open",
+        (_, true, false) => "queue-card played",
+        (_, _, true) => "queue-card open",
+        _ => "queue-card",
+    };
+    let keys = super::row_keys(tracks.iter().map(|track| track.id));
+
+    rsx! {
+        div {
+            class,
+            "data-group": group.map(|id| id.to_string()),
+            "data-first": "{first}",
+            match run.segment.clone() {
+                Some((group, segment)) => rsx! {
+                    CardHead { group, segment, current, next, opened, done }
+                },
+                None => rsx! {
+                    div { class: "card-head loose",
+                        span { class: "section-icon", {icons::queue()} }
+                        div { class: "section-text",
+                            span { class: "title", "In no segment" }
+                        }
+                    }
+                },
+            }
+            if opened {
+                ol { class: "card-rows",
+                    for ((row, track), key) in rows.clone().zip(tracks).zip(keys) {
+                        li {
+                            key: "{key}",
+                            class: if row == index { "queue-row playing" } else { "queue-row" },
+                            "data-track": "{track.id}",
+                            "data-row": "{row}",
+                            onclick: move |_| play_at(player, row),
+                            // Right-click only: a long press here starts a
+                            // drag, see queue-drag.js.
+                            oncontextmenu: move |event: Event<MouseData>| {
+                                event.prevent_default();
+                                open_menu(&mut menu, &event, MenuTarget::QueueEntry(row));
+                            },
+                            Cover { url: track.image.clone(), class: "thumb" }
+                            div { class: "queue-text",
+                                span { class: "title", "{track.title}" }
+                                div { class: "queue-sub",
+                                    {artist_link(library, track.artist_id, track.artist.clone(), "muted")}
+                                    if !track.album.is_empty() {
+                                        span { class: "muted", "·" }
+                                        {album_link(library, &track, "muted")}
+                                    }
+                                }
+                            }
+                            span { class: "muted duration", "{track.duration_label()}" }
+                            button {
+                                class: "queue-remove",
+                                title: "remove from the queue",
+                                onclick: move |event: Event<MouseData>| {
+                                    event.stop_propagation();
+                                    remove_at(player, row);
+                                },
+                                {icons::close()}
                             }
                         }
                     }
-                    span { class: "muted duration", "{track.duration_label()}" }
-                    button {
-                        class: "queue-remove",
-                        title: "remove from the queue",
-                        onclick: move |event: Event<MouseData>| {
-                            event.stop_propagation();
-                            remove_at(player, index);
-                        },
-                        {icons::close()}
-                    }
-                }
-                if let Some((group, rows)) = head_after(index) {
-                    GroupHead { group, rows }
                 }
             }
         }
     }
 }
 
-/// A group's header: what it is, how many of its tracks are still to come,
-/// and what can be done with it. Dragged, it moves the group's `rows` below
-/// it, and any other run of it, see queue-drag.js.
+/// A card's head: what made the segment, how far along it is, the track
+/// playing in it and the one it plays next. Clicked, it opens or folds the
+/// card; dragged, it moves the segment. Opened, the card's actions follow
+/// it, out of the head so a click on one is not a click on the head.
 #[component]
-fn GroupHead(group: Group, rows: usize) -> Element {
+fn CardHead(
+    group: Group,
+    segment: Segment,
+    current: Option<RemoteTrack>,
+    next: Option<RemoteTrack>,
+    opened: bool,
+    done: bool,
+) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let provider = use_context::<super::Provider>();
     let map = use_context::<MapView>();
+    let mut open = use_context::<Folds>().open;
 
     let id = group.id;
-    let index = *player.index.read();
     // In queue order, for the map and the save.
     let tracks: Vec<i64> = player
         .queue
@@ -314,99 +499,125 @@ fn GroupHead(group: Group, rows: usize) -> Element {
         .map(|track| track.id)
         .filter(|track| group.tracks.contains(track))
         .collect();
-    let left = player
-        .queue
-        .read()
-        .iter()
-        .skip(index + 1)
-        .filter(|track| group.tracks.contains(&track.id))
-        .count();
     let about = *generator.about.read() == Some(id);
     let busy = about && *generator.busy.read();
     let status = if about { generator.status.read().clone() } else { None };
+    let stale = generator.stale.read().contains(&id);
+
+    let (art, title, hint, about_it) = match &group.kind {
+        GroupKind::Album { title, artist, image, .. } => (
+            rsx! { Cover { url: image.clone(), class: "section-cover" } },
+            title.clone(),
+            title.clone(),
+            Some(artist.clone()),
+        ),
+        GroupKind::Generated { recipe } => {
+            let (icon, heading) = heading(recipe);
+            (rsx! { span { class: "section-icon", {icon} } }, heading, describe(recipe, label), None)
+        }
+        // What was queued by hand.
+        GroupKind::Added => (
+            rsx! { span { class: "section-icon", {icons::added()} } },
+            "Added by you".to_string(),
+            "queued by hand, a play next or an add to queue".to_string(),
+            None,
+        ),
+        // What a newer build made that this one cannot name.
+        GroupKind::Other => (
+            rsx! { span { class: "section-icon", {icons::list()} } },
+            "A segment".to_string(),
+            "made by a newer version of Stelly".to_string(),
+            None,
+        ),
+    };
+    let note = if busy {
+        Some("working…".to_string())
+    } else if stale && !done {
+        Some("the space changed, reroll for a fresh one".to_string())
+    } else {
+        None
+    };
+    let seconds = current.as_ref().and_then(|track| track.duration).map(|seconds| seconds as f64);
 
     let generated = matches!(group.kind, GroupKind::Generated { .. });
-    let remove = rsx! {
-        button {
-            class: "link",
-            title: "take what is left of it out of the queue",
-            onclick: move |_| if generated { generator.stop(id) } else { drop_group(player, id) },
-            if generated { "stop" } else { "remove" }
-        }
+    let recipe = match &group.kind {
+        GroupKind::Generated { recipe } => Some(recipe.clone()),
+        _ => None,
     };
+    let route = tracks.clone();
+    let mut shown = generator.route;
 
     rsx! {
         div {
-            class: "section-head group-head",
-            title: "drag to move it all",
-            "data-group": "{id}",
-            "data-rows": "{rows}",
-            match &group.kind {
-                GroupKind::Album { title, artist, image, .. } => rsx! {
-                    Cover { url: image.clone(), class: "section-cover" }
-                    div { class: "section-text",
-                        span { class: "title ellipsis", title: "{title}", "{title}" }
-                        span { class: "muted ellipsis", "{artist} · {left} left" }
+            class: "card-head",
+            title: if opened { "click to fold it, drag to move it all" } else { "click to open it, drag to move it all" },
+            onclick: move |_| {
+                let mut open = open.write();
+                if !open.remove(&id) {
+                    open.insert(id);
+                }
+            },
+            div { class: "card-top",
+                {art}
+                div { class: "section-text",
+                    span { class: "title ellipsis", title: "{hint}", "{title}" }
+                    Progress { segment, before: about_it, after: note, seconds }
+                }
+                span { class: "chevron", {icons::chevron()} }
+            }
+            if let Some(track) = current {
+                div { class: "card-track now",
+                    span { class: "card-label", "now" }
+                    span { class: "ellipsis", "{track.title} — {track.artist}" }
+                }
+            }
+            if let Some(track) = next {
+                div { class: "card-track",
+                    span { class: "card-label muted", "next" }
+                    span { class: "ellipsis muted", "{track.title} — {track.artist}" }
+                }
+            }
+        }
+        if opened {
+            div { class: "section-actions card-actions",
+                // Step 3 of docs/queue-plan.md adds "extend", more of the
+                // same from its last track, and "skip", on to the next
+                // segment, here, first in the row.
+                if let Some(recipe) = recipe.filter(|_| !done) {
+                    button {
+                        class: "link",
+                        title: "make it again, in place of what is left of it",
+                        disabled: *generator.busy.read(),
+                        onclick: move |_| generator.reroll(id, &recipe),
+                        "reroll"
                     }
-                    div { class: "section-actions", {remove} }
-                },
-                // What was queued by hand, and what a newer build made that
-                // this one cannot name.
-                GroupKind::Added | GroupKind::Other => rsx! {
-                    div { class: "section-text",
-                        span { class: "title ellipsis",
-                            if group.kind == GroupKind::Added { "Added by you" } else { "A segment" }
-                        }
-                        span { class: "muted ellipsis", "{left} left" }
+                }
+                if generated {
+                    button {
+                        class: "link",
+                        title: "trace it on the map",
+                        onclick: move |_| {
+                            shown.set(route.clone());
+                            map.show_route();
+                        },
+                        "map"
                     }
-                    div { class: "section-actions", {remove} }
-                },
-                GroupKind::Generated { recipe } => {
-                    let (icon, heading) = heading(recipe);
-                    let recipe = recipe.clone();
-                    let route = tracks.clone();
-                    let mut shown = generator.route;
-                    rsx! {
-                        span { class: "section-icon", {icon} }
-                        div { class: "section-text",
-                            span { class: "title ellipsis", title: "{describe(&recipe, label)}", "{heading}" }
-                            span { class: "muted",
-                                if busy {
-                                    "working…"
-                                } else if generator.stale.read().contains(&id) {
-                                    "{left} left · the space changed, reroll for a fresh one"
-                                } else {
-                                    "{left} left"
-                                }
-                            }
+                    if provider.exports() {
+                        button {
+                            class: "link",
+                            title: "save it as a playlist",
+                            onclick: move |_| export_group(generator, id, tracks.clone()),
+                            "save"
                         }
-                        div { class: "section-actions",
-                            button {
-                                class: "link",
-                                title: "make it again, in place of what is left of it",
-                                disabled: *generator.busy.read(),
-                                onclick: move |_| generator.reroll(id, &recipe),
-                                "reroll"
-                            }
-                            button {
-                                class: "link",
-                                title: "trace it on the map",
-                                onclick: move |_| {
-                                    shown.set(route.clone());
-                                    map.show_route();
-                                },
-                                "map"
-                            }
-                            if provider.exports() {
-                                button {
-                                    class: "link",
-                                    title: "save it as a playlist",
-                                    onclick: move |_| export_group(generator, id, tracks.clone()),
-                                    "save"
-                                }
-                            }
-                            {remove}
-                        }
+                    }
+                }
+                // Played through, there is nothing left of it to take out.
+                if !done {
+                    button {
+                        class: "link",
+                        title: "take what is left of it out of the queue",
+                        onclick: move |_| if generated { generator.stop(id) } else { drop_group(player, id) },
+                        if generated { "stop" } else { "remove" }
                     }
                 }
             }
@@ -414,6 +625,36 @@ fn GroupHead(group: Group, rows: usize) -> Element {
         if let Some(message) = status {
             p { class: if *generator.failed.read() { "section-status error" } else { "section-status muted" }, "{message}" }
         }
+    }
+}
+
+/// A card's line of progress, and its bar. Apart from the head, since the
+/// playing segment's follows the track's position, which moves several
+/// times a second: only this is drawn again for it. `seconds` is the playing
+/// track's length, `None` for a segment that is not playing or a track whose
+/// length is not known.
+#[component]
+fn Progress(segment: Segment, before: Option<String>, after: Option<String>, seconds: Option<f64>) -> Element {
+    let player = use_context::<Player>();
+
+    // Into the playing track, as a share of it and in seconds.
+    let (share, into) = match (segment.playing, seconds) {
+        (true, Some(length)) if length > 0.0 => {
+            let position = player.position.read().0.clamp(0.0, length);
+            (position / length, position)
+        }
+        _ => (0.0, 0.0),
+    };
+    let line = [before, Some(progress_line(&segment, segment.seconds_left - into)), after]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join(" · ");
+    let fill = if segment.total == 0 { 0.0 } else { ((segment.played as f64 + share) / segment.total as f64).min(1.0) };
+
+    rsx! {
+        span { class: "muted ellipsis", "{line}" }
+        div { class: "bar", div { style: "transform: scaleX({fill:.4})" } }
     }
 }
 
@@ -442,6 +683,59 @@ fn label(id: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn track(id: i64) -> RemoteTrack {
+        RemoteTrack { id, duration: Some(120), ..Default::default() }
+    }
+
+    fn group(id: u64, tracks: &[i64]) -> Group {
+        Group { id, kind: GroupKind::Added, tracks: tracks.to_vec() }
+    }
+
+    // A session saved before every track had a group can still hold rows in
+    // none; they get cards of their own rather than vanishing, and a group
+    // pulled apart gets a card per run, each keyed apart.
+    #[test]
+    fn the_queue_is_cut_into_runs_with_loose_rows_kept() {
+        let groups = vec![group(1, &[2, 3, 6]), group(2, &[4])];
+        let session = Session {
+            queue: (1..=7).map(track).collect(),
+            groups: groups.clone(),
+            index: 2,
+            ..Session::default()
+        };
+        let runs = runs(session.queue.len(), session.segments(), &groups);
+        let rows: Vec<_> = runs.iter().map(|run| run.rows.clone()).collect();
+        assert_eq!(rows, [0..1, 1..3, 3..4, 4..5, 5..6, 6..7]);
+        let ids: Vec<_> = runs.iter().map(|run| run.segment.as_ref().map(|(group, _)| (group.id, run.nth))).collect();
+        assert_eq!(ids, [None, Some((1, 1)), Some((2, 1)), None, Some((1, 2)), None]);
+        let (_, first) = runs[1].segment.as_ref().unwrap();
+        assert!(first.playing);
+        assert_eq!((first.played, first.total), (1, 3));
+    }
+
+    #[test]
+    fn time_left_reads_in_whole_minutes_rounded_up() {
+        assert_eq!(minutes(0.0), "0 min");
+        assert_eq!(minutes(1.0), "1 min");
+        assert_eq!(minutes(24.0 * 60.0), "24 min");
+        assert_eq!(minutes(3600.0), "1 h");
+        assert_eq!(minutes(3600.0 + 5.0 * 60.0 - 30.0), "1 h 5 min");
+    }
+
+    #[test]
+    fn progress_says_where_a_segment_is() {
+        let segment = Segment { total: 20, played: 6, playing: true, timed: true, ..Segment::default() };
+        assert_eq!(progress_line(&segment, 24.0 * 60.0), "7 of 20 · 24 min left");
+        let ahead = Segment { total: 20, timed: true, ..Segment::default() };
+        assert_eq!(progress_line(&ahead, 70.0 * 60.0), "20 tracks · 1 h 10 min");
+        let untimed = Segment { total: 1, ..Segment::default() };
+        assert_eq!(progress_line(&untimed, 0.0), "1 track");
+        let apart = Segment { total: 5, played: 2, timed: true, ..Segment::default() };
+        assert_eq!(progress_line(&apart, 180.0), "2 of 5 played · 3 min left");
+        let done = Segment { total: 3, played: 3, timed: true, ..Segment::default() };
+        assert_eq!(progress_line(&done, 0.0), "3 tracks, played");
+    }
 
     // Rows taken down before the drawer is out of sight would vanish
     // mid-slide; long after, and a closed drawer keeps them for nothing.

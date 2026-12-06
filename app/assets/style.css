@@ -1180,18 +1180,69 @@ span.path-end {
 .queue-where { font-variant-numeric: tabular-nums; }
 .queue-drawer > p { margin: 8px 6px; }
 
-/* A group, an album or a generated list: a header over its rows, which
-   carry its colour down their left edge. The header drags the group. */
-.section-head {
+/* A segment, an album or a generated list or what was added by hand, as a
+   card: its head says what made it, how far along it is and what plays
+   next, and drags it; opened, its actions and rows follow. The playing one
+   carries the accent down its left edge. */
+.queue-card {
+  margin-top: 8px;
+  border-radius: 8px;
+  background: var(--bg);
+  transition: transform 120ms ease;
+}
+.queue-card.playing { box-shadow: inset 3px 0 0 var(--accent); }
+.queue-card.played { opacity: 0.75; }
+.card-head {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  touch-action: pan-y;
+}
+.card-head.loose { flex-direction: row; align-items: center; gap: 8px; cursor: default; }
+.card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.card-top .section-text { gap: 2px; }
+.queue-card .bar { flex: none; margin-top: 3px; background: var(--row); }
+.card-track { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; }
+.card-track .ellipsis { min-width: 0; font-size: 11px; }
+.card-track.now .ellipsis { color: var(--accent); }
+.card-label {
+  flex: none;
+  width: 28px;
+  font-size: 10px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--accent);
+}
+.card-label.muted { color: var(--muted); font-size: 10px; }
+/* Points down while folded, up while open. */
+.chevron { display: grid; place-items: center; flex: none; color: var(--muted); transition: transform 120ms ease; }
+.chevron .icon { width: 16px; height: 16px; }
+.queue-card.open > .card-head .chevron, .played-fold.open .chevron { transform: rotate(180deg); }
+.card-actions { justify-content: flex-end; flex-wrap: wrap; padding: 0 10px 6px; }
+.card-rows { list-style: none; margin: 0; padding: 0 4px 4px; }
+.queue-card .section-status { padding: 0 10px 6px; background: none; }
+
+/* What has played, one line over the playing segment until opened. */
+.played-fold {
   display: flex;
   align-items: center;
   gap: 8px;
-  margin-top: 8px;
-  padding: 8px 10px;
-  border-radius: 8px 8px 0 0;
-  background: var(--bg);
-  border-bottom: 1px solid var(--row);
+  padding: 6px 10px;
+  border-radius: 8px;
+  color: var(--muted);
+  font-size: 11px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
 }
+.played-fold .section-icon { color: var(--muted); }
+.queue-played { padding-bottom: 4px; border-bottom: 1px solid var(--row); }
+
 .section-icon { display: grid; place-items: center; color: var(--accent); flex: none; }
 .section-icon .icon { width: 16px; height: 16px; }
 .section-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
@@ -1201,16 +1252,8 @@ span.path-end {
 .section-actions .link { font-size: 11px; }
 .section-actions .link:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
 .section-status { margin: 0; padding: 4px 10px; background: var(--bg); font-size: 11px; }
-.section-cover { flex: none; width: 28px; height: 28px; }
-.queue-row.grouped { box-shadow: inset 2px 0 0 var(--accent); border-radius: 0 8px 8px 0; }
-.group-head, .section-status {
-  cursor: grab;
-  user-select: none;
-  -webkit-user-select: none;
-  -webkit-touch-callout: none;
-  touch-action: pan-y;
-  transition: transform 120ms ease;
-}
+.section-cover { flex: none; width: 36px; height: 36px; border-radius: 4px; }
+.card-top .section-icon { width: 36px; height: 36px; border-radius: 4px; background: var(--row); }
 
 /* Phone only, see the `@media` block. */
 .drawer-handle { display: none; }
@@ -1263,9 +1306,13 @@ span.path-end {
   .queue-row:hover .queue-remove { visibility: visible; }
 }
 
+@media (hover: hover) and (pointer: fine) {
+  .card-head:not(.loose):hover .chevron, .played-fold:hover { color: var(--text); }
+}
+
 /* Lifted out of the list while dragged; it follows the pointer without lag.
-   A group's header and rows lift together. */
-.queue-row.dragging, .group-head.dragging, .section-status.dragging {
+   A card lifts whole, its rows with it. */
+.queue-row.dragging, .queue-card.dragging {
   position: relative;
   z-index: 2;
   cursor: grabbing;
