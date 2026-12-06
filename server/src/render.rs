@@ -122,9 +122,12 @@ const RESUME: f64 = 7.0 * 60.0;
 const IDLE: Duration = Duration::from_secs(30 * 60);
 /// How long a request for audio not yet rendered waits for the render.
 const READ_WAIT: Duration = Duration::from_secs(3 * 60);
-/// Tracks being rendered at once, across every mix: each holds a decoded
-/// track and its stretched copy, and a core or two.
-const RENDERING: usize = 2;
+/// Tracks being rendered at once, across every mix, unless
+/// `STELLY_MIX_RENDERING` says otherwise: each holds a decoded track and its
+/// stretched copy, about half a gigabyte for five minutes, and a core or
+/// two. One, because the server it was written for had a gigabyte to spare,
+/// and one at a time still renders far faster than it plays.
+const RENDERING: usize = 1;
 /// Renders kept going at once; past this, the one listened to longest ago
 /// is thrown away.
 const LIVE: usize = 4;
@@ -793,6 +796,8 @@ fn status(key: &str, meta: &Meta, progress: &Progress) -> MixRender {
 struct Slots {
     taken: Mutex<usize>,
     freed: Condvar,
+    /// How many at once.
+    limit: usize,
 }
 
 struct Slot<'a>(&'a Slots);
@@ -800,7 +805,7 @@ struct Slot<'a>(&'a Slots);
 impl Slots {
     fn take(&self) -> Slot<'_> {
         let mut taken = lock(&self.taken);
-        while *taken >= RENDERING {
+        while *taken >= self.limit {
             taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
         }
         *taken += 1;
@@ -870,7 +875,15 @@ impl RenderService {
             max_bytes,
             source,
             live: Default::default(),
-            slots: Arc::new(Slots { taken: Mutex::new(0), freed: Condvar::new() }),
+            slots: Arc::new(Slots {
+                taken: Mutex::new(0),
+                freed: Condvar::new(),
+                limit: std::env::var("STELLY_MIX_RENDERING")
+                    .ok()
+                    .and_then(|v| v.parse::<usize>().ok())
+                    .filter(|&n| n > 0)
+                    .unwrap_or(RENDERING),
+            }),
         }
     }
 
