@@ -322,6 +322,72 @@ joins and the edits of a mix too:
   tempo and level, the stream at the mix's, so the hand-over is a step in
   tempo and level rather than a gap.
 
+## Mixing seen from the queue
+
+Where a track mixes was shown on its page, and a track picked by how it
+mixes only inside a mix segment: going to a track's page to see where it
+can go was not practical. The queue shows it where the listening is
+handled.
+
+- **What mixes next, at the top of the queue** (`ui/mix_strip.rs`). Above
+  the cards, a strip of the tracks that mix best out of the one playing, as
+  `/api/mix/next` ranks them: each a small tile with its cover, title and
+  artist, how far its tempo moves to meet the track playing, the key move,
+  the way's score, the way in to hear, and one click to put it next. Next
+  is right after the track playing: into its mix, after it, as *mix it in
+  next* does, when the playing row is a track of a mix segment still
+  following its plan; else a plain play next, which the mixed queue then
+  mixes in when it is on. What the queue holds is left out, by id or as
+  another release of the same recording, and the strip keeps the server's
+  order. One `/api/mix/next` per track played, kept for the last eight
+  tracks, so the queue changing asks nothing. A line folds it, and it stays
+  folded from track to track; for a track with no mix analysis that line
+  says so and nothing else shows.
+- **The picker on every row and gap.** "replace…" on any row still to
+  come and "insert…" on any gap after the track playing, in every kind of
+  segment, not only mix segments: the same picker under the row, the
+  tracks the server ranks between the rows either side, `/api/mix/between`,
+  and a search. Outside a mix only the sides analysed for mixing are
+  weighed, both left out saying so, and any track not queued can be chosen,
+  mixing there or not: it goes in with `Op::Place`, in place of the row or
+  before the next one, and joins the segment where it lands, the replaced
+  row's or the row's before it, as a hand-picked track should. `Op::Place`
+  names a row, so it carries the queue's version and is refused once the
+  queue has moved; it never touches the track playing or one played, and
+  puts in no track the queue holds. Inside a mix segment the picker and its
+  edits are as before. The links show on a row's hover where there is a
+  pointer, "insert…" at the row's foot over the gap it fills; on a touch
+  screen they are the row menu's *Replace…* and *Insert after…*, so the
+  queue reads no busier than it did.
+- **Drag to mix** (`ui/mix_drag.rs`, `assets/mix-drag.js`). A track dragged
+  with a mouse from any list, search results, album and playlist pages,
+  favourites, the strip or the track page's cover, opens the queue if it
+  was shut and shows a marker at every gap still to come: green, amber or
+  red with the combined score of its way in from the row before and its way
+  out into the row after, "cut" where it does not mix but would go in
+  plainly, "no mix" where the row before is a mix's and it does not mix in.
+  A folded card has one marker, after the track playing for the playing
+  card, at its end for the others. Let go on a gap, the track goes in
+  there: by those two ways into the mix when the row before is a track of
+  one (`mix_edit::drop_at`, the mix's own edit path), refused where it does
+  not mix or the mix can no longer change; elsewhere with `Op::Place`. The
+  server is asked once per drag for every gap at once,
+  `POST /api/mix/fits` with the track and the list of neighbour pairs, each
+  answered as `/api/mix/between` with `only=` weighs a track there
+  (`bridges::fits`, by `bridges::way`), so moving the pointer asks nothing;
+  up to 200 gaps, the same pair weighed once. A gap is named by the tracks
+  either side, so a marker keeps its answer while rows move.
+  The script follows mouse pointer events only, a touch screen keeping the
+  row menu's way in. It leaves the queue's own rows and cards to
+  `queue-drag.js`: it never picks up a press inside the queue's list, and
+  what it does pick up there, the strip's tiles, is nothing `queue-drag.js`
+  grabs. Nothing in the page moves while a track is dragged: the markers
+  are drawn by Rust, the script only follows the pointer, says which marker
+  is nearest, and scrolls the queue near its edges. A track is named to
+  Rust by its `data-track` and its menu tag, from which the shelf's row or
+  the space's track is found, and the track page offers its own track for a
+  track the space does not hold.
+
 ## Steps
 
 | # | Step | Cost | PR |
@@ -341,6 +407,7 @@ joins and the edits of a mix too:
 | 13 | Retire stelly-mix's app: README pointing to Stelly, `app/` removed, library and command line kept | S | mix |
 | 14 | The mixed queue: `mixed` and the cut style on the session, the server's mixer laying runs over the queue, runs played as mix segments are, gapless cuts between sources, the chip, the setting and the row marks | L | mixed-queue |
 | 15 | Renders take over another's stream where their plans agree, frames without the bit reservoir; stretches rendered out of order for a far skip; the track itself played until its stream is there | L | mixed-queue |
+| 16 | Mixing seen from the queue: the strip of what mixes next from the track playing, the picker on every row and gap with `Op::Place`, a track dragged over the queue showing how it mixes at each gap from `/api/mix/fits` | L | mix-in-queue |
 
 ## Open questions
 
