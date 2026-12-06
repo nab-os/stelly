@@ -32,6 +32,7 @@
   window.stellyPlayUrl = (url, start, autoplay, mark) => {
     if (mark !== undefined) marked = mark;
     dropHanding();
+    dropPending();
     const swap = ++swaps;
     const asked = performance.now();
     audio.src = url;
@@ -61,6 +62,7 @@
   window.stellyPause = () => audio.pause();
   window.stellyStop = () => {
     dropHanding();
+    dropPending();
     audio.pause();
     audio.removeAttribute("src");
     audio.load();
@@ -158,6 +160,68 @@
     next.src = url;
     next.currentTime = target;
   };
+  // While the queue is mixed, what the element goes on to when it ends, a
+  // plain track or another stream, which Rust sets up as soon as it knows:
+  // fetched by a second element from `PRELOAD` seconds before the end, and
+  // played the moment the first one ends, so the next track starts without
+  // a gap rather than after a load. Rust is told with the `next` mark,
+  // which the second element's reports carry from then on.
+  const PRELOAD = 30;
+  let pending = null;
+  function dropPending() {
+    if (!pending) return;
+    if (pending.next) {
+      pending.next.removeAttribute("src");
+      pending.next.load();
+    }
+    pending = null;
+  }
+  window.stellyQueueNext = (url, start, mark) => {
+    dropPending();
+    if (url) pending = { url, start: start || 0, mark, next: null };
+    preload();
+  };
+  function preload() {
+    if (!pending || pending.next) return;
+    const left = Number.isFinite(audio.duration) ? audio.duration - audio.currentTime : Infinity;
+    if (left > PRELOAD) return;
+    const next = document.createElement("audio");
+    next.preload = "auto";
+    next.addEventListener(
+      "error",
+      () => {
+        if (pending && pending.next === next) dropPending();
+      },
+      { once: true },
+    );
+    pending.next = next;
+    next.src = pending.url;
+    next.currentTime = pending.start;
+  }
+  // The element has ended: the second one takes over if it has something
+  // to play, and says so. Otherwise Rust loads what comes next itself.
+  function goOn() {
+    const ready = pending && pending.next && pending.next.readyState >= 2;
+    if (!ready) {
+      dropPending();
+      return false;
+    }
+    const { next, mark } = pending;
+    pending = null;
+    next.volume = audio.volume;
+    next.muted = audio.muted;
+    const old = audio;
+    unwire(old);
+    old.removeAttribute("src");
+    old.load();
+    audio = next;
+    wire(audio);
+    swaps++;
+    marked = mark;
+    audio.play().catch(() => {});
+    dioxus.send({ type: "ended", next: mark });
+    return true;
+  }
   window.stellyVolume = (value) => {
     audio.volume = Math.max(0, Math.min(1, value));
   };
@@ -210,7 +274,9 @@
   let lastSent = 0;
   const events = {
     volumechange: volume,
-    ended: () => dioxus.send({ type: "ended" }),
+    ended: () => {
+      if (!goOn()) dioxus.send({ type: "ended" });
+    },
     // Out of what it has fetched: in a mix, maybe waiting on the render.
     waiting: () => dioxus.send({ type: "waiting" }),
     play: () => {
@@ -228,6 +294,7 @@
     // progress bar and leaves room on the channel for the map's selection
     // messages.
     timeupdate: () => {
+      preload();
       const now = performance.now();
       if (now - lastSent < 500) return;
       lastSent = now;

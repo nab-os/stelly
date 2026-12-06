@@ -18,13 +18,13 @@ use super::generate::{describe, Generator, Pending, Recipe};
 use super::mix_edit::{picks_under, remove_row, ways_under, Spot, WayLine};
 use super::mix_pick::{EndLine, PickLink, PickUnder};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
-use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
+use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_mixed, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
 use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{length_at, Group, GroupKind, Segment, Session};
+use crate::session::{join_at, length_at, Group, GroupKind, Join, Segment, Session};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use dioxus::core::Task;
@@ -175,7 +175,13 @@ pub fn QueueView() -> Element {
 
     let total = player.queue.read().len();
     let endless = *player.endless.read();
+    let mixed = *player.mixed.read();
     let current = *player.index.read();
+    // How the track playing goes on is not known yet: the server is still
+    // laying the queue out, or rendering the first run.
+    let mixing_in = mixed
+        && current + 1 < total
+        && join_at(&player.queue.read(), &player.mixing.read(), &player.cuts.read(), current).is_none();
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
@@ -200,6 +206,19 @@ pub fn QueueView() -> Element {
                     },
                     onclick: move |_| set_endless(player, !endless),
                     "endless"
+                }
+                // Every two neighbours mixed: the session's too, and the
+                // server mixes. "mixing…" until it has said how the track
+                // playing goes on into the next.
+                button {
+                    class: if mixed { "chip active" } else { "chip" },
+                    title: if mixed {
+                        "every two tracks that mix are mixed, the rest cut without a gap; tap to play them as they are"
+                    } else {
+                        "mix every two tracks of the queue into each other, as a DJ would; set how in Settings"
+                    },
+                    onclick: move |_| set_mixed(player, !mixed),
+                    if mixing_in { "mixing…" } else { "mixed" }
                 }
                 button {
                     class: "chip",
@@ -357,11 +376,14 @@ fn QueueRows() -> Element {
 
     let queue = player.queue.read().clone();
     let groups = player.groups.read().clone();
+    let mixing = player.mixing.read().clone();
+    let cuts = player.cuts.read().clone();
+    let mixed = *player.mixed.read();
     let index = *player.index.read();
     // The session's own account of its segments, from this device's copy of
     // it, as of the top of the current track: the playing card adds how far
     // into it the track is, see `Progress`.
-    let segments = Session { queue: queue.clone(), groups: groups.clone(), index, ..Session::default() }.segments();
+    let segments = Session { queue: queue.clone(), groups: groups.clone(), mixing: mixing.clone(), index, ..Session::default() }.segments();
     let (played, ahead): (Vec<Run>, Vec<Run>) =
         runs(queue.len(), segments, &groups).into_iter().partition(|run| run.rows.end <= index);
     let played_rows: usize = played.iter().map(|run| run.rows.len()).sum();
@@ -371,7 +393,12 @@ fn QueueRows() -> Element {
             Some((group, _)) => format!("{}:{}", group.id, run.nth),
             None => format!("loose:{}", run.rows.start),
         };
-        rsx! { SegmentCard { key: "{key}", run, tracks, index } }
+        // How each row goes on into the next while the queue is mixed, for
+        // the mark under it. A prop, so a new layout from the server draws
+        // the card again.
+        let joins: Vec<Option<Join>> =
+            run.rows.clone().map(|row| if mixed { join_at(&queue, &mixing, &cuts, row) } else { None }).collect();
+        rsx! { SegmentCard { key: "{key}", run, tracks, index, joins } }
     };
 
     rsx! {
@@ -421,7 +448,7 @@ fn QueueRows() -> Element {
 /// queue index. Dragged by its head, a card moves its whole group, any other
 /// run of it included, as `Op::MoveGroup` does.
 #[component]
-fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
+fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Option<Join>>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let library = use_context::<Library>();
@@ -455,10 +482,10 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
     // track. Peeked: what changes it, the queue's order or its groups,
     // changes this card's props too.
     let lengths: Vec<String> = {
-        let (queue, groups) = (player.queue.peek(), player.groups.peek());
+        let (queue, groups, mixing) = (player.queue.peek(), player.groups.peek(), player.mixing.peek());
         rows.clone()
             .zip(&tracks)
-            .map(|(row, track)| match length_at(&queue, &groups, row) {
+            .map(|(row, track)| match length_at(&queue, &groups, &mixing, row) {
                 Some(seconds) if seconds > 0.0 => format!("{}:{:02}", seconds as i64 / 60, seconds as i64 % 60),
                 _ => track.duration_label(),
             })
@@ -501,7 +528,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             }
             if opened {
                 ol { class: "card-rows",
-                    for (((((row, track), key), length), way), pick) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks) {
+                    for ((((((row, track), key), length), way), pick), join) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins) {
                         li {
                             key: "{key}",
                             class: if row == index { "queue-row playing" } else { "queue-row" },
@@ -539,6 +566,13 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
                                     remove_row(player, generator, row);
                                 },
                                 {icons::close()}
+                            }
+                            // A mixed queue's join into the next row, unless
+                            // the mix's own line says it already.
+                            match join.filter(|_| way.is_none()) {
+                                Some(Join::Mixed) => rsx! { span { class: "join-mark mixed", title: "mixed into the next" } },
+                                Some(Join::Cut) => rsx! { span { class: "join-mark cut", title: "these two do not mix: cut into the next without a gap" } },
+                                None => rsx! {},
                             }
                             if let Some((group, way, open)) = way {
                                 WayLine { group, track_id: track.id, way, open }
