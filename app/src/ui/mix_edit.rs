@@ -636,6 +636,7 @@ mod tests {
 
     fn mixing() -> Session {
         let cue = |track_id, enters: f64| MixCue {
+            own: None,
             track_id,
             enters,
             leaves: enters + 130.0,

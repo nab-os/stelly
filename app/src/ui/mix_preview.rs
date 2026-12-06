@@ -330,8 +330,8 @@ mod tests {
             done,
             failed: None,
             tracks: vec![
-                MixCue { track_id: 1, enters: 0.0, leaves: 260.0, transition, swap: None },
-                MixCue { track_id: 2, enters: 230.0, leaves: seconds, transition: None, swap: None },
+                MixCue { own: None, track_id: 1, enters: 0.0, leaves: 260.0, transition, swap: None },
+                MixCue { own: None, track_id: 2, enters: 230.0, leaves: seconds, transition: None, swap: None },
             ],
         }
     }

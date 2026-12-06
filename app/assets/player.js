@@ -95,9 +95,17 @@
     handing.next.load();
     handing = null;
   }
-  window.stellyHandOver = (url, until) => {
+  //
+  // The element may also be playing a track itself, in place of a stream
+  // not rendered there yet: its second `t` is then the stream's
+  // `offset + t * rate`, which `until` and the takeover go by, and once the
+  // stream has taken over Rust is told, with the `mark` its reports carry.
+  window.stellyHandOver = (url, until, offset, rate, mark) => {
     dropHanding();
-    const target = audio.currentTime + LEAD;
+    const o = offset || 0;
+    const r = rate || 1;
+    const there = () => o + audio.currentTime * r;
+    const target = there() + LEAD;
     if (target >= until) {
       dioxus.send({ type: "handover-failed" });
       return;
@@ -114,7 +122,7 @@
       dioxus.send({ type: "handover-failed" });
     };
     // Given up on in time for Rust to send the element over itself.
-    handing = { next, timer: setTimeout(failed, Math.max(1000, (until - audio.currentTime - 1) * 1000)) };
+    handing = { next, timer: setTimeout(failed, Math.max(1000, ((until - there()) / r - 1) * 1000)) };
     next.addEventListener("error", failed, { once: true });
     // Whether the second element holds a second from `at` on already.
     const holds = (at) => {
@@ -125,21 +133,22 @@
     };
     const take = () => {
       if (!mine()) return;
-      const left = target - audio.currentTime;
+      const now = there();
+      const left = target - now;
       // Ready late, past where it waited: it takes over all the same when
       // it holds what is playing now.
-      if (audio.currentTime >= until || (left <= 0 && !holds(audio.currentTime))) {
+      if (now >= until || (left <= 0 && !holds(now))) {
         failed();
         return;
       }
       if (left > 0 || audio.paused) {
-        setTimeout(take, Math.min(250, Math.max(5, left * 1000)));
+        setTimeout(take, Math.min(250, Math.max(5, (left / r) * 1000)));
         return;
       }
       // Into what it has fetched already, so at once, and as loud.
       next.volume = audio.volume;
       next.muted = audio.muted;
-      next.currentTime = audio.currentTime;
+      next.currentTime = there();
       next.play().then(() => {
         if (!mine()) {
           next.pause();
@@ -154,6 +163,10 @@
         old.load();
         audio = next;
         wire(audio);
+        if (mark !== undefined) {
+          marked = mark;
+          dioxus.send({ type: "handed", mark });
+        }
       }, failed);
     };
     next.addEventListener("canplaythrough", take, { once: true });
