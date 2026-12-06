@@ -14,9 +14,14 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
 
 - **Everything is a segment.** `Session::groups` already holds albums and
   generated lists, and the queue already draws a header over each. What
-  is added by hand, a play next or an add to queue, joins an `Added`
-  segment, the one it lands next to when that is one, else a new one. A
-  queue loaded from a list of tracks is one too.
+  is added by hand, an add to queue, joins an `Added` segment, the one it
+  lands next to when that is one, else a new one. A queue loaded from a
+  list of tracks is one too. A track put next joins the segment it lands
+  in, the track playing's, whatever made it, so a play next never cuts an
+  album, a list or a mix in two; into a mix it goes through the mix's own
+  edit, *mix it in next*, so the mix stays one stream (`Op::PlayNext`
+  without a kind; servers before this made it an `Added` segment of its
+  own there, which split the segment).
 - **Progress needs nothing new.** What has played stays in the queue above
   the current track, so a segment's progress is how many of its members
   sit before it: "6 of 20 · 24 min left".
@@ -109,9 +114,10 @@ missing is an app that shows any of it, and a way to play it.
   is a new plan, the old one's start and something new, rendered as a new
   stream and put in place of the mix's rows still to come, the segment
   keeping its id; what has played and what is playing stay.
-  - *Replace…*, on a row still to come whose way in is not yet heard, or
-    in its menu, and *insert…*, on the line between two rows, or *add…*
-    under the last: a picker opens under the row (`ui/mix_pick.rs`) with
+  - *Replace…*, on a row still to come whose way in is not yet heard, and
+    *Insert after…*, on a row whose way out is not, the last's included,
+    both in the row's menu or on the DJ view's timeline (see below): a
+    picker opens under the row, or under the timeline (`ui/mix_pick.rs`), with
     the tracks that go best between the spot's neighbours, each with its
     cover, title and artist, the tempo change and key move of its way in
     and of its way out, each way's score and the two as one, and its way
@@ -223,8 +229,9 @@ Mix segments mix their own tracks; the rest of the queue plays tracks
 whole, one after the other. With *mixed* on, the whole queue is mixed:
 every two neighbours that mix are mixed into each other, the rest cut.
 
-- **On for every device.** `Session::mixed`, a chip beside *endless* in
-  the queue's head, and `Session::cut`, the style, in Settings beside the
+- **On for every device.** `Session::mixed`, a chip in the DJ view's
+  controls (beside *endless* in the queue's head until the DJ view), and
+  `Session::cut`, the style, there too and in Settings beside the
   generate knobs: *like a DJ*, from the best way out of a track to the best
   way into the next wherever they are, so tracks play in part as in a mix
   segment, or *mostly whole*, only from one of a track's last two phrases
@@ -270,8 +277,8 @@ every two neighbours that mix are mixed into each other, the rest cut.
   next row, found there rather than loaded. Only while the queue is mixed.
 - **The queue says how its rows join**: under a row, a short line where it
   is mixed into the next, a dashed one where it is cut, nothing where the
-  server has not got there yet; the chip says "mixing…" until it has said
-  how the track playing goes on.
+  server has not got there yet; the DJ view's chip says "mixing…" until
+  it has said how the track playing goes on.
 
 What renders need, which the mixed queue leans on most, the endless keeper's
 joins and the edits of a mix too:
@@ -329,23 +336,15 @@ mixes only inside a mix segment: going to a track's page to see where it
 can go was not practical. The queue shows it where the listening is
 handled.
 
-- **What mixes next, at the top of the queue** (`ui/mix_strip.rs`). Above
-  the cards, a strip of the tracks that mix best out of the one playing, as
-  `/api/mix/next` ranks them: each a small tile with its cover, title and
-  artist, how far its tempo moves to meet the track playing, the key move,
-  the way's score, the way in to hear, and one click to put it next. Next
-  is right after the track playing: into its mix, after it, as *mix it in
-  next* does, when the playing row is a track of a mix segment still
-  following its plan; else a plain play next, which the mixed queue then
-  mixes in when it is on. What the queue holds is left out, by id or as
-  another release of the same recording, and the strip keeps the server's
-  order. One `/api/mix/next` per track played, kept for the last eight
-  tracks, so the queue changing asks nothing. A line folds it, and it stays
-  folded from track to track; for a track with no mix analysis that line
-  says so and nothing else shows.
-- **The picker on every row and gap.** "replace…" on any row still to
-  come and "insert…" on any gap after the track playing, in every kind of
-  segment, not only mix segments: the same picker under the row, the
+- **What mixes next** was a strip at the top of the queue, of the tracks
+  that mix best out of the one playing. Tried, it took a lot of the queue's
+  room for something looked at now and then, and with the links on every
+  row's hover the queue read busy; it is the DJ view's shelf now, see
+  below, and the queue is a calm list of segments again.
+- **The picker on every row and gap.** *Replace…* on any row still to
+  come and *Insert after…* on any row from the track playing on, in its
+  menu, in every kind of segment, not only mix segments, and the same on
+  the DJ view's timeline: the same picker under the row, the
   tracks the server ranks between the rows either side, `/api/mix/between`,
   and a search. Outside a mix only the sides analysed for mixing are
   weighed, both left out saying so, and any track not queued can be chosen,
@@ -355,14 +354,15 @@ handled.
   names a row, so it carries the queue's version and is refused once the
   queue has moved; it never touches the track playing or one played, and
   puts in no track the queue holds. Inside a mix segment the picker and its
-  edits are as before. The links show on a row's hover where there is a
-  pointer, "insert…" at the row's foot over the gap it fills; on a touch
-  screen they are the row menu's *Replace…* and *Insert after…*, so the
-  queue reads no busier than it did.
+  edits are as before. The menu is the queue's only way in, so its rows
+  carry no links; a mix card, opened, keeps under each row a short faint
+  line of how it goes into the next.
 - **Drag to mix** (`ui/mix_drag.rs`, `assets/mix-drag.js`). A track dragged
   with a mouse from any list, search results, album and playlist pages,
-  favourites, the strip or the track page's cover, opens the queue if it
-  was shut and shows a marker at every gap still to come: green, amber or
+  favourites, the DJ view's shelf or the track page's cover, opens the
+  queue if it was shut, unless the DJ view is showing, and shows a marker
+  at every gap still to come, in the queue and on the DJ view's timeline,
+  only while it is dragged: green, amber or
   red with the combined score of its way in from the row before and its way
   out into the row after, "cut" where it does not mix but would go in
   plainly, "no mix" where the row before is a mix's and it does not mix in.
@@ -378,15 +378,68 @@ handled.
   up to 200 gaps, the same pair weighed once. A gap is named by the tracks
   either side, so a marker keeps its answer while rows move.
   The script follows mouse pointer events only, a touch screen keeping the
-  row menu's way in. It leaves the queue's own rows and cards to
-  `queue-drag.js`: it never picks up a press inside the queue's list, and
-  what it does pick up there, the strip's tiles, is nothing `queue-drag.js`
-  grabs. Nothing in the page moves while a track is dragged: the markers
-  are drawn by Rust, the script only follows the pointer, says which marker
-  is nearest, and scrolls the queue near its edges. A track is named to
-  Rust by its `data-track` and its menu tag, from which the shelf's row or
-  the space's track is found, and the track page offers its own track for a
-  track the space does not hold.
+  row menu's and the timeline's pickers. It leaves the queue's own rows and
+  cards to `queue-drag.js`: it never picks up a press inside the queue's
+  list, nor on the timeline's tracks. Nothing in the page moves while a
+  track is dragged: the markers are drawn by Rust, the script only follows
+  the pointer, says which marker is nearest in the queue or the timeline,
+  whichever it is over, and scrolls either near its edges, the timeline
+  sideways on a wide screen. A track is named to Rust by its `data-track`
+  and its menu tag, from which the shelf's row or the space's track is
+  found, and the track page offers its own track for a track the space does
+  not hold.
+
+## The DJ view
+
+The queue reads as segments, which is what most listening wants of it; how
+the tracks go into each other is wanted while mixing, and wants room. So
+it is a page of its own in the main area (`ui/dj.rs`, `View::Dj`), with
+back navigation like the others, reached from the queue head's "DJ ▸" chip,
+outlined while the queue is mixed, and a mix card's *open in DJ view*. On a
+phone, where the queue is a drawer over the main area, opening it shuts the
+drawer; beside it on a wide screen, the queue stays.
+
+- **Now.** The track playing, its cover, title and how it plays: in a mix
+  from X, in the mixed queue, or whole. Its waveform (`MixWave`, the track
+  page's, with its peaks) with the transition out of it over it: the
+  stretch where it mixes out, which is where the next track comes in,
+  shaded, and the bass swap a dashed line, in the track's own seconds from
+  the cue's `own` (the way's `out_at` when the server does not say); a line
+  that follows it, placed by the stream's seconds; and a countdown, "mixes
+  out in 0:42", then "mixing · bass swap in 0:12", or for a track that
+  does not mix into the next, "ends in". Whether it plays from a mix
+  segment's stream or a mixed queue's run's is one question,
+  `Session::streamed`. A track not analysed for mixing has no waveform, and
+  says so.
+- **Timeline.** The track playing and the next six in queue order, and
+  between each two how the one goes into the next: mixed, with the tempo
+  change, the key steps, the score and the way to hear (`mix_preview`); cut
+  where the mixed queue found no way; "mixing…" where it has not said; or
+  played whole while the queue is not mixed. Each track still to come has
+  *replace…* and a cross to drop it, each gap *insert…*, opening the picker
+  under the timeline: through the mix's own edits in a mix segment, with
+  `Op::Place` elsewhere, as in the queue (`mix_pick::DJ_PICKING` is the
+  view's own, so the queue beside it does not open the same one again).
+  Across the page on a wide screen, scrolled sideways; down it on a phone,
+  each gap an indented line with the join's line beside it. What an edit
+  says, refused or failed, shows under it as on the segment's card.
+- **Candidates** (`ui/dj_shelf.rs`, the strip's content, larger). The best
+  ways out of the track before a gap, as `/api/mix/next` ranks them, each a
+  tile with its cover, title and artist, the tempo and key move, the score,
+  the way to hear and one click to put it in that gap. The gap is the one
+  after the track playing unless another is clicked in the timeline, so
+  "put" is "put next" by default: into its mix by *mix it in next* when the
+  playing row follows a mix's plan, else a plain play next, which joins the
+  segment playing. Further on it goes in as a track dropped there, weighed
+  there first with `/api/mix/fits`. Ways out of one track rather than
+  between two: that is how a DJ looks for the next record, one request kept
+  per track for the last eight; the ranking between two is the gap's
+  picker, a click away. Tiles drag onto any gap of the timeline or the
+  queue, with the green, amber and red markers of drag to mix. What the
+  queue holds is left out, by id or as another release of the recording.
+- **Controls.** *mixed*, with "mixing…" until the server has said how the
+  track playing goes on, and the cut style, *like a DJ* or *mostly whole*,
+  which Settings keeps too.
 
 ## Steps
 
@@ -408,6 +461,7 @@ handled.
 | 14 | The mixed queue: `mixed` and the cut style on the session, the server's mixer laying runs over the queue, runs played as mix segments are, gapless cuts between sources, the chip, the setting and the row marks | L | mixed-queue |
 | 15 | Renders take over another's stream where their plans agree, frames without the bit reservoir; stretches rendered out of order for a far skip; the track itself played until its stream is there | L | mixed-queue |
 | 16 | Mixing seen from the queue: the strip of what mixes next from the track playing, the picker on every row and gap with `Op::Place`, a track dragged over the queue showing how it mixes at each gap from `/api/mix/fits` | L | mix-in-queue |
+| 17 | The DJ view: the track playing's waveform with its transition and a countdown, a timeline of the next tracks and how each goes into the next with replace, drop and insert, the shelf of candidates out of a chosen gap's track, the mixed and cut controls; the queue calm again, a track put next joining the segment playing | L | dj-view |
 
 ## Open questions
 
