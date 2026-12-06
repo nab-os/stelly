@@ -5,6 +5,7 @@
 //! server, and what the client knows of it is what it has been told.
 
 pub mod crawler;
+mod dj_export;
 pub mod family;
 pub mod generate;
 pub mod icons;

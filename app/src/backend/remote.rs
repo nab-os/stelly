@@ -5,7 +5,7 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixPlan, MixQueue, MixRender,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBrief, MixPlan, MixQueue, MixRender,
     MixSelect, MixSetRequest, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
@@ -800,6 +800,42 @@ impl Remote {
     pub async fn delete_mix(&self, id: i64) -> Result<()> {
         let path = format!("/api/mixes/{id}");
         self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// The programs a saved mix can be exported for.
+    pub async fn export_targets(&self) -> Result<Vec<ExportTarget>> {
+        self.get("/api/mix/exports/targets").await
+    }
+
+    /// Have the server write a saved mix's folder for a DJ program.
+    pub async fn export_mix(&self, id: i64, request: &ExportRequest) -> Result<ExportJob> {
+        self.post(&format!("/api/mixes/{id}/export"), request).await
+    }
+
+    /// How an export is getting on.
+    pub async fn export_job(&self, job: &str) -> Result<ExportJob> {
+        self.get(&format!("/api/mix/exports/{job}")).await
+    }
+
+    /// Done with an export: the server throws its folder away.
+    pub async fn forget_export(&self, job: &str) -> Result<()> {
+        let path = format!("/api/mix/exports/{job}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// File `n` of a written export, handed to `piece` as it comes: a track
+    /// is tens of megabytes, never held whole. No overall timeout, which a
+    /// slow connection would run out of on a big file.
+    pub async fn export_file(&self, job: &str, n: usize, mut piece: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let path = format!("/api/mix/exports/{job}/files/{n}");
+        let sent = self.http.get(self.url(&path)).bearer_auth(&self.token).send().await;
+        let response = Self::check(sent.with_context(|| format!("GET {}", self.url(&path)))?).await?;
+        let mut body = response.bytes_stream();
+        while let Some(bytes) = body.next().await {
+            piece(&bytes.context("reading the file")?)?;
+        }
         Ok(())
     }
 

@@ -1,7 +1,7 @@
 //! Saved mixes: a mix in the queue kept by its card's "save", listed under
 //! Library beside the playlists, and opened to its tracks and the
 //! transitions between them, to play again, export to the provider as a
-//! playlist, rename or delete.
+//! playlist or for DJ software (see `dj_export`), rename or delete.
 //!
 //! The server keeps a mix's plan, not its render, see `server/src/mixes.rs`.
 //! Played again, the plan goes to `/api/mix/render` as a mix made now does,
@@ -10,6 +10,7 @@
 //! the page says so, and offers to plan a mix of as many tracks again from
 //! its first one.
 
+use super::dj_export::{DjExport, DjExports};
 use super::generate::{failure, is_stale_plan, Generator};
 use super::library::{Library, Scope, View};
 use super::mix_next::{detail, drops_note, score_class};
@@ -42,6 +43,8 @@ pub struct Mixes {
     notes: Signal<HashMap<i64, Note>>,
     /// The last word on saving each mix in the queue, by its group.
     saving: Signal<HashMap<u64, Note>>,
+    /// The exports for DJ software, going or done.
+    pub(super) dj: DjExports,
 }
 
 impl Mixes {
@@ -52,6 +55,7 @@ impl Mixes {
             stale: Signal::new(HashSet::new()),
             notes: Signal::new(HashMap::new()),
             saving: Signal::new(HashMap::new()),
+            dj: DjExports::new(),
         }
     }
 
@@ -503,6 +507,8 @@ fn SavedMixPage(opened: Opened) -> Element {
                     }
                 },
             }
+
+            DjExport { id }
 
             if stale {
                 div { class: "actions",

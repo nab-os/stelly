@@ -139,6 +139,26 @@ missing is an app that shows any of it, and a way to play it.
   ("plan the mix again"): the page says so and offers a mix of as many
   tracks planned again from its first. The provider's playlist is the
   tracks alone. The DJ exports take a saved mix's plan.
+  Step 12 runs stelly-mix's `export::write` on the server, which has the
+  analyses, the provider and stelly-mix: `POST /api/mixes/{id}/export`
+  with a target and a quality starts a job, one at a time across the
+  server, that fetches each track whole through the provider's bulk lane,
+  streamed to disk under `Paths::export_dir` (apart from the excerpt cache
+  and the renders, whose eviction would delete it), then writes the folder
+  and throws the fetched copies away. The app follows it at
+  `/api/mix/exports/{job}`, then fetches the folder a file at a time from
+  `/api/mix/exports/{job}/files/{n}` rather than as one archive: no zip on
+  either side, each file streamed to disk as it comes, and the bar counts
+  bytes. Rekordbox's XML and Traktor's collection name the tracks by the
+  server's path, so the app moves those paths to where the folder lands
+  (`stelly_core::export::relocate`, which a server test holds to
+  stelly-mix's spelling), then forgets the job; one never fetched goes
+  after an hour. Desktop only, the folder asked for in the system's dialog
+  (`rfd`, already in the build through dioxus-desktop). The tracks come in
+  CD quality unless another is chosen: Serato's and Mixxx's cues go into
+  FLAC files only. stelly-mix's reference render and the cue sheet over it
+  are left out, the whole set in memory being more than the server has to
+  spare; a saved mix plays again as a stream instead.
 - **The track page shows the mix's view of a track.** Its waveform with
   bars, phrases, sections and drops, and where to go next, each transition
   one click from being heard. The waveform needs peaks, which the server
@@ -164,7 +184,7 @@ missing is an app that shows any of it, and a way to play it.
 | 9 | Track page: where to go next from `/api/mix/next`, each transition rendered on asking and played | M | |
 | 10 | Track page: the waveform with bars, phrases, sections and drops; peaks kept by the server | M | |
 | 11 | Saved mixes under Library: play again, export to the provider as a playlist | M | |
-| 12 | DJ exports from the desktop app: the server hands over the files and stelly-mix's export writes the folder | L | |
+| 12 | DJ exports from the desktop app: the server fetches the tracks and writes the folder with stelly-mix's export, the app saves it where it is asked, its library paths moved there | L | |
 | 13 | Retire stelly-mix's app: README pointing to Stelly, `app/` removed, library and command line kept | S | mix |
 
 ## Open questions
@@ -182,6 +202,9 @@ missing is an app that shows any of it, and a way to play it.
   going on again at seven; nobody listening for half an hour throws the
   render away. Step 6 kept it there: the output says where it is every
   half minute, every few seconds while it waits for the render.
-- DJ exports want the tracks as files: the server fetches them as it does
-  to analyse them, and hands them to the desktop app, which is the only
-  one that writes a folder.
+- DJ exports want the tracks as files: decided in step 12, the server
+  fetches them whole, in the quality asked for, and writes the folder with
+  stelly-mix; the desktop app, the only one that writes a folder, fetches
+  it file by file and moves the paths in its library files to where it
+  lands. No reference render or cue sheet: a whole set rendered at once
+  is more memory than the server has.

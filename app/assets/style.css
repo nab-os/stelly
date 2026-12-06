@@ -2080,3 +2080,9 @@ span.path-end {
 @media (prefers-reduced-motion: reduce) {
   .tour-ring, .tour-card.placed { transition: none; }
 }
+
+/* A saved mix's export for DJ software: the programs, each with what it
+   will not manage beside it. */
+.dj-export .list { margin-top: 4px; }
+.dj-export-target { cursor: default; gap: 10px; }
+.dj-export-target .muted { font-size: 12px; }
