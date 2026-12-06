@@ -55,7 +55,7 @@ struct Found {
 /// described it in `qobuz_json`: that is the provider's own shape, so it
 /// becomes `legacy_json`, for `import` to convert, beside an empty
 /// `meta_json`. Albums gain their cover, and mix analyses their drops'
-/// version.
+/// version and their tempo.
 fn migrate(conn: &mut SqliteConnection) -> Result<()> {
     if has_column(conn, "features", "essentia_json")? {
         conn.batch_execute("DROP TABLE features")
@@ -76,6 +76,15 @@ fn migrate(conn: &mut SqliteConnection) -> Result<()> {
     // Mix analyses from before drops: none of them has any.
     if has_column(conn, "mix", "version")? && !has_column(conn, "mix", "drops")? {
         conn.batch_execute("ALTER TABLE mix ADD COLUMN drops INTEGER")?;
+    }
+    // Mix analyses from before their tempo had a column: read from the
+    // entries, once. Every entry is walked, a minute or two on a large one.
+    if has_column(conn, "mix", "version")? && !has_column(conn, "mix", "bpm")? {
+        conn.batch_execute(
+            "ALTER TABLE mix ADD COLUMN bpm REAL;
+             UPDATE mix SET bpm = json_extract(entry_json, '$.analysis.grid.bpm');",
+        )
+        .context("reading the mix analyses' tempos into their column")?;
     }
     Ok(())
 }
@@ -654,6 +663,22 @@ mod tests {
         // Kept, with none.
         let found = diesel::sql_query("SELECT COUNT(*) AS n FROM mix WHERE drops IS NULL").get_result::<Found>(&mut conn).unwrap();
         assert_eq!(found.n, 1);
+    }
+
+    #[test]
+    fn mix_analyses_from_before_their_tempo_gain_it() {
+        let dir = scratch("mix-bpm");
+        let mut conn = connect(&dir.join("stelly.db"), Duration::from_secs(1)).unwrap();
+        conn.batch_execute(
+            "CREATE TABLE mix (track_id INTEGER PRIMARY KEY, version INTEGER NOT NULL, entry_json TEXT NOT NULL, analysed_at TEXT NOT NULL, drops INTEGER);
+             INSERT INTO mix VALUES (1, 1, '{\"analysis\":{\"grid\":{\"bpm\":127.5}}}', '', NULL), (2, 1, '{\"analysis\":{\"grid\":null}}', '', NULL);",
+        )
+        .unwrap();
+        ensure_schema(&mut conn).unwrap();
+        let found = diesel::sql_query("SELECT COUNT(*) AS n FROM mix WHERE bpm = 127.5").get_result::<Found>(&mut conn).unwrap();
+        assert_eq!(found.n, 1);
+        let found = diesel::sql_query("SELECT COUNT(*) AS n FROM mix WHERE bpm IS NULL").get_result::<Found>(&mut conn).unwrap();
+        assert_eq!(found.n, 1, "no grid, no tempo");
     }
 
     fn scratch(name: &str) -> PathBuf {

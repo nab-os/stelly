@@ -425,8 +425,10 @@ impl SpaceService {
                 let atlas = navigator.atlas.clone().unwrap_or_else(|| loaded.engine.atlas_or_build());
                 navigator.excursion(*seed, *skip, count, request.penalty, history, &atlas, &constraints, PATH_BUDGET)
             }
-            (Recipe::Wave { seed, shape, reach, skip }, _) => {
-                let energy = loaded.engine.energy();
+            // `embedding` holds CLAP's energy and danceability directions,
+            // one after the other, when the text tower gave them.
+            (Recipe::Wave { seed, shape, reach, skip }, axes) => {
+                let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)
             }
         })

@@ -50,6 +50,7 @@ pub struct Engine {
     /// first time a wave asks: a sort of the space, well under a second.
     energy: OnceLock<Arc<Vec<f32>>>,
     data_dir: PathBuf,
+    db_path: PathBuf,
 }
 
 impl Engine {
@@ -69,6 +70,7 @@ impl Engine {
             atlas: OnceLock::new(),
             energy: OnceLock::new(),
             data_dir: data_dir.to_path_buf(),
+            db_path: db_path.to_path_buf(),
         })
     }
 
@@ -108,10 +110,30 @@ impl Engine {
             .clone()
     }
 
-    /// Every track's energy, as its percentile in the space.
-    pub fn energy(&self) -> Arc<Vec<f32>> {
+    /// Every track's energy, as its percentile in the space, see `energy`.
+    /// `axes` are CLAP's energy and danceability directions, when the text
+    /// tower is there to give them. Worked out the first time a wave asks,
+    /// and kept: the tempos in it are the mix analyses' as they stood then,
+    /// one analysed since counts from the next load of the space.
+    pub fn energy(&self, axes: Option<(&[f32], &[f32])>) -> Arc<Vec<f32>> {
         self.energy
-            .get_or_init(|| Arc::new(crate::energy::energy(&self.space, &self.catalog())))
+            .get_or_init(|| {
+                let started = std::time::Instant::now();
+                let ids = &self.space.manifest.track_ids;
+                let tempo = crate::db::mix_tempo(&self.db_path, ids);
+                let loudness = crate::db::loudness(&self.db_path, ids);
+                let catalog = self.catalog();
+                let sources = crate::energy::Sources { tempo: &tempo, loudness: &loudness, axes };
+                let energy = crate::energy::energy(&self.space, &catalog, &sources);
+                let known = tempo.iter().filter(|t| t.is_finite()).count();
+                eprintln!(
+                    "energy: {} tracks, {known} with a tempo from their mix analysis, CLAP axes {}, in {:.1?}",
+                    tempo.len(),
+                    if axes.is_some() && catalog.clap.is_some() { "from the text tower" } else { "from the space" },
+                    started.elapsed()
+                );
+                Arc::new(energy)
+            })
             .clone()
     }
 
