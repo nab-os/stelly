@@ -15,8 +15,9 @@
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 
 use super::generate::{describe, Generator, Pending, Recipe};
+use super::mix_edit::{remove_row, ways_under, WayLine};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
-use super::player::{clear_queue, drop_group, move_group, move_to, play_at, remove_at, set_endless, set_upcoming, skip_group, Player};
+use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
 use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
@@ -130,7 +131,7 @@ pub fn QueueView() -> Element {
                 }
                 Some("remove") => {
                     if let Some(index) = at("index") {
-                        remove_at(player, index);
+                        remove_row(player, generator, index);
                     }
                 }
                 Some("move-group") => {
@@ -414,6 +415,7 @@ fn QueueRows() -> Element {
 #[component]
 fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
     let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
     let library = use_context::<Library>();
     let mut menu = use_context::<ContextMenu>().0;
     let open = use_context::<Folds>().open;
@@ -454,6 +456,21 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             })
             .collect()
     };
+    // In a mix, how each row goes on into the next, drawn under it. Peeked
+    // as the lengths are, and only for an opened mix.
+    let mixing = run.segment.as_ref().is_some_and(|(group, _)| matches!(group.kind, GroupKind::Mix(_)));
+    let ways = if opened && mixing {
+        let session = Session {
+            queue: player.queue.peek().clone(),
+            groups: player.groups.peek().clone(),
+            index,
+            position: player.position.peek().0,
+            ..Session::default()
+        };
+        ways_under(&session, rows.clone())
+    } else {
+        vec![None; rows.len()]
+    };
 
     rsx! {
         div {
@@ -475,7 +492,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             }
             if opened {
                 ol { class: "card-rows",
-                    for (((row, track), key), length) in rows.clone().zip(tracks).zip(keys).zip(lengths) {
+                    for ((((row, track), key), length), way) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways) {
                         li {
                             key: "{key}",
                             class: if row == index { "queue-row playing" } else { "queue-row" },
@@ -502,12 +519,15 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
                             span { class: "muted duration", "{length}" }
                             button {
                                 class: "queue-remove",
-                                title: "remove from the queue",
+                                title: if mixing && row > index { "drop from the mix, mixing across where it was" } else { "remove from the queue" },
                                 onclick: move |event: Event<MouseData>| {
                                     event.stop_propagation();
-                                    remove_at(player, row);
+                                    remove_row(player, generator, row);
                                 },
                                 {icons::close()}
+                            }
+                            if let Some((group, way, open)) = way {
+                                WayLine { group, track_id: track.id, way, open }
                             }
                         }
                     }

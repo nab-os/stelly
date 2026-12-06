@@ -1382,6 +1382,25 @@ span.path-end {
 .queue-remove:hover:not(:disabled) { background: rgba(247, 118, 142, 0.15); }
 .queue-remove .icon { width: 16px; height: 16px; }
 
+/* Under a row of a mix, how it goes on into the next: a thin line of its
+   own, under the row's text, which the row wraps onto. */
+.queue-row { flex-wrap: wrap; }
+.way-line {
+  flex-basis: 100%;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  margin: -2px 0 -4px 50px;
+  padding-top: 2px;
+  border-top: 1px dashed var(--row-hover);
+  cursor: default;
+}
+.way-line .muted { font-size: 11px; flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.way-mark { color: var(--muted); font-size: 11px; flex: none; }
+.way-warn { color: var(--danger); font-size: 11px; flex: none; }
+.way-line .link { font-size: 11px; flex: none; }
+
 @media (hover: hover) and (pointer: fine) {
   .queue-row:hover { background: var(--row-hover); }
   .queue-row:hover .queue-remove { visibility: visible; }

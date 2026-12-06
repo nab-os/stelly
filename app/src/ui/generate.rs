@@ -48,7 +48,7 @@ pub enum Mode {
 /// Minutes a set is planned for, per track asked for: a track in a mix is
 /// heard from its best way in to its best way out, a few minutes, and the
 /// plan is cut to the count after.
-const MIX_MINUTES_PER_TRACK: f64 = 4.0;
+pub(crate) const MIX_MINUTES_PER_TRACK: f64 = 4.0;
 
 impl Mode {
     pub fn label(self) -> &'static str {
@@ -651,16 +651,7 @@ async fn make_mix(seed: i64, like: Option<String>, count: usize, generator: Gene
     generator.doing("starting the render…");
     let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(seed, &err))?;
     generator.doing("fetching its tracks…");
-    let rows = backend().space_tracks(plan.tracks.clone()).await.unwrap_or_default();
-    super::remember(rows.iter());
-    let tracks: Vec<RemoteTrack> = plan
-        .tracks
-        .iter()
-        .map(|&id| match rows.iter().find(|row| row.track_id == id) {
-            Some(row) => as_remote(row),
-            None => RemoteTrack { id, title: super::side::title_for(id), streamable: true, ..Default::default() },
-        })
-        .collect();
+    let tracks = mix_rows(&plan.tracks, &[]).await;
     let from = tracks.first().map_or_else(|| super::side::title_for(seed), |track| track.title.clone());
     let kind = GroupKind::Mix(MixSegment {
         from,
@@ -674,10 +665,27 @@ async fn make_mix(seed: i64, like: Option<String>, count: usize, generator: Gene
     Ok((tracks, kind))
 }
 
+/// A mix's tracks as rows of the queue, in its order: those of `known` as
+/// they are, the rest from the space's rows. One the space does not hold
+/// still gets a row, under the name it is known by, so the mix's rows stay
+/// in its order and its stream plays through.
+pub(crate) async fn mix_rows(ids: &[i64], known: &[RemoteTrack]) -> Vec<RemoteTrack> {
+    let wanted: Vec<i64> = ids.iter().copied().filter(|id| !known.iter().any(|track| track.id == *id)).collect();
+    let rows = if wanted.is_empty() { Vec::new() } else { backend().space_tracks(wanted).await.unwrap_or_default() };
+    super::remember(rows.iter());
+    ids.iter()
+        .map(|&id| match (known.iter().find(|track| track.id == id), rows.iter().find(|row| row.track_id == id)) {
+            (Some(track), _) => track.clone(),
+            (None, Some(row)) => as_remote(row),
+            (None, None) => RemoteTrack { id, title: super::side::title_for(id), streamable: true, ..Default::default() },
+        })
+        .collect()
+}
+
 /// Why a mix could not be made, in words: the server's own message, except
 /// for the track it was to start from having no analysis for mixing, which
 /// is said with what to do about it.
-fn mix_failure(seed: i64, err: &anyhow::Error) -> String {
+pub(crate) fn mix_failure(seed: i64, err: &anyhow::Error) -> String {
     let message = format!("{err:#}");
     let title = super::side::title_for(seed);
     if message.contains(&format!("track {seed} has no mix analysis")) {

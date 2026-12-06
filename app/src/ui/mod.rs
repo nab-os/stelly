@@ -10,6 +10,7 @@ pub mod generate;
 pub mod icons;
 pub mod library;
 pub mod menu;
+pub mod mix_edit;
 mod mix_next;
 mod mix_preview;
 #[cfg(target_os = "android")]

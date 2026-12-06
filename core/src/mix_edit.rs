@@ -87,12 +87,19 @@ pub fn unrepeated(rest: MixPlan, taken: &HashSet<i64>) -> MixPlan {
 }
 
 /// The plan without its track at `at`, the track before it mixed into the
-/// one after by `across`. Without its last track, simply shorter. `None`
-/// for the first track, whose way in there is none to replan, and for a
-/// way across that does not go into the track after it.
+/// one after by `across`. Without its first or last track, simply shorter,
+/// with nothing to mix across. `None` for a way across that does not go
+/// into the track after it, or a plan that would be left with one track,
+/// which is no mix.
 pub fn dropped(plan: MixPlan, at: usize, across: Option<MixWay>) -> Option<MixPlan> {
-    if at == 0 || at >= plan.tracks.len() {
+    if at >= plan.tracks.len() || plan.tracks.len() < 3 {
         return None;
+    }
+    if at == 0 {
+        let mut plan = plan;
+        plan.tracks.remove(0);
+        plan.ways.remove(0);
+        return Some(plan);
     }
     if at + 1 == plan.tracks.len() {
         return Some(plan.first(at));
@@ -127,6 +134,25 @@ pub fn inserted(plan: MixPlan, after: usize, into: MixWay, out: Option<MixWay>) 
         }
     }
     Some(plan)
+}
+
+/// The first track of `old` whose way out `new` changes: from where the two
+/// plans part, whichever way they do. `None` for the same plan.
+pub fn first_change(old: &MixPlan, new: &MixPlan) -> Option<usize> {
+    if old.tracks == new.tracks && old.ways == new.ways {
+        return None;
+    }
+    let mut k = 0;
+    loop {
+        if old.tracks.get(k).is_none() || old.tracks.get(k) != new.tracks.get(k) {
+            // Another track here: the way into it, out of the one before.
+            return Some(k.saturating_sub(1));
+        }
+        if old.ways.get(k) != new.ways.get(k) {
+            return Some(k);
+        }
+        k += 1;
+    }
 }
 
 /// The way into `to` among `ways`, the best of them when there are several.
@@ -177,9 +203,12 @@ mod tests {
         assert_eq!(dropped.tracks, vec![1, 2, 4]);
         assert_eq!(dropped.ways.iter().map(|way| (way.to, way.score)).collect::<Vec<_>>(), vec![(2, 0.5), (4, 0.9)]);
 
-        // The last is just cut off, and the first has no way in to replan.
+        // The last and the first are just cut off, and a mix of two would
+        // be left with one track.
         assert_eq!(super::dropped(plan(&[1, 2, 3]), 2, None).unwrap().tracks, vec![1, 2]);
-        assert_eq!(super::dropped(plan(&[1, 2, 3]), 0, Some(way(2, 0.5))), None);
+        let first = super::dropped(plan(&[1, 2, 3]), 0, None).unwrap();
+        assert_eq!((ways_to(&first), first.tracks), (vec![3], vec![2, 3]));
+        assert_eq!(super::dropped(plan(&[1, 2]), 1, None), None);
         // A way across into anything but the track after does not do.
         assert_eq!(super::dropped(plan(&[1, 2, 3, 4]), 2, Some(way(3, 0.9))), None);
         assert_eq!(super::dropped(plan(&[1, 2, 3, 4]), 2, None), None);
@@ -197,6 +226,20 @@ mod tests {
         assert_eq!(inserted(plan(&[1, 2, 3]), 1, way(7, 0.8), None), None, "no way out into 3");
         assert_eq!(inserted(plan(&[1, 2, 3]), 1, way(7, 0.8), Some(way(1, 0.6))), None);
         assert_eq!(inserted(plan(&[1, 2, 3]), 0, way(3, 0.8), Some(way(2, 0.6))), None, "already in it");
+    }
+
+    #[test]
+    fn an_edit_changes_the_mix_from_the_first_way_out_it_touches() {
+        let old = plan(&[1, 2, 3, 4]);
+        assert_eq!(first_change(&old, &old), None);
+        assert_eq!(first_change(&old, &joined(old.clone().first(2), plan(&[2, 8, 9])).unwrap()), Some(1));
+        assert_eq!(first_change(&old, &dropped(old.clone(), 2, Some(way(4, 0.9))).unwrap()), Some(1));
+        assert_eq!(first_change(&old, &dropped(old.clone(), 3, None).unwrap()), Some(2), "3 no longer mixes out");
+        assert_eq!(first_change(&old, &dropped(old.clone(), 0, None).unwrap()), Some(0));
+        assert_eq!(first_change(&old, &inserted(old.clone(), 3, way(7, 0.5), None).unwrap()), Some(3));
+        let mut rescored = old.clone();
+        rescored.ways[2].score = 0.1;
+        assert_eq!(first_change(&old, &rescored), Some(2));
     }
 
     #[test]

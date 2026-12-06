@@ -44,6 +44,8 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
   another mix yet: one planned from its last track would be a second
   stream starting on the track the first one ends with, heard twice where
   the two meet, and joining them is replanning a mix's rest, step 8's.
+  Step 8 made that possible: carrying a mix on would be its last track
+  kept and a set planned on from it, a step 8 replan without the replan.
 
 ## Mixing in Stelly
 
@@ -78,9 +80,45 @@ missing is an app that shows any of it, and a way to play it.
   at each swap as at the end of a track, and finds the next one where the
   stream already is, so nothing reloads. A row moved out of the plan's
   order, or next to one moved or removed, plays as a plain track.
-- **Edited in the queue.** A mix segment, opened, shows its tracks and the
-  transitions between them; keep the mix to here and replan the rest, add
-  a track, drop one. What is already rendered and still wanted stays.
+- **Edited in the queue.** A mix segment, opened, shows its tracks and,
+  under each that goes on into the next, a thin line with the way it does:
+  out at, in at, the tempo change, the key steps and the score. Every edit
+  is a new plan, the old one's start and something new, rendered as a new
+  stream and put in place of the mix's rows still to come, the segment
+  keeping its id; what has played and what is playing stay.
+  - *Replan from here*, on a row's line or its menu: the mix kept to that
+    track, and a set planned on from it, as `like` as the mix, as many
+    tracks as followed it, cut before anything the queue has played or the
+    kept part holds, since the set planner takes no list of tracks to
+    leave out. Being the same planner from the same track, it can come out
+    as it was, which is said rather than rendered again.
+  - *Mix it in next*, from a track's menu: into the mix playing, or the
+    next one to come, right after the track it is on, by the best way the
+    server ranks from that track into it and from it into the track that
+    followed, the rest as it was; with no way out into that track, the rest
+    is planned on from it. As a DJ takes a request: anywhere further on the
+    listener waits for it, and finding the best place among all the
+    neighbours would rank every track's ways out per track of the mix.
+  - *Drop*, the cross on a row still to come, its swipe or its menu: the
+    track before it mixed straight into the one after, or, when those two
+    do not mix, the rest planned on from the one before. Should the edit
+    fail the row goes all the same, as a plain removal.
+  - An edit never changes a way out already being heard: from the moment
+    a track starts mixing out, the edits begin at the next one.
+  - **What plays meanwhile.** A render is laid out from its first track
+    on, so two plans that start alike sound alike, to the moment, up to
+    where the last track they share starts mixing out. Until then the old
+    stream is as good as the new one, and the session's place means the
+    same in both. The output plays on in the old stream while the new one
+    renders from the top, the server told where the listener is; once it
+    is twenty seconds past them, a second audio element starts the new
+    stream a few seconds ahead and takes over when the first gets there,
+    without a gap. When that cannot be done in time, or the shared part
+    runs out first, or the mix is paused, the element is sent to the new
+    stream itself at the same moment, a load's short gap, and a wait for
+    the render if it is not there yet. Nothing playing is cut. Rendering
+    the kept part again is the cost: the server does not yet start a
+    render from another's bytes.
 - **Kept and handed over.** A mix can be saved, listed under Library,
   played again, exported to the provider as a playlist, or exported for DJ
   software as stelly-mix does today: Rekordbox and Engine XML, Traktor

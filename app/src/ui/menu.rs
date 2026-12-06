@@ -12,10 +12,11 @@
 //! since gone.
 
 use super::generate::{Generator, Mode, PathEnd};
+use super::mix_edit::{add_to_mix, has_mix, keep_to, remove_row};
 use super::library::{add_to_space, Library};
 use super::player::{
     clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_next, play_list,
-    remove_at, Player,
+    Player,
 };
 use crate::session::GroupKind;
 use super::{glimpse, open_remote_track, space_track, Blocklist, LocalIds, MapView, Selection};
@@ -463,6 +464,7 @@ fn ShelfArtistItems(index: usize, similar: bool) -> Element {
 
 #[component]
 fn QueueItems(index: usize) -> Element {
+    let generator = use_context::<Generator>();
     let player = use_context::<Player>();
     let library = use_context::<Library>();
     let local = use_context::<LocalIds>();
@@ -476,7 +478,18 @@ fn QueueItems(index: usize) -> Element {
 
     let mut menu = menu;
     let total = player.queue.read().len();
-    let playing = *player.index.read() == index;
+    let current = *player.index.read();
+    let playing = current == index;
+    // Its mix, when it is a track of one, and whether a mix is there to
+    // take it when it is not.
+    let mix = player
+        .groups
+        .read()
+        .iter()
+        .find(|group| group.tracks.contains(&track.id))
+        .filter(|group| matches!(group.kind, GroupKind::Mix(_)))
+        .map(|group| group.id);
+    let can_add = mix.is_none() && index > current && has_mix(player);
 
     rsx! {
         div { class: "menu-head",
@@ -525,14 +538,46 @@ fn QueueItems(index: usize) -> Element {
             "Move down"
         }
 
+        if let Some(group) = mix.filter(|_| index >= current) {
+            div { class: "menu-rule" }
+            button {
+                class: "menu-item",
+                title: "keep the mix as it is to this track and plan the rest anew from it",
+                onclick: {
+                    let id = track.id;
+                    move |_| {
+                        keep_to(player, generator, group, id);
+                        menu.set(None);
+                    }
+                },
+                "Replan the mix from here"
+            }
+        }
+        if can_add {
+            div { class: "menu-rule" }
+            button {
+                class: "menu-item",
+                title: "mix it into the mix, right after the track it is on",
+                onclick: {
+                    let track = track.clone();
+                    move |_| {
+                        add_to_mix(player, generator, track.clone());
+                        menu.set(None);
+                    }
+                },
+                "Mix it in next"
+            }
+        }
+
         div { class: "menu-rule" }
         button {
             class: "menu-item danger",
             onclick: move |_| {
-                remove_at(player, index);
+                // Out of its mix, mixed across, when it is one's.
+                remove_row(player, generator, index);
                 menu.set(None);
             },
-            "Remove from queue"
+            if mix.is_some() && index > current { "Drop from the mix" } else { "Remove from queue" }
         }
         button {
             class: "menu-item danger",
@@ -553,6 +598,7 @@ fn QueueItems(index: usize) -> Element {
 #[component]
 fn GenerationItems(track_id: i64) -> Element {
     let generator = use_context::<Generator>();
+    let player = use_context::<Player>();
     let library = use_context::<Library>();
     let mut selection = use_context::<Selection>().0;
     let mut menu = use_context::<ContextMenu>().0;
@@ -608,6 +654,19 @@ fn GenerationItems(track_id: i64) -> Element {
                 menu.set(None);
             },
             "Start a mix here"
+        }
+        if has_mix(player) {
+            button {
+                class: "menu-item",
+                title: "mix it into the mix in the queue, right after the track it is on",
+                onclick: move |_| {
+                    if let Some(track) = super::space_row_or_glimpse(track_id).map(|meta| super::generate::as_remote(&meta)) {
+                        add_to_mix(player, generator, track);
+                    }
+                    menu.set(None);
+                },
+                "Mix it in next"
+            }
         }
         button {
             class: "menu-item",
