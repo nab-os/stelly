@@ -1,7 +1,8 @@
 //! Dragging a track onto the queue, from any list of tracks: search results,
-//! album and playlist pages, favourites, the queue's strip of what to mix
-//! next, the track page. While it is dragged, every gap still to come in the
-//! queue shows whether the track would mix in there: a marker, green, amber
+//! album and playlist pages, favourites, the DJ view's shelf of candidates,
+//! the track page. While it is dragged, every gap still to come in the
+//! queue, and in the DJ view's timeline when it is showing, shows whether
+//! the track would mix in there: a marker, green, amber
 //! or red, with the score of the way in from the row before and the way out
 //! into the row after as one, see `bridges::combined` on the server. Let go
 //! on a gap, it goes in there: into a mix by those ways when the row before
@@ -167,8 +168,8 @@ fn known_track(library: Library, blocklist: &Blocklist, id: Option<i64>, menu: O
     (Some(id), track)
 }
 
-/// Follow the drags `mix-drag.js` reports. Called once, by the queue's
-/// drawer, which stays mounted.
+/// Follow the drags `mix-drag.js` reports, onto the queue or the DJ view's
+/// timeline alike. Called once, by the queue's drawer, which stays mounted.
 pub fn use_mix_drag() {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
@@ -185,7 +186,8 @@ pub fn use_mix_drag() {
                     let (Some(track_id), track) = known_track(library, &blocklist, id, menu.as_ref()) else { continue };
                     let next = *count.peek() + 1;
                     count.set(next);
-                    start(player, next, track_id, track);
+                    let in_dj = *library.view.peek() == super::library::View::Dj;
+                    start(player, next, track_id, track, in_dj);
                 }
                 Some("drop") => {
                     let Some(at) = message.get("at").and_then(|v| v.as_u64()) else { continue };
@@ -206,13 +208,14 @@ pub fn use_mix_drag() {
     });
 }
 
-/// A drag has started: shown at once, the queue opened if it was shut, and
+/// A drag has started: shown at once, the queue opened if it was shut, unless
+/// the DJ view is showing, whose timeline takes the track too, and
 /// the server asked how the track goes in at every gap still to come.
-fn start(player: Player, id: u64, track_id: i64, track: Option<RemoteTrack>) {
+fn start(player: Player, id: u64, track_id: i64, track: Option<RemoteTrack>, in_dj: bool) {
     let queue = player.queue.peek().clone();
     let index = *player.index.peek();
     let queued = queue.iter().any(|row| row.id == track_id);
-    let opened_queue = !*player.queue_open.peek();
+    let opened_queue = !in_dj && !*player.queue_open.peek();
     if opened_queue {
         let mut queue_open = player.queue_open;
         queue_open.set(true);

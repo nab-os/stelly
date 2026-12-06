@@ -170,6 +170,8 @@ pub enum View {
     /// One track, everything known about it, laid out to be screenshotted.
     Track(RemoteTrack),
     Settings,
+    /// What is playing as a DJ sees it, see `super::dj`.
+    Dj,
     /// What the liked artists have released lately, newest first.
     Releases,
 }
@@ -197,6 +199,7 @@ impl View {
             View::Artist(_) => "artist".into(),
             View::Track(_) => "track".into(),
             View::Settings => "settings".into(),
+            View::Dj => "DJ".into(),
             View::Releases => "new releases".into(),
         }
     }
@@ -237,7 +240,7 @@ impl View {
             View::Playlist { .. } => ViewKind::Playlist,
             View::Releases => ViewKind::Albums,
             View::Artist(_) => ViewKind::Artist,
-            View::Album(_) | View::Track(_) | View::Settings | View::Mixes | View::SavedMix { .. } => return None,
+            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } => return None,
         })
     }
 }
@@ -1174,6 +1177,7 @@ fn timing_name(view: &View) -> &'static str {
         View::Artist(_) => "artist",
         View::Track(_) => "track",
         View::Settings => "settings",
+        View::Dj => "dj",
         View::Releases => "releases",
     }
 }
@@ -1433,7 +1437,7 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
         View::Album(album) => shelf.tracks = backend().album_tracks(&album.id).await?,
         View::Artist(artist) => shelf = artist_page(artist.id, LIST_CAP).await?,
         // Pages that carry what they show, or fetch it themselves.
-        View::Track(_) | View::Settings | View::Mixes | View::SavedMix { .. } => {}
+        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } => {}
     }
 
     Ok(shelf)
@@ -1622,6 +1626,7 @@ pub fn MainScreen() -> Element {
                     View::Artist(artist) => rsx! { ArtistScreen { key: "{artist.id}", artist } },
                     View::Track(track) => rsx! { TrackScreen { key: "{track.id}", track } },
                     View::Settings => rsx! { SettingsScreen {} },
+                    View::Dj => rsx! { super::dj::DjScreen {} },
                     View::Mixes => rsx! { super::mixes::MixesScreen {} },
                     View::SavedMix { id, .. } => rsx! { super::mixes::SavedMixScreen { key: "{id}", id } },
                     _ => rsx! { BrowseScreen {} },

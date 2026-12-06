@@ -14,19 +14,22 @@
 //! one line above the playing segment. Segments are the session's, see
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 //!
-//! Above the cards, a strip of the tracks that mix best out of the one
-//! playing, see `mix_strip`. Any row still to come can have a track picked
-//! for its place, and any gap after the track playing one put in it, see
-//! `mix_pick`; a track dragged from any list over the queue shows at each of
-//! those gaps how well it would mix in there, see `mix_drag`.
+//! How the tracks mix into each other, and what to mix where, is the DJ
+//! view's, see `dj`, which the head's "DJ ▸" chip and a mix card open: the
+//! queue stays a list of segments. A mix card, opened, still says under each
+//! row how it goes into the next, in a short line. Any row still to come can
+//! have a track picked for its place, and any gap after the track playing
+//! one put in it, from the row's menu, see `mix_pick`; a track dragged from
+//! any list over the queue shows at each of those gaps how well it would mix
+//! in there, see `mix_drag`, its markers there only while it is dragged.
 
+use super::dj::open_dj;
 use super::generate::{describe, Generator, Pending, Recipe};
 use super::mix_drag::{use_mix_drag, DropGap};
-use super::mix_edit::{picks_under, remove_row, ways_under, Spot, WayLine};
-use super::mix_strip::MixStrip;
-use super::mix_pick::{EndLine, PickLink, PickUnder};
+use super::mix_edit::{picks_under, remove_row, ways_under, WayLine};
+use super::mix_pick::PickUnder;
 use super::menu::{open_menu, ContextMenu, MenuTarget};
-use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_mixed, set_upcoming, skip_group, Player};
+use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
 use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
@@ -186,11 +189,8 @@ pub fn QueueView() -> Element {
     let endless = *player.endless.read();
     let mixed = *player.mixed.read();
     let current = *player.index.read();
-    // How the track playing goes on is not known yet: the server is still
-    // laying the queue out, or rendering the first run.
-    let mixing_in = mixed
-        && current + 1 < total
-        && join_at(&player.queue.read(), &player.mixing.read(), &player.cuts.read(), current).is_none();
+    let library = use_context::<Library>();
+    let in_dj = *library.view.read() == super::library::View::Dj;
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
@@ -216,18 +216,21 @@ pub fn QueueView() -> Element {
                     onclick: move |_| set_endless(player, !endless),
                     "endless"
                 }
-                // Every two neighbours mixed: the session's too, and the
-                // server mixes. "mixing…" until it has said how the track
-                // playing goes on into the next.
+                // How the tracks mix, and the mixed queue's switch, are the
+                // DJ view's; lit while the queue is mixed.
                 button {
-                    class: if mixed { "chip active" } else { "chip" },
-                    title: if mixed {
-                        "every two tracks that mix are mixed, the rest cut without a gap; tap to play them as they are"
-                    } else {
-                        "mix every two tracks of the queue into each other, as a DJ would; set how in Settings"
+                    class: match (mixed, in_dj) {
+                        (_, true) => "chip active",
+                        (true, false) => "chip lit",
+                        _ => "chip",
                     },
-                    onclick: move |_| set_mixed(player, !mixed),
-                    if mixing_in { "mixing…" } else { "mixed" }
+                    title: if mixed {
+                        "the queue is mixed: see how it mixes and what to mix next"
+                    } else {
+                        "see how the tracks go into each other, what to mix next, and mix the whole queue"
+                    },
+                    onclick: move |_| open_dj(library, player),
+                    "DJ ▸"
                 }
                 button {
                     class: "chip",
@@ -245,9 +248,6 @@ pub fn QueueView() -> Element {
                 }
             }
 
-            if total > 0 && shown {
-                MixStrip {}
-            }
             if let Some(pending) = generator.pending.read().clone() {
                 PendingCard { pending }
             }
@@ -590,15 +590,6 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                                     }
                                 }
                             }
-                            if let Some((group, true, _)) = pick {
-                                span { class: "queue-replace",
-                                    PickLink { group, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to mix in here in its place" }
-                                }
-                            } else if !mixing && row > index {
-                                span { class: "queue-replace plain",
-                                    PickLink { group: picked, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to put here in its place" }
-                                }
-                            }
                             span { class: "muted duration", "{length}" }
                             button {
                                 class: "queue-remove",
@@ -616,18 +607,8 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                                 Some(Join::Cut) => rsx! { span { class: "join-mark cut", title: "these two do not mix: cut into the next without a gap" } },
                                 None => rsx! {},
                             }
-                            if let Some((group, way, open)) = way {
-                                WayLine { group, track_id: track.id, way, open }
-                            }
-                            if let Some((group, _, true)) = pick {
-                                EndLine { group, track_id: track.id }
-                            }
-                            // Outside a mix, the gap below a row is picked
-                            // for at its foot, on hover.
-                            if !mixing && row >= index {
-                                span { class: "gap-pick",
-                                    PickLink { group: picked, spot: Spot::After(track.id), label: "insert…", hint: "pick a track to put in between this one and the next" }
-                                }
+                            if let Some((_, way, _)) = way {
+                                WayLine { way }
                             }
                             if row >= index {
                                 DropGap { at: row + 1, from: track.id, to: after, in_mix }
@@ -661,6 +642,7 @@ fn CardHead(
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let provider = use_context::<super::Provider>();
+    let library = use_context::<Library>();
     let map = use_context::<MapView>();
     let mut open = use_context::<Folds>().open;
 
@@ -846,8 +828,17 @@ fn CardHead(
                         }
                     }
                 }
-                // A mix is kept by its plan, under mixes in Library.
+                // A mix is kept by its plan, under mixes in Library, and
+                // followed and edited in the DJ view.
                 if matches!(group.kind, GroupKind::Mix(_)) {
+                    if !done {
+                        button {
+                            class: "link",
+                            title: "follow it in the DJ view: how each track goes into the next, and what to mix in",
+                            onclick: move |_| open_dj(library, player),
+                            "open in DJ view"
+                        }
+                    }
                     super::mixes::SaveMixAction { group: id }
                 }
                 // Played through, there is nothing left of it to take out.

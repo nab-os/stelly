@@ -12,10 +12,10 @@
 //! since gone.
 
 use super::generate::{Generator, Mode, PathEnd};
-use super::mix_edit::{add_to_mix, has_mix, keep_to, remove_row, replaceable, Spot};
+use super::mix_edit::{add_to_mix, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_next, play_list,
+    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list,
     Player,
 };
 use crate::session::GroupKind;
@@ -192,6 +192,7 @@ pub fn ContextMenuView() -> Element {
 fn ShelfTrackItems(index: usize) -> Element {
     let library = use_context::<Library>();
     let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
     let blocklist = use_context::<Blocklist>();
     let local = use_context::<LocalIds>();
     let selection = use_context::<Selection>().0;
@@ -235,7 +236,7 @@ fn ShelfTrackItems(index: usize) -> Element {
             class: "menu-item",
             onclick: move |_| {
                 if let Some(track) = library.shelf.peek().visible_tracks(&blocklist).get(index) {
-                    play_next(player, vec![track.clone()]);
+                    put_next(player, generator, track.clone());
                 }
                 menu.set(None);
             },
@@ -494,6 +495,7 @@ fn QueueItems(index: usize) -> Element {
     let segment = player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).map_or(0, |group| group.id);
     let can_add = mix.is_none() && index > current && has_mix(player);
     let replaceable = mix.and_then(|_| replaceable(player, index));
+    let insertable = mix.and_then(|_| insertable(player, index));
 
     rsx! {
         div { class: "menu-head",
@@ -553,6 +555,17 @@ fn QueueItems(index: usize) -> Element {
                         menu.set(None);
                     },
                     "Replace…"
+                }
+            }
+            if let Some((group, id)) = insertable {
+                button {
+                    class: "menu-item",
+                    title: "pick a track to mix in between this one and the next",
+                    onclick: move |_| {
+                        *super::mix_pick::PICKING.write() = Some((group, Spot::After(id)));
+                        menu.set(None);
+                    },
+                    "Insert after…"
                 }
             }
             button {
@@ -761,6 +774,7 @@ fn GenerationItems(track_id: i64) -> Element {
 #[component]
 fn SpaceTrackItems(track_id: i64) -> Element {
     let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
     let selection = use_context::<Selection>().0;
     let menu = use_context::<ContextMenu>().0;
     let map = use_context::<MapView>();
@@ -791,7 +805,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             class: "menu-item",
             onclick: move |_| {
                 if let Some(track) = space_track(track_id) {
-                    play_next(player, vec![track]);
+                    put_next(player, generator, track);
                 }
                 menu.set(None);
             },

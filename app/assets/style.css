@@ -1385,8 +1385,9 @@ span.path-end {
 .queue-remove:hover:not(:disabled) { background: rgba(247, 118, 142, 0.15); }
 .queue-remove .icon { width: 16px; height: 16px; }
 
-/* Under a row of a mix, how it goes on into the next: a thin line of its
-   own, under the row's text, which the row wraps onto. */
+/* Under a row of a mix, how it goes on into the next: a short faint line
+   under the row's text, which the row wraps onto. The DJ view has the
+   rest. */
 .queue-row { flex-wrap: wrap; position: relative; }
 .way-line {
   flex-basis: 100%;
@@ -1394,25 +1395,14 @@ span.path-end {
   align-items: center;
   gap: 6px;
   min-width: 0;
-  margin: -2px 0 -4px 50px;
-  padding-top: 2px;
-  border-top: 1px dashed var(--row-hover);
+  margin: -4px 0 -6px 50px;
   cursor: default;
+  opacity: 0.8;
 }
-.way-line .muted { font-size: 11px; flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
-.way-mark { color: var(--muted); font-size: 11px; flex: none; }
-.way-warn { color: var(--danger); font-size: 11px; flex: none; }
-.way-line .link { font-size: 11px; flex: none; }
+.way-line .muted { font-size: 10px; flex: 1; min-width: 0; font-variant-numeric: tabular-nums; }
+.way-mark { color: var(--muted); font-size: 10px; flex: none; }
+.way-warn { color: var(--danger); font-size: 10px; flex: none; }
 .link.picking { color: var(--accent); }
-
-/* "replace…" on a mix's row, beside its length: shown on hover where there
-   is a pointer, always on a touch screen, where it is also in the menu. */
-.queue-replace { flex: none; }
-.queue-replace .link { font-size: 11px; }
-@media (hover: hover) and (pointer: fine) {
-  .queue-replace { visibility: hidden; }
-  .queue-row:hover .queue-replace { visibility: visible; }
-}
 
 /* The picker for a spot in a mix, under its row and as wide: the best
    tracks for it, then a search, each track over its ways in and out. */
@@ -2150,75 +2140,6 @@ span.path-end {
 .join-mark.mixed { border-top-color: var(--accent); }
 .join-mark.cut { border-top: 1px dashed var(--muted); width: 24px; }
 
-/* The strip at the top of the queue: the tracks that mix best out of the
-   one playing, a row of small tiles to scroll through sideways, under a
-   line that folds it. For a track with no mix analysis, only a line. */
-.mix-strip { flex: none; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; min-width: 0; }
-.mix-strip-head {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  min-width: 0;
-  font-size: 12px;
-  color: var(--muted);
-  cursor: pointer;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.mix-strip-head .title { color: var(--text); }
-.mix-strip-head .chevron .icon { width: 14px; height: 14px; }
-.mix-strip-head.open .chevron { transform: rotate(180deg); }
-.mix-strip-note { flex: none; max-width: 50%; margin-left: auto; }
-.mix-strip-none { margin: 0; font-size: 12px; }
-.mix-strip-list { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
-.mix-strip-tile {
-  flex: none;
-  width: 168px;
-  display: grid;
-  grid-template-columns: 40px 1fr;
-  gap: 4px 8px;
-  padding: 6px;
-  border-radius: 8px;
-  background: var(--bg);
-  min-width: 0;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.mix-strip-tile .thumb { width: 40px; height: 40px; }
-.mix-strip-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
-.mix-strip-detail { font-size: 11px; font-variant-numeric: tabular-nums; }
-.mix-strip-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }
-.mix-strip-foot .mix-next-score { margin-right: auto; }
-.mix-strip-foot .icon-btn { width: 26px; height: 26px; }
-.mix-strip-foot .icon-btn .icon { width: 14px; height: 14px; }
-@media (hover: hover) and (pointer: fine) {
-  .mix-strip-tile { cursor: grab; }
-  .mix-strip-tile:hover { background: var(--row-hover); }
-}
-
-/* Outside a mix, "replace…" and "insert…" show only on a row's hover, the
-   latter at its foot, over the gap it puts a track in; on a touch screen
-   they are in the row's menu instead, so the queue reads as before. */
-.queue-replace.plain { display: none; }
-.gap-pick { display: none; }
-@media (hover: hover) and (pointer: fine) {
-  .queue-replace.plain { display: inline; visibility: hidden; }
-  .queue-row:hover .queue-replace.plain { visibility: visible; }
-  .gap-pick {
-    position: absolute;
-    right: 44px;
-    bottom: 0;
-    transform: translateY(50%);
-    z-index: 2;
-    padding: 0 6px;
-    border-radius: 8px;
-    background: var(--panel);
-    line-height: 16px;
-  }
-  .gap-pick .link { font-size: 11px; }
-  .queue-row:hover .gap-pick { display: block; }
-}
-
 /* A track dragged over the queue: at each gap still to come, a marker of
    how well it would mix in there, the combined score of its way in and
    way out; the one it would drop at drawn larger, with a line across. */
@@ -2273,4 +2194,162 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .hero-drag { display: contents; }
 @media (hover: hover) and (pointer: fine) {
   .hero-drag .hero-art { cursor: grab; }
+}
+
+/* The queue head's way to the DJ view: outlined in the accent while the
+   queue is mixed, filled while the view is showing. */
+.chip.lit { box-shadow: inset 0 0 0 1px var(--accent); color: var(--accent); }
+
+/* The transition out of the track playing, over its waveform in the DJ
+   view: the stretch where it mixes out shaded in the accent, which is where
+   the next track comes in, and the bass swap a dashed green line. */
+.mix-wave .mix-out { fill: rgba(122, 162, 247, 0.16); stroke: none; }
+.mix-wave .swap { stroke: var(--path-a); stroke-width: 2; stroke-dasharray: 4 3; }
+.mix-wave-tag {
+  position: absolute;
+  top: 3px;
+  transform: translateX(4px);
+  font-size: 10px;
+  color: var(--accent);
+  white-space: nowrap;
+  pointer-events: none;
+}
+.mix-wave-tag.swap { top: auto; bottom: 3px; color: var(--path-a); }
+.mix-wave-legend i.mix-out { height: 8px; background: rgba(122, 162, 247, 0.5); }
+.mix-wave-legend i.swap { background: var(--path-a); }
+
+/* The DJ view: a page of the main area, the controls, the track playing,
+   the timeline of what comes, then the shelf of candidates. */
+.dj { display: flex; flex-direction: column; gap: 18px; padding: 4px 0 28px; min-width: 0; }
+.dj-empty { margin: 12px 0; }
+.dj-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.dj-controls-label { margin-left: 10px; }
+.dj-section-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-bottom: 8px; }
+.dj-section-head h3 { flex: none; margin: 0; font-size: 14px; font-weight: 600; }
+.dj-section-head h3 .title { color: var(--accent); }
+.dj .mix-pick { margin: -8px 0 0; }
+.dj .section-status { margin: -8px 0 0; border-radius: 8px; }
+
+.dj-now { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--panel); }
+.dj-now-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.dj-now-cover { flex: none; width: 64px; height: 64px; border-radius: 8px; }
+.dj-now-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
+.dj-now-text .title { font-size: 16px; font-weight: 600; }
+.dj-now-note { margin: 0; }
+.dj-now .mix-wave { height: 120px; }
+.dj-countdown { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 40%; text-align: right; }
+.dj-countdown-time { font-size: 18px; color: var(--accent); font-variant-numeric: tabular-nums; }
+
+/* The timeline: a track, the gap into the next, a track, across the page,
+   scrolled sideways when it does not fit. A gap's line says how the two
+   join: the accent where they are mixed, dashed where cut, faint where
+   played whole, dotted while the server has not said. */
+.dj-timeline {
+  display: flex;
+  align-items: stretch;
+  margin: 0;
+  padding: 0 0 8px;
+  list-style: none;
+  overflow-x: auto;
+}
+.dj-track {
+  flex: none;
+  width: 148px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--row);
+  min-width: 0;
+}
+.dj-track.playing { box-shadow: inset 0 0 0 1px var(--accent); }
+.dj-track-cover { width: 100%; aspect-ratio: 1; border-radius: 6px; }
+.dj-track-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
+.dj-track-actions { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: auto; }
+.dj-track-actions .link { font-size: 11px; }
+.dj-track-actions .icon-btn { width: 26px; height: 26px; }
+.dj-track-actions .icon-btn .icon { width: 14px; height: 14px; }
+.dj-track > .card-label { margin-top: auto; }
+.dj-gap {
+  position: relative;
+  flex: none;
+  width: 124px;
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border-radius: 10px;
+  cursor: pointer;
+}
+.dj-gap:hover, .dj-gap.aimed { background: var(--panel); }
+.dj-gap.aimed { box-shadow: inset 0 0 0 1px var(--row-hover); }
+.dj-gap-line { display: block; height: 0; border-top: 2px solid var(--row-hover); }
+.dj-gap.mixed .dj-gap-line { border-top-color: var(--accent); }
+.dj-gap.cut .dj-gap-line { border-top: 1px dashed var(--muted); }
+.dj-gap.waiting .dj-gap-line { border-top: 2px dotted var(--muted); }
+.dj-gap.end .dj-gap-line { border-top-color: transparent; }
+.dj-gap-body { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; }
+.dj-gap-words { max-width: 100%; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dj-gap-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
+.dj-gap-actions .link { font-size: 11px; }
+.dj-gap-actions .icon-btn { width: 26px; height: 26px; }
+.dj-gap-actions .icon-btn .icon { width: 14px; height: 14px; }
+.dj-gap .mix-hear { flex-basis: 100%; font-size: 10px; }
+/* A dragged track's marker sits at the top of the gap, not at a row's foot,
+   and the gap it would drop in is outlined. */
+.dj-gap .drop-gap { top: 2px; bottom: auto; right: auto; left: 50%; transform: translateX(-50%); }
+.dj-gap .drop-gap.target { transform: translateX(-50%) scale(1.25); }
+.dj-gap .drop-gap.target::before { display: none; }
+.dj-gap:has(.drop-gap.target) { box-shadow: inset 0 0 0 2px var(--accent); }
+.dj-more { flex: none; align-self: center; padding: 0 12px; }
+
+/* The shelf of candidates: tiles a little larger than a list's rows, as
+   many to a line as fit. */
+.dj-shelf-note { margin: 0; }
+.dj-shelf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
+.dj-tile {
+  display: grid;
+  grid-template-columns: 56px 1fr;
+  gap: 6px 10px;
+  padding: 8px;
+  border-radius: 10px;
+  background: var(--row);
+  min-width: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.dj-tile-cover { width: 56px; height: 56px; border-radius: 6px; }
+.dj-tile-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
+.dj-tile-detail { font-size: 11px; font-variant-numeric: tabular-nums; }
+.dj-tile-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }
+.dj-tile-foot .mix-next-score { margin-right: auto; }
+.dj-tile-foot .icon-btn { width: 28px; height: 28px; }
+.dj-tile-foot .icon-btn .icon { width: 15px; height: 15px; }
+@media (hover: hover) and (pointer: fine) {
+  .dj-tile { cursor: grab; }
+  .dj-tile:hover { background: var(--row-hover); }
+}
+
+/* On a phone the timeline runs down the page: a track a row, the gap into
+   the next an indented line under it with the join's line beside it. */
+@media (max-width: 900px) {
+  .dj-timeline { flex-direction: column; overflow-x: visible; }
+  .dj-track { width: auto; flex-direction: row; align-items: center; gap: 10px; }
+  .dj-track-cover { flex: none; width: 44px; height: 44px; }
+  .dj-track-text { flex: 1; }
+  .dj-track-actions, .dj-track > .card-label { margin-top: 0; }
+  .dj-gap { width: auto; flex-direction: row; align-items: center; padding: 4px 8px 4px 28px; }
+  .dj-gap-line { align-self: stretch; height: auto; min-height: 28px; border-top: none; border-left: 2px solid var(--row-hover); }
+  .dj-gap.mixed .dj-gap-line { border-top: none; border-left-color: var(--accent); }
+  .dj-gap.cut .dj-gap-line { border-top: none; border-left: 1px dashed var(--muted); }
+  .dj-gap.waiting .dj-gap-line { border-top: none; border-left: 2px dotted var(--muted); }
+  .dj-gap.end .dj-gap-line { border-left-color: transparent; }
+  .dj-gap-body { flex: 1; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; text-align: left; }
+  .dj-gap .drop-gap { top: 50%; left: auto; right: 8px; transform: translateY(-50%); }
+  .dj-gap .drop-gap.target { transform: translateY(-50%) scale(1.25); }
+  .dj-more { align-self: flex-start; padding: 6px 28px; }
+  .dj-countdown-time { font-size: 15px; }
+  .dj-shelf-list { grid-template-columns: 1fr; }
 }

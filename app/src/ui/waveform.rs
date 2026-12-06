@@ -2,6 +2,10 @@
 //! bar, every eight-bar phrase, the sections and the drops over the whole
 //! track's peaks, which the server keeps. While the track is the one
 //! playing, a line follows it and a click seeks there.
+//!
+//! The DJ view draws the track playing with it too, with the transition out
+//! of it laid over, see `Coming`, and, when the track plays from a stream,
+//! its line placed by the stream's seconds, see `Along`.
 
 use super::player::Player;
 use crate::api::MixSummary;
@@ -13,8 +17,51 @@ use std::time::Duration;
 /// How often a waveform still being made is asked for again.
 const POLL: Duration = Duration::from_secs(3);
 
+/// The transition out of the track, in its own seconds, laid over its
+/// waveform: the stretch where it mixes out, which is where the next one
+/// comes in, and where the basses swap.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Coming {
+    pub window: Option<(f64, f64)>,
+    pub swap: Option<f64>,
+}
+
+/// Where the track playing is in its own seconds while it plays from a
+/// stream, a mix's or a mixed queue's run's: the session's position is into
+/// its part of the stream, which starts at `start` along it, and its own
+/// second `x` lies at `own.0 + x * own.1` there, see `MixCue::own`. `None`
+/// for `own` when the server did not say, and the line is not drawn.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Along {
+    pub start: f64,
+    pub own: Option<(f64, f64)>,
+}
+
+impl Along {
+    /// The track's own second at `position` into its part of the stream.
+    pub fn own_at(&self, position: f64) -> Option<f64> {
+        let (offset, rate) = self.own?;
+        (rate > 0.0).then(|| (self.start + position - offset) / rate)
+    }
+
+    /// The track's own second at second `at` of the stream.
+    pub fn own_of(&self, at: f64) -> Option<f64> {
+        self.own_at(at - self.start)
+    }
+}
+
 #[component]
-pub fn MixWave(track_id: i64, summary: MixSummary) -> Element {
+pub fn MixWave(
+    track_id: i64,
+    summary: MixSummary,
+    /// The transition out of it, drawn over it.
+    #[props(default)]
+    coming: Option<Coming>,
+    /// How its line follows a stream rather than the track itself; a click
+    /// seeks only when the track plays itself.
+    #[props(default)]
+    along: Option<Along>,
+) -> Element {
     let player = use_context::<Player>();
     let mut peaks = use_signal(|| None::<Result<Rc<Vec<u8>>, String>>);
     // The server makes the peaks of a track analysed before it kept them on
@@ -46,8 +93,12 @@ pub fn MixWave(track_id: i64, summary: MixSummary) -> Element {
         (marks(&summary.downbeats), marks(&summary.phrase_starts), marks(&summary.sections), marks(&summary.drops));
 
     let playing = player.queue.read().get(*player.index.read()).is_some_and(|t| t.id == track_id);
+    let seekable = playing && along.is_none();
+    let coming = coming.unwrap_or_default();
+    let window = coming.window.map(|(from, to)| (x(from), (x(to) - x(from)).max(0.0)));
+    let swap = coming.swap.map(x);
     let seek = move |evt: MouseEvent| {
-        if !playing {
+        if !seekable {
             return;
         }
         let Some(element) = mounted() else { return };
@@ -62,13 +113,16 @@ pub fn MixWave(track_id: i64, summary: MixSummary) -> Element {
 
     rsx! {
         div {
-            class: if playing { "mix-wave playing" } else { "mix-wave" },
-            title: if playing { "Click to play from here" } else { "" },
+            class: if seekable { "mix-wave playing" } else { "mix-wave" },
+            title: if seekable { "Click to play from here" } else { "" },
             onmounted: move |cx| mounted.set(Some(cx.data())),
             onclick: seek,
             svg {
                 view_box: "0 0 {columns} 100",
                 preserve_aspect_ratio: "none",
+                if let Some((left, width)) = window {
+                    rect { class: "mix-out", x: "{left}", y: "0", width: "{width}", height: "100" }
+                }
                 for at in bars {
                     line { class: "bar", x1: "{at}", x2: "{at}", y1: "0", y2: "100" }
                 }
@@ -85,6 +139,15 @@ pub fn MixWave(track_id: i64, summary: MixSummary) -> Element {
                 for at in drops {
                     line { class: "drop", x1: "{at}", x2: "{at}", y1: "0", y2: "100" }
                 }
+                if let Some(at) = swap {
+                    line { class: "swap", x1: "{at}", x2: "{at}", y1: "0", y2: "100" }
+                }
+            }
+            if let Some((left, _)) = window {
+                span { class: "mix-wave-tag", style: "left: {left / columns as f64 * 100.0:.3}%", "next in" }
+            }
+            if let Some(at) = swap {
+                span { class: "mix-wave-tag swap", style: "left: {at / columns as f64 * 100.0:.3}%", "bass swap" }
             }
             match &*peaks.read() {
                 None => rsx! { div { class: "mix-wave-note muted", "reading the whole track…" } },
@@ -92,7 +155,7 @@ pub fn MixWave(track_id: i64, summary: MixSummary) -> Element {
                 Some(Ok(_)) => rsx! {},
             }
             if playing {
-                Playhead { seconds }
+                Playhead { seconds, along }
             }
         }
         div { class: "mix-wave-legend muted",
@@ -100,16 +163,31 @@ pub fn MixWave(track_id: i64, summary: MixSummary) -> Element {
             span { i { class: "phrase" } "8-bar phrases" }
             span { i { class: "section" } "sections" }
             span { i { class: "drop" } "drops" }
+            if window.is_some() {
+                span { i { class: "mix-out" } "mixing out" }
+            }
+            if swap.is_some() {
+                span { i { class: "swap" } "bass swap" }
+            }
         }
     }
 }
 
 /// Where the track playing is, its own component so that the position,
-/// which moves twice a second, redraws this line and not the waveform.
+/// which moves twice a second, redraws this line and not the waveform. Not
+/// drawn for a stream that does not say where the track's seconds lie.
 #[component]
-fn Playhead(seconds: f64) -> Element {
+fn Playhead(seconds: f64, along: Option<Along>) -> Element {
     let player = use_context::<Player>();
-    let left = (player.position.read().0 / seconds * 100.0).clamp(0.0, 100.0);
+    let position = player.position.read().0;
+    let own = match along {
+        Some(along) => along.own_at(position),
+        None => Some(position),
+    };
+    let Some(own) = own else {
+        return rsx! {};
+    };
+    let left = (own / seconds * 100.0).clamp(0.0, 100.0);
     rsx! {
         div { class: "mix-wave-head", style: "left: {left}%" }
     }

@@ -8,7 +8,9 @@
 use super::icons;
 use super::library::Library;
 use super::mix_preview::{use_previews, Hear, HearLine};
-use super::player::{play_next, Player};
+use super::generate::Generator;
+use super::mix_edit::put_next;
+use super::player::Player;
 use super::{Cover, Selection};
 use crate::api::{MixBrief, MixWay, TrackMeta};
 use crate::backend::backend;
@@ -92,6 +94,7 @@ fn joined(ways: Vec<MixWay>, rows: Vec<TrackMeta>, briefs: Vec<MixBrief>) -> Vec
 #[component]
 fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
     let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
     let library = use_context::<Library>();
     let selection = use_context::<Selection>().0;
     let Next { way, track, camelot } = next;
@@ -146,7 +149,7 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
                     onclick: move |event: Event<MouseData>| {
                         event.stop_propagation();
                         if let Some(track) = &track {
-                            play_next(player, vec![super::generate::as_remote(track)]);
+                            put_next(player, generator, super::generate::as_remote(track));
                         }
                     },
                     {icons::queue()}

@@ -1,21 +1,23 @@
-// Dragging a track from any list onto the queue, to drop it in between two
-// of its rows: a mouse only, the desktop's. On a touch screen a track goes in
-// from the queue row's menu instead, see `mix_pick`.
+// Dragging a track from any list onto the queue, or the DJ view's timeline,
+// to drop it in between two of its rows: a mouse only, the desktop's. On a
+// touch screen a track goes in from the queue row's menu or the timeline's
+// pickers instead, see `mix_pick`.
 //
 // A press on a track of a list (anything carrying `data-track`, or a menu tag
-// naming a track, or `data-mix-drag`, the queue's strip and the track page),
-// moved a few pixels with the button held, picks it up: a small label
+// naming a track, or `data-mix-drag`, the DJ view's shelf and the track
+// page), moved a few pixels with the button held, picks it up: a small label
 // follows the pointer and `{type: "start"}` goes to Rust, which opens the
-// queue, asks the server once how the track would go in at every gap still to
-// come, and draws a marker on each, see `mix_drag.rs`. Over the queue, the
-// marker nearest the pointer is the one it would land at; let go there, its
-// row (`data-at`, the row it goes in before) goes to Rust as `{type: "drop"}`,
-// anywhere else `{type: "cancel"}`.
+// queue unless the DJ view is showing, asks the server once how the track
+// would go in at every gap still to come, and draws a marker on each, see
+// `mix_drag.rs`. Over the queue or the timeline, the marker nearest the
+// pointer is the one it would land at; let go there, its row (`data-at`, the
+// row it goes in before) goes to Rust as `{type: "drop"}`, anywhere else
+// `{type: "cancel"}`.
 //
 // It leaves the queue's own rows and cards to queue-drag.js: a press inside
-// `.queue-list` is never one of these, and the queue's strip, which is, is
-// nothing queue-drag.js picks up. Nothing in the page moves: the markers are
-// Rust's, this only follows the pointer and says which one it is over.
+// `.queue-list` is never one of these, nor one on the timeline's tracks.
+// Nothing in the page moves: the markers are Rust's, this only follows the
+// pointer and says which one it is over.
 
 window.stellyMixDragSend = (message) => dioxus.send(message);
 
@@ -35,7 +37,7 @@ if (!window.stellyMixDragInstalled) {
     const strip = target.closest("[data-mix-drag]");
     if (strip) return strip;
     const row = target.closest('[data-track], [data-menu^="shelf-track:"], [data-menu^="space-track:"]');
-    if (!row || row.closest(".queue-list, .queue-drawer .queue-head")) return null;
+    if (!row || row.closest(".queue-list, .queue-drawer .queue-head, .dj-timeline")) return null;
     return row;
   };
 
@@ -72,35 +74,52 @@ if (!window.stellyMixDragInstalled) {
     ghost.style.transform = `translate(${x + 14}px, ${y + 10}px)`;
   };
 
-  // The marker the pointer would drop at: over the queue's list, the nearest
-  // by height among those in view.
+  // Where markers are dropped on: the queue's list, and the DJ view's
+  // timeline, which runs across the page on a wide screen and down it on a
+  // phone.
+  const ZONES = [".queue-drawer.open .queue-list", ".dj-timeline"];
+
+  // The marker the pointer would drop at: over a zone, the nearest among
+  // those in view of it.
   function targetAt(x, y) {
-    const list = document.querySelector(".queue-drawer.open .queue-list");
-    if (!list) return null;
-    const box = list.getBoundingClientRect();
-    if (x < box.left || x > box.right || y < box.top || y > box.bottom) return null;
-    let best = null;
-    let bestDistance = Infinity;
-    list.querySelectorAll(".drop-gap[data-at]").forEach((gap) => {
-      const rect = gap.getBoundingClientRect();
-      const middle = rect.top + rect.height / 2;
-      if (middle < box.top || middle > box.bottom) return;
-      const distance = Math.abs(middle - y);
-      if (distance < bestDistance) {
-        bestDistance = distance;
-        best = gap;
-      }
-    });
-    return best;
+    for (const selector of ZONES) {
+      const zone = document.querySelector(selector);
+      if (!zone) continue;
+      const box = zone.getBoundingClientRect();
+      if (x < box.left || x > box.right || y < box.top || y > box.bottom) continue;
+      let best = null;
+      let bestDistance = Infinity;
+      zone.querySelectorAll(".drop-gap[data-at]").forEach((gap) => {
+        const rect = gap.getBoundingClientRect();
+        const middleX = rect.left + rect.width / 2;
+        const middleY = rect.top + rect.height / 2;
+        if (middleY < box.top || middleY > box.bottom || middleX < box.left || middleX > box.right) return;
+        const distance = Math.hypot(middleX - x, middleY - y);
+        if (distance < bestDistance) {
+          bestDistance = distance;
+          best = gap;
+        }
+      });
+      return best;
+    }
+    return null;
   }
 
+  // Near a zone's edges, along the way it scrolls, it scrolls on.
   function scrollNear(x, y) {
-    const list = document.querySelector(".queue-drawer.open .queue-list");
-    if (!list) return;
-    const box = list.getBoundingClientRect();
-    if (x < box.left || x > box.right) return;
-    if (y < box.top + EDGE_PX && y > box.top - EDGE_PX) list.scrollTop -= 12;
-    else if (y > box.bottom - EDGE_PX && y < box.bottom + EDGE_PX) list.scrollTop += 12;
+    for (const selector of ZONES) {
+      const zone = document.querySelector(selector);
+      if (!zone) continue;
+      const box = zone.getBoundingClientRect();
+      if (zone.scrollHeight > zone.clientHeight && x >= box.left && x <= box.right) {
+        if (y < box.top + EDGE_PX && y > box.top - EDGE_PX) zone.scrollTop -= 12;
+        else if (y > box.bottom - EDGE_PX && y < box.bottom + EDGE_PX) zone.scrollTop += 12;
+      }
+      if (zone.scrollWidth > zone.clientWidth && y >= box.top && y <= box.bottom) {
+        if (x < box.left + EDGE_PX && x > box.left - EDGE_PX) zone.scrollLeft -= 12;
+        else if (x > box.right - EDGE_PX && x < box.right + EDGE_PX) zone.scrollLeft += 12;
+      }
+    }
   }
 
   function aim(x, y) {

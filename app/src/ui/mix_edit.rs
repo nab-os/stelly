@@ -575,6 +575,16 @@ pub fn replaceable(player: Player, row: usize) -> Option<(u64, i64)> {
     replace.then(|| (group, session.queue[row].id))
 }
 
+/// The mix and the track of the row at `row`, when a track can be picked to
+/// go in after it, between it and the next: for its menu.
+pub fn insertable(player: Player, row: usize) -> Option<(u64, i64)> {
+    let session = snapshot(player);
+    let here = session.mixed(row)?;
+    let mix = segment(&session, here.group)?;
+    let id = session.queue.get(row)?.id;
+    gap_of(&session, here.group, &mix, Spot::After(id)).map(|_| (here.group, id))
+}
+
 /// Put `bridge`'s track in mix `group` at `spot`, by its ways, the picker
 /// having been opened with `opened`: unless the mix has changed around the
 /// spot since, or moved on into it.
@@ -605,9 +615,11 @@ pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened
     edit(player, generator, group, doing, async move { Ok(plan) }, None);
 }
 
-/// Put `track` next, as the queue's strip of what to mix next does: into
-/// the mix the track playing is a track of, right after it, see `mix_in`;
-/// anywhere else as a plain play next, which a mixed queue then mixes.
+/// Put `track` next, as a track's *Play next* and the DJ view's shelf do:
+/// into the mix the track playing is a track of, right after it, see
+/// `mix_in`, so that the mix stays one stream; anywhere else as a plain play
+/// next, which joins the segment playing, see `Op::PlayNext`, and which a
+/// mixed queue then mixes.
 pub fn put_next(player: Player, generator: Generator, track: RemoteTrack) {
     let session = snapshot(player);
     match session.mixed(session.index) {
@@ -716,10 +728,11 @@ pub fn way_words(way: &MixWay) -> String {
 }
 
 /// The line under a row of a mix that goes on into the next row: how it
-/// does, and, while that can still change, a way to pick a track to put in
-/// between the two, see `mix_pick`. A click on it is not a click on the row.
+/// does, in one short line. What can be put in between the two is picked
+/// from the row's menu, or in the DJ view. A click on it is not a click on
+/// the row.
 #[component]
-pub fn WayLine(group: u64, track_id: i64, way: MixWay, open: bool) -> Element {
+pub fn WayLine(way: MixWay) -> Element {
     let words = way_words(&way);
     let mut hint = format!("out at {} of this track, into the next at {}", clock(way.out_at.0), clock(way.into_at.0));
     if way.cuts_drop {
@@ -734,9 +747,6 @@ pub fn WayLine(group: u64, track_id: i64, way: MixWay, open: bool) -> Element {
             span { class: "muted ellipsis", "{words}" }
             if way.cuts_drop {
                 span { class: "way-warn", title: "a drop falls inside the transition", "drop" }
-            }
-            if open {
-                super::mix_pick::PickLink { group, spot: Spot::After(track_id), label: "insert…", hint: "pick a track to mix in between these two" }
             }
         }
     }

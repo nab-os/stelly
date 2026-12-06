@@ -1,9 +1,8 @@
-//! Picking a track for a spot of the queue, opened under a row of an opened
-//! card: in place of a track still to come ("replace…" on its row, or its
-//! menu), or between two of them ("insert…" on the line that joins them in
-//! a mix, at the foot of the row elsewhere), or after a mix's last ("add…"
-//! under it). Both show on a row's hover where there is a pointer, and are
-//! in the row's menu on a touch screen.
+//! Picking a track for a spot of the queue: in place of a track still to
+//! come, or after one, between it and the next. In the queue it opens under
+//! a row of an opened card, from the row's menu, *Replace…* and *Insert
+//! after…*; in the DJ view, from a track or a gap of its timeline, under the
+//! timeline, see `dj`.
 //!
 //! The picker lists the tracks the server finds going best between the
 //! spot's neighbours, `/api/mix/between`: each with its cover, its title and
@@ -18,8 +17,11 @@
 //! not: it goes in as a plain row and joins the segment where it lands, see
 //! `mix_edit::place`, and a mixed queue mixes it in where it can.
 //!
-//! One picker is open at a time, across the queue: `PICKING`, by segment and
-//! by the track it is under, so it stays with its row while rows move.
+//! One picker is open at a time in the queue, `PICKING`, by segment and by
+//! the track it is under, so it stays with its row while rows move; and one
+//! in the DJ view, `DJ_PICKING`, apart, so that the queue beside the view
+//! does not open the same picker a second time. Choosing in either closes
+//! both.
 
 use super::generate::Generator;
 use super::mix_edit::{fill, opening, place, Opening, Spot};
@@ -34,6 +36,15 @@ use std::collections::HashMap;
 
 /// The spot a track is being picked for, and its segment: one at a time.
 pub static PICKING: GlobalSignal<Option<(u64, Spot)>> = Signal::global(|| None);
+
+/// The spot a track is being picked for in the DJ view, and its segment.
+pub static DJ_PICKING: GlobalSignal<Option<(u64, Spot)>> = Signal::global(|| None);
+
+/// Close whichever picker is open.
+fn close_pickers() {
+    *PICKING.write() = None;
+    *DJ_PICKING.write() = None;
+}
 
 /// How many of the best bridges are listed: enough to choose from, few
 /// enough to read in a queue's column.
@@ -63,35 +74,30 @@ struct Ends {
     unweighed: bool,
 }
 
-/// A link that opens the picker for `spot`, or closes it when it is open.
+/// A link of the DJ view that opens its picker for `spot`, or closes it
+/// when it is open.
 #[component]
 pub fn PickLink(group: u64, spot: Spot, label: &'static str, hint: &'static str) -> Element {
-    let open = *PICKING.read() == Some((group, spot));
+    let open = *DJ_PICKING.read() == Some((group, spot));
     rsx! {
         button {
             class: if open { "link picking" } else { "link" },
             title: "{hint}",
             onclick: move |event: Event<MouseData>| {
                 event.stop_propagation();
-                *PICKING.write() = if open { None } else { Some((group, spot)) };
+                *DJ_PICKING.write() = if open { None } else { Some((group, spot)) };
             },
             "{label}"
         }
     }
 }
 
-/// Under the last row of a mix that can still go on: a line to pick a track
-/// to add after it, at the end of the mix.
+/// The DJ view's picker, when one is open there; nothing otherwise.
 #[component]
-pub fn EndLine(group: u64, track_id: i64) -> Element {
-    rsx! {
-        div {
-            class: "way-line clickable",
-            onclick: move |event: Event<MouseData>| event.stop_propagation(),
-            span { class: "way-mark", "↘" }
-            span { class: "muted ellipsis", "the end of the mix" }
-            PickLink { group, spot: Spot::After(track_id), label: "add…", hint: "pick a track to mix in after this one" }
-        }
+pub fn DjPick() -> Element {
+    match *DJ_PICKING.read() {
+        Some((group, spot)) => rsx! { Picker { key: "dj-{group}-{spot:?}", group, spot } },
+        None => rsx! {},
     }
 }
 
@@ -144,7 +150,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
 
     let close = move |event: Event<MouseData>| {
         event.stop_propagation();
-        *PICKING.write() = None;
+        close_pickers();
     };
     let Some(opened) = opened else {
         return rsx! {
@@ -282,7 +288,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                             let opened = opened.clone();
                             move |event: Event<MouseData>| {
                                 event.stop_propagation();
-                                *PICKING.write() = None;
+                                close_pickers();
                                 fill(player, generator, group, spot, &opened, bridge.clone());
                             }
                         },
@@ -295,7 +301,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                         title: if fits { "put it in the queue here" } else { "put it in the queue here, cut rather than mixed" },
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
-                            *PICKING.write() = None;
+                            close_pickers();
                             place(player, generator, group, spot, &opened, chosen.clone());
                         },
                         "choose"

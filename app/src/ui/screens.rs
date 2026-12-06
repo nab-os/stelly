@@ -668,7 +668,7 @@ fn spaced(role: &str) -> String {
 /// Where a track stands for mixing, asked again every few seconds while it
 /// waits its turn or is being analysed. The screen is keyed by the track, so
 /// another track starts afresh.
-fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
+pub(super) fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
     let mut state = use_signal(|| None);
     use_future(move || async move {
         loop {
