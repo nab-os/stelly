@@ -594,6 +594,34 @@ impl Hub {
         self.db.write(move |conn| crate::tuning::save(conn, user_id, &weights)).await
     }
 
+    // ------------------------------------------------------------ saved mixes
+
+    /// A person's saved mixes, the newest first, see `mixes`.
+    pub async fn saved_mixes(&self, user_id: i64) -> Result<Vec<stelly_core::api::SavedMix>> {
+        self.db.read(move |conn| crate::mixes::list(conn, user_id)).await
+    }
+
+    /// One of a person's saved mixes with its plan, `None` when they have
+    /// no such mix.
+    pub async fn saved_mix(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::api::SavedMix>> {
+        self.db.read(move |conn| crate::mixes::get(conn, user_id, id)).await
+    }
+
+    /// Keep a mix, checked with `mixes::check` first.
+    pub async fn save_mix(&self, user_id: i64, mix: stelly_core::api::SaveMix) -> Result<stelly_core::api::SavedMix> {
+        self.db.write(move |conn| crate::mixes::save(conn, user_id, &mix, likes::now())).await
+    }
+
+    /// Whether they had the mix to rename.
+    pub async fn rename_mix(&self, user_id: i64, id: i64, name: String) -> Result<bool> {
+        self.db.write(move |conn| crate::mixes::rename(conn, user_id, id, &name)).await
+    }
+
+    /// Whether they had the mix to delete.
+    pub async fn delete_mix(&self, user_id: i64, id: i64) -> Result<bool> {
+        self.db.write(move |conn| crate::mixes::delete(conn, user_id, id)).await
+    }
+
     // --------------------------------------------------------- text steering
 
     /// Load the tower in the background, so the first request that steers

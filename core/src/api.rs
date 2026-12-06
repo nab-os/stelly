@@ -723,6 +723,45 @@ pub struct MixRender {
     pub tracks: Vec<MixCue>,
 }
 
+/// A mix someone kept, as `/api/mixes` lists them. What is kept is the plan,
+/// never the render: a render is thrown away once nobody has listened to it
+/// for a while, and the same plan asked for again is rendered again the same.
+/// The plan is also all a DJ export needs, with the tracks' own analyses.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMix {
+    pub id: i64,
+    pub name: String,
+    /// What it was asked to sound like, if anything.
+    pub like: Option<String>,
+    /// The track it starts from, which it is planned again from when the
+    /// tracks' analyses have moved on from the plan.
+    pub first: i64,
+    /// How many tracks it has.
+    pub tracks: usize,
+    /// The stream's length, as it was rendered when it was saved.
+    pub seconds: f64,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Its tracks in order and the ways between them, which
+    /// `/api/mix/render` takes as they are. Only when one saved mix is asked
+    /// for: a listing leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<MixPlan>,
+}
+
+/// A mix to keep, as `/api/mixes` takes it: the plan it was rendered from,
+/// what it was to sound like, and the length of its stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SaveMix {
+    pub name: String,
+    #[serde(default)]
+    pub like: Option<String>,
+    pub plan: MixPlan,
+    #[serde(default)]
+    pub seconds: f64,
+}
+
 // ----------------------------------------------------------------- the auth
 
 /// What a device is allowed to do. `Play` is every device; `Admin` is the

@@ -131,7 +131,7 @@ const RENDERING: usize = 1;
 /// Renders kept going at once; past this, the one listened to longest ago
 /// is thrown away.
 const LIVE: usize = 4;
-const MAX_TRACKS: usize = 200;
+pub(crate) const MAX_TRACKS: usize = 200;
 /// What the mixes kept on disk come to at most, unless
 /// `STELLY_MIX_CACHE_GB` says: about 45 hours of mix.
 const CACHE_GB: f64 = 4.0;

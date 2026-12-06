@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    Lyrics, Target, TrackMeta, TracksRequest, User, Word,
+    Lyrics, SaveMix, SavedMix, Target, TrackMeta, TracksRequest, User, Word,
 };
 use stelly_core::session::{Command, Session};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
@@ -112,6 +112,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/render/{key}", get(mix_render_status))
         .route("/api/mix/analyse", get(mix_job).post(mix_analyse))
         .route("/api/mix/analyse/stop", post(mix_stop))
+        .route("/api/mixes", get(saved_mixes).post(save_mix))
+        .route("/api/mixes/{id}", get(saved_mix).put(rename_mix).delete(delete_mix))
         // ---------------------------------------------------------- devices
         .route("/api/devices", get(devices).post(pair_device))
         .route("/api/devices/{id}", delete(revoke_device))
@@ -1230,6 +1232,53 @@ struct RenderQuery {
     /// The stream's second the listener is at, which the render keeps ahead
     /// of.
     at: Option<f64>,
+}
+
+// ------------------------------------------------------------ saved mixes
+
+/// The asking user's saved mixes, the newest first, without their plans.
+async fn saved_mixes(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Vec<SavedMix>> {
+    Ok(Json(state.hub.saved_mixes(device.user_id).await?))
+}
+
+/// One of them with its plan, which `/api/mix/render` takes as it is.
+async fn saved_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SavedMix> {
+    let found = state.hub.saved_mix(device.user_id, id).await?;
+    found.map(Json).ok_or_else(|| Failure::not_found(format!("you have no saved mix {id}")))
+}
+
+/// Keep a planned mix under a name. Its plan is only checked to hold
+/// together: whether it still renders is for the render to say.
+async fn save_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(mix): Json<SaveMix>) -> Reply<SavedMix> {
+    crate::mixes::check(&mix).map_err(Failure::unprocessable)?;
+    Ok(Json(state.hub.save_mix(device.user_id, mix).await?))
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    name: String,
+}
+
+async fn rename_mix(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(body): Json<RenameBody>,
+) -> Reply<serde_json::Value> {
+    if body.name.trim().is_empty() {
+        return Err(Failure::unprocessable("a saved mix wants a name"));
+    }
+    if !state.hub.rename_mix(device.user_id, id, body.name).await? {
+        return Err(Failure::not_found(format!("you have no saved mix {id}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn delete_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    if !state.hub.delete_mix(device.user_id, id).await? {
+        return Err(Failure::not_found(format!("you have no saved mix {id}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 /// How far a render has got, and its cues.
