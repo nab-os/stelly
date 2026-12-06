@@ -558,6 +558,14 @@ pub enum Op {
     /// extend goes on with, see `Session::onward`. A mix takes the rows of
     /// its tracks still to come into itself, as with `Section`.
     After { group: u64, tracks: Vec<RemoteTrack>, kind: GroupKind },
+    /// A track picked by hand for a spot of the queue, put in at row `at`:
+    /// in place of the row there when `replace`, else just before it, the
+    /// queue's length putting it at the end. Only among the rows still to
+    /// come: nothing takes the place of the track playing or one played, and
+    /// nothing goes in before the track playing. It joins the segment where
+    /// it lands, the replaced row's, or else the row's before it. A track
+    /// the queue holds already is not put in again.
+    Place { track: RemoteTrack, at: usize, replace: bool },
     Clear,
     Remove { at: usize },
     Move { from: usize, to: usize },
@@ -588,6 +596,7 @@ impl Op {
             self,
             Op::Upcoming { .. }
                 | Op::Remove { .. }
+                | Op::Place { .. }
                 | Op::Move { .. }
                 | Op::Shift { .. }
                 | Op::Jump { .. }
@@ -818,6 +827,7 @@ impl Session {
                 self.stop();
             }
             Op::Remove { at } => self.remove(at),
+            Op::Place { track, at, replace } => self.place(track, at, replace),
             Op::Move { from: at, to } => {
                 let length = self.queue.len();
                 if at < length && to < length && at != to {
@@ -1344,6 +1354,43 @@ impl Session {
     /// place. When nothing does, it was last, playback stops and `index` stays
     /// on the track before it, which is where reaching the end of a queue
     /// leaves it too.
+    /// See `Op::Place`.
+    fn place(&mut self, track: RemoteTrack, at: usize, replace: bool) {
+        let length = self.queue.len();
+        let spot = if replace { at < length } else { at <= length };
+        if !spot || at <= self.index {
+            return;
+        }
+        let mut held = identities(&self.queue);
+        if replace {
+            if self.queue[at].identity() == track.identity() {
+                return;
+            }
+            held.remove(&self.queue[at].identity());
+        }
+        if held.contains(&track.identity()) {
+            return;
+        }
+        // The row it takes the place of, or the one it goes in after, whose
+        // segment it joins. There is always one: `at` is past the current
+        // row.
+        let neighbour = self.queue[if replace { at } else { at - 1 }].id;
+        let id = track.id;
+        if replace {
+            self.queue[at] = track;
+        } else {
+            self.queue.insert(at, track);
+        }
+        for group in &mut self.groups {
+            group.tracks.retain(|member| *member != id);
+        }
+        if let Some(group) = self.groups.iter_mut().find(|group| group.tracks.contains(&neighbour)) {
+            let after = group.tracks.iter().position(|member| *member == neighbour).map_or(group.tracks.len(), |p| p + 1);
+            group.tracks.insert(after, id);
+        }
+        self.queue_changed();
+    }
+
     fn remove(&mut self, at: usize) {
         let length = self.queue.len();
         if at >= length {
@@ -1656,6 +1703,56 @@ mod tests {
     }
 
     #[test]
+    fn a_placed_track_joins_the_segment_where_it_lands() {
+        // An album of 1 to 3, playing 2, then 4 and 5 added by hand.
+        let mut session = Session::default();
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("x")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: None });
+        let album_id = session.group_of(1).unwrap().id;
+        let added = session.group_of(4).unwrap().id;
+        assert_ne!(album_id, added);
+
+        // Between 3 and 4, the album's last row and the added ones' first:
+        // it joins the album, the row before it.
+        apply(&mut session, Op::Place { track: track(9), at: 3, replace: false });
+        assert_eq!(ids(&session), vec![1, 2, 3, 9, 4, 5]);
+        assert_eq!(session.group_of(9).unwrap().id, album_id);
+        assert_eq!(session.group_of(1).unwrap().tracks, vec![1, 2, 3, 9]);
+
+        // In place of 5: the added segment's, and 5 is gone from it.
+        apply(&mut session, Op::Place { track: track(8), at: 5, replace: true });
+        assert_eq!(ids(&session), vec![1, 2, 3, 9, 4, 8]);
+        assert_eq!(session.group_of(8).unwrap().id, added);
+        assert!(session.group_of(5).is_none());
+
+        // At the end, after 8.
+        apply(&mut session, Op::Place { track: track(7), at: 6, replace: false });
+        assert_eq!(ids(&session), vec![1, 2, 3, 9, 4, 8, 7]);
+        assert_eq!(session.group_of(7).unwrap().id, added);
+        assert_eq!(session.index, 1);
+    }
+
+    #[test]
+    fn a_placed_track_goes_only_among_what_is_still_to_come() {
+        let mut session = loaded(&[1, 2, 3, 4], 1);
+        let version = session.queue_version;
+        // Not in place of what is playing or has played, nor before it.
+        for (at, replace) in [(1, true), (0, true), (1, false), (0, false), (4, true), (5, false)] {
+            apply(&mut session, Op::Place { track: track(9), at, replace });
+        }
+        // Nor a track the queue holds already, except in its own place.
+        apply(&mut session, Op::Place { track: track(4), at: 2, replace: false });
+        apply(&mut session, Op::Place { track: track(3), at: 2, replace: true });
+        assert_eq!(ids(&session), vec![1, 2, 3, 4]);
+        assert_eq!(session.queue_version, version);
+        // Right after the current track is fine: it plays next.
+        apply(&mut session, Op::Place { track: track(9), at: 2, replace: false });
+        assert_eq!(ids(&session), vec![1, 2, 9, 3, 4]);
+        // Against a queue that has changed since, refused.
+        assert_eq!(session.apply(Op::Place { track: track(8), at: 3, replace: true }, version, ME), Err(Stale));
+    }
+
+    #[test]
     fn upcoming_replaces_only_what_follows_the_current_track() {
         let mut session = loaded(&[1, 2, 3, 4], 1);
         apply(&mut session, Op::Upcoming { tracks: tracks(&[4, 3, 1]) });
@@ -1679,6 +1776,8 @@ mod tests {
             Op::Move { from: 1, to: 4 },
             Op::Move { from: 5, to: 0 },
             Op::Shift { at: 2, delta: 1 },
+            Op::Place { track: track(9), at: 4, replace: false },
+            Op::Place { track: track(9), at: 4, replace: true },
             Op::Load { tracks: tracks(&[3, 2]), index: 0, group: None },
             Op::Clear,
         ];
