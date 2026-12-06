@@ -23,6 +23,15 @@ pub const MOODS: [(&str, &str, &str); 8] = [
     ("complexity", "complex, experimental music", "simple, repetitive music"),
 ];
 
+/// The two ends of a mood axis, by column name.
+pub fn mood(name: &str) -> Option<(&'static str, &'static str)> {
+    MOODS.iter().find(|m| m.0 == name).map(|m| (m.1, m.2))
+}
+
+/// The mood axes a wave's energy reads from CLAP itself, in the order
+/// `stelly_core::energy::Sources::axes` takes them.
+pub const ENERGY_AXES: [&str; 2] = ["energy", "danceability"];
+
 /// Each becomes "{style} music". Broad on purpose: PCA folds these into a
 /// handful of components, so what counts is covering the ground, not fine
 /// distinctions between neighbours.

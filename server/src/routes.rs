@@ -867,6 +867,7 @@ async fn space_generate(
     // trip and 512 floats each way.
     let embedding = match &body.recipe {
         Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
+        Recipe::Wave { .. } => energy_axes(&state).await.map(std::sync::Arc::new),
         _ => None,
     };
     // Whose ears it is for: radio steers away from what they have heard,
@@ -878,6 +879,20 @@ async fn space_generate(
     Ok(Json(
         on_space(&state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await?,
     ))
+}
+
+/// CLAP's energy and danceability directions, one after the other, as a
+/// wave's energy reads them: one end of each axis less the other, as
+/// build-space makes them. None without the text tower, and energy then
+/// makes do with the space's columns.
+async fn energy_axes(state: &AppState) -> Option<Vec<f32>> {
+    let mut axes = Vec::new();
+    for name in crate::pipeline::labels::ENERGY_AXES {
+        let (one, other) = crate::pipeline::labels::mood(name)?;
+        let (one, other) = (state.hub.embed(one).await.ok()?, state.hub.embed(other).await.ok()?);
+        axes.extend(one.iter().zip(other.iter()).map(|(a, b)| a - b));
+    }
+    Some(axes)
 }
 
 async fn space_order(

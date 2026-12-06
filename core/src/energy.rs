@@ -1,23 +1,27 @@
 //! How much energy each track has, and the shapes a wave of it takes.
 //!
-//! A track's energy is a blend of what the space already holds: CLAP's
-//! "energetic, intense" against "calm, gentle", how loud it is mastered,
-//! how much it grooves, and how fast it goes, as its stelly-mix analysis
-//! has it. None of them is enough alone:
+//! A track's energy is a blend: CLAP's "energetic, intense" against "calm,
+//! gentle", how loud it is mastered, how much it grooves, and how fast it
+//! goes, as its stelly-mix analysis has it. None of them is enough alone:
 //! CLAP's axis is zero-shot and noisy, loudness hears a loud ballad as
 //! intense, tempo a slow heavy track as calm. Each is put on one scale by
 //! z-scoring it over the space, blended, and the blend ranked, so what a
 //! wave aims at is a percentile, 0 the calmest track and 1 the most intense.
+//!
+//! Not the space's own columns for these, when there is better: build-space
+//! scales each track's block to unit length after z-scoring it, so its
+//! `mood.energy` is energy against that track's seven other moods, and its
+//! `loudness_integrated` loudness against its own dynamics. A track strongly
+//! danceable, bright and happy comes out calm.
 
 use crate::api::Shape;
+use crate::db::Catalog;
 use crate::space::Space;
 
-/// (block, column, weight) of what is blended from the space.
-const FROM_SPACE: [(&str, &str, f32); 3] = [
-    ("mood", "energy", 0.40),
-    ("dynamics", "loudness_integrated", 0.25),
-    ("mood", "danceability", 0.15),
-];
+/// The weights: CLAP's energy axis, loudness, groove, tempo.
+const ENERGY: f32 = 0.40;
+const LOUDNESS: f32 = 0.25;
+const GROOVE: f32 = 0.15;
 
 /// The weight of tempo. Taken from the stelly-mix analysis's beat grid,
 /// where a track has one. Not the excerpt's tempo the space is built from:
@@ -33,28 +37,66 @@ const TEMPO: f32 = 0.20;
 const LOW: f32 = 0.10;
 const HIGH: f32 = 0.95;
 
-/// Every track's energy, as its percentile in the space. `tempo` is each
-/// track's BPM, NaN where it is not known.
-pub fn energy(space: &Space, tempo: &[f32]) -> Vec<f32> {
+/// What energy is worked out from, each row-aligned with the space, NaN
+/// where a track's is not known.
+pub struct Sources<'a> {
+    /// BPM, from the stelly-mix grid.
+    pub tempo: &'a [f32],
+    /// Integrated loudness, LUFS.
+    pub loudness: &'a [f32],
+    /// CLAP's energy and danceability directions, one end's text embedding
+    /// less the other's, as build-space makes them. Without them, the
+    /// space's columns stand in.
+    pub axes: Option<(&'a [f32], &'a [f32])>,
+}
+
+/// Every track's energy, as its percentile in the space.
+pub fn energy(space: &Space, catalog: &Catalog, sources: &Sources) -> Vec<f32> {
     let n = space.manifest.n_tracks;
-    let d = space.manifest.n_dims;
-    let raw = space.raw();
-    let mut features: Vec<(f32, Vec<f32>)> = FROM_SPACE
-        .iter()
-        .filter_map(|&(block, column, weight)| {
-            let block = space.manifest.blocks.iter().find(|b| b.name == block)?;
-            let at = block.start + block.columns.iter().position(|c| c == column)?;
-            Some((weight, (0..n).map(|i| raw[i * d + at]).collect()))
-        })
-        .collect();
+    let column = |block: &str, column: &str| -> Vec<f32> {
+        let d = space.manifest.n_dims;
+        let raw = space.raw();
+        let at = space
+            .manifest
+            .blocks
+            .iter()
+            .find(|b| b.name == block)
+            .and_then(|b| Some(b.start + b.columns.iter().position(|c| c == column)?));
+        (0..n).map(|i| at.map_or(f32::NAN, |at| raw[i * d + at])).collect()
+    };
+    let clap = catalog.clap.as_deref().filter(|c| c.len() == n * catalog.clap_dims && catalog.clap_dims > 0);
+    let axis = |direction: Option<&[f32]>, block: &str, name: &str| -> Vec<f32> {
+        match (clap, direction) {
+            (Some(clap), Some(direction)) if direction.len() == catalog.clap_dims => clap
+                .chunks_exact(catalog.clap_dims)
+                .map(|row| {
+                    // An all-zero row is a track with no embedding.
+                    if row.iter().all(|&v| v == 0.0) { f32::NAN } else { crate::space::dot(row, direction) }
+                })
+                .collect(),
+            _ => column(block, name),
+        }
+    };
+    let loudness = if sources.loudness.iter().any(|v| v.is_finite()) {
+        sources.loudness.to_vec()
+    } else {
+        column("dynamics", "loudness_integrated")
+    };
     let tempo = (0..n)
-        .map(|i| match tempo.get(i) {
+        .map(|i| match sources.tempo.get(i) {
             Some(&bpm) if bpm > 0.0 => bpm.clamp(50.0, 220.0).log2(),
             _ => f32::NAN,
         })
         .collect();
-    features.push((TEMPO, tempo));
-    blend(n, &features)
+    blend(
+        n,
+        &[
+            (ENERGY, axis(sources.axes.map(|a| a.0), "mood", "energy")),
+            (LOUDNESS, loudness),
+            (GROOVE, axis(sources.axes.map(|a| a.1), "mood", "danceability")),
+            (TEMPO, tempo),
+        ],
+    )
 }
 
 /// Each feature z-scored, an unknown value (NaN) counting as the mean,
