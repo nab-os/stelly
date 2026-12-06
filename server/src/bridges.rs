@@ -149,7 +149,23 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
         let score = if fits { combined(into.as_ref().map(|w| w.score), out.as_ref().map(|w| w.score)) } else { 0.0 };
         MixBridge { track_id: id, into, out, score }
     };
-    let wanted = |id: i64| !ask.except.contains(&id) && Some(id) != ask.from && Some(id) != ask.to;
+    // Another release of a song already there is no bridge: the album cut
+    // of the track it leaves, or the radio edit of one in the mix, would
+    // only play it twice. stelly-mix's own rule, as its sets keep it.
+    let avoid: Vec<&Track> = ask
+        .except
+        .iter()
+        .copied()
+        .chain(ask.from)
+        .chain(ask.to)
+        .filter_map(|id| mix.track(id))
+        .collect();
+    let wanted = |id: i64| {
+        !ask.except.contains(&id)
+            && Some(id) != ask.from
+            && Some(id) != ask.to
+            && mix.track(id).is_none_or(|track| !avoid.iter().any(|other| transitions::same_song(track, other)))
+    };
 
     if let Some(only) = &ask.only {
         let mut seen = HashSet::new();
@@ -194,8 +210,21 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
         }
     };
     found.sort_by(|a, b| b.score.total_cmp(&a.score));
-    found.truncate(ask.limit);
-    Ok(found)
+    // One release of a song among the bridges, the one that bridges best.
+    let mut kept: Vec<MixBridge> = Vec::with_capacity(ask.limit);
+    for bridge in found {
+        if kept.len() == ask.limit {
+            break;
+        }
+        let song = mix.track(bridge.track_id);
+        let again = song.is_some_and(|track| {
+            kept.iter().any(|other| mix.track(other.track_id).is_some_and(|other| transitions::same_song(track, other)))
+        });
+        if !again {
+            kept.push(bridge);
+        }
+    }
+    Ok(kept)
 }
 
 #[cfg(test)]
