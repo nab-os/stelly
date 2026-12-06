@@ -46,6 +46,9 @@ pub struct Engine {
     /// after a load, or read back from beside the space; until then radio
     /// walks without it.
     atlas: OnceLock<Arc<Atlas>>,
+    /// Each track's energy as a percentile, see `energy`. Worked out the
+    /// first time a wave asks: a sort of the space, well under a second.
+    energy: OnceLock<Arc<Vec<f32>>>,
     data_dir: PathBuf,
 }
 
@@ -64,6 +67,7 @@ impl Engine {
             default,
             weighted: Weightings::new(capacity),
             atlas: OnceLock::new(),
+            energy: OnceLock::new(),
             data_dir: data_dir.to_path_buf(),
         })
     }
@@ -101,6 +105,13 @@ impl Engine {
                 }
                 Arc::new(atlas)
             })
+            .clone()
+    }
+
+    /// Every track's energy, as its percentile in the space.
+    pub fn energy(&self) -> Arc<Vec<f32>> {
+        self.energy
+            .get_or_init(|| Arc::new(crate::energy::energy(&self.space, &self.catalog())))
             .clone()
     }
 

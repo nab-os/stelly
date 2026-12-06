@@ -1,6 +1,7 @@
 //! Navigation: neighbours, paths, drift, radio, excursions.
 
 pub use crate::api::Step;
+use crate::api::Shape;
 use crate::atlas::Atlas;
 use crate::db::Catalog;
 use crate::space::{dot, dots, pool, ranked, Request, WeightedSpace};
@@ -72,6 +73,22 @@ const KNOWN_ARTIST: f32 = 0.02;
 /// The regions holding this share of what a listener knows are their core,
 /// which an excursion stays close to.
 const CORE_SHARE: f32 = 0.5;
+
+/// How much a wave holds its energy to the one it aims at: taken off a
+/// track's similarity per unit of percentile it is away from it. On the
+/// 156k track space, over 60 seeds and 20 steps, energy measured against
+/// the whole space: radio's follows neither shape (correlation -0.03), at
+/// 0.822 from one step to the next; 0.25 follows it at 0.70 for 0.79; 0.5
+/// at 0.82 for 0.78; 0.75 at 0.90 for 0.775; 1.0 at 0.95 for 0.755, past
+/// which the steps grow rough for little closer a fit.
+pub const WAVE_PULL: f32 = 0.75;
+
+/// How many tracks around its start a wave measures energy against, when
+/// it measures it locally.
+const WAVE_LOCAL: usize = 500;
+
+/// How many of the tracks nearest its start a wave may open on.
+const WAVE_OPENERS: usize = 64;
 
 /// What one listener has been near: what they like, and how often each
 /// track has played for them.
@@ -190,7 +207,7 @@ impl Navigator {
         }
 
         let mut walk = Walk::new(self, &[start]);
-        self.walk_on(&mut walk, steps, artist_penalty, &self.pulls(history), None, c);
+        self.walk_on(&mut walk, steps, artist_penalty, &self.pulls(history), None, None, c);
         walk.steps(self)
     }
 
@@ -216,6 +233,7 @@ impl Navigator {
     /// to the best track not yet used that the constraints accept, its
     /// similarity less its `pulls` and the artist penalty. Only rows `within`
     /// marks, when given. Stops early when nothing is left to take.
+    #[allow(clippy::too_many_arguments)]
     fn walk_on(
         &self,
         walk: &mut Walk,
@@ -223,6 +241,7 @@ impl Navigator {
         artist_penalty: f32,
         pulls: &[f32],
         within: Option<&[bool]>,
+        aim: Option<&Aim>,
         c: &Constraints,
     ) {
         let mut sims = vec![0.0f32; self.space.n_tracks];
@@ -254,15 +273,23 @@ impl Navigator {
                 }
             }
 
+            let aimed = aim.and_then(|aim| Some((aim, *aim.targets.get(walk.chosen.len())?)));
+            if let Some((aim, target)) = aimed {
+                for (score, &energy) in sims.iter_mut().zip(aim.energy) {
+                    *score -= aim.strength * (energy - target).abs();
+                }
+            }
+
             // The first candidate the constraints accept, in descending order.
             let pick = ranked(&sims, &mut order, RANKED_FIRST)
                 .take_while(|&j| sims[j].is_finite())
                 .find(|&j| self.allowed(j, &walk.chosen, c));
 
             let Some(pick) = pick else { break };
-            // The pulls only steer: what is reported is the similarity as it
-            // always was, the artist penalty in it.
-            walk.push(self, pick, Some(sims[pick] + pulls[pick]));
+            // The pulls and the aim only steer: what is reported is the
+            // similarity as it always was, the artist penalty in it.
+            let steered = aimed.map_or(0.0, |(aim, target)| aim.strength * (aim.energy[pick] - target).abs());
+            walk.push(self, pick, Some(sims[pick] + pulls[pick] + steered));
         }
     }
 
@@ -384,8 +411,130 @@ impl Navigator {
 
         let mut walk = Walk::new(self, &way);
         let pulls = self.pulls(history);
-        self.walk_on(&mut walk, count, artist_penalty, &pulls, Some(&within), c);
-        self.walk_on(&mut walk, count, artist_penalty, &pulls, None, c);
+        self.walk_on(&mut walk, count, artist_penalty, &pulls, Some(&within), None, c);
+        self.walk_on(&mut walk, count, artist_penalty, &pulls, None, None, c);
+        walk.steps(self)
+    }
+
+    /// A wave: a walk whose energy follows `shape`, calm at the start and at
+    /// its highest at the end, see `energy`. Each step is the radio's, less
+    /// `WAVE_PULL` for each unit of percentile between a track's energy and
+    /// the energy aimed at there.
+    ///
+    /// Energy is measured as `reach` says: at 0, ranked among the
+    /// `WAVE_LOCAL` tracks nearest the start, so a calm corner of the space
+    /// still has its own peaks; at 1, ranked in the whole space; in between,
+    /// a blend of the two.
+    ///
+    /// From `seed`, or else from a track the listener knows, the nearest
+    /// their median energy first, `skip` passing over as many. The list
+    /// opens on the seed when
+    /// it is calm enough, otherwise on a calm track near it, and the seed
+    /// comes in where the wave first reaches its energy. With a seed,
+    /// `skip` passes over that many openers instead.
+    #[allow(clippy::too_many_arguments)]
+    pub fn wave(
+        &self,
+        seed: Option<i64>,
+        shape: Shape,
+        reach: f32,
+        skip: u32,
+        count: usize,
+        artist_penalty: f32,
+        history: &History,
+        energy: &[f32],
+        c: &Constraints,
+    ) -> Vec<Step> {
+        let _request = Request::start();
+        let n = self.space.n_tracks;
+        if energy.len() != n || count == 0 {
+            return Vec::new();
+        }
+        let targets = crate::energy::targets(shape, count);
+
+        let seeded = seed
+            .and_then(|id| self.index_of.get(&id).copied())
+            .filter(|&i| !self.catalog.is_blocked(i));
+        let anchor = match seeded {
+            Some(i) => i,
+            None => {
+                let home = self.home(None, history);
+                let best_known = home.iter().map(|&(_, weight)| weight).fold(0.0, f32::max);
+                let mut known: Vec<usize> = home
+                    .iter()
+                    .filter(|&&(_, weight)| weight > 0.0 && weight >= best_known.min(KNOWN_ALBUM))
+                    .map(|&(i, _)| i)
+                    .collect();
+                if known.is_empty() {
+                    return Vec::new();
+                }
+                // Their most typical first, not their calmest: around the
+                // calmest, measured locally, even the peak is quiet. The
+                // opener is calm all the same, found near it.
+                let mut by_energy: Vec<f32> = known.iter().map(|&i| energy[i]).collect();
+                by_energy.sort_by(f32::total_cmp);
+                let typical = by_energy[by_energy.len() / 2];
+                let off = |i: usize| (energy[i] - typical).abs();
+                known.sort_by(|&a, &b| off(a).total_cmp(&off(b)).then(a.cmp(&b)));
+                known[skip as usize % known.len()]
+            }
+        };
+
+        // Energy as this wave measures it.
+        let mut sims = self.space.similarities(self.space.row(anchor));
+        self.mask_blocked(&mut sims);
+        let mut order = Vec::new();
+        let around: Vec<usize> = ranked(&sims, &mut order, WAVE_LOCAL)
+            .take_while(|&j| sims[j].is_finite())
+            .take(WAVE_LOCAL)
+            .collect();
+        let mut local: Vec<f32> = around.iter().map(|&j| energy[j]).collect();
+        local.sort_by(f32::total_cmp);
+        let reach = reach.clamp(0.0, 1.0);
+        let felt: Vec<f32> = energy
+            .iter()
+            .map(|&e| (1.0 - reach) * crate::energy::rank_in(&local, e) + reach * e)
+            .collect();
+        let aim = Aim { energy: &felt, targets: &targets, strength: WAVE_PULL };
+
+        // The opener: the nearest calm one, the anchor itself if it is calm.
+        let pulls = self.pulls(history);
+        let mut opening: Vec<(usize, f32)> = ranked(&sims, &mut order, WAVE_OPENERS)
+            .take_while(|&j| sims[j].is_finite())
+            .take(WAVE_OPENERS)
+            .filter(|&j| self.allowed(j, &[], c))
+            .map(|j| (j, sims[j] - pulls[j] - WAVE_PULL * (felt[j] - targets[0]).abs()))
+            .collect();
+        if opening.is_empty() {
+            return Vec::new();
+        }
+        opening.sort_by(|a, b| b.1.total_cmp(&a.1).then(a.0.cmp(&b.0)));
+        let passed = if seeded.is_some() { skip as usize } else { 0 };
+        let opener = opening[passed % opening.len()].0;
+
+        let mut walk = Walk::new(self, &[opener]);
+        match seeded.filter(|&s| s != opener && !walk.used.contains(&s)) {
+            // The seed, where the wave first comes up to it, the way there
+            // kept among the tracks around it so it does not arrive out of
+            // nowhere.
+            Some(seed) => {
+                let mut near = vec![false; n];
+                for &j in &around {
+                    near[j] = true;
+                }
+                let at = (1..count).find(|&k| targets[k] >= felt[seed]).unwrap_or(count - 1).max(1);
+                let mut set_aside = HashSet::new();
+                self.take(&mut set_aside, seed);
+                walk.used.extend(&set_aside);
+                self.walk_on(&mut walk, at, artist_penalty, &pulls, Some(&near), Some(&aim), c);
+                if walk.chosen.len() < count {
+                    let similarity = walk.chosen.last().map(|&p| dot(self.space.row(p), self.space.row(seed)));
+                    walk.push(self, seed, similarity);
+                }
+                self.walk_on(&mut walk, count, artist_penalty, &pulls, None, Some(&aim), c);
+            }
+            None => self.walk_on(&mut walk, count, artist_penalty, &pulls, None, Some(&aim), c),
+        }
         walk.steps(self)
     }
 
@@ -1008,6 +1157,14 @@ pub fn text_baseline(clap: &[f32], dims: usize, phrases: &[Vec<f32>]) -> Vec<(f3
 
 /// A walk under way: the rows so far, with the similarity each was reached
 /// at, the rows no longer to be taken, and how often each artist has come up.
+/// What a wave walks towards: the energy aimed at on each step, and how
+/// far from it each row's is.
+struct Aim<'a> {
+    energy: &'a [f32],
+    targets: &'a [f32],
+    strength: f32,
+}
+
 struct Walk {
     chosen: Vec<usize>,
     similarity: Vec<Option<f32>>,
@@ -1483,5 +1640,87 @@ mod tests {
         let fallback = nav.graph_path(1, 4, 1, 3, Duration::ZERO);
         assert_eq!(ids(&fallback), ids(&nav.interpolate(1, 4, 3, &Constraints::default())));
         assert_eq!(fallback.last().map(|step| step.track.track_id), Some(4));
+    }
+
+    /// Tracks a degree apart round the circle, with energies scattered over
+    /// them: any 20 neighbours hold calm ones and intense ones.
+    fn energetic(count: usize) -> (Navigator, Vec<f32>) {
+        let rows: Vec<(i64, f32)> = (0..count).map(|k| (1000 + k as i64, k as f32)).collect();
+        // A stride coprime with the count scatters 0..count over it.
+        let energy = (0..count).map(|k| ((k * 37) % count) as f32 / (count - 1) as f32).collect();
+        (navigator(&rows), energy)
+    }
+
+    fn wave(nav: &Navigator, energy: &[f32], seed: Option<i64>, shape: Shape, reach: f32, history: &History) -> Vec<usize> {
+        nav.wave(seed, shape, reach, 0, 20, 0.0, history, energy, &loose())
+            .iter()
+            .map(|step| nav.index_of[&step.track.track_id])
+            .collect()
+    }
+
+    #[test]
+    fn a_wave_follows_its_shape() {
+        let (nav, energy) = energetic(200);
+        for shape in [Shape::Sine, Shape::Saw] {
+            let rows = wave(&nav, &energy, Some(1100), shape, 1.0, &History::default());
+            assert_eq!(rows.len(), 20);
+            let aim = crate::energy::targets(shape, 20);
+            let off = |rows: &[usize]| rows.iter().zip(&aim).map(|(&i, t)| (energy[i] - t).abs()).sum::<f32>() / 20.0;
+            let radio: Vec<usize> = nav
+                .radio_nearest(1100, 20, 0.0, &loose(), &History::default())
+                .iter()
+                .map(|step| nav.index_of[&step.track.track_id])
+                .collect();
+            assert!(off(&rows) < 0.1 && off(&rows) < off(&radio) / 2.0, "{shape:?}: {} against {}", off(&rows), off(&radio));
+            assert!(energy[rows[0]] < 0.3 && energy[rows[19]] > 0.8, "{shape:?}: {rows:?}");
+        }
+    }
+
+    /// An intense seed does not open the list: a calm track near it does,
+    /// and the seed comes in on the way up.
+    #[test]
+    fn an_intense_seed_comes_in_on_the_way_up() {
+        let (nav, energy) = energetic(200);
+        let seed = (0..200).find(|&i| energy[i] > 0.6 && energy[i] < 0.7 && i > 50).unwrap();
+        let rows = wave(&nav, &energy, Some(1000 + seed as i64), Shape::Saw, 1.0, &History::default());
+        assert!(rows[0] != seed && energy[rows[0]] < 0.3, "{rows:?}");
+        let at = rows.iter().position(|&i| i == seed).expect("the seed is in it");
+        assert!((5..12).contains(&at), "it comes in on the first climb: {at}");
+    }
+
+    /// Without a seed it starts near the track the listener knows whose
+    /// energy is the most typical of theirs, on a calm one, a reroll from
+    /// near the next; and without one of those it has nowhere to start.
+    #[test]
+    fn a_wave_without_a_seed_starts_from_what_is_known() {
+        let (nav, energy) = energetic(200);
+        assert!(wave(&nav, &energy, None, Shape::Sine, 1.0, &History::default()).is_empty());
+        let liked: Vec<usize> = vec![20, 100, 150];
+        let history = History { liked_tracks: liked.iter().map(|&k| 1000 + k as i64).collect(), ..History::default() };
+        let mut by_energy = liked.clone();
+        by_energy.sort_by(|&a, &b| energy[a].total_cmp(&energy[b]));
+        let typical = by_energy[1];
+        let rows = wave(&nav, &energy, None, Shape::Sine, 1.0, &history);
+        assert_eq!(rows.len(), 20);
+        assert!(rows[0].abs_diff(typical) < 40 && energy[rows[0]] < 0.2, "opens calm near {typical}: {rows:?}");
+        let again: Vec<Step> = nav.wave(None, Shape::Sine, 1.0, 1, 20, 0.0, &history, &energy, &loose());
+        let opener = nav.index_of[&again[0].track.track_id];
+        assert!(opener.abs_diff(typical) >= 40, "a reroll starts from another: {opener}");
+    }
+
+    /// Measured locally, a calm corner of the space has its own peak.
+    #[test]
+    fn a_local_wave_peaks_where_it_is() {
+        // More calm tracks than a wave measures against, then far off as
+        // many intense ones.
+        let half = 2 * WAVE_LOCAL;
+        let rows: Vec<(i64, f32)> = (0..2 * half).map(|k| (1000 + k as i64, k as f32 * 0.05 + if k < half { 0.0 } else { 90.0 })).collect();
+        let nav = navigator(&rows);
+        let energy: Vec<f32> = (0..2 * half)
+            .map(|k| (k >= half) as u8 as f32 * 0.6 + ((k * 37) % half) as f32 / half as f32 * 0.4)
+            .collect();
+        let local = wave(&nav, &energy, Some(1000 + half as i64 / 2), Shape::Sine, 0.0, &History::default());
+        assert!(local.iter().all(|&i| i < half), "{local:?}");
+        assert!(energy[local[19]] > 0.3, "ends on the corner's own peak: {}", energy[local[19]]);
     }
 }
