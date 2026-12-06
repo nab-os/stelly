@@ -197,18 +197,18 @@ missing is an app that shows any of it, and a way to play it.
 
 | # | Step | Cost | PR |
 |---|---|---|---|
-| 1 | `GroupKind::Other` catch-all; `GroupKind::Added`, every hand-added and loaded track in a segment; progress of a segment from the queue | M | |
-| 2 | The queue as segment cards: folded by default, progress, next up, actions, opened to show tracks; played segments folded above | L | |
-| 3 | Extend and skip on a segment: more of the same from its last track, or on to the next segment | M | |
-| 4 | Infinite: `endless` on the session, the server topping up in the last segment's mode, its toggle in the queue | M | |
-| 5 | Server: render a planned mix as a stream ahead of playback, encoded and kept, with its cues; serve it with ranges | L | |
-| 6 | `GroupKind::Mix`: a mix segment plays its stream, its time mapped to tracks for the queue, progress and skip | L | |
-| 7 | A mix mode in the generate panel: a set from a track, optionally towards a description, landing as a mix segment | M | |
-| 8 | Editing a mix segment: its transitions shown, keep to here and replan the rest, add and drop tracks; a track picked to replace one or go between two, from the server's ranking of what bridges them or a search | M | |
-| 9 | Track page: where to go next from `/api/mix/next`, each transition rendered on asking and played | M | |
-| 10 | Track page: the waveform with bars, phrases, sections and drops; peaks kept by the server | M | |
-| 11 | Saved mixes under Library: play again, export to the provider as a playlist | M | |
-| 12 | DJ exports from the desktop app: the server fetches the tracks and writes the folder with stelly-mix's export, the app saves it where it is asked, its library paths moved there | L | |
+| 1 | `GroupKind::Other` catch-all; `GroupKind::Added`, every hand-added and loaded track in a segment; progress of a segment from the queue | M | #231 |
+| 2 | The queue as segment cards: folded by default, progress, next up, actions, opened to show tracks; played segments folded above | L | #231 |
+| 3 | Extend and skip on a segment: more of the same from its last track, or on to the next segment | M | #231 |
+| 4 | Infinite: `endless` on the session, the server topping up in the last segment's mode, its toggle in the queue | M | #231 |
+| 5 | Server: render a planned mix as a stream ahead of playback, encoded and kept, with its cues; serve it with ranges | L | #231 |
+| 6 | `GroupKind::Mix`: a mix segment plays its stream, its time mapped to tracks for the queue, progress and skip | L | #231 |
+| 7 | A mix mode in the generate panel: a set from a track, optionally towards a description, landing as a mix segment | M | #231 |
+| 8 | Editing a mix segment: its transitions shown, keep to here and replan the rest, add and drop tracks; a track picked to replace one or go between two, from the server's ranking of what bridges them or a search | M | #231 |
+| 9 | Track page: where to go next from `/api/mix/next`, each transition rendered on asking and played | M | #231 |
+| 10 | Track page: the waveform with bars, phrases, sections and drops; peaks kept by the server | M | #231 |
+| 11 | Saved mixes under Library: play again, export to the provider as a playlist | M | #231 |
+| 12 | DJ exports from the desktop app: the server fetches the tracks and writes the folder with stelly-mix's export, the app saves it where it is asked, its library paths moved there | L | #231 |
 | 13 | Retire stelly-mix's app: README pointing to Stelly, `app/` removed, library and command line kept | S | mix |
 
 ## Open questions
