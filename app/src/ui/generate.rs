@@ -118,6 +118,8 @@ pub struct Pending {
     pub what: String,
     /// What it is doing now.
     pub doing: String,
+    /// The cover of the track it starts from, which its card will show.
+    pub image: Option<String>,
 }
 
 #[derive(Clone, Copy)]
@@ -271,6 +273,7 @@ impl Generator {
                 mode,
                 what: describe(recipe, super::side::label_for),
                 doing: "finding its tracks…".into(),
+                image: selected.or(from).and_then(super::side::cover_for),
             }));
             let mut player = self.player;
             player.queue_open.set(true);
@@ -507,7 +510,12 @@ impl Generator {
             Some(like) => format!("Mix from {} → “{like}”", super::side::title_for(seed)),
             None => format!("Mix from {}", super::side::title_for(seed)),
         };
-        let pending = Pending { mode: Mode::Mix, what, doing: "planning the set…".into() };
+        let pending = Pending {
+            mode: Mode::Mix,
+            what,
+            doing: "planning the set…".into(),
+            image: super::side::cover_for(seed),
+        };
         self.land_mix(pending, make_mix(seed, like, count, generator), move |done| {
             if let Err(message) = done {
                 generator.status.set(Some(message));
@@ -522,7 +530,12 @@ impl Generator {
     /// which `is_stale_plan` tells apart when the tracks' analyses have
     /// moved on from the plan.
     pub fn replay(self, name: String, plan: MixPlan, like: Option<String>, then: impl FnOnce(Option<anyhow::Error>) + 'static) {
-        let pending = Pending { mode: Mode::Mix, what: name, doing: "starting the render…".into() };
+        let pending = Pending {
+            mode: Mode::Mix,
+            what: name,
+            doing: "starting the render…".into(),
+            image: plan.tracks.first().copied().and_then(super::side::cover_for),
+        };
         self.land_mix(pending, render_mix(plan, like, self), move |done| then(done.err()));
     }
 

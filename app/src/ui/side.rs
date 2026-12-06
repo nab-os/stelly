@@ -48,6 +48,11 @@ pub(crate) fn title_for(id: i64) -> String {
     space_row_or_glimpse(id).map(|track| track.title).unwrap_or_else(|| id.to_string())
 }
 
+/// A track's cover, when the space or a glimpse of it knows one.
+pub(crate) fn cover_for(id: i64) -> Option<String> {
+    space_row_or_glimpse(id).and_then(|track| track.image)
+}
+
 /// Keep the weights for this account, so its other devices, and this one
 /// next time, start from them. Only what differs from the defaults goes.
 fn save_tuning(

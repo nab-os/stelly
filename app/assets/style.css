@@ -1278,8 +1278,6 @@ span.path-end {
 .queue-card .bar { flex: none; margin-top: 3px; background: var(--row); }
 /* A list or mix being made: a stretch of the bar that sweeps across while it
    waits, by transform alone, which the compositor runs by itself. */
-.pending-card { padding-bottom: 6px; }
-.pending-card .bar { margin: 6px 10px 0; }
 .bar.waiting > div { width: 30%; transform-origin: left; animation: pending-sweep 1.4s ease-in-out infinite; }
 @keyframes pending-sweep {
   from { transform: translateX(-100%); }

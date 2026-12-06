@@ -149,7 +149,8 @@ fn edit(
         Some(like) => format!("Mix · {} → “{like}”", old.from),
         None => format!("Mix · {}", old.from),
     };
-    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing }));
+    let image = old.cues.first().and_then(|cue| super::side::cover_for(cue.track_id));
+    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image }));
     player.queue_open.set(true);
     spawn_forever(async move {
         let done = async {

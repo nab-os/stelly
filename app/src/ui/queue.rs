@@ -236,15 +236,22 @@ pub fn QueueView() -> Element {
 #[component]
 fn PendingCard(pending: Pending) -> Element {
     rsx! {
+        // A card's head as the others have it, so it sits where they do,
+        // and becomes one in place when the list lands.
         div { class: "queue-card pending-card",
-            div { class: "card-top",
-                span { class: "section-icon", {pending.mode.icon()} }
-                div { class: "section-text",
-                    span { class: "title ellipsis", "{pending.what}" }
-                    span { class: "muted ellipsis", "{pending.doing}" }
+            div { class: "card-head",
+                div { class: "card-top",
+                    match pending.image.clone() {
+                        Some(url) => rsx! { Cover { url: Some(url), class: "section-cover" } },
+                        None => rsx! { span { class: "section-icon", {pending.mode.icon()} } },
+                    }
+                    div { class: "section-text",
+                        span { class: "title ellipsis", "{pending.what}" }
+                        span { class: "muted ellipsis", "{pending.doing}" }
+                    }
                 }
+                div { class: "bar waiting", div {} }
             }
-            div { class: "bar waiting", div {} }
         }
     }
 }
@@ -608,6 +615,19 @@ fn CardHead(
             "made by a newer version of Stelly".to_string(),
             None,
         ),
+    };
+    // Its picture is its first song's cover, whatever made it: what it
+    // starts with is what it looks like. The mode's icon only when that
+    // song has none.
+    let first_cover = player
+        .queue
+        .read()
+        .iter()
+        .find(|track| group.tracks.contains(&track.id))
+        .and_then(|track| track.image.clone());
+    let art = match first_cover {
+        Some(url) => rsx! { Cover { url: Some(url), class: "section-cover" } },
+        None => art,
     };
     // How the server's render of a mix is getting on, as the player last
     // asked: only the mix the session is in is asked about.
