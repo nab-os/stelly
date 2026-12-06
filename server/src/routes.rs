@@ -106,6 +106,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/liked", get(mix_liked))
         .route("/api/mix/select", post(mix_select))
         .route("/api/mix/next/{id}", get(mix_next))
+        .route("/api/mix/between", get(mix_between))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
         .route("/api/mix/render", post(mix_render))
@@ -1166,6 +1167,59 @@ async fn mix_next(
         .await
         .map_err(anyhow::Error::from)??;
     Ok(Json(ways))
+}
+
+#[derive(Deserialize)]
+struct BetweenQuery {
+    from: Option<i64>,
+    to: Option<i64>,
+    #[serde(default = "default_stretch")]
+    stretch: f64,
+    #[serde(default = "default_ways")]
+    limit: usize,
+    /// Tracks not to suggest, by id, separated by commas: the mix's own and
+    /// what the queue has played.
+    #[serde(default)]
+    except: String,
+    /// Tracks to weigh there rather than a ranking, by id, separated by
+    /// commas: what a search found.
+    only: Option<String>,
+}
+
+/// Ids separated by commas, anything else left out.
+fn ids(list: &str) -> Vec<i64> {
+    list.split(',').filter_map(|id| id.trim().parse().ok()).collect()
+}
+
+/// The tracks that go between `from` and `to` in a mix, best first, or how
+/// well those in `only` do; see `bridges`. Either side may be left out, for
+/// the start or the end of a mix.
+async fn mix_between(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Query(query): Query<BetweenQuery>,
+) -> Reply<Vec<stelly_core::api::MixBridge>> {
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let ask = crate::bridges::Ask {
+        from: query.from,
+        to: query.to,
+        stretch: query.stretch,
+        limit: query.limit.min(200),
+        except: ids(&query.except).into_iter().collect(),
+        only: query.only.as_deref().map(ids),
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::between(&mix, scale, &ask)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match found {
+        Ok(found) => Ok(Json(found)),
+        Err(crate::bridges::Refused::Nowhere) => Err(Failure::unprocessable("ask for a track before or after, or both")),
+        Err(crate::bridges::Refused::Unknown(id)) => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+    }
 }
 
 /// A set, its description, if any, embedded by the server's own text tower.

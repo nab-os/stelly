@@ -854,6 +854,9 @@ pub struct MixService {
     /// Each track as it is recorded, and why not when it failed, for whoever
     /// is waiting on one.
     finished: tokio::sync::broadcast::Sender<(i64, std::result::Result<(), String>)>,
+    /// The library's sound scale, for weighing one pair of tracks outside
+    /// stelly-mix's ranking: see `bridges`.
+    scales: crate::bridges::Scales,
     log: Arc<LogBuffer>,
 }
 
@@ -884,6 +887,7 @@ impl MixService {
             settled: tokio::sync::Notify::new(),
             analysing: Default::default(),
             finished: tokio::sync::broadcast::channel(256).0,
+            scales: Default::default(),
             log,
         }
     }
@@ -892,6 +896,12 @@ impl MixService {
     /// is answered while it is read again after analyses: see `Reading`.
     pub async fn mix(&self) -> Result<Arc<Mix>> {
         self.library.mix().await
+    }
+
+    /// The sound scale of `mix`, measured the first time and kept: see
+    /// `bridges::Scales`. Blocking for the measuring, a fraction of a second.
+    pub fn scale(&self, mix: &Mix) -> stelly_mix::transitions::SoundScale {
+        self.scales.of(mix)
     }
 
     /// Read the library again now, if it was loaded: after a dedupe, which

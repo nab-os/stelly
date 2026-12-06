@@ -629,6 +629,31 @@ pub struct MixWay {
     pub cuts_drop: bool,
 }
 
+/// A track that goes between two of a mix's, as `/api/mix/between` ranks
+/// them: mixed into from the one before by `into` and out into the one
+/// after by `out`. Either is absent when there is no track on that side, or
+/// when the track does not mix with it, which only a track asked about by
+/// name, with `only`, is answered with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixBridge {
+    pub track_id: i64,
+    pub into: Option<MixWay>,
+    pub out: Option<MixWay>,
+    /// How well it goes there, on the scale of one way's score: the
+    /// geometric mean of the two ways' scores, or the one way's when there
+    /// is a track on one side only, and 0 when it does not mix in or out.
+    pub score: f64,
+}
+
+impl MixBridge {
+    /// Whether it mixes in from the track before, when there is one, and
+    /// out into the track after, when there is one.
+    pub fn fits(&self, before: bool, after: bool) -> bool {
+        (!before || self.into.is_some()) && (!after || self.out.is_some())
+    }
+}
+
 /// A track's tempo and key, for a list of tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixBrief {

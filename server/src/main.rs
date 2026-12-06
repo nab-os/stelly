@@ -21,6 +21,7 @@
 //! are credentials in flight, so anything further belongs behind a VPN or TLS.
 
 mod auth;
+mod bridges;
 mod cache;
 mod cli;
 mod crawl;

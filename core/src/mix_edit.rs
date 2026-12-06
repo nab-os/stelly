@@ -1,5 +1,5 @@
 //! Editing a planned mix: keeping it to a track and planning the rest anew,
-//! putting a track in, taking one out.
+//! putting a track in, replacing one, taking one out.
 //!
 //! A mix is its plan, its tracks in order and the way from each into the
 //! next, and the render of that plan, one stream. An edit is a new plan made
@@ -11,7 +11,7 @@
 //! what lets a mix playing go on from its old stream into its new one
 //! without being cut, see `MixSegment::agrees_with`.
 
-use crate::api::{MixPlan, MixWay};
+use crate::api::{MixBridge, MixPlan, MixWay};
 use crate::session::MixSegment;
 use std::collections::HashSet;
 
@@ -136,6 +136,74 @@ pub fn inserted(plan: MixPlan, after: usize, into: MixWay, out: Option<MixWay>) 
     Some(plan)
 }
 
+/// The plan with its track at `at` replaced by `into.to`, or `out`'s track
+/// for the first, mixed into from the track before by `into` and out into
+/// the track after by `out`, the rest as it was. `None` when a way it needs
+/// is missing or goes elsewhere, or the track is in the plan already.
+pub fn replaced(plan: MixPlan, at: usize, track: i64, into: Option<MixWay>, out: Option<MixWay>) -> Option<MixPlan> {
+    if at >= plan.tracks.len() || plan.tracks.contains(&track) {
+        return None;
+    }
+    let into = match at {
+        0 => None,
+        _ => Some(into.filter(|way| way.to == track)?),
+    };
+    let out = match plan.tracks.get(at + 1) {
+        None => None,
+        Some(&next) => Some(out.filter(|way| way.to == next)?),
+    };
+    let mut plan = plan;
+    plan.tracks[at] = track;
+    // Way `at - 1` went into it and way `at` out of it.
+    if let Some(into) = into {
+        plan.ways[at - 1] = into;
+    }
+    if let Some(out) = out {
+        plan.ways[at] = out;
+    }
+    Some(plan)
+}
+
+/// Where in a mix a track is picked for: in place of its track at a cue, or
+/// put in after one, between it and the next, or at the end after the last.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Gap {
+    Replace(usize),
+    After(usize),
+}
+
+impl Gap {
+    /// The tracks either side of the gap in `plan`: the one a track there is
+    /// mixed into from, none at the start, and the one it mixes out into,
+    /// none at the end.
+    pub fn ends(self, plan: &MixPlan) -> (Option<i64>, Option<i64>) {
+        match self {
+            Gap::Replace(at) => (at.checked_sub(1).and_then(|k| plan.tracks.get(k).copied()), plan.tracks.get(at + 1).copied()),
+            Gap::After(after) => (plan.tracks.get(after).copied(), plan.tracks.get(after + 1).copied()),
+        }
+    }
+
+    /// The first track whose way out filling the gap changes: the one
+    /// before it, or the first when there is none.
+    pub fn first_change(self) -> usize {
+        match self {
+            Gap::Replace(at) => at.saturating_sub(1),
+            Gap::After(after) => after,
+        }
+    }
+}
+
+/// The plan with `bridge`'s track in `gap`, by its ways.
+pub fn bridged(plan: MixPlan, gap: Gap, bridge: &MixBridge) -> Option<MixPlan> {
+    match gap {
+        Gap::Replace(at) => replaced(plan, at, bridge.track_id, bridge.into.clone(), bridge.out.clone()),
+        Gap::After(after) => {
+            let into = bridge.into.clone().filter(|way| way.to == bridge.track_id)?;
+            inserted(plan, after, into, bridge.out.clone())
+        }
+    }
+}
+
 /// The first track of `old` whose way out `new` changes: from where the two
 /// plans part, whichever way they do. `None` for the same plan.
 pub fn first_change(old: &MixPlan, new: &MixPlan) -> Option<usize> {
@@ -212,6 +280,58 @@ mod tests {
         // A way across into anything but the track after does not do.
         assert_eq!(super::dropped(plan(&[1, 2, 3, 4]), 2, Some(way(3, 0.9))), None);
         assert_eq!(super::dropped(plan(&[1, 2, 3, 4]), 2, None), None);
+    }
+
+    fn scored(plan: &MixPlan) -> Vec<(i64, f64)> {
+        plan.ways.iter().map(|way| (way.to, way.score)).collect()
+    }
+
+    fn bridge(track_id: i64, into: Option<MixWay>, out: Option<MixWay>) -> MixBridge {
+        MixBridge { track_id, into, out, score: 0.7 }
+    }
+
+    #[test]
+    fn a_replaced_track_takes_its_ways_in_and_out() {
+        let old = plan(&[1, 2, 3, 4]);
+        let swapped = replaced(old.clone(), 2, 7, Some(way(7, 0.8)), Some(way(4, 0.6))).unwrap();
+        assert_eq!(swapped.tracks, vec![1, 2, 7, 4]);
+        assert_eq!(scored(&swapped), vec![(2, 0.5), (7, 0.8), (4, 0.6)], "kept, in, out");
+        assert_eq!(first_change(&old, &swapped), Some(Gap::Replace(2).first_change()));
+
+        // The first has no way in, the last no way out.
+        let first = replaced(old.clone(), 0, 7, None, Some(way(2, 0.6))).unwrap();
+        assert_eq!((first.tracks.clone(), scored(&first)), (vec![7, 2, 3, 4], vec![(2, 0.6), (3, 0.5), (4, 0.5)]));
+        assert_eq!(first_change(&old, &first), Some(0));
+        let last = replaced(old.clone(), 3, 7, Some(way(7, 0.9)), None).unwrap();
+        assert_eq!((last.tracks.clone(), scored(&last)), (vec![1, 2, 3, 7], vec![(2, 0.5), (3, 0.5), (7, 0.9)]));
+
+        assert_eq!(replaced(old.clone(), 2, 7, Some(way(7, 0.8)), None), None, "no way out into 4");
+        assert_eq!(replaced(old.clone(), 2, 7, None, Some(way(4, 0.6))), None, "no way in");
+        assert_eq!(replaced(old.clone(), 2, 7, Some(way(8, 0.8)), Some(way(4, 0.6))), None, "a way into another");
+        assert_eq!(replaced(old.clone(), 2, 4, Some(way(4, 0.8)), Some(way(4, 0.6))), None, "in it already");
+        assert_eq!(replaced(old, 4, 7, Some(way(7, 0.8)), None), None, "no such track");
+    }
+
+    #[test]
+    fn a_gap_is_filled_by_a_bridges_ways() {
+        let old = plan(&[1, 2, 3]);
+        assert_eq!(Gap::Replace(1).ends(&old), (Some(1), Some(3)));
+        assert_eq!(Gap::Replace(0).ends(&old), (None, Some(2)));
+        assert_eq!(Gap::After(1).ends(&old), (Some(2), Some(3)));
+        assert_eq!(Gap::After(2).ends(&old), (Some(3), None), "the end of the mix");
+
+        let both = bridge(7, Some(way(7, 0.8)), Some(way(3, 0.6)));
+        let swapped = bridged(old.clone(), Gap::Replace(1), &both).unwrap();
+        assert_eq!((swapped.tracks.clone(), scored(&swapped)), (vec![1, 7, 3], vec![(7, 0.8), (3, 0.6)]));
+        let put = bridged(old.clone(), Gap::After(1), &both).unwrap();
+        assert_eq!((put.tracks.clone(), scored(&put)), (vec![1, 2, 7, 3], vec![(2, 0.5), (7, 0.8), (3, 0.6)]));
+        assert_eq!(first_change(&old, &put), Some(Gap::After(1).first_change()));
+
+        let end = bridged(old.clone(), Gap::After(2), &bridge(7, Some(way(7, 0.8)), None)).unwrap();
+        assert_eq!(end.tracks, vec![1, 2, 3, 7]);
+        assert_eq!(first_change(&old, &end), Some(2));
+        // A bridge with no way in cannot be put in after anything.
+        assert_eq!(bridged(old, Gap::After(2), &bridge(7, None, None)), None);
     }
 
     #[test]
