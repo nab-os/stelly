@@ -112,6 +112,24 @@ pub fn wire(way: Way) -> MixWay {
     }
 }
 
+/// The app's way as stelly-mix's, field for field, as the render takes it.
+pub fn unwire(way: &MixWay) -> Way {
+    Way {
+        to: way.to,
+        score: way.score,
+        sound: way.sound,
+        ratio: way.ratio,
+        key_steps: way.key_steps,
+        energy: way.energy,
+        out: way.out,
+        out_at: way.out_at,
+        into: way.into,
+        into_at: way.into_at,
+        drop_lands: way.drop_lands,
+        cuts_drop: way.cuts_drop,
+    }
+}
+
 /// The best way from `from` into `to`, known to the app as `to_id`, as
 /// `/api/mix/next` would rank it among the others, or none when the two do
 /// not mix: too far apart in tempo, or in sound, or one recording twice.

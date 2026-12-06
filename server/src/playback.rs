@@ -67,6 +67,8 @@ struct Inner {
     /// An endless queue's keeper is running for this session, see
     /// `endless`, so a second one is not started.
     kept: bool,
+    /// A mixed queue's mixer is running for this session, see `mixer`.
+    mixed: bool,
 }
 
 impl Inner {
@@ -205,6 +207,48 @@ impl Playback {
 
     pub fn release_keeper(&self) {
         self.inner.lock().unwrap().kept = false;
+    }
+
+    /// Become this session's mixer, unless one already is.
+    pub fn claim_mixer(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.mixed, true)
+    }
+
+    pub fn release_mixer(&self) {
+        self.inner.lock().unwrap().mixed = false;
+    }
+
+    /// Lay a mixed queue's runs and cuts over it, see `Op::Mixing`, as laid
+    /// out from the queue at `queue_version` playing row `index`. Refused
+    /// when the queue or the row playing has moved since, or when a run
+    /// would change the way out of a track the stream it carries on is
+    /// already at or past, which the player could not hand over from without
+    /// a cut, see `MixSegment::open_from`. Whether it holds now.
+    pub fn mix(&self, queue_version: u64, index: usize, runs: Vec<stelly_core::session::MixRun>, cuts: Vec<i64>) -> bool {
+        use stelly_core::session::anchor_of;
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.clocked.snapshot();
+        if !session.mixed || session.queue_version != queue_version || session.index != index {
+            return false;
+        }
+        if let Some(heard) = session.streamed(index) {
+            let at = heard.start + session.position.clamp(0.0, heard.length());
+            let open = heard.render.open_from(at);
+            let carried = runs.iter().find(|run| anchor_of(run) == heard.anchor() && run.key != heard.render.key);
+            let changes = carried.and_then(|run| stelly_core::mix_edit::first_change(&heard.render.plan(), &run.plan()));
+            if changes.is_some_and(|first| first < open) {
+                return false;
+            }
+        }
+        if session.mixing == runs && session.cuts == cuts {
+            return true;
+        }
+        if self.apply(&mut inner, Op::Mixing { runs, cuts }, queue_version, 0).is_err() {
+            return false;
+        }
+        self.publish(&mut inner);
+        true
     }
 
     /// Put an endless queue's next segment at its end, see `Op::Carry`.

@@ -35,6 +35,7 @@ mod likes;
 mod listens;
 mod lyrics;
 mod mix;
+mod mixer;
 mod mixes;
 mod peaks;
 mod pipeline;

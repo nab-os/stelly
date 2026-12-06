@@ -64,7 +64,7 @@ struct Server {
 
 /// One type as another that has the same fields, by their JSON: core's mix
 /// types are stelly-mix's, as the app sends and reads them.
-fn recast<A: Serialize, B: DeserializeOwned>(value: &A) -> Result<B, String> {
+pub(crate) fn recast<A: Serialize, B: DeserializeOwned>(value: &A) -> Result<B, String> {
     serde_json::to_value(value).and_then(serde_json::from_value).map_err(|err| err.to_string())
 }
 

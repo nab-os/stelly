@@ -376,7 +376,13 @@ async fn session_command(
     PlayAuth(device): PlayAuth,
     Json(command): Json<Command>,
 ) -> Reply<serde_json::Value> {
-    let endless = matches!(command.op, stelly_core::session::Op::Endless { on: true });
+    use stelly_core::session::Op;
+    let endless = matches!(command.op, Op::Endless { on: true });
+    let mixed = matches!(command.op, Op::Mixed { on: true });
+    // The server's own, which no device sends.
+    if matches!(command.op, Op::Mixing { .. }) {
+        return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
+    }
     state
         .playback
         .of(device.user_id)
@@ -384,6 +390,9 @@ async fn session_command(
         .map_err(|_| Failure::conflict("the session changed before this reached it"))?;
     if endless {
         crate::endless::keep(state.clone(), device.user_id);
+    }
+    if mixed {
+        crate::mixer::keep(state.clone(), device.user_id);
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
