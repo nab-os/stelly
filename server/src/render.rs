@@ -1,0 +1,1663 @@
+//! Planned mixes rendered as streams, which the player's one `<audio>`
+//! element follows as it follows a track's.
+//!
+//! A plan from `/api/mix/set` is rendered with stelly-mix's `render_chain` a
+//! track at a time, ahead of where it is listened to, rather than whole
+//! before its first second plays: the first track's part of the stream is
+//! encoded and served as soon as that track is rendered, and after that the
+//! render keeps `AHEAD` in front of the furthest a listener has fetched or
+//! said it has got to, so a mix left after one track costs little more than
+//! that track.
+//!
+//! `render_chain` itself mixes a chain one track at a time, each stretched
+//! over the whole of the time it is heard and added in. That is done here
+//! across calls: each track is rendered as a chain of three, itself between
+//! the tracks before and after it, which are ghosts, there for the
+//! transitions' shapes and never heard. What is summed and final, up to
+//! where the next track comes in, goes out. Each track is stretched in one
+//! go, as in a render of the whole set: the keylock places a track a few
+//! milliseconds differently from one start to another, which cut into
+//! pieces would flam its kick where they meet. Two things a chain settles
+//! for itself are held to the set's:
+//!
+//! - The tempo. A set plays at its first track's tempo, and a chain at its
+//!   own first track's, here the ghost before. The ghost is given the set's
+//!   tempo, and its phrases and beats moved to where they fall at it, so the
+//!   track runs at the set's tempo and comes in when it does in the set. The
+//!   first track's chain starts from an anchor instead, a copy of it with no
+//!   audio and one empty phrase, which hands over to it at once.
+//! - The level. A chain brings every track to its quietest one's loudness,
+//!   a whole set's quietest, which is not known until every track has been
+//!   decoded. Each track is brought to `LEVEL` as it is decoded, measured as
+//!   `render_chain` measures it, so every track comes out alike, and one
+//!   limiter runs over the sum, as `render_chain`'s does.
+//!
+//! The encoded stream is kept in `Paths::mix_dir`, named by the plan's key,
+//! so a plan asked for again is served from there; the oldest are evicted
+//! past a size. A render cut short, by a restart or by nobody listening,
+//! is thrown away and starts again from the top when asked for again.
+
+use crate::pipeline::audio;
+use crate::provider::{Provider, Quality};
+use anyhow::{anyhow, ensure, Context, Result};
+use axum::body::{Body, Bytes};
+use axum::http::{header, StatusCode};
+use axum::response::{IntoResponse, Response};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::HashMap;
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant, SystemTime};
+use stelly_core::api::{MixCue, MixRender};
+use stelly_mix::api::Way;
+use stelly_mix::decode::Stereo;
+use stelly_mix::library::Track;
+use stelly_mix::mix::Mix;
+use stelly_mix::render::{render_chain, Settings};
+use stelly_mix::segments::Segment;
+use stelly_mix::transitions::{fold, Transition};
+use tokio::io::{AsyncReadExt, AsyncSeekExt};
+use tokio::sync::watch;
+
+// The stream is MP3, constant bitrate, 192 kbps at 48 kHz, rather than Opus:
+//
+// - Both play in the desktop app's WebKitGTK, through GStreamer, and in
+//   Android's WebView. MP3 plays in every other browser too.
+// - A constant-bitrate MP3 at 48 kHz has every frame the same length, 576
+//   bytes for 1152 samples, so a byte of the stream is a moment of it and
+//   back. Its length is known from the plan before any of it is rendered,
+//   and served as the file's length from the first request: the audio
+//   element knows the mix's duration at once, and seeks by byte range into
+//   the part not yet rendered, which the server holds open until the render
+//   gets there. An Ogg stream's pages vary in length, so neither its length
+//   nor where a moment of it lies is known until it is written, and a
+//   browser seeks in one by bisecting over a file it needs whole.
+// - LAME is built from its C source by `mp3lame-encoder`'s `cc` step, in the
+//   builder the image already has: no new package in either stage of the
+//   Dockerfile, and a few hundred KB of binary. Opus wants libopus, through
+//   cmake or the system's, and an Ogg muxer besides. LAME is LGPL, linked
+//   statically into a server whose source is open.
+// - What Opus would win is size, about half for the same quality: 86 MB an
+//   hour at 192 kbps against 40 to 60. A mix is fetched as it is listened
+//   to, an hour of it over an hour, which a phone's connection carries
+//   either way, and a seventh of what raw audio would be.
+
+/// The stream's sample rate, at which every track is rendered.
+pub const RATE: u32 = 48_000;
+/// Samples in an MPEG-1 Layer III frame.
+const FRAME_SAMPLES: u64 = 1152;
+/// 144 × 192 kbps / 48 kHz, a whole number, so LAME never pads a frame and
+/// every one is this long.
+const FRAME_BYTES: u64 = 576;
+/// Samples of silence ahead of the render in what a decoder plays: LAME's
+/// 576 and the decoder's 529, which nothing trims without a LAME tag, and
+/// that tag could only be written at the start once the end is known.
+const DELAY: u64 = 576 + 529;
+/// What every track is brought to as it is decoded, LUFS over its main
+/// sections: a master's usual level, so most are turned down a little, and
+/// the mix comes out `render_chain`'s 3 dB of headroom under it, near the
+/// whole tracks played either side of it.
+const LEVEL: f64 = -9.0;
+/// The shortest mix there is anything to play of, seconds.
+const MIN_SECONDS: f64 = 1.0;
+/// How much of what is final is encoded before the readers hear of it: a
+/// track's part comes out over a few seconds of encoding, which they need
+/// not wait for whole.
+const ENCODE_SECONDS: usize = 5;
+
+// The limiter, as stelly-mix's render has it, over the sum.
+/// Peak level, -1 dBFS.
+const CEILING: f32 = 0.891;
+const LOOKAHEAD: f64 = 0.005;
+const RELEASE: f64 = 0.1;
+
+/// How far ahead of the listener the render goes, seconds: two tracks or so.
+const AHEAD: f64 = 10.0 * 60.0;
+/// Once that far ahead, how near the listener gets before it goes on.
+const RESUME: f64 = 7.0 * 60.0;
+/// A render nobody has listened to or asked about for this long is thrown
+/// away, the listener having moved on.
+const IDLE: Duration = Duration::from_secs(30 * 60);
+/// How long a request for audio not yet rendered waits for the render.
+const READ_WAIT: Duration = Duration::from_secs(3 * 60);
+/// Tracks being rendered at once, across every mix: each holds a decoded
+/// track and its stretched copy, and a core or two.
+const RENDERING: usize = 2;
+/// Renders kept going at once; past this, the one listened to longest ago
+/// is thrown away.
+const LIVE: usize = 4;
+const MAX_TRACKS: usize = 200;
+/// What the mixes kept on disk come to at most, unless
+/// `STELLY_MIX_CACHE_GB` says: about 45 hours of mix.
+const CACHE_GB: f64 = 4.0;
+/// Bytes a stream response sends at a time.
+const CHUNK: u64 = 64 * 1024;
+/// Part of every key, raised when the same plan would render differently.
+const RENDER_VERSION: u32 = 1;
+/// A whole track is ~10 MB; a slow CDN gets this long.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+const FETCH_TRIES: u32 = 3;
+const TRAILER_LEN: u64 = 128;
+
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn samples(seconds: f64) -> u64 {
+    (seconds * RATE as f64).round().max(0.0) as u64
+}
+
+/// Seconds of stream in its first `bytes`.
+fn seconds_of(bytes: u64) -> f64 {
+    (bytes / FRAME_BYTES * FRAME_SAMPLES) as f64 / RATE as f64
+}
+
+/// The audio's bytes for a render of `samples`: every frame that holds any
+/// of it after LAME's delay, and one more for the decoder's.
+fn audio_bytes(samples: u64) -> u64 {
+    ((samples + 576).div_ceil(FRAME_SAMPLES) + 1) * FRAME_BYTES
+}
+
+/// An ID3v1 tag, ending the stream. Its 128 bytes are known from the start,
+/// so a player that reads the end of a file first, for its tags, has them at
+/// once rather than waiting on the whole render.
+fn trailer() -> [u8; TRAILER_LEN as usize] {
+    let mut tag = [0u8; TRAILER_LEN as usize];
+    tag[..3].copy_from_slice(b"TAG");
+    let title = b"Stelly mix";
+    tag[3..3 + title.len()].copy_from_slice(title);
+    // No genre.
+    tag[127] = 255;
+    tag
+}
+
+// -------------------------------------------------------------------- plans
+
+/// A mix to render: its tracks, and the ways from each into the next. A
+/// `SetPlan` from `/api/mix/set` is one as it is.
+#[derive(Debug, Clone, Deserialize)]
+pub struct RenderRequest {
+    pub tracks: Vec<i64>,
+    #[serde(default)]
+    pub ways: Vec<Way>,
+}
+
+/// A request checked against the library, laid out in time.
+pub struct Plan {
+    ids: Vec<i64>,
+    tracks: Vec<Track>,
+    transitions: Vec<Transition>,
+    timeline: Timeline,
+    key: String,
+}
+
+impl Plan {
+    pub fn of(mix: &Mix, request: &RenderRequest) -> Result<Self> {
+        let RenderRequest { tracks: ids, ways } = request;
+        ensure!(!ids.is_empty(), "a mix wants a track at least");
+        ensure!(ids.len() <= MAX_TRACKS, "a mix of {} tracks is over the {MAX_TRACKS} rendered", ids.len());
+        ensure!(
+            ways.len() + 1 == ids.len(),
+            "a mix wants one way fewer than tracks, not {} for {}",
+            ways.len(),
+            ids.len()
+        );
+        let tracks = ids
+            .iter()
+            .map(|&id| mix.track(id).cloned().with_context(|| format!("track {id} has no mix analysis")))
+            .collect::<Result<Vec<_>>>()?;
+        Self::new(ids.clone(), tracks, ways)
+    }
+
+    fn new(ids: Vec<i64>, tracks: Vec<Track>, ways: &[Way]) -> Result<Self> {
+        ensure!(tracks[0].bpm().is_some(), "the first track has no tempo to set the mix's");
+        // The plan names phrases by their place in each track's analysis: one
+        // analysed again since may have others there.
+        let at = |segment: Option<&Segment>, (start, end): (f64, f64)| {
+            segment.is_some_and(|s| (s.start - start).abs() < 1e-3 && (s.end - end).abs() < 1e-3)
+        };
+        for (k, way) in ways.iter().enumerate() {
+            ensure!(way.to == ids[k + 1], "way {k} goes into track {} rather than {}", way.to, ids[k + 1]);
+            ensure!(
+                at(tracks[k].segments.get(way.out), way.out_at) && at(tracks[k + 1].segments.get(way.into), way.into_at),
+                "the way from track {} into {} was planned on another analysis of them: plan the mix again",
+                ids[k],
+                ids[k + 1]
+            );
+        }
+        let transitions: Vec<Transition> = ways.iter().enumerate().map(|(k, way)| way.transition(k + 1)).collect();
+        let chain: Vec<&Track> = tracks.iter().collect();
+        let last_to = tracks.last().map_or(0.0, |t| t.analysis.seconds);
+        let timeline = Timeline::of(&chain, &transitions, 0.0, last_to)?;
+        ensure!(timeline.end() >= MIN_SECONDS, "the mix is too short to play");
+        // What is before a track's entry goes out once it is rendered: one
+        // that came in earlier than the track before it would be too late.
+        for (k, pair) in timeline.enters.windows(2).enumerate() {
+            ensure!(pair[1] >= pair[0], "track {} comes in before track {}: plan the mix again", ids[k + 1], ids[k]);
+        }
+        let key = key_of(&ids, ways, &tracks);
+        Ok(Self { ids, tracks, transitions, timeline, key })
+    }
+}
+
+/// What a render depends on, hashed: the tracks, their tempos and lengths,
+/// and where each way goes out and in.
+fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(format!("v{RENDER_VERSION} {RATE} {LEVEL}"));
+    for (id, track) in ids.iter().zip(tracks) {
+        hasher.update(format!("|{id} {:?} {}", track.bpm(), track.analysis.seconds));
+    }
+    for way in ways {
+        hasher.update(format!("|{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at));
+    }
+    hex(&hasher.finalize()[..16])
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Where everything happens in a set, in its seconds: `render_chain`'s own
+/// arithmetic, done ahead of rendering, so the cues and the stream's length
+/// are known before any of it is.
+#[derive(Debug, Clone)]
+struct Timeline {
+    /// One second of track k lasts `rates[k]` seconds in the set.
+    rates: Vec<f64>,
+    /// Track k's second `x` is the set's `offsets[k] + x * rates[k]`.
+    offsets: Vec<f64>,
+    /// Each transition's start, end and swap.
+    windows: Vec<(f64, f64, f64)>,
+    enters: Vec<f64>,
+    leaves: Vec<f64>,
+}
+
+impl Timeline {
+    fn of(tracks: &[&Track], transitions: &[Transition], first_from: f64, last_to: f64) -> Result<Self> {
+        ensure!(
+            !tracks.is_empty() && transitions.len() + 1 == tracks.len(),
+            "a chain wants one transition fewer than tracks"
+        );
+        let master = tracks[0].bpm().context("the first track has no tempo")?;
+        let rates: Vec<f64> = tracks.iter().map(|t| t.bpm().map_or(1.0, |bpm| fold(bpm / master))).collect();
+        let mut offsets = vec![-first_from * rates[0]];
+        let mut windows = Vec::new();
+        for (k, transition) in transitions.iter().enumerate() {
+            let out = tracks[k].segments.get(transition.out).context("a transition out of a phrase not there")?;
+            let into = tracks[k + 1].segments.get(transition.into).context("a transition into a phrase not there")?;
+            let at = |x: f64| offsets[k] + x * rates[k];
+            let middle = (out.start + out.end) / 2.0;
+            let swap = tracks[k]
+                .analysis
+                .downbeats
+                .iter()
+                .copied()
+                .filter(|d| *d > out.start && *d < out.end)
+                .min_by(|x, y| (x - middle).abs().total_cmp(&(y - middle).abs()))
+                .unwrap_or(middle);
+            let window = (at(out.start), at(out.end), at(swap));
+            offsets.push(window.0 - into.start * rates[k + 1]);
+            windows.push(window);
+        }
+        let n = tracks.len();
+        let enters = (0..n).map(|k| if k == 0 { 0.0 } else { windows[k - 1].0 }).collect();
+        let leaves = (0..n)
+            .map(|k| if k + 1 < n { windows[k].1 } else { offsets[k] + last_to * rates[k] })
+            .collect();
+        Ok(Self { rates, offsets, windows, enters, leaves })
+    }
+
+    fn end(&self) -> f64 {
+        self.leaves.last().copied().unwrap_or(0.0)
+    }
+
+    /// Track k's own second at the set's second `at`.
+    fn own(&self, k: usize, at: f64) -> f64 {
+        (at - self.offsets[k]) / self.rates[k]
+    }
+
+    /// The cues in the stream's seconds, which run `DELAY` behind the set's.
+    fn cues(&self, ids: &[i64]) -> Vec<MixCue> {
+        let delay = DELAY as f64 / RATE as f64;
+        ids.iter()
+            .enumerate()
+            .map(|(k, &track_id)| MixCue {
+                track_id,
+                enters: if k == 0 { 0.0 } else { self.enters[k] + delay },
+                leaves: self.leaves[k] + delay,
+                transition: self.windows.get(k).map(|w| (w.0 + delay, w.1 + delay)),
+                swap: self.windows.get(k).map(|w| w.2 + delay),
+            })
+            .collect()
+    }
+}
+
+/// A phrase with nothing in it, at `at`: the anchor's, and the one it hands
+/// over into.
+fn empty_phrase(at: f64) -> Segment {
+    Segment { start: at, end: at, loudness: None, brightness: None, onset_rate: None, key: None, embedding: Vec::new() }
+}
+
+/// Track `k` of the plan as the chain before it is, never heard: at the
+/// set's tempo, with its phrases and beats where they fall at it, so its
+/// own seconds are the set's from where it starts.
+fn ghost(plan: &Plan, k: usize) -> Track {
+    let rate = plan.timeline.rates[k];
+    let mut ghost = plan.tracks[k].clone();
+    for segment in &mut ghost.segments {
+        segment.start *= rate;
+        segment.end *= rate;
+        segment.embedding.clear();
+    }
+    for downbeat in &mut ghost.analysis.downbeats {
+        *downbeat *= rate;
+    }
+    if let (Some(grid), Some(master)) = (ghost.analysis.grid.as_mut(), plan.tracks[0].bpm()) {
+        grid.bpm = master;
+    }
+    ghost
+}
+
+/// Track `k`'s part of the set, from `origin`, the stream's sample where it
+/// comes in, to the end of its transition out: rendered as a chain of
+/// itself between ghosts, see the module's comment. `load` decodes it.
+fn render_track(plan: &Plan, k: usize, origin: u64, load: impl FnOnce() -> Result<Stereo>) -> Result<Stereo> {
+    let timeline = &plan.timeline;
+    let n = plan.tracks.len();
+    let from = origin as f64 / RATE as f64;
+
+    let (head, first_from, playing, coming_in) = if k == 0 {
+        let mut anchor = plan.tracks[0].clone();
+        anchor.segments = vec![empty_phrase(0.0)];
+        anchor.analysis.downbeats.clear();
+        let mut playing = plan.tracks[0].clone();
+        playing.segments.push(empty_phrase(0.0));
+        let handover = Transition {
+            to: 1,
+            out: 0,
+            into: playing.segments.len() - 1,
+            score: 0.0,
+            sound: 0.0,
+            ratio: 1.0,
+            key_steps: None,
+            energy: None,
+            drop_lands: None,
+            cuts_drop: false,
+        };
+        (anchor, 0.0, std::borrow::Cow::Owned(playing), handover)
+    } else {
+        // The ghost's second 0 is the set's `offsets[k - 1]`.
+        let first_from = from - timeline.offsets[k - 1];
+        (ghost(plan, k - 1), first_from, std::borrow::Cow::Borrowed(&plan.tracks[k]), plan.transitions[k - 1].clone())
+    };
+    let mut chain: Vec<&Track> = vec![&head, &playing];
+    let mut transitions = vec![coming_in];
+    let last_to = if k + 1 < n {
+        // The track after is a ghost already: it is given no audio.
+        chain.push(&plan.tracks[k + 1]);
+        transitions.push(plan.transitions[k].clone());
+        timeline.own(k + 1, timeline.leaves[k])
+    } else {
+        plan.tracks[k].analysis.seconds
+    };
+
+    let mut load = Some(load);
+    let rendered = render_chain(&chain, &transitions, first_from, last_to, &Settings::default(), |i| {
+        if i == 1 {
+            load.take().context("a track is loaded once")?()
+        } else {
+            // The ghosts are heard nowhere; the first one's rate is the
+            // render's.
+            Ok(Stereo { left: Vec::new(), right: Vec::new(), rate: RATE })
+        }
+    })?;
+    let mut audio = rendered.audio;
+    ensure!(audio.rate == RATE, "track {} rendered at {} Hz", plan.ids[k], audio.rate);
+    // Its length as the timeline says, rather than as the render rounded it,
+    // so the parts add up to the stream's length to the sample.
+    let len = samples(timeline.leaves[k]).saturating_sub(origin) as usize;
+    audio.left.resize(len, 0.0);
+    audio.right.resize(len, 0.0);
+    Ok(audio)
+}
+
+/// A plan's tracks rendered in order and summed, what is final handed out as
+/// each is added.
+struct Renderer<'a> {
+    plan: &'a Plan,
+    next: usize,
+    /// The sum from `base`, the stream's sample, on: what is not final yet.
+    pending: (Vec<f32>, Vec<f32>),
+    base: u64,
+}
+
+impl<'a> Renderer<'a> {
+    fn new(plan: &'a Plan) -> Self {
+        Self { plan, next: 0, pending: (Vec::new(), Vec::new()), base: 0 }
+    }
+
+    fn done(&self) -> bool {
+        self.next >= self.plan.tracks.len()
+    }
+
+    /// The next track rendered and added, and the samples that are final
+    /// with it, limited: up to where the track after it comes in, or the
+    /// end. `fetch` decodes a track by its place in the set; none once all
+    /// are out.
+    fn render_next(&mut self, fetch: impl FnOnce(usize) -> Result<Stereo>) -> Result<Option<(Vec<f32>, Vec<f32>)>> {
+        if self.done() {
+            return Ok(None);
+        }
+        let (plan, k) = (self.plan, self.next);
+        let origin = if k == 0 { 0 } else { samples(plan.timeline.enters[k]).max(self.base) };
+        let audio = render_track(plan, k, origin, || {
+            let mut audio = fetch(k)?;
+            level(&mut audio, &plan.tracks[k]);
+            Ok(audio)
+        })?;
+        let at = (origin - self.base) as usize;
+        for (sum, part) in [(&mut self.pending.0, &audio.left), (&mut self.pending.1, &audio.right)] {
+            if sum.len() < at + part.len() {
+                sum.resize(at + part.len(), 0.0);
+            }
+            for (s, p) in sum[at..].iter_mut().zip(part) {
+                *s += p;
+            }
+        }
+        drop(audio);
+        self.next += 1;
+
+        let end = samples(plan.timeline.end());
+        let upto = match plan.timeline.enters.get(self.next) {
+            Some(&enters) => samples(enters).clamp(self.base, end),
+            None => end,
+        };
+        let ready = (upto - self.base) as usize;
+        for sum in [&mut self.pending.0, &mut self.pending.1] {
+            if sum.len() < ready {
+                sum.resize(ready, 0.0);
+            }
+        }
+        let rest = (self.pending.0.split_off(ready), self.pending.1.split_off(ready));
+        let (mut left, mut right) = std::mem::replace(&mut self.pending, rest);
+        self.base = upto;
+        limit(&mut left, &mut right);
+        Ok(Some((left, right)))
+    }
+}
+
+/// As stelly-mix's render has it: peaks brought down to `CEILING` and
+/// nothing else touched, stereo-linked, the gain the lowest needed over the
+/// next `LOOKAHEAD` averaged over the last, recovering over `RELEASE`. Run
+/// over what is final as it comes out; where one part meets the next only one
+/// track plays, which the limiter seldom touches.
+fn limit(left: &mut [f32], right: &mut [f32]) {
+    let ahead = ((LOOKAHEAD * RATE as f64) as usize).max(1);
+    let recover = 1.0 - (-1.0 / (RELEASE * RATE as f64)).exp() as f32;
+    let needed: Vec<f32> = left
+        .iter()
+        .zip(right.iter())
+        .map(|(l, r)| (CEILING / l.abs().max(r.abs()).max(1e-9)).min(1.0))
+        .collect();
+    let n = needed.len();
+    // Lowest over [i, i + ahead), by a monotonic queue.
+    let mut held = vec![1f32; n];
+    let mut queue: std::collections::VecDeque<usize> = std::collections::VecDeque::new();
+    for i in (0..n).rev() {
+        while queue.back().is_some_and(|&j| needed[j] >= needed[i]) {
+            queue.pop_back();
+        }
+        queue.push_back(i);
+        while queue.front().is_some_and(|&j| j >= i + ahead) {
+            queue.pop_front();
+        }
+        held[i] = queue.front().map_or(1.0, |&j| needed[j]);
+    }
+    let (mut sum, mut gain) = (0f64, 1f32);
+    for i in 0..n {
+        sum += held[i] as f64;
+        if i >= ahead {
+            sum -= held[i - ahead] as f64;
+        }
+        let smoothed = (sum / (i + 1).min(ahead) as f64) as f32;
+        gain = smoothed.min(gain + (1.0 - gain) * recover);
+        left[i] *= gain;
+        right[i] *= gain;
+    }
+}
+
+/// `audio` brought to `LEVEL`, measured as `render_chain` measures a track.
+fn level(audio: &mut Stereo, track: &Track) {
+    let Some(measured) = body_loudness(audio, track).or_else(|| loudness(audio, 0, audio.len())) else { return };
+    let gain = 10f64.powf((LEVEL - measured) / 20.0) as f32;
+    for v in audio.left.iter_mut().chain(audio.right.iter_mut()) {
+        *v *= gain;
+    }
+}
+
+/// As stelly-mix's render has it: the 80th percentile of the phrases'
+/// stereo loudness.
+fn body_loudness(audio: &Stereo, track: &Track) -> Option<f64> {
+    let rate = audio.rate as f64;
+    let mut phrases: Vec<f64> = track
+        .segments
+        .iter()
+        .filter_map(|segment| {
+            let from = ((segment.start * rate) as usize).min(audio.len());
+            let to = ((segment.end * rate) as usize).min(audio.len());
+            loudness(audio, from, to)
+        })
+        .collect();
+    phrases.sort_by(f64::total_cmp);
+    phrases.get((phrases.len() * 4 / 5).min(phrases.len().saturating_sub(1))).copied()
+}
+
+/// Integrated stereo loudness of `audio[from..to]`, LUFS; none for silence.
+fn loudness(audio: &Stereo, from: usize, to: usize) -> Option<f64> {
+    let mut meter = ebur128::EbuR128::new(2, audio.rate, ebur128::Mode::I).ok()?;
+    meter.add_frames_planar_f32(&[&audio.left[from..to], &audio.right[from..to]]).ok()?;
+    meter.loudness_global().ok().filter(|l| l.is_finite())
+}
+
+// ----------------------------------------------------------------- encoding
+
+/// LAME, at the stream's one bitrate.
+struct Encoder {
+    lame: mp3lame_encoder::Encoder,
+    out: Vec<u8>,
+}
+
+fn lame(err: impl std::fmt::Debug) -> anyhow::Error {
+    anyhow!("LAME: {err:?}")
+}
+
+impl Encoder {
+    fn new() -> Result<Self> {
+        use mp3lame_encoder::{Bitrate, Builder, Mode, Quality};
+        let mut builder = Builder::new().context("LAME could not make an encoder")?;
+        builder.set_num_channels(2).map_err(lame)?;
+        builder.set_sample_rate(RATE).map_err(lame)?;
+        builder.set_output_sample_rate(std::num::NonZeroU32::new(RATE)).map_err(lame)?;
+        builder.set_brate(Bitrate::Kbps192).map_err(lame)?;
+        builder.set_mode(Mode::JointStereo).map_err(lame)?;
+        builder.set_quality(Quality::NearBest).map_err(lame)?;
+        // A VBR or LAME tag is an extra frame at the start, and its counts are
+        // only known at the end.
+        builder.set_to_write_vbr_tag(false).map_err(lame)?;
+        Ok(Self { lame: builder.build().map_err(lame)?, out: Vec::new() })
+    }
+
+    fn encode(&mut self, left: &[f32], right: &[f32]) -> Result<&[u8]> {
+        self.out.clear();
+        self.out.reserve(mp3lame_encoder::max_required_buffer_size(left.len()));
+        self.lame.encode_to_vec(mp3lame_encoder::DualPcm { left, right }, &mut self.out).map_err(lame)?;
+        Ok(&self.out)
+    }
+}
+
+/// A stream file as it is written, never past the audio's declared length.
+struct Output {
+    file: std::fs::File,
+    encoder: Encoder,
+    written: u64,
+    limit: u64,
+}
+
+impl Output {
+    fn encode(&mut self, left: &[f32], right: &[f32]) -> Result<()> {
+        let bytes = self.encoder.encode(left, right)?;
+        let room = self.limit.saturating_sub(self.written) as usize;
+        let bytes = &bytes[..bytes.len().min(room)];
+        self.file.write_all(bytes)?;
+        self.written += bytes.len() as u64;
+        Ok(())
+    }
+
+    /// Silence until the declared length, which takes LAME's last frames out
+    /// without a flush's partial one, then the tag.
+    fn finish(&mut self) -> Result<()> {
+        let silence = vec![0f32; FRAME_SAMPLES as usize];
+        for _ in 0..64 {
+            if self.written >= self.limit {
+                break;
+            }
+            self.encode(&silence, &silence)?;
+        }
+        ensure!(self.written == self.limit, "the stream came to {} bytes rather than {}", self.written, self.limit);
+        self.file.write_all(&trailer())?;
+        self.file.sync_data()?;
+        Ok(())
+    }
+}
+
+// ------------------------------------------------------------------ sources
+
+/// Where a render's tracks come from.
+pub trait Source: Send + Sync {
+    /// The whole of track `id`, decoded to stereo.
+    fn stereo(&self, id: i64) -> Result<Stereo>;
+}
+
+/// The provider, as the mix analysis fetches whole tracks: lossy, which is
+/// what the stream is anyway.
+pub struct ProviderSource {
+    env_dir: PathBuf,
+    db_path: PathBuf,
+}
+
+impl Source for ProviderSource {
+    fn stereo(&self, id: i64) -> Result<Stereo> {
+        // A client and a runtime of its own for each track, a few minutes
+        // apart: a provider's connections belong to the runtime they were
+        // made on.
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build()?;
+        let client = Provider::from_env(&self.env_dir, &self.db_path);
+        let http = reqwest::Client::builder().timeout(DOWNLOAD_TIMEOUT).build()?;
+        let (bytes, mime) = runtime.block_on(async {
+            let file = client.file(id, Quality::Lossy).await?;
+            anyhow::Ok((audio::fetch_whole(&http, &file.url).await?, file.mime_type))
+        })?;
+        audio::decode_any_stereo(bytes, mime.as_deref())
+    }
+}
+
+/// `source`'s track, tried again after a moment when the provider fails.
+fn fetch(source: &dyn Source, id: i64) -> Result<Stereo> {
+    let mut tries = 1;
+    loop {
+        match source.stereo(id) {
+            Ok(audio) => return Ok(audio),
+            Err(err) if tries >= FETCH_TRIES => return Err(err.context(format!("fetching track {id}"))),
+            Err(_) => {
+                std::thread::sleep(Duration::from_secs(2 * tries as u64));
+                tries += 1;
+            }
+        }
+    }
+}
+
+// -------------------------------------------------------------------- jobs
+
+/// What is kept beside a stream, and what a stream is served from.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Meta {
+    /// In the stream's path, and its file's name, so each render has its own.
+    secret: String,
+    audio_bytes: u64,
+    tracks: Vec<MixCue>,
+    complete: bool,
+}
+
+impl Meta {
+    fn total(&self) -> u64 {
+        self.audio_bytes + TRAILER_LEN
+    }
+}
+
+/// How far a render has got, as its readers see it.
+#[derive(Debug, Clone, Default)]
+struct Progress {
+    written: u64,
+    done: bool,
+    failed: Option<String>,
+}
+
+/// How far its listeners have got, which a render keeps ahead of.
+struct Listening {
+    served: u64,
+    touched: Instant,
+    abandoned: bool,
+}
+
+/// A render going on.
+struct Live {
+    key: String,
+    meta: Meta,
+    progress: watch::Sender<Progress>,
+    listening: Mutex<Listening>,
+    heard: Condvar,
+}
+
+impl Live {
+    fn new(key: String, meta: Meta) -> Self {
+        Self {
+            key,
+            meta,
+            progress: watch::channel(Progress::default()).0,
+            listening: Mutex::new(Listening { served: 0, touched: Instant::now(), abandoned: false }),
+            heard: Condvar::new(),
+        }
+    }
+
+    /// A listener has the stream up to `byte`, or wants it from there.
+    fn serve(&self, byte: u64) {
+        let mut listening = lock(&self.listening);
+        listening.served = listening.served.max(byte.min(self.meta.audio_bytes));
+        listening.touched = Instant::now();
+        self.heard.notify_all();
+    }
+
+    fn touch(&self) {
+        lock(&self.listening).touched = Instant::now();
+    }
+
+    fn abandon(&self) {
+        lock(&self.listening).abandoned = true;
+        self.heard.notify_all();
+        self.progress.send_modify(|p| p.failed = Some("the render was set aside; ask for it again".into()));
+    }
+
+    fn status(&self) -> MixRender {
+        status(&self.key, &self.meta, &self.progress.borrow())
+    }
+
+    /// Wait until the listener is near enough the rendered end to want more,
+    /// `resting` once it has been far enough ahead to stop. False once the
+    /// render is no longer wanted at all.
+    fn wait_for_listener(&self, written: u64) -> bool {
+        let mut resting = false;
+        let mut listening = lock(&self.listening);
+        loop {
+            if listening.abandoned {
+                return false;
+            }
+            let lead = seconds_of(written) - seconds_of(listening.served);
+            if lead < if resting { RESUME } else { AHEAD } {
+                return true;
+            }
+            if listening.touched.elapsed() > IDLE {
+                return false;
+            }
+            resting = true;
+            listening = self.heard.wait_timeout(listening, Duration::from_secs(60)).unwrap_or_else(|e| e.into_inner()).0;
+        }
+    }
+}
+
+fn status(key: &str, meta: &Meta, progress: &Progress) -> MixRender {
+    MixRender {
+        key: key.to_string(),
+        stream: format!("/api/mix/render/{key}/stream/{}", meta.secret),
+        seconds: seconds_of(meta.audio_bytes),
+        rendered: seconds_of(progress.written),
+        done: progress.done,
+        failed: progress.failed.clone(),
+        tracks: meta.tracks.clone(),
+    }
+}
+
+/// So many renders at once, across every mix.
+struct Slots {
+    taken: Mutex<usize>,
+    freed: Condvar,
+}
+
+struct Slot<'a>(&'a Slots);
+
+impl Slots {
+    fn take(&self) -> Slot<'_> {
+        let mut taken = lock(&self.taken);
+        while *taken >= RENDERING {
+            taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+        }
+        *taken += 1;
+        Slot(self)
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        *lock(&self.0.taken) -= 1;
+        self.0.freed.notify_one();
+    }
+}
+
+/// Render `plan` into `output`, a track at a time as its listener needs it.
+/// True when it is all there, false when it stopped for want of a listener.
+fn render_all(plan: &Plan, live: &Live, output: &mut Output, source: &dyn Source, slots: &Slots) -> Result<bool> {
+    let mut renderer = Renderer::new(plan);
+    while !renderer.done() {
+        if !live.wait_for_listener(output.written) {
+            return Ok(false);
+        }
+        let slot = slots.take();
+        let part = renderer.render_next(|k| fetch(source, plan.ids[k]))?;
+        drop(slot);
+        let Some((left, right)) = part else { break };
+        for (left, right) in left.chunks(ENCODE_SECONDS * RATE as usize).zip(right.chunks(ENCODE_SECONDS * RATE as usize)) {
+            output.encode(left, right)?;
+            live.progress.send_modify(|p| p.written = output.written);
+        }
+    }
+    output.finish()?;
+    Ok(true)
+}
+
+// ------------------------------------------------------------------ service
+
+/// The mixes rendered and being rendered, for as long as the server runs.
+pub struct RenderService {
+    dir: PathBuf,
+    max_bytes: u64,
+    source: Arc<dyn Source>,
+    live: Arc<Mutex<HashMap<String, Arc<Live>>>>,
+    slots: Arc<Slots>,
+}
+
+/// A stream found for a request, and what is there of it.
+pub struct Opened {
+    path: PathBuf,
+    meta: Meta,
+    live: Option<Arc<Live>>,
+}
+
+impl RenderService {
+    pub fn from_paths(paths: &crate::pipeline::Paths) -> Self {
+        let gb = std::env::var("STELLY_MIX_CACHE_GB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(CACHE_GB);
+        let source = ProviderSource { env_dir: paths.env_dir.clone(), db_path: paths.db_path.clone() };
+        Self::new(paths.mix_dir.clone(), (gb * 1e9) as u64, Arc::new(source))
+    }
+
+    /// Renders cut short by the last run, which cannot be carried on, are
+    /// cleared away.
+    pub fn new(dir: PathBuf, max_bytes: u64, source: Arc<dyn Source>) -> Self {
+        sweep(&dir);
+        Self {
+            dir,
+            max_bytes,
+            source,
+            live: Default::default(),
+            slots: Arc::new(Slots { taken: Mutex::new(0), freed: Condvar::new() }),
+        }
+    }
+
+    fn meta_path(&self, key: &str) -> PathBuf {
+        self.dir.join(format!("{key}.json"))
+    }
+
+    /// A finished render of `key` on disk, marked as used.
+    fn finished(&self, key: &str) -> Option<(PathBuf, Meta)> {
+        let meta = read_meta(&self.meta_path(key)).filter(|m| m.complete)?;
+        let path = audio_path(&self.dir, key, &meta.secret);
+        let file = std::fs::File::options().append(true).open(&path).ok()?;
+        if file.metadata().ok()?.len() != meta.total() {
+            return None;
+        }
+        let _ = file.set_modified(SystemTime::now());
+        Some((path, meta))
+    }
+
+    /// The render of `plan`: the one going on, the one on disk, or a new one.
+    /// Blocking: it reads and writes the directory.
+    pub fn start(&self, plan: Plan) -> Result<MixRender> {
+        let key = plan.key.clone();
+        let mut live = lock(&self.live);
+        if let Some(job) = live.get(&key) {
+            if job.progress.borrow().failed.is_none() {
+                job.touch();
+                return Ok(job.status());
+            }
+            // Failed: rendered again, from the top. Whoever still reads the
+            // old one keeps the file they opened.
+            remove(&self.dir, &key, &job.meta.secret);
+            live.remove(&key);
+        }
+        if let Some((_, meta)) = self.finished(&key) {
+            let written = meta.audio_bytes;
+            return Ok(status(&key, &meta, &Progress { written, done: true, failed: None }));
+        }
+
+        std::fs::create_dir_all(&self.dir).with_context(|| format!("creating {}", self.dir.display()))?;
+        let mut raw = [0u8; 16];
+        rand::Rng::fill(&mut rand::rng(), &mut raw);
+        let end = samples(plan.timeline.end());
+        let meta = Meta {
+            secret: hex(&raw),
+            audio_bytes: audio_bytes(end),
+            tracks: plan.timeline.cues(&plan.ids),
+            complete: false,
+        };
+        let path = audio_path(&self.dir, &key, &meta.secret);
+        let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
+        write_meta(&self.meta_path(&key), &meta)?;
+        let output = Output { file, encoder: Encoder::new()?, written: 0, limit: meta.audio_bytes };
+        let job = Arc::new(Live::new(key.clone(), meta));
+        live.insert(key.clone(), job.clone());
+        make_room(&mut live, &key);
+        drop(live);
+
+        let (dir, source, slots, all) = (self.dir.clone(), self.source.clone(), self.slots.clone(), self.live.clone());
+        let started = job.status();
+        let thread = job.clone();
+        let spawned = std::thread::Builder::new().name(format!("stelly-render-{}", &key[..8])).spawn(move || {
+            let job = thread;
+            let mut output = output;
+            let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                render_all(&plan, &job, &mut output, source.as_ref(), &slots)
+            }));
+            drop(output);
+            let mut meta = job.meta.clone();
+            match rendered {
+                Ok(Ok(true)) => {
+                    meta.complete = true;
+                    let kept = write_meta(&dir.join(format!("{}.json", job.key)), &meta);
+                    job.progress.send_modify(|p| match &kept {
+                        Ok(()) => p.done = true,
+                        Err(err) => p.failed = Some(format!("{err:#}")),
+                    });
+                    forget(&all, &job);
+                }
+                Ok(Ok(false)) => {
+                    job.abandon();
+                    forget(&all, &job);
+                    remove(&dir, &job.key, &meta.secret);
+                }
+                Ok(Err(err)) => job.progress.send_modify(|p| p.failed = Some(format!("{err:#}"))),
+                Err(_) => job.progress.send_modify(|p| p.failed = Some("the render panicked".into())),
+            }
+        });
+        if let Err(err) = spawned {
+            forget(&self.live, &job);
+            remove(&self.dir, &key, &job.meta.secret);
+            return Err(err).context("starting the render");
+        }
+        self.evict();
+        Ok(started)
+    }
+
+    /// Where the render of `key` stands, if there is one. `at`, the stream's
+    /// second the listener is at, keeps the render ahead of it.
+    pub fn status(&self, key: &str, at: Option<f64>) -> Option<MixRender> {
+        if let Some(job) = lock(&self.live).get(key).cloned() {
+            match at {
+                Some(at) => job.serve(samples(at) / FRAME_SAMPLES * FRAME_BYTES),
+                None => job.touch(),
+            }
+            return Some(job.status());
+        }
+        let (_, meta) = self.finished(key)?;
+        Some(status(key, &meta, &Progress { written: meta.audio_bytes, done: true, failed: None }))
+    }
+
+    /// The stream of `key`, if `secret` is its own.
+    pub fn open(&self, key: &str, secret: &str) -> Option<Opened> {
+        if let Some(job) = lock(&self.live).get(key).cloned() {
+            if same(&job.meta.secret, secret) {
+                let path = audio_path(&self.dir, key, secret);
+                return Some(Opened { path, meta: job.meta.clone(), live: Some(job) });
+            }
+        }
+        let (path, meta) = self.finished(key)?;
+        same(&meta.secret, secret).then_some(Opened { path, meta, live: None })
+    }
+
+    /// The oldest finished renders deleted until all of them, with those
+    /// going on, fit in `max_bytes`.
+    fn evict(&self) {
+        let live: Vec<String> = lock(&self.live).keys().cloned().collect();
+        let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
+        let mut total = 0;
+        let mut finished = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            let Ok(info) = entry.metadata() else { continue };
+            if path.extension().is_some_and(|e| e == "mp3") {
+                total += info.len();
+            }
+            let Some(key) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|e| e == "json")) else {
+                continue;
+            };
+            if live.iter().any(|k| k == key) {
+                continue;
+            }
+            let Some(meta) = read_meta(&path).filter(|m| m.complete) else { continue };
+            let audio = audio_path(&self.dir, key, &meta.secret);
+            let Ok(info) = std::fs::metadata(&audio) else { continue };
+            finished.push((info.modified().unwrap_or(SystemTime::UNIX_EPOCH), info.len(), key.to_string(), meta.secret));
+        }
+        finished.sort_by_key(|f| f.0);
+        for (_, size, key, secret) in finished {
+            if total <= self.max_bytes {
+                break;
+            }
+            remove(&self.dir, &key, &secret);
+            total = total.saturating_sub(size);
+        }
+    }
+}
+
+/// Past `LIVE` renders going on, the one listened to longest ago, other than
+/// `keep`, is set aside.
+fn make_room(live: &mut HashMap<String, Arc<Live>>, keep: &str) {
+    while live.len() > LIVE {
+        let oldest = live
+            .values()
+            .filter(|job| job.key != keep)
+            .min_by_key(|job| lock(&job.listening).touched)
+            .map(|job| job.key.clone());
+        let Some(key) = oldest else { break };
+        if let Some(job) = live.remove(&key) {
+            job.abandon();
+        }
+    }
+}
+
+/// `job` out of the renders going on, unless another of the same plan has
+/// taken its place.
+fn forget(live: &Mutex<HashMap<String, Arc<Live>>>, job: &Arc<Live>) {
+    let mut live = lock(live);
+    if live.get(&job.key).is_some_and(|j| Arc::ptr_eq(j, job)) {
+        live.remove(&job.key);
+    }
+}
+
+fn same(a: &str, b: &str) -> bool {
+    a.len() == b.len() && a.bytes().zip(b.bytes()).fold(0, |d, (x, y)| d | (x ^ y)) == 0
+}
+
+fn audio_path(dir: &Path, key: &str, secret: &str) -> PathBuf {
+    dir.join(format!("{key}-{secret}.mp3"))
+}
+
+fn read_meta(path: &Path) -> Option<Meta> {
+    serde_json::from_slice(&std::fs::read(path).ok()?).ok()
+}
+
+/// Written beside and renamed into place, so a reader never sees half.
+fn write_meta(path: &Path, meta: &Meta) -> Result<()> {
+    let part = path.with_extension("json.part");
+    std::fs::write(&part, serde_json::to_vec(meta)?).with_context(|| format!("writing {}", part.display()))?;
+    std::fs::rename(&part, path).with_context(|| format!("writing {}", path.display()))?;
+    Ok(())
+}
+
+/// A render's stream, and its meta if it is still this render's.
+fn remove(dir: &Path, key: &str, secret: &str) {
+    let _ = std::fs::remove_file(audio_path(dir, key, secret));
+    let meta = dir.join(format!("{key}.json"));
+    if read_meta(&meta).is_some_and(|m| m.secret == secret) {
+        let _ = std::fs::remove_file(meta);
+    }
+}
+
+/// Everything in `dir` that is not a finished render.
+fn sweep(dir: &Path) {
+    let Ok(entries) = std::fs::read_dir(dir) else { return };
+    let paths: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+    let mut kept = Vec::new();
+    for path in &paths {
+        let Some(key) = path.file_stem().and_then(|s| s.to_str()).filter(|_| path.extension().is_some_and(|e| e == "json")) else {
+            continue;
+        };
+        let audio = read_meta(path).filter(|m| m.complete).map(|m| (audio_path(dir, key, &m.secret), m.total()));
+        match audio {
+            Some((audio, total)) if std::fs::metadata(&audio).is_ok_and(|i| i.len() == total) => kept.push(audio),
+            _ => {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    }
+    for path in paths {
+        let is_meta = path.extension().is_some_and(|e| e == "json");
+        if !is_meta && !kept.contains(&path) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+}
+
+// --------------------------------------------------------------------- http
+
+/// What a `Range` header asks of `total` bytes.
+#[derive(Debug, PartialEq)]
+enum Wanted {
+    Whole,
+    /// From, to, both included.
+    Part(u64, u64),
+    Unsatisfiable,
+}
+
+/// One range, `bytes=a-b`, `bytes=a-` or `bytes=-n`. Several, or one that
+/// does not parse, is answered with the whole, as a server may.
+fn wanted(range: Option<&str>, total: u64) -> Wanted {
+    let Some(spec) = range.and_then(|r| r.trim().strip_prefix("bytes=")) else { return Wanted::Whole };
+    if spec.contains(',') {
+        return Wanted::Whole;
+    }
+    let Some((start, end)) = spec.trim().split_once('-') else { return Wanted::Whole };
+    let (start, end) = (start.trim(), end.trim());
+    let number = |s: &str| s.parse::<u64>().ok();
+    match (start.is_empty(), end.is_empty()) {
+        // The last n bytes.
+        (true, false) => match number(end) {
+            Some(0) => Wanted::Unsatisfiable,
+            Some(n) if total > 0 => Wanted::Part(total.saturating_sub(n), total - 1),
+            Some(_) => Wanted::Unsatisfiable,
+            None => Wanted::Whole,
+        },
+        (false, _) => {
+            let Some(from) = number(start) else { return Wanted::Whole };
+            let to = if end.is_empty() { Some(u64::MAX) } else { number(end) };
+            match to {
+                None => Wanted::Whole,
+                Some(to) if to < from => Wanted::Whole,
+                Some(_) if from >= total => Wanted::Unsatisfiable,
+                Some(to) => Wanted::Part(from, to.min(total - 1)),
+            }
+        }
+        (true, true) => Wanted::Whole,
+    }
+}
+
+/// The stream, or the part of it a `Range` asks for. What is not rendered
+/// yet is sent as the render gets to it; the tag at the end is there from
+/// the start.
+pub async fn respond(opened: Opened, range: Option<&str>) -> Response {
+    let total = opened.meta.total();
+    let (status, from, to) = match wanted(range, total) {
+        Wanted::Whole => (StatusCode::OK, 0, total),
+        Wanted::Part(from, to) => (StatusCode::PARTIAL_CONTENT, from, to + 1),
+        Wanted::Unsatisfiable => {
+            return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response();
+        }
+    };
+    let file = if from < opened.meta.audio_bytes {
+        let mut file = match tokio::fs::File::open(&opened.path).await {
+            Ok(file) => file,
+            Err(_) => return (StatusCode::NOT_FOUND, "the render is gone; ask for it again").into_response(),
+        };
+        if file.seek(std::io::SeekFrom::Start(from)).await.is_err() {
+            return (StatusCode::INTERNAL_SERVER_ERROR, "could not read the render").into_response();
+        }
+        // Wanting it from here: the render goes on to here if it was resting.
+        if let Some(live) = &opened.live {
+            live.serve(from);
+        }
+        Some(file)
+    } else {
+        None
+    };
+    let progress = opened.live.as_ref().map(|live| live.progress.subscribe());
+    let reading = Reading { file, pos: from, end: to, meta: opened.meta, live: opened.live, progress };
+    let body = futures_util::stream::unfold(reading, |mut reading| async move {
+        match reading.next().await {
+            Ok(Some(bytes)) => Some((Ok(bytes), reading)),
+            Ok(None) => None,
+            Err(err) => {
+                reading.pos = reading.end;
+                Some((Err(err), reading))
+            }
+        }
+    });
+    let mut response = Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "audio/mpeg")
+        .header(header::ACCEPT_RANGES, "bytes")
+        .header(header::CONTENT_LENGTH, to - from);
+    if status == StatusCode::PARTIAL_CONTENT {
+        response = response.header(header::CONTENT_RANGE, format!("bytes {from}-{}/{total}", to - 1));
+    }
+    response.body(Body::from_stream(body)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+/// One response's way through a stream.
+struct Reading {
+    /// None when only the tag is asked for.
+    file: Option<tokio::fs::File>,
+    pos: u64,
+    end: u64,
+    meta: Meta,
+    live: Option<Arc<Live>>,
+    progress: Option<watch::Receiver<Progress>>,
+}
+
+impl Reading {
+    async fn next(&mut self) -> std::io::Result<Option<Bytes>> {
+        if self.pos >= self.end {
+            return Ok(None);
+        }
+        let audio_bytes = self.meta.audio_bytes;
+        if self.pos >= audio_bytes {
+            let tag = trailer();
+            let part = Bytes::copy_from_slice(&tag[(self.pos - audio_bytes) as usize..(self.end - audio_bytes) as usize]);
+            self.pos = self.end;
+            return Ok(Some(part));
+        }
+        let available = self.available().await?;
+        let len = (available.min(self.end) - self.pos).min(CHUNK) as usize;
+        let mut buffer = vec![0u8; len];
+        let file = self.file.as_mut().ok_or_else(|| std::io::Error::other("no file to read"))?;
+        file.read_exact(&mut buffer).await?;
+        self.pos += len as u64;
+        if let Some(live) = &self.live {
+            live.serve(self.pos);
+        }
+        Ok(Some(buffer.into()))
+    }
+
+    /// How much of the audio is on disk, once it is past `pos`.
+    async fn available(&mut self) -> std::io::Result<u64> {
+        let audio_bytes = self.meta.audio_bytes;
+        let Some(progress) = &mut self.progress else { return Ok(audio_bytes) };
+        loop {
+            let now = progress.borrow_and_update().clone();
+            if now.written > self.pos {
+                return Ok(now.written);
+            }
+            if now.done {
+                return Ok(audio_bytes);
+            }
+            if let Some(failed) = now.failed {
+                return Err(std::io::Error::other(failed));
+            }
+            match tokio::time::timeout(READ_WAIT, progress.changed()).await {
+                Ok(Ok(())) => continue,
+                Ok(Err(_)) => return Err(std::io::Error::other("the render stopped")),
+                Err(_) => return Err(std::io::Error::other("waited too long for the render")),
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SOURCE_RATE: u32 = 44_100;
+
+    /// A track of `seconds` at `bpm`, its phrases eight bars long from 0.
+    fn track(bpm: f64, seconds: f64) -> Track {
+        let mut track: Track = serde_json::from_value(serde_json::json!({
+            "path": "synthetic", "size": 0, "modified": 0, "version": 1, "segments": [],
+            "analysis": {
+                "seconds": seconds,
+                "grid": {"bpm": bpm, "first_beat": 0.0, "rms_ms": 0.0, "on_grid": 1.0, "steady": true},
+                "key": null, "loudness": null, "beats": [], "downbeats": [],
+                "downbeat_confidence": 1.0, "phrases": [], "sections": []
+            }
+        }))
+        .unwrap();
+        let beat = 60.0 / bpm;
+        let beats: Vec<f64> = (0..).map(|i| i as f64 * beat).take_while(|&t| t < seconds).collect();
+        track.analysis.downbeats = beats.iter().step_by(4).copied().collect();
+        track.analysis.phrases = beats.iter().step_by(32).copied().collect();
+        track.analysis.beats = beats;
+        let phrase = 32.0 * beat;
+        track.segments = track
+            .analysis
+            .phrases
+            .iter()
+            .filter(|&&start| start + phrase <= seconds)
+            .map(|&start| Segment { end: start + phrase, ..empty_phrase(start) })
+            .collect();
+        track
+    }
+
+    /// A kick on every beat over a tone, at `gain`: something to hear the
+    /// tempo, the level and the bass swap by.
+    fn audio(bpm: f64, seconds: f64, tone: f64, gain: f32) -> Stereo {
+        let n = (seconds * SOURCE_RATE as f64) as usize;
+        let beat = 60.0 / bpm;
+        let samples: Vec<f32> = (0..n)
+            .map(|i| {
+                let t = i as f64 / SOURCE_RATE as f64;
+                let since = t % beat;
+                let kick = (2.0 * std::f64::consts::PI * 55.0 * since).sin() * (-since * 30.0).exp();
+                let pad = 0.3 * (2.0 * std::f64::consts::PI * tone * t).sin();
+                gain * (0.6 * kick + pad) as f32
+            })
+            .collect();
+        Stereo { left: samples.clone(), right: samples, rate: SOURCE_RATE }
+    }
+
+    fn way(tracks: &[Track], ids: &[i64], k: usize, out: usize, into: usize) -> Way {
+        let transition = Transition {
+            to: k + 1,
+            out,
+            into,
+            score: 0.5,
+            sound: 0.5,
+            ratio: 1.0,
+            key_steps: None,
+            energy: None,
+            drop_lands: None,
+            cuts_drop: false,
+        };
+        Way::of(&transition, &tracks[k], &tracks[k + 1], ids[k + 1])
+    }
+
+    /// Three tracks a little apart in tempo and level, each mixed out of its
+    /// third phrase into the next one's first.
+    fn three() -> (Vec<i64>, Vec<Track>, Vec<Way>, HashMap<i64, Stereo>) {
+        let ids = vec![11, 12, 13];
+        let bpms = [128.0, 130.0, 126.0];
+        let tracks: Vec<Track> = bpms.iter().map(|&bpm| track(bpm, 80.0)).collect();
+        let ways = vec![way(&tracks, &ids, 0, 2, 0), way(&tracks, &ids, 1, 2, 0)];
+        let audio = ids
+            .iter()
+            .zip(bpms)
+            .zip([(220.0, 0.9), (330.0, 0.4), (277.0, 0.7)])
+            .map(|((&id, bpm), (tone, gain))| (id, audio(bpm, 80.0, tone, gain)))
+            .collect();
+        (ids, tracks, ways, audio)
+    }
+
+    struct Synthetic(HashMap<i64, Stereo>);
+
+    impl Source for Synthetic {
+        fn stereo(&self, id: i64) -> Result<Stereo> {
+            self.0.get(&id).cloned().context("no such track")
+        }
+    }
+
+    #[test]
+    fn ranges_read_as_the_rfc_has_them() {
+        assert_eq!(wanted(None, 1000), Wanted::Whole);
+        assert_eq!(wanted(Some("bytes=0-"), 1000), Wanted::Part(0, 999));
+        assert_eq!(wanted(Some("bytes=100-199"), 1000), Wanted::Part(100, 199));
+        assert_eq!(wanted(Some("bytes=900-5000"), 1000), Wanted::Part(900, 999));
+        assert_eq!(wanted(Some("bytes=-128"), 1000), Wanted::Part(872, 999));
+        assert_eq!(wanted(Some("bytes=-5000"), 1000), Wanted::Part(0, 999));
+        assert_eq!(wanted(Some("bytes=1000-"), 1000), Wanted::Unsatisfiable);
+        assert_eq!(wanted(Some("bytes=-0"), 1000), Wanted::Unsatisfiable);
+        for whole in ["bytes=0-1,5-6", "bytes=a-", "items=0-1", "bytes=5-2", "bytes=-"] {
+            assert_eq!(wanted(Some(whole), 1000), Wanted::Whole, "{whole}");
+        }
+    }
+
+    #[test]
+    fn the_timeline_is_the_renders() {
+        let (ids, tracks, ways, _) = three();
+        let plan = Plan::new(ids.clone(), tracks, &ways).unwrap();
+        let t = &plan.timeline;
+        // The second track enters on the first's third phrase, played at the
+        // first's tempo.
+        let phrase = 32.0 * 60.0 / 128.0;
+        assert!((t.enters[1] - 2.0 * phrase).abs() < 1e-9);
+        assert!((t.leaves[0] - 3.0 * phrase).abs() < 1e-9);
+        assert!((t.rates[1] - 130.0 / 128.0).abs() < 1e-12);
+
+        let cues = t.cues(&ids);
+        let delay = DELAY as f64 / RATE as f64;
+        assert_eq!(cues[0].enters, 0.0);
+        assert!((cues[1].enters - (t.enters[1] + delay)).abs() < 1e-9);
+        assert!((cues[0].leaves - (t.leaves[0] + delay)).abs() < 1e-9);
+        assert!(cues[2].transition.is_none() && cues[2].swap.is_none());
+        let (start, end) = cues[0].transition.unwrap();
+        assert!(cues[0].swap.is_some_and(|s| s > start && s < end), "the swap inside its transition");
+    }
+
+    #[test]
+    fn a_plan_on_another_analysis_is_refused() {
+        let (ids, tracks, mut ways, _) = three();
+        ways[1].out_at.0 += 0.5;
+        let refused = Plan::new(ids.clone(), tracks.clone(), &ways).err().unwrap();
+        assert!(format!("{refused:#}").contains("plan the mix again"), "{refused:#}");
+        let (_, _, mut ways, _) = three();
+        ways[0].to = 99;
+        assert!(Plan::new(ids, tracks, &ways).is_err());
+    }
+
+    #[test]
+    fn the_same_plan_has_the_same_key_and_another_another() {
+        let (ids, tracks, ways, _) = three();
+        let key = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap().key;
+        assert_eq!(key, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap().key);
+        let shorter = Plan::new(ids[..2].to_vec(), tracks[..2].to_vec(), &ways[..1]).unwrap().key;
+        assert_ne!(key, shorter);
+    }
+
+    /// Track by track, summed, against `render_chain` over the whole set at
+    /// once: the same tempo, the same level, the same transitions, to the
+    /// sample.
+    #[test]
+    fn tracks_rendered_one_at_a_time_are_the_whole_set_rendered_at_once() {
+        let (ids, tracks, ways, audio) = three();
+        let plan = Plan::new(ids.clone(), tracks, &ways).unwrap();
+        let leveled = |k: usize| {
+            let mut a = audio[&ids[k]].clone();
+            level(&mut a, &plan.tracks[k]);
+            a
+        };
+
+        let mut renderer = Renderer::new(&plan);
+        let (mut left, mut right, mut parts) = (Vec::new(), Vec::new(), Vec::new());
+        while let Some((l, r)) = renderer.render_next(|k| Ok(audio[&ids[k]].clone())).unwrap() {
+            parts.push(left.len() + l.len());
+            left.extend(l);
+            right.extend(r);
+        }
+        assert_eq!(left.len() as u64, samples(plan.timeline.end()));
+        assert_eq!(right.len(), left.len());
+        // Each part ends where the next track comes in.
+        assert_eq!(parts[0] as u64, samples(plan.timeline.enters[1]));
+        assert_eq!(parts[1] as u64, samples(plan.timeline.enters[2]));
+
+        // The whole set, from the same levelled tracks, at 48 kHz like the
+        // stream: its first track sets the rate, so it is resampled first.
+        let first = leveled(0);
+        let first = Stereo {
+            left: crate::pipeline::audio::resample(&first.left, SOURCE_RATE, RATE),
+            right: crate::pipeline::audio::resample(&first.right, SOURCE_RATE, RATE),
+            rate: RATE,
+        };
+        let mut first = Some(first);
+        let chain: Vec<&Track> = plan.tracks.iter().collect();
+        let whole = render_chain(&chain, &plan.transitions, 0.0, plan.tracks[2].analysis.seconds, &Settings::default(), |k| {
+            Ok(if k == 0 { first.take().unwrap() } else { leveled(k) })
+        })
+        .unwrap();
+        for (k, cue) in whole.cues.iter().enumerate() {
+            assert!((cue.enters - plan.timeline.enters[k]).abs() < 1e-9, "track {k} enters");
+            let window = plan.timeline.windows.get(k).map(|w| (w.0, w.1));
+            assert_eq!(cue.transition.is_some(), window.is_some());
+            if let (Some(a), Some(b)) = (cue.transition, window) {
+                assert!((a.0 - b.0).abs() < 1e-9 && (a.1 - b.1).abs() < 1e-9, "track {k}'s transition");
+            }
+        }
+
+        let second = RATE as usize;
+        let n = left.len().min(whole.audio.left.len());
+        assert!(n + 2 >= left.len() && n + 2 >= whole.audio.left.len(), "{} against {}", left.len(), whole.audio.left.len());
+        let rms = |v: &[f32]| (v.iter().map(|x| (x * x) as f64).sum::<f64>() / v.len().max(1) as f64).sqrt();
+        for start in (0..n - second).step_by(second / 2) {
+            for (ours, theirs) in [(&left, &whole.audio.left), (&right, &whole.audio.right)] {
+                let (ours, theirs) = (&ours[start..start + second], &theirs[start..start + second]);
+                let difference: Vec<f32> = ours.iter().zip(theirs).map(|(a, b)| a - b).collect();
+                let off = rms(&difference) / rms(theirs).max(1e-6);
+                assert!(off < 0.01, "{:.1}s in, the stream strays {off:.4} from the whole render", start as f64 / second as f64);
+            }
+        }
+    }
+
+    #[test]
+    fn every_frame_is_as_long_as_the_bitrate_says_and_the_stream_as_declared() {
+        let dir = std::env::temp_dir().join(format!("stelly-render-frames-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("a.mp3");
+        let n = RATE as u64 * 3 + 777;
+        let tone: Vec<f32> = (0..n).map(|i| (0.3 * (i as f64 * 0.05).sin()) as f32).collect();
+        let mut output = Output {
+            file: std::fs::File::create(&path).unwrap(),
+            encoder: Encoder::new().unwrap(),
+            written: 0,
+            limit: audio_bytes(n),
+        };
+        for chunk in tone.chunks(10_000) {
+            output.encode(chunk, chunk).unwrap();
+        }
+        output.finish().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        assert_eq!(bytes.len() as u64, audio_bytes(n) + TRAILER_LEN);
+        assert_eq!(&bytes[bytes.len() - 128..][..3], b"TAG");
+        // Frame headers, every FRAME_BYTES: MPEG-1 Layer III, 192 kbps,
+        // 48 kHz, no padding.
+        for frame in bytes[..bytes.len() - 128].chunks(FRAME_BYTES as usize) {
+            assert_eq!(frame[0], 0xff);
+            assert_eq!(frame[1] & 0xfe, 0xfa);
+            assert_eq!(frame[2] >> 4, 0b1011, "192 kbps");
+            assert_eq!((frame[2] >> 2) & 0b11, 0b01, "48 kHz");
+            assert_eq!((frame[2] >> 1) & 1, 0, "no padding");
+        }
+        // And it decodes to the tone, all of it, and the delay.
+        let decoded = stelly_audio::decode::decode_file_stereo(&path).unwrap();
+        assert_eq!(decoded.rate, RATE);
+        assert!(decoded.len() as u64 >= n + 576, "{} samples decoded of {n}", decoded.len());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn service(name: &str, audio: HashMap<i64, Stereo>) -> (PathBuf, RenderService) {
+        let dir = std::env::temp_dir().join(format!("stelly-render-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let service = RenderService::new(dir.clone(), u64::MAX, Arc::new(Synthetic(audio)));
+        (dir, service)
+    }
+
+    #[test]
+    fn the_mixes_used_longest_ago_go_first_past_the_cap() {
+        let dir = std::env::temp_dir().join(format!("stelly-render-evict-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        // Four finished renders of 1000 bytes, the first used longest ago.
+        for (i, key) in ["a", "b", "c", "d"].iter().enumerate() {
+            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true };
+            write_meta(&dir.join(format!("{key}.json")), &meta).unwrap();
+            let audio = audio_path(&dir, key, &meta.secret);
+            std::fs::write(&audio, vec![0u8; 1000]).unwrap();
+            let file = std::fs::File::options().append(true).open(&audio).unwrap();
+            file.set_modified(now - Duration::from_secs(100 - i as u64 * 10)).unwrap();
+        }
+        // One cut short by the last run, and a stray.
+        let half = Meta { secret: "sx".into(), audio_bytes: 5000, tracks: Vec::new(), complete: false };
+        write_meta(&dir.join("x.json"), &half).unwrap();
+        std::fs::write(audio_path(&dir, "x", "sx"), vec![0u8; 10]).unwrap();
+        std::fs::write(dir.join("y-sy.mp3"), vec![0u8; 10]).unwrap();
+
+        let service = RenderService::new(dir.clone(), 2500, Arc::new(Synthetic(HashMap::new())));
+        assert!(!dir.join("x.json").exists() && !audio_path(&dir, "x", "sx").exists(), "the half render is cleared");
+        assert!(!dir.join("y-sy.mp3").exists());
+        // Asked for, "a" is the newest now.
+        assert!(service.status("a", None).is_some_and(|s| s.done));
+        service.evict();
+        let left: Vec<bool> = ["a", "b", "c", "d"].iter().map(|key| service.status(key, None).is_some()).collect();
+        assert_eq!(left, [true, false, false, true], "the two used longest ago went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    async fn body_of(response: Response) -> Vec<u8> {
+        axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_render_is_served_as_it_goes_and_kept_once_done() {
+        let (ids, tracks, ways, audio) = three();
+        let (dir, service) = service("served", audio);
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let key = plan.key.clone();
+        let started = service.start(plan).unwrap();
+        assert_eq!(started.tracks.len(), 3);
+        assert!(!started.done);
+        let secret = started.stream.rsplit('/').next().unwrap().to_string();
+        assert!(service.open(&key, "not-it").is_none(), "the secret is the way in");
+
+        // The tag at the end is there before the audio is.
+        let opened = service.open(&key, &secret).unwrap();
+        let response = respond(opened, Some("bytes=-128")).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        assert_eq!(&body_of(response).await[..3], b"TAG");
+
+        // The whole stream, read as it is rendered.
+        let opened = service.open(&key, &secret).unwrap();
+        let total = opened.meta.total();
+        let response = respond(opened, None).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_LENGTH], total.to_string().as_str());
+        let whole = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
+        assert_eq!(whole.len() as u64, total);
+
+        // Done, and kept: asked again, it is the same render.
+        let mut status = service.status(&key, None).unwrap();
+        for _ in 0..100 {
+            if status.done {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+            status = service.status(&key, None).unwrap();
+        }
+        assert!(status.done && status.failed.is_none(), "{status:?}");
+        assert_eq!(status.rendered, status.seconds);
+        let again = service.start(Plan::new(ids, tracks, &ways).unwrap()).unwrap();
+        assert_eq!(again.stream, started.stream);
+        assert!(again.done);
+
+        // A part, from the finished file.
+        let response = respond(service.open(&key, &secret).unwrap(), Some("bytes=1000-1999")).await;
+        assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes 1000-1999/{total}").as_str());
+        assert_eq!(body_of(response).await, whole[1000..2000]);
+
+        // A restart keeps what is finished, and nothing else.
+        std::fs::write(dir.join("stray.mp3"), b"half").unwrap();
+        let (_, restarted) = (dir.clone(), RenderService::new(dir.clone(), u64::MAX, Arc::new(Synthetic(HashMap::new()))));
+        assert!(restarted.status(&key, None).is_some_and(|s| s.done));
+        assert!(!dir.join("stray.mp3").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_render_keeps_ahead_of_its_listener_and_no_further() {
+        // Long enough that `AHEAD` is reached well before the end.
+        let ids: Vec<i64> = (1..=8).collect();
+        let tracks: Vec<Track> = ids.iter().map(|_| track(128.0, 240.0)).collect();
+        let ways: Vec<Way> = (0..7).map(|k| way(&tracks, &ids, k, 12, 0)).collect();
+        let audio = ids.iter().map(|&id| (id, audio(128.0, 240.0, 200.0 + id as f64 * 20.0, 0.5))).collect();
+        let (dir, service) = service("ahead", audio);
+        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let key = plan.key.clone();
+        let started = service.start(plan).unwrap();
+        assert!(started.seconds > AHEAD + 300.0);
+
+        let (mut status, mut stills) = (service.status(&key, None).unwrap(), 0);
+        for _ in 0..600 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let now = service.status(&key, None).unwrap();
+            stills = if now.rendered == status.rendered { stills + 1 } else { 0 };
+            status = now;
+            if stills >= 5 && status.rendered >= AHEAD {
+                break;
+            }
+        }
+        assert!(status.rendered >= AHEAD && status.rendered < AHEAD + 240.0, "rendered {}s", status.rendered);
+        assert!(!status.done);
+
+        // The listener says it has got on: the render follows.
+        let at = status.rendered - RESUME + 60.0;
+        let before = status.rendered;
+        service.status(&key, Some(at)).unwrap();
+        for _ in 0..600 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            status = service.status(&key, None).unwrap();
+            if status.rendered >= at + AHEAD - 1.0 {
+                break;
+            }
+        }
+        assert!(status.rendered > before + 60.0, "went on to {}s from {before}s", status.rendered);
+
+        // A seek past what is rendered waits for the render, which goes on
+        // to it, and gets the bytes the finished file will have there.
+        let past = status.rendered + 200.0;
+        let byte = samples(past) / FRAME_SAMPLES * FRAME_BYTES;
+        let secret = started.stream.rsplit('/').next().unwrap().to_string();
+        let range = format!("bytes={byte}-{}", byte + 9999);
+        let response = respond(service.open(&key, &secret).unwrap(), Some(&range)).await;
+        assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
+        let sought = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
+        assert_eq!(sought.len(), 10_000);
+        assert_eq!(sought[0], 0xff, "a frame starts there");
+        assert!(service.status(&key, None).unwrap().rendered >= past);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

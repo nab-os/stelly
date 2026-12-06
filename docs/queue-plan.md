@@ -106,11 +106,18 @@ missing is an app that shows any of it, and a way to play it.
 
 ## Open questions
 
-- A mix stream's encoding: Opus or MP3, an encoder in the server image
-  either way; raw audio is ten times too heavy for a phone. Weighed in
-  step 5.
+- A mix stream's encoding: decided in step 5, MP3 at a constant 192 kbps
+  and 48 kHz, LAME built from source with the server, nothing new in the
+  image. Every frame is the same length, so the stream's length is known
+  from the plan before it is rendered and a seek is a byte range, into the
+  part not yet rendered too, which waits for the render. Opus would be half
+  the size, but an Ogg stream's length and where a moment of it lies are
+  only known once it is written. 86 MB an hour.
 - How far ahead of playback a mix is rendered, against what a skip or an
-  edit throws away.
+  edit throws away: for now ten minutes past the furthest a listener has
+  fetched or reported (`?at=` on the render's status), a track at a time,
+  going on again at seven; nobody listening for half an hour throws the
+  render away. Step 6 may want it nearer, from the session's position.
 - DJ exports want the tracks as files: the server fetches them as it does
   to analyse them, and hands them to the desktop app, which is the only
   one that writes a folder.

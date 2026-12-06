@@ -107,6 +107,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/next/{id}", get(mix_next))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
+        .route("/api/mix/render", post(mix_render))
+        .route("/api/mix/render/{key}", get(mix_render_status))
         .route("/api/mix/analyse", get(mix_job).post(mix_analyse))
         .route("/api/mix/analyse/stop", post(mix_stop))
         // ---------------------------------------------------------- devices
@@ -131,6 +133,9 @@ pub fn router(state: AppState) -> Router {
                 .route("/api/space/points/meta", get(space_points_meta))
                 .route("/api/space/vectors", get(space_vectors))
                 .route("/api/mix/phrases", get(mix_phrases))
+                // Audio, and served by byte range, which compression would
+                // undo.
+                .route("/api/mix/render/{key}/stream/{secret}", get(mix_render_stream))
                 .with_state(state),
         )
 }
@@ -1185,6 +1190,58 @@ async fn mix_find(
         .await
         .map_err(anyhow::Error::from)?;
     Ok(Json(found))
+}
+
+/// A planned mix rendered as a stream: started, or found already going or
+/// done. A `SetPlan` from `/api/mix/set` is a request as it is.
+async fn mix_render(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<crate::render::RenderRequest>,
+) -> Reply<stelly_core::api::MixRender> {
+    let mix = state.hub.mix().mix().await?;
+    let render = state.hub.render().clone();
+    let started = tokio::task::spawn_blocking(move || {
+        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        render.start(plan).map_err(Failure::from)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(Json(started))
+}
+
+#[derive(Deserialize)]
+struct RenderQuery {
+    /// The stream's second the listener is at, which the render keeps ahead
+    /// of.
+    at: Option<f64>,
+}
+
+/// How far a render has got, and its cues.
+async fn mix_render_status(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Path(key): Path<String>,
+    Query(query): Query<RenderQuery>,
+) -> Reply<stelly_core::api::MixRender> {
+    let render = state.hub.render().clone();
+    let found = tokio::task::spawn_blocking(move || render.status(&key, query.at).ok_or(key))
+        .await
+        .map_err(anyhow::Error::from)?;
+    found.map(Json).map_err(|key| Failure::not_found(format!("no render {key}; ask for the mix again")))
+}
+
+/// The stream itself, by byte range. No bearer token: an `<audio>` element
+/// sends none, so the path carries the render's own secret, which only a
+/// device that asked for the render was given, as a provider's signed URL
+/// carries its signature.
+async fn mix_render_stream(State(state): State<AppState>, Path((key, secret)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    let render = state.hub.render().clone();
+    let opened = tokio::task::spawn_blocking(move || render.open(&key, &secret)).await.ok().flatten();
+    let Some(opened) = opened else {
+        return Failure::not_found("no such stream; ask for the mix again").into_response();
+    };
+    crate::render::respond(opened, headers.get(header::RANGE).and_then(|v| v.to_str().ok())).await
 }
 
 async fn mix_job(State(state): State<AppState>, _: AdminAuth) -> Reply<stelly_mix::api::JobStatus> {

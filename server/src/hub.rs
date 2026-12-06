@@ -87,6 +87,8 @@ pub struct Hub {
     log: Arc<LogBuffer>,
     /// Whole tracks analysed for mixing, and the job that adds to them.
     mix: Arc<crate::mix::MixService>,
+    /// Planned mixes rendered as streams.
+    render: Arc<crate::render::RenderService>,
     /// The loaded space, which every client's navigation runs against.
     space: Arc<SpaceService>,
 }
@@ -187,6 +189,7 @@ impl Hub {
         crate::provider::share_catalogue(&paths.db_path, catalogue);
         Self {
             mix: Arc::new(crate::mix::MixService::new(paths.clone(), space.clone(), log.clone())),
+            render: Arc::new(crate::render::RenderService::from_paths(&paths)),
             space,
             env_dir: paths.env_dir.clone(),
             db_path: paths.db_path.clone(),
@@ -210,6 +213,10 @@ impl Hub {
 
     pub fn mix(&self) -> &Arc<crate::mix::MixService> {
         &self.mix
+    }
+
+    pub fn render(&self) -> &Arc<crate::render::RenderService> {
+        &self.render
     }
 
     pub fn space(&self) -> &Arc<SpaceService> {

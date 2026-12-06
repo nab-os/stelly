@@ -227,25 +227,42 @@ pub async fn fetch_whole(http: &reqwest::Client, url: &str) -> Result<Vec<u8>> {
 /// A whole track's bytes decoded to mono, whatever its format: MIME types
 /// name it, and an unnamed one is taken for MP3, as streams mostly are.
 pub fn decode_any(bytes: Vec<u8>, mime_type: Option<&str>) -> Result<Pcm> {
-    let extension = match mime_type.map(|m| m.split(';').next().unwrap_or(m).trim().to_ascii_lowercase()) {
-        None => return decode_mp3(bytes),
-        Some(mime) => match mime.as_str() {
-            "audio/mpeg" | "audio/mp3" => return decode_mp3(bytes),
-            "audio/flac" | "audio/x-flac" => "flac",
-            "audio/ogg" | "application/ogg" | "audio/vorbis" => "ogg",
-            "audio/opus" => "opus",
-            "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/aac" => "m4a",
-            "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
-            "audio/aiff" | "audio/x-aiff" => "aiff",
-            _ => "audio",
-        },
+    match extension_of(mime_type) {
+        "mp3" => decode_mp3(bytes),
+        extension => through_file(&bytes, extension, stelly_audio::decode::decode_file),
+    }
+}
+
+/// A whole track's bytes decoded to stereo, as a mix is rendered from them.
+pub fn decode_any_stereo(bytes: Vec<u8>, mime_type: Option<&str>) -> Result<stelly_audio::decode::Stereo> {
+    through_file(&bytes, extension_of(mime_type), stelly_audio::decode::decode_file_stereo)
+}
+
+/// The file extension the decoder knows a MIME type's audio by.
+fn extension_of(mime_type: Option<&str>) -> &'static str {
+    let Some(mime) = mime_type.map(|m| m.split(';').next().unwrap_or(m).trim().to_ascii_lowercase()) else {
+        return "mp3";
     };
-    // The decoder reads files, where the extension says what is in them.
+    match mime.as_str() {
+        "audio/mpeg" | "audio/mp3" => "mp3",
+        "audio/flac" | "audio/x-flac" => "flac",
+        "audio/ogg" | "application/ogg" | "audio/vorbis" => "ogg",
+        "audio/opus" => "opus",
+        "audio/mp4" | "audio/m4a" | "audio/x-m4a" | "audio/aac" => "m4a",
+        "audio/wav" | "audio/x-wav" | "audio/wave" => "wav",
+        "audio/aiff" | "audio/x-aiff" => "aiff",
+        _ => "audio",
+    }
+}
+
+/// `decode` run over `bytes` written to a temporary file: the decoder reads
+/// files, where the extension says what is in them.
+fn through_file<T>(bytes: &[u8], extension: &str, decode: impl FnOnce(&Path) -> Result<T>) -> Result<T> {
     static NEXT: AtomicU64 = AtomicU64::new(0);
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let path = std::env::temp_dir().join(format!("stelly-decode-{}-{n}.{extension}", std::process::id()));
-    std::fs::write(&path, &bytes).with_context(|| format!("writing {}", path.display()))?;
-    let decoded = stelly_audio::decode::decode_file(&path);
+    std::fs::write(&path, bytes).with_context(|| format!("writing {}", path.display()))?;
+    let decoded = decode(&path);
     let _ = std::fs::remove_file(&path);
     decoded
 }

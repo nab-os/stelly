@@ -593,6 +593,45 @@ pub struct MixBrief {
     pub camelot: Option<String>,
 }
 
+/// One track of a rendered mix, in the stream's seconds: what the player
+/// shows as playing at a given time, and where a skip to it seeks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixCue {
+    pub track_id: i64,
+    /// When it starts to be heard: the start of the transition into it, or 0
+    /// for the first.
+    pub enters: f64,
+    /// When it is last heard: the end of the transition out of it, or the end
+    /// of the stream for the last.
+    pub leaves: f64,
+    /// The transition out of it, start and end, and where its bass hands over
+    /// to the next one's; none for the last.
+    pub transition: Option<(f64, f64)>,
+    pub swap: Option<f64>,
+}
+
+/// A planned mix as the server renders it: one stream, the tracks along it,
+/// and how much of it can be played yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixRender {
+    /// The same plan always has the same key, and is rendered once.
+    pub key: String,
+    /// The stream's path on the server, for the audio element: it carries
+    /// its own secret, since an audio element sends no bearer token.
+    pub stream: String,
+    /// The stream's length, seconds, known from the plan before any of it is
+    /// rendered.
+    pub seconds: f64,
+    /// Seconds from its start rendered and ready to play. A seek past this
+    /// waits for the render to get there.
+    pub rendered: f64,
+    pub done: bool,
+    /// Why the render stopped, if it failed; what was rendered before still
+    /// plays.
+    pub failed: Option<String>,
+    pub tracks: Vec<MixCue>,
+}
+
 // ----------------------------------------------------------------- the auth
 
 /// What a device is allowed to do. `Play` is every device; `Admin` is the
