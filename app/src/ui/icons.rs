@@ -306,6 +306,17 @@ pub fn drift() -> Element {
 }
 
 /// A phrase and the tracks that gather under it, with no seed to start from.
+/// A wave climbing: down, up, down, and up higher, a dot where it ends.
+pub fn wave() -> Element {
+    stroked(rsx! {
+        path { stroke_width: "1.5", d: "M2 19c2.5 0 3.5-9 6-9s3 5 5.5 5 3.5-10 6-10" }
+        g { fill: "currentColor", stroke: "none",
+            circle { cx: "2.6", cy: "19", r: "1.6" }
+            circle { cx: "19.5", cy: "5", r: "2.4" }
+        }
+    })
+}
+
 pub fn mood() -> Element {
     stroked(rsx! {
         path {
