@@ -1,15 +1,16 @@
-# Queue plan
+# Queue and mix plan
 
-The queue is where the next stretches of listening are handled, not a list
-of tracks: a run of **segments**, each an album, a generated list, a
-jukebox, or what was added by hand, each showing how far along it is. The
-tracks are still there, folded inside their segment, for when one needs
-moving or dropping. On top of that, an **infinite** queue that never runs
-dry, and a **jukebox** that keeps one track going. Each step is one PR,
-stacked; the PR that does a step marks it here. Cost: **S** hours, **M** a
-day or more, **L** several days or more.
+Two things that need each other. The queue becomes where the next
+stretches of listening are handled, a run of **segments** rather than a
+list of tracks, and it can keep itself going forever. And stelly-mix comes
+into Stelly: a **mix segment** plays as a DJ mix, each track handed to the
+next at their best phrases with a bass swap, rendered by the server, and
+the rest of stelly-mix's app moves over too, so the app can be retired.
+Each step is one PR, stacked; the PR that does a step marks it here. Cost:
+**S** hours, **M** a day or more, **L** several days or more. Paths are
+`stelly` unless the row names `mix` (stelly-mix).
 
-## The shape
+## The queue
 
 - **Everything is a segment.** `Session::groups` already holds albums and
   generated lists, and the queue already draws a header over each. What
@@ -27,26 +28,63 @@ day or more, **L** several days or more.
   is, a panel beside the main area.
 - **Old apps must not break on new kinds.** An app that meets a group
   kind it does not know fails to read the whole session: Excursion did it
-  to the apps from before it, and Wave to those before 2.11. `GroupKind` gains a
-  catch-all `Other`, and the session rules treat it as a plain segment,
-  so from this release on a new kind only shows as "a segment" in an old
-  app. Apps from before it still need updating once.
+  to the apps from before it, and Wave to those before 2.11. `GroupKind`
+  gains a catch-all `Other`, which the session rules treat as a plain
+  segment, so from this release on a new kind only shows as "a segment"
+  in an old app. Apps from before it still need updating once.
 - **Infinite: the server keeps it going.** The session lives on the
   server, which plays on while every app is shut and a phone asleep, so
   that is where it is topped up. With `endless` on, when the last segment
   has three tracks or fewer to go, the server generates the next one from
   the last track, in the same mode: radio walks on, a wave starts another
   wave, an excursion goes one place further, a mood keeps its phrase, a
-  drift its phrase from where it got to; after an album, a path or what
-  was added by hand, radio. Nothing already in the session is picked
-  again. Each such segment says it was continued.
-- **Jukebox: rendered on the server.** One track kept going for as long as
-  asked by jumps, on the beat, between phrases that sound alike, the
-  basses trading places on the jump, as stelly-playground's jukebox does.
-  The player is one `<audio>` element following stream URLs, so the jumps
-  are not made live: the server renders the extended track with
-  stelly-mix, keeps it, and serves it like any other track's stream. The
-  track needs its mix analysis, which the server makes first if need be.
+  drift its phrase from where it got to, a mix plans another mix; after
+  an album, a path or what was added by hand, radio. Nothing already in
+  the session is picked again. Each such segment says it was continued.
+
+## Mixing in Stelly
+
+What is already there: the server holds every track's mix analysis, ranks
+the best ways into a track (`/api/mix/next`) and plans sets
+(`/api/mix/set`, from a track, optionally towards a description). The
+stelly-mix library renders a chain of tracks (`render::render_chain`):
+each tempo-matched to the next with keylock, the incoming phrase on the
+outgoing one's first beat, the basses trading places mid-transition, and
+says where in the render each track enters, transitions and swaps. What is
+missing is an app that shows any of it, and a way to play it.
+
+- **A mix is a segment.** Planned by stelly-mix's set planner, which puts
+  the tracks in an order that mixes: tempo within reach, keys that agree,
+  phrases that sound alike. Only mix segments are mixed; everything else
+  plays whole tracks as today.
+- **A mix plays tracks partly**, as a DJ set does: each from its best way
+  in to its best way out, not from the top to the end.
+- **The server renders it as one stream.** The player is one `<audio>`
+  element following stream URLs, so a mix is not made live in the app:
+  that would be a new playback engine on desktop and Android, and the CDN
+  may not let the webview at the audio. The server renders the mix with
+  `render_chain` ahead of where it is played, a track or two at a time,
+  encodes it, keeps it, and serves it like a track's stream. The render's
+  cues map the stream's time to the track playing, which is how the queue
+  shows it, how a mix segment's progress is counted, and how skipping a
+  track becomes a seek.
+- **Edited in the queue.** A mix segment, opened, shows its tracks and the
+  transitions between them; keep the mix to here and replan the rest, add
+  a track, drop one. What is already rendered and still wanted stays.
+- **Kept and handed over.** A mix can be saved, listed under Library,
+  played again, exported to the provider as a playlist, or exported for DJ
+  software as stelly-mix does today: Rekordbox and Engine XML, Traktor
+  NML, Serato and Mixxx cues in the files, or a plain playlist and cue
+  sheet, written into a folder by the desktop app.
+- **The track page shows the mix's view of a track.** Its waveform with
+  bars, phrases, sections and drops, and where to go next, each transition
+  one click from being heard. The waveform needs peaks, which the server
+  works out when it analyses a track for mixing and keeps beside it;
+  tracks analysed before that get them the first time they are shown.
+- **stelly-mix's app is retired.** Local folders come through
+  stelly-local, the provider for a folder of files; describing a sound is
+  Stelly's mood; the rest is above. The stelly-mix library stays, as the
+  server's, with its command line for analysis and evaluation.
 
 ## Steps
 
@@ -55,15 +93,24 @@ day or more, **L** several days or more.
 | 1 | `GroupKind::Other` catch-all; `GroupKind::Added`, every hand-added and loaded track in a segment; progress of a segment from the queue | M | |
 | 2 | The queue as segment cards: folded by default, progress, next up, actions, opened to show tracks; played segments folded above | L | |
 | 3 | Extend and skip on a segment: more of the same from its last track, or on to the next segment | M | |
-| 4 | Infinite: `endless` on the session, the server topping up the last segment's mode, its toggle in the queue | M | |
-| 5 | stelly-mix: the jukebox's walk and render in the library (`stelly_mix::jukebox`), out of stelly-playground; a release | M | mix |
-| 6 | Server: render a track's jukebox for N minutes, cache it, serve it as a stream; `GroupKind::Jukebox` | L | |
-| 7 | App: "keep it going" on a track, a jukebox segment's card with its jumps | M | |
+| 4 | Infinite: `endless` on the session, the server topping up in the last segment's mode, its toggle in the queue | M | |
+| 5 | Server: render a planned mix as a stream ahead of playback, encoded and kept, with its cues; serve it with ranges | L | |
+| 6 | `GroupKind::Mix`: a mix segment plays its stream, its time mapped to tracks for the queue, progress and skip | L | |
+| 7 | A mix mode in the generate panel: a set from a track, optionally towards a description, landing as a mix segment | M | |
+| 8 | Editing a mix segment: its transitions shown, keep to here and replan the rest, add and drop tracks | M | |
+| 9 | Track page: where to go next from `/api/mix/next`, each transition rendered on asking and played | M | |
+| 10 | Track page: the waveform with bars, phrases, sections and drops; peaks kept by the server | M | |
+| 11 | Saved mixes under Library: play again, export to the provider as a playlist | M | |
+| 12 | DJ exports from the desktop app: the server hands over the files and stelly-mix's export writes the folder | L | |
+| 13 | Retire stelly-mix's app: README pointing to Stelly, `app/` removed, library and command line kept | S | mix |
 
 ## Open questions
 
-- The jukebox's encoding: an 8 minute render is 85 MB as WAV, too much for
-  a phone away from home. Opus or MP3 means an encoder in the server
-  image; to be weighed in step 6.
-- How long a jukebox plays by default, and whether its card offers "a few
-  more minutes" by rendering again from where it is.
+- A mix stream's encoding: Opus or MP3, an encoder in the server image
+  either way; raw audio is ten times too heavy for a phone. Weighed in
+  step 5.
+- How far ahead of playback a mix is rendered, against what a skip or an
+  edit throws away.
+- DJ exports want the tracks as files: the server fetches them as it does
+  to analyse them, and hands them to the desktop app, which is the only
+  one that writes a folder.
