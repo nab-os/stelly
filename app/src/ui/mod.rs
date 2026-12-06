@@ -236,7 +236,12 @@ pub(crate) async fn space_meta(track_id: i64) -> Option<TrackMeta> {
 /// the component drawn again when it arrives; until then, and for a track the
 /// space does not hold, `None`.
 pub(crate) fn space_row(track_id: i64) -> Option<TrackMeta> {
-    let mut space = consume_context::<Space>();
+    // Outside the window's components, in a task spawned at the root, say,
+    // there is no space to ask through or redraw with: what is known
+    // already is the answer.
+    let Some(mut space) = try_consume_context::<Space>() else {
+        return known(track_id);
+    };
     space.seen.read();
     if let Some(found) = known(track_id) {
         return Some(found);
