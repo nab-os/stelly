@@ -350,6 +350,17 @@ fn GroupHead(group: Group, rows: usize) -> Element {
                     }
                     div { class: "section-actions", {remove} }
                 },
+                // What was queued by hand, and what a newer build made that
+                // this one cannot name.
+                GroupKind::Added | GroupKind::Other => rsx! {
+                    div { class: "section-text",
+                        span { class: "title ellipsis",
+                            if group.kind == GroupKind::Added { "Added by you" } else { "A segment" }
+                        }
+                        span { class: "muted ellipsis", "{left} left" }
+                    }
+                    div { class: "section-actions", {remove} }
+                },
                 GroupKind::Generated { recipe } => {
                     let (icon, heading) = heading(recipe);
                     let recipe = recipe.clone();

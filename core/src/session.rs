@@ -75,6 +75,25 @@ pub struct Group {
     pub tracks: Vec<i64>,
 }
 
+/// One run of a group's rows in the queue, see `Session::segments`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Segment {
+    pub group: u64,
+    /// The rows of the queue it covers.
+    pub rows: std::ops::Range<usize>,
+    /// The group's tracks in all, played or not.
+    pub total: usize,
+    /// How many of them are behind the current track.
+    pub played: usize,
+    /// The current track is one of them.
+    pub playing: bool,
+    /// Seconds still to play of the group, as far as durations are known.
+    pub seconds_left: f64,
+    /// Every track still to play has a known duration, so `seconds_left`
+    /// is the whole of it.
+    pub timed: bool,
+}
+
 /// What brought a group in, which is what its header says.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
@@ -88,6 +107,15 @@ pub enum GroupKind {
     },
     /// What generating made, from `recipe`, which a reroll runs again.
     Generated { recipe: Recipe },
+    /// Tracks queued one by one, a play next or an add to queue, or a queue
+    /// loaded from a plain list: every track is in a segment, and these are
+    /// the ones nothing else made.
+    Added,
+    /// A kind this build does not know, from a newer app or server. Read as
+    /// a plain segment rather than failing the whole session, which is what
+    /// every new kind did to the apps from before it.
+    #[serde(other)]
+    Other,
 }
 
 impl GroupKind {
@@ -487,23 +515,93 @@ impl Session {
                 group.kind = kind;
                 group.tracks.extend(tracks);
             }
-            None if !tracks.is_empty() => self.groups.push(Group {
-                // Bumped once per op, so no two groups share it.
-                id: self.version + 1,
-                kind,
-                tracks,
-            }),
+            None if !tracks.is_empty() => {
+                let id = self.fresh_group_id();
+                self.groups.push(Group { id, kind, tracks });
+            }
             None => {}
         }
     }
 
-    /// Forget members that left the queue, and groups left with none.
+    /// An id no group has: the op's own, as ids always were, unless an op
+    /// makes more than one, as `adopt` can.
+    fn fresh_group_id(&self) -> u64 {
+        let taken = self.groups.iter().map(|group| group.id + 1).max().unwrap_or(0);
+        (self.version + 1).max(taken)
+    }
+
+    /// Forget members that left the queue, and groups left with none, then
+    /// put every track that is in no group into one, see `adopt`.
     fn tidy_groups(&mut self) {
         let queued: HashSet<i64> = self.queue.iter().map(|track| track.id).collect();
         for group in &mut self.groups {
             group.tracks.retain(|id| queued.contains(id));
         }
         self.groups.retain(|group| !group.tracks.is_empty());
+        self.adopt();
+    }
+
+    /// Every run of tracks in no group joins the `Added` segment just
+    /// before it, or else becomes one. One rule for everything that adds a
+    /// track without saying what made it, a play next, an add to queue, a
+    /// queue loaded from a list, and for sessions from before every track
+    /// had a segment.
+    fn adopt(&mut self) {
+        let grouped: HashSet<i64> = self.groups.iter().flat_map(|group| group.tracks.iter().copied()).collect();
+        let mut at = 0;
+        while at < self.queue.len() {
+            if grouped.contains(&self.queue[at].id) {
+                at += 1;
+                continue;
+            }
+            let end = (at..self.queue.len()).find(|&i| grouped.contains(&self.queue[i].id)).unwrap_or(self.queue.len());
+            let stray: Vec<i64> = self.queue[at..end].iter().map(|track| track.id).collect();
+            let before = at.checked_sub(1).map(|i| self.queue[i].id);
+            match before.and_then(|id| self.groups.iter_mut().find(|group| group.tracks.contains(&id))) {
+                Some(group) if group.kind == GroupKind::Added => group.tracks.extend(stray),
+                _ => {
+                    let id = self.fresh_group_id();
+                    self.groups.push(Group { id, kind: GroupKind::Added, tracks: stray });
+                }
+            }
+            at = end;
+        }
+    }
+
+    /// The queue as its segments: each run of rows of one group, in queue
+    /// order, with how far along that group is. A group whose rows were
+    /// pulled apart shows as several runs, each with the group's progress.
+    pub fn segments(&self) -> Vec<Segment> {
+        let group_at: Vec<Option<&Group>> = self.queue.iter().map(|track| self.group_of(track.id)).collect();
+        let mut out: Vec<Segment> = Vec::new();
+        for (row, group) in group_at.iter().enumerate() {
+            let Some(group) = group else { continue };
+            match out.last_mut() {
+                Some(last) if last.group == group.id && last.rows.end == row => last.rows.end = row + 1,
+                _ => out.push(Segment { group: group.id, rows: row..row + 1, ..Segment::default() }),
+            }
+        }
+        for segment in &mut out {
+            let members: Vec<usize> = group_at
+                .iter()
+                .enumerate()
+                .filter(|(_, group)| group.is_some_and(|group| group.id == segment.group))
+                .map(|(row, _)| row)
+                .collect();
+            segment.total = members.len();
+            segment.played = members.iter().filter(|&&row| row < self.index).count();
+            segment.playing = members.contains(&self.index);
+            // What is left, the current track's remainder included.
+            segment.seconds_left = members
+                .iter()
+                .filter(|&&row| row >= self.index)
+                .filter_map(|&row| self.queue[row].duration)
+                .map(|seconds| seconds as f64)
+                .sum::<f64>()
+                - if segment.playing { self.position.min(self.current().and_then(|t| t.duration).unwrap_or(0) as f64) } else { 0.0 };
+            segment.timed = members.iter().filter(|&&row| row >= self.index).all(|&row| self.queue[row].duration.is_some());
+        }
+        out
     }
 
     fn members(&self, group: u64) -> HashSet<i64> {
@@ -558,7 +656,7 @@ impl Session {
 
     /// Where in `upcoming` a new generated group goes: after the last
     /// generated one still to come, or else after the rest of the group
-    /// playing.
+    /// playing, unless that is one added by hand.
     fn landing(&self, upcoming: &[RemoteTrack]) -> usize {
         let generated: HashSet<i64> = self
             .groups
@@ -569,9 +667,14 @@ impl Session {
         if let Some(last) = upcoming.iter().rposition(|track| generated.contains(&track.id)) {
             return last + 1;
         }
+        // What was added by hand is not a whole to finish first: a new list
+        // goes right after the current track, as it did when those tracks
+        // were in no group at all.
         match self.current().and_then(|track| self.group_of(track.id)) {
-            Some(playing) => upcoming.iter().take_while(|track| playing.tracks.contains(&track.id)).count(),
-            None => 0,
+            Some(playing) if playing.kind != GroupKind::Added => {
+                upcoming.iter().take_while(|track| playing.tracks.contains(&track.id)).count()
+            }
+            _ => 0,
         }
     }
 
@@ -596,11 +699,18 @@ impl Session {
         self.queue_changed();
     }
 
-    /// See `Op::DropGroup`.
+    /// See `Op::DropGroup`. Its rows already played, and the one playing,
+    /// stay in it: they are still what made them, and the history says so.
     fn drop_group(&mut self, group: u64) {
         let members = self.members(group);
-        self.groups.retain(|candidate| candidate.id != group);
         let keep = (self.index + 1).min(self.queue.len());
+        let kept: HashSet<i64> = self.queue[..keep].iter().map(|track| track.id).collect();
+        for candidate in &mut self.groups {
+            if candidate.id == group {
+                candidate.tracks.retain(|id| kept.contains(id));
+            }
+        }
+        self.groups.retain(|candidate| !candidate.tracks.is_empty());
         let length = self.queue.len();
         let mut at = 0;
         self.queue.retain(|track| {
@@ -1033,11 +1143,24 @@ mod tests {
         }
     }
 
-    /// The groups as the rows they cover, in queue order.
+    /// The groups something made, an album or a generated list, as the
+    /// rows they cover, in queue order. What was added by hand is in a
+    /// segment too, see `added`.
     fn runs(session: &Session) -> Vec<Vec<i64>> {
         session
             .groups
             .iter()
+            .filter(|group| group.kind != GroupKind::Added)
+            .map(|group| ids(session).into_iter().filter(|id| group.tracks.contains(id)).collect())
+            .collect()
+    }
+
+    /// The rows of each segment of what was added by hand.
+    fn added(session: &Session) -> Vec<Vec<i64>> {
+        session
+            .groups
+            .iter()
+            .filter(|group| group.kind == GroupKind::Added)
             .map(|group| ids(session).into_iter().filter(|id| group.tracks.contains(id)).collect())
             .collect()
     }
@@ -1054,7 +1177,8 @@ mod tests {
 
         // A new queue forgets the old one's groups.
         apply(&mut session, Op::Load { tracks: tracks(&[4]), index: 0, group: None });
-        assert!(session.groups.is_empty());
+        assert!(runs(&session).is_empty());
+        assert_eq!(added(&session), vec![vec![4]]);
     }
 
     #[test]
@@ -1103,8 +1227,7 @@ mod tests {
 
         apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group) });
         assert_eq!(ids(&session), vec![1, 2, 7, 8, 9]);
-        assert_eq!(session.groups.len(), 1);
-        assert_eq!(last_group(&session), group);
+        assert!(session.groups.iter().any(|candidate| candidate.id == group));
         assert_eq!(runs(&session), vec![vec![7, 8]]);
     }
 
@@ -1172,7 +1295,8 @@ mod tests {
         apply(&mut session, Op::DropGroup { group });
         assert_eq!(ids(&session), vec![1, 2, 4]);
         assert_eq!(session.current().map(|t| t.id), Some(2));
-        assert!(session.groups.is_empty());
+        assert_eq!(runs(&session), vec![vec![1, 2]], "what has played stays the album's");
+        assert_eq!(added(&session), vec![vec![4]]);
     }
 
     #[test]
@@ -1182,7 +1306,7 @@ mod tests {
         apply(&mut session, Op::Remove { at: 1 });
         assert_eq!(runs(&session), vec![vec![5]]);
         apply(&mut session, Op::Remove { at: 1 });
-        assert!(session.groups.is_empty());
+        assert!(runs(&session).is_empty());
     }
 
     #[test]
@@ -1209,5 +1333,66 @@ mod tests {
         let held = clocked.position();
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(clocked.position(), held);
+    }
+
+    #[test]
+    fn what_is_added_by_hand_joins_the_segment_beside_it() {
+        let mut session = loaded(&[1, 2], 0);
+        assert_eq!(added(&session), vec![vec![1, 2]], "a plain queue is one segment");
+        apply(&mut session, Op::Append { tracks: tracks(&[3]), group: None });
+        assert_eq!(added(&session), vec![vec![1, 2, 3]]);
+
+        // After an album, a new one: the album sits between them.
+        apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(added(&session), vec![vec![1, 2, 3], vec![6]]);
+
+        // Played next, right after the current track, which is one of them.
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[9]), group: None });
+        assert_eq!(ids(&session), vec![1, 9, 2, 3, 4, 5, 6]);
+        assert_eq!(added(&session), vec![vec![1, 9, 2, 3], vec![6]]);
+    }
+
+    /// Two runs taken in at once, by one op, still get an id each.
+    #[test]
+    fn segments_made_together_have_ids_of_their_own() {
+        let mut session = Session {
+            queue: tracks(&[1, 2, 3, 4, 5]),
+            groups: vec![Group { id: 0, kind: album("a"), tracks: vec![3] }],
+            ..Session::default()
+        };
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(added(&session), vec![vec![1, 2], vec![4, 5, 6]]);
+        let ids: HashSet<u64> = session.groups.iter().map(|group| group.id).collect();
+        assert_eq!(ids.len(), 3);
+    }
+
+    /// What a later build adds is read as a plain segment, not a reason to
+    /// fail the whole session.
+    #[test]
+    fn a_kind_not_known_yet_reads_as_other() {
+        let kind: GroupKind = serde_json::from_str(r#"{"kind":"mix","plan":{"tracks":[1,2]}}"#).unwrap();
+        assert_eq!(kind, GroupKind::Other);
+        let group: Group = serde_json::from_str(r#"{"id":3,"kind":{"kind":"something-new"},"tracks":[7]}"#).unwrap();
+        assert_eq!(group.kind, GroupKind::Other);
+    }
+
+    #[test]
+    fn a_segment_knows_how_far_along_it_is() {
+        let mut session = Session::default();
+        let timed = |ids: &[i64]| -> Vec<RemoteTrack> {
+            tracks(ids).into_iter().map(|mut track| { track.duration = Some(100); track }).collect()
+        };
+        apply(&mut session, Op::Load { tracks: timed(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: timed(&[4, 5]), group: Some(radio(1)) });
+        session.position = 40.0;
+        let segments = session.segments();
+        assert_eq!(segments.len(), 2);
+        let (album, radio) = (&segments[0], &segments[1]);
+        assert_eq!((album.rows.clone(), album.total, album.played, album.playing), (0..3, 3, 1, true));
+        assert_eq!(album.seconds_left, 160.0, "the rest of 2, and 3");
+        assert!(album.timed);
+        assert_eq!((radio.rows.clone(), radio.total, radio.played, radio.playing), (3..5, 2, 0, false));
+        assert_eq!(radio.seconds_left, 200.0);
     }
 }
