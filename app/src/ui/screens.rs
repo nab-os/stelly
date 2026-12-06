@@ -633,7 +633,7 @@ fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
 
 /// The whole track as stelly-mix hears it: its waveform with its bars,
 /// phrases, sections and drops, then tempo and grid, key, loudness and
-/// structure. A track not analysed yet says where it stands, with a button
+/// structure, then where to go next from it. A track not analysed yet says where it stands, with a button
 /// to have it done now.
 #[component]
 fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> Element {
@@ -655,6 +655,7 @@ fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> El
             Some(Ok(MixState::Analysed { summary })) => rsx! {
                 super::waveform::MixWave { track_id, summary: (**summary).clone() }
                 {mix_facts(summary)}
+                super::mix_next::MixNext { track_id, camelot: summary.camelot.clone() }
             },
             Some(Ok(MixState::Analysing)) => rsx! { p { class: "muted", "analysing the whole track…" } },
             Some(Ok(MixState::Queued { reason, ahead })) => rsx! {

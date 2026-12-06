@@ -10,6 +10,7 @@ pub mod generate;
 pub mod icons;
 pub mod library;
 pub mod menu;
+mod mix_next;
 #[cfg(target_os = "android")]
 mod now_playing;
 pub(crate) mod pace;

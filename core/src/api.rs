@@ -597,6 +597,38 @@ pub struct MixSelect {
     pub selection: String,
 }
 
+/// One way from a mix-analysed track into another, as `/api/mix/next` ranks
+/// them: stelly-mix's `api::Way`, read field for field. Every field has a
+/// default, so a server that adds one or drops one is still read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixWay {
+    /// The track mixed into.
+    pub to: i64,
+    /// How good the transition is, roughly 0..1, the best first.
+    pub score: f64,
+    /// How alike the two phrases sound, 0..1.
+    pub sound: f64,
+    /// The incoming track's tempo over the one it will play at, octaves
+    /// folded: above 1 it is slowed down to meet the one playing.
+    pub ratio: f64,
+    /// Steps round the Camelot wheel between the two keys, when both are known.
+    pub key_steps: Option<u32>,
+    /// The incoming track's loudness minus the outgoing one's, LU.
+    pub energy: Option<f64>,
+    /// The phrase mixed out of, in the track playing, and its seconds.
+    pub out: usize,
+    pub out_at: (f64, f64),
+    /// The phrase mixed into, in the next track, and its seconds.
+    pub into: usize,
+    pub into_at: (f64, f64),
+    /// Where the incoming track's drop lands, seconds from the mix's start,
+    /// when it lands just after the hand-over.
+    pub drop_lands: Option<f64>,
+    /// A drop of either track falls inside the mix, where it is lost.
+    pub cuts_drop: bool,
+}
+
 /// A track's tempo and key, for a list of tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixBrief {
@@ -732,5 +764,23 @@ mod tests {
         assert_eq!(Scope::parse("pipeline"), Some(Scope::Admin));
         assert_eq!(serde_json::from_str::<Scope>("\"pipeline\"").unwrap(), Scope::Admin);
         assert_eq!(serde_json::to_string(&Scope::Admin).unwrap(), "\"admin\"");
+    }
+
+    #[test]
+    fn a_way_reads_as_the_server_writes_it() {
+        let sent = r#"{"to":42,"score":0.71,"sound":0.8,"ratio":1.02,"key_steps":1,"energy":-1.5,
+            "out":12,"out_at":[252.0,267.1],"into":2,"into_at":[36.0,51.1],"drop_lands":16.0,"cuts_drop":false}"#;
+        let way: MixWay = serde_json::from_str(sent).unwrap();
+        assert_eq!(way.to, 42);
+        assert_eq!(way.out_at, (252.0, 267.1));
+        assert_eq!(way.into_at, (36.0, 51.1));
+        assert_eq!(way.key_steps, Some(1));
+        assert_eq!(way.drop_lands, Some(16.0));
+
+        // From a server before drops, and with a key unknown.
+        let older = r#"{"to":7,"score":0.5,"sound":0.4,"ratio":0.97,"key_steps":null,"energy":null,
+            "out":0,"out_at":[0.0,15.0],"into":1,"into_at":[15.0,30.0]}"#;
+        let way: MixWay = serde_json::from_str(older).unwrap();
+        assert_eq!((way.to, way.key_steps, way.drop_lands, way.cuts_drop), (7, None, None, false));
     }
 }

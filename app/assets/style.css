@@ -955,6 +955,33 @@ button.adding:disabled {
 .mix-wave-legend i.section { background: #e0af68; }
 .mix-wave-legend i.drop { background: var(--danger); }
 
+/* Where to go next, under the waveform: a row per way out, the track over
+   its transition in small print, the score in stelly-mix's three colours,
+   and a lost drop in the waveform's red. */
+.mix-next { margin-top: 12px; }
+.mix-next-row.unknown { cursor: default; }
+.mix-next-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.mix-next-main .title { flex: none; }
+.mix-next-detail {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.mix-next-drop { color: var(--accent); }
+.mix-next-drop.lost { color: var(--danger); }
+.mix-next-score {
+  flex: none;
+  min-width: 40px;
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+.mix-next-score.high { color: var(--path-a); }
+.mix-next-score.mid { color: #e0af68; }
+.mix-next-score.low { color: var(--muted); }
+
 /* Folded to a few lines by default, faded out where it is cut. */
 .bio {
   max-height: 4.6em;

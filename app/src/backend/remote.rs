@@ -6,7 +6,7 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixQueue, MixSelect, MixState,
-    Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex, SpaceInfo, SpaceSearch,
+    MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex, SpaceInfo, SpaceSearch,
     SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -33,6 +33,20 @@ impl std::error::Error for Unauthorised {}
 pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
+
+/// A handler's own 404: the route is there, what it was asked about is not.
+/// It reads as any other refusal, and is kept apart so that a caller can
+/// tell it from one.
+#[derive(Debug)]
+struct NotFound(String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
 
 /// How the server took a session command.
 pub enum Sent {
@@ -130,6 +144,9 @@ impl Remote {
                 "the server does not have this feature yet (404), it is older than this \
                  app; update it to use this"
             );
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(NotFound(format!("server returned {status}: {message}")).into());
         }
         anyhow::bail!("server returned {status}: {message}")
     }
@@ -684,6 +701,17 @@ impl Remote {
         let body = self.exchange("GET", &path, self.http.get(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
         // A waveform always has a column, so nothing at all is the 202.
         Ok((!body.as_ref().is_empty()).then(|| body.as_ref().to_vec()))
+    }
+
+    /// The best `limit` ways from a mix-analysed track into another, best
+    /// first, within the server's default reach of tempo. `None` when the
+    /// track has no mix analysis.
+    pub async fn mix_next(&self, track_id: i64, limit: usize) -> Result<Option<Vec<MixWay>>> {
+        match self.get(&format!("/api/mix/next/{track_id}?limit={limit}")).await {
+            Ok(ways) => Ok(Some(ways)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// The mix queue: what waits and why, and the selection last asked for.
