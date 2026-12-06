@@ -327,7 +327,7 @@ async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends)
         return Ok((Vec::new(), Ends::default()));
     }
     let weighed = backend().mix_between(opened.from, opened.to, ids.len(), &[], Some(&ids));
-    let (weighed, keys) = futures_util::join!(weighed, briefs(opened, ids.clone()));
+    let (weighed, keys) = futures_util::future::join(weighed, briefs(opened, ids.clone())).await;
     let bridges: HashMap<i64, MixBridge> =
         weighed.map_err(|err| format!("{err:#}"))?.into_iter().map(|bridge| (bridge.track_id, bridge)).collect();
     let keys = keyed(keys);
@@ -337,7 +337,7 @@ async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends)
 /// The rows of `ids` in the space, remembered, and the keys of those and of
 /// the spot's neighbours, asked at once.
 async fn described(opened: &Opening, ids: Vec<i64>) -> (Vec<TrackMeta>, HashMap<i64, Option<String>>) {
-    let (rows, keys) = futures_util::join!(backend().space_tracks(ids.clone()), briefs(opened, ids));
+    let (rows, keys) = futures_util::future::join(backend().space_tracks(ids.clone()), briefs(opened, ids)).await;
     let rows = rows.unwrap_or_default();
     super::remember(&rows);
     (rows, keyed(keys))

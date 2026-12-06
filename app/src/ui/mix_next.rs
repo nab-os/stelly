@@ -65,7 +65,7 @@ async fn ways_out(track_id: i64) -> Result<Option<Vec<Next>>, String> {
         return Ok(None);
     };
     let ids: Vec<i64> = ways.iter().map(|way| way.to).collect();
-    let (rows, briefs) = futures_util::join!(backend().space_tracks(ids.clone()), backend().mix_briefs(ids));
+    let (rows, briefs) = futures_util::future::join(backend().space_tracks(ids.clone()), backend().mix_briefs(ids)).await;
     let rows = rows.unwrap_or_default();
     super::remember(&rows);
     Ok(Some(joined(ways, rows, briefs.unwrap_or_default())))

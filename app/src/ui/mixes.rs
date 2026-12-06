@@ -297,7 +297,7 @@ struct Opened {
 async fn open(id: i64) -> Result<Opened, String> {
     let mix = backend().saved_mix(id).await.map_err(|err| failure(&err))?;
     let plan = mix.plan.clone().unwrap_or_default();
-    let (rows, briefs) = futures_util::join!(backend().space_tracks(plan.tracks.clone()), backend().mix_briefs(plan.tracks.clone()));
+    let (rows, briefs) = futures_util::future::join(backend().space_tracks(plan.tracks.clone()), backend().mix_briefs(plan.tracks.clone())).await;
     let rows = rows.unwrap_or_default();
     super::remember(&rows);
     let briefs: Vec<MixBrief> = briefs.unwrap_or_default();
