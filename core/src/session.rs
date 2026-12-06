@@ -60,12 +60,56 @@ pub struct Session {
     #[serde(default)]
     pub endless: bool,
     /// Runs of the queue that came in together and are shown, moved and
-    /// dropped as one: an album, a generated list. Last, after the queue:
-    /// the server cuts the session's JSON at the queue, and only fields
-    /// without text may come before it. Absent from servers older than it.
+    /// dropped as one: an album, a generated list. After the queue, as
+    /// everything added since: the server cuts the session's JSON at the
+    /// queue, and only fields without text may come before it. Absent from
+    /// servers older than it.
     #[serde(default)]
     pub groups: Vec<Group>,
+    /// Every two neighbours of the queue are mixed into each other, not only
+    /// those of a mix segment: the server keeps the next stretch of the queue
+    /// mixed, see `mixing`, and where two do not mix the first plays to its
+    /// end and the next starts without a gap. Absent from servers older than
+    /// it.
+    #[serde(default)]
+    pub mixed: bool,
+    /// How tracks are cut into each other while `mixed` is on. In the
+    /// session rather than each device's settings because the server renders
+    /// the mix, so every device hears the same one.
+    #[serde(default)]
+    pub cut: Cut,
+    /// The server's own, while `mixed` is on: the runs of neighbours it has
+    /// mixed, each rendered as one stream the way a mix segment is. Laid over
+    /// the rows rather than grouping them, see `Session::streamed`: a row
+    /// moved out of a run's order plays as it would without it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mixing: Vec<MixRun>,
+    /// The server's own, while `mixed` is on: the tracks it has looked at
+    /// that do not mix into the row after them, which are cut into it
+    /// instead. With `mixing`, what the queue marks between its rows.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cuts: Vec<i64>,
 }
+
+/// How a mixed queue cuts its tracks into each other, see `Session::mixed`.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Cut {
+    /// Tracks played nearly whole: only from a track's last phrases into the
+    /// next one's first.
+    Whole,
+    /// As a DJ does, and as a mix segment is planned: from the best way out
+    /// of a track to the best way into the next, wherever those are, so each
+    /// track plays in part. A style this build does not know reads as this.
+    #[default]
+    #[serde(other)]
+    Dj,
+}
+
+/// A run of the queue's neighbours the server mixed into one stream while
+/// the queue is mixed: rendered as a mix segment's plan is, and played the
+/// same way, its `from` and `like` left empty.
+pub type MixRun = MixSegment;
 
 /// Tracks of the queue that belong together. Rows can be dragged in and out
 /// of one, so its tracks need not be a single run; the queue holds a track
@@ -340,24 +384,107 @@ pub fn mixed_at(queue: &[RemoteTrack], groups: &[Group], row: usize) -> Option<M
     let group = groups.iter().find(|group| group.tracks.contains(&track.id))?;
     let GroupKind::Mix(mix) = &group.kind else { return None };
     let (cue, (start, end)) = mix.span_of(track.id)?;
+    follows(queue, mix, row, cue, |id| group.tracks.contains(&id)).then_some(Mixed { group: group.id, cue, start, end })
+}
+
+/// Whether the row at `row`, track `cue` of `mix`, still follows its plan
+/// both ways, so that its part of the stream holds it between the right
+/// neighbours. `held` says which of the mix's tracks are among the stream's
+/// rows.
+fn follows(queue: &[RemoteTrack], mix: &MixSegment, row: usize, cue: usize, held: impl Fn(i64) -> bool) -> bool {
     let id_at = |at: Option<usize>| at.and_then(|at| queue.get(at)).map(|track| track.id);
     // Come to from the track before it in the plan, or the first of the
     // mix's tracks the queue holds: the first, or the one after a first that
     // was already playing when the mix was queued, and so not queued again.
     let entered = cue == 0
         || id_at(row.checked_sub(1)) == Some(mix.cues[cue - 1].track_id)
-        || !mix.cues[..cue].iter().any(|before| group.tracks.contains(&before.track_id));
+        || !mix.cues[..cue].iter().any(|before| held(before.track_id));
     // Going on to the track after it in the plan, unless it is the last.
     let leaves = cue + 1 == mix.cues.len() || id_at(Some(row + 1)) == Some(mix.cues[cue + 1].track_id);
-    (entered && leaves).then_some(Mixed { group: group.id, cue, start, end })
+    entered && leaves
 }
 
-/// How long the row at `row` plays for: its part of its mix's stream when it
-/// plays from one, else the track's own length, when that is known.
-pub fn length_at(queue: &[RemoteTrack], groups: &[Group], row: usize) -> Option<f64> {
-    match mixed_at(queue, groups, row) {
-        Some(mixed) => Some(mixed.length()),
+/// A row of the queue played from a rendered stream, a mix segment's or a
+/// mixed queue's run's, see `Session::streamed`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Streamed<'a> {
+    /// The render whose stream it plays from.
+    pub render: &'a MixSegment,
+    /// Which of the render's tracks it is.
+    pub cue: usize,
+    /// Its part of the stream.
+    pub start: f64,
+    pub end: f64,
+}
+
+impl Streamed<'_> {
+    /// What names the stream across its renders, see `anchor_of`.
+    pub fn anchor(&self) -> i64 {
+        anchor_of(self.render)
+    }
+
+    pub fn length(&self) -> f64 {
+        self.end - self.start
+    }
+}
+
+/// What names a stream across its renders: its first track. Two renders
+/// that start with other tracks have other tempos and never sound alike,
+/// while one edited or carried on keeps its first track, and sounds as the
+/// old one did up to where they part, see `MixSegment::agrees_with`.
+pub fn anchor_of(render: &MixSegment) -> i64 {
+    render.cues.first().map_or(0, |cue| cue.track_id)
+}
+
+/// The run of `mixing` the row at `row` plays from, when one holds it and it
+/// still follows the run's order.
+pub fn run_at<'a>(queue: &[RemoteTrack], mixing: &'a [MixRun], row: usize) -> Option<Streamed<'a>> {
+    let track = queue.get(row)?;
+    mixing.iter().find_map(|run| {
+        let (cue, (start, end)) = run.span_of(track.id)?;
+        let held = |id: i64| queue.iter().any(|track| track.id == id);
+        follows(queue, run, row, cue, held).then_some(Streamed { render: run, cue, start, end })
+    })
+}
+
+/// Where the row at `row` plays from, when it is a stream: a run of the
+/// mixed queue that holds it, else its mix segment's, see `Session::streamed`.
+pub fn streamed_at<'a>(queue: &[RemoteTrack], groups: &'a [Group], mixing: &'a [MixRun], row: usize) -> Option<Streamed<'a>> {
+    run_at(queue, mixing, row).or_else(|| {
+        let mixed = mixed_at(queue, groups, row)?;
+        let GroupKind::Mix(render) = &groups.iter().find(|group| group.id == mixed.group)?.kind else { return None };
+        Some(Streamed { render, cue: mixed.cue, start: mixed.start, end: mixed.end })
+    })
+}
+
+/// How long the row at `row` plays for: its part of the stream it plays
+/// from, a mix's or a run's, when it does, else the track's own length,
+/// when that is known.
+pub fn length_at(queue: &[RemoteTrack], groups: &[Group], mixing: &[MixRun], row: usize) -> Option<f64> {
+    match streamed_at(queue, groups, mixing, row) {
+        Some(streamed) => Some(streamed.length()),
         None => queue.get(row)?.duration.map(|seconds| seconds as f64),
+    }
+}
+
+/// How the queue goes from one row into the next while it is mixed, as far
+/// as the server has said, see `Session::join`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Join {
+    /// Mixed into it: the two are in one run's stream, one after the other.
+    Mixed,
+    /// Cut into it without a gap, the two not mixing.
+    Cut,
+}
+
+/// See `Session::join`.
+pub fn join_at(queue: &[RemoteTrack], mixing: &[MixRun], cuts: &[i64], row: usize) -> Option<Join> {
+    let track = queue.get(row)?;
+    queue.get(row + 1)?;
+    match (run_at(queue, mixing, row), run_at(queue, mixing, row + 1)) {
+        (Some(here), Some(next)) if std::ptr::eq(here.render, next.render) && next.cue == here.cue + 1 => Some(Join::Mixed),
+        _ if cuts.contains(&track.id) => Some(Join::Cut),
+        _ => None,
     }
 }
 
@@ -415,6 +542,14 @@ pub enum Op {
     SkipGroup { group: u64 },
     /// Keep the queue going, or stop doing so, see `Session::endless`.
     Endless { on: bool },
+    /// Mix every two neighbours of the queue, or stop doing so, see
+    /// `Session::mixed`.
+    Mixed { on: bool },
+    /// How a mixed queue cuts its tracks into each other, see `Cut`.
+    Cut { cut: Cut },
+    /// The server's own: the runs it has mixed and the tracks it cuts out
+    /// of, see `Session::mixing`. Taken only while the queue is mixed.
+    Mixing { runs: Vec<MixRun>, cuts: Vec<i64> },
     /// The server's own: an endless queue's next segment, at the end, marked
     /// as continued. A mix takes the rows of its tracks still to come into
     /// itself, as with `Section`.
@@ -650,6 +785,20 @@ impl Session {
                 }
             }
             Op::Endless { on } => self.endless = on,
+            Op::Mixed { on } => {
+                self.mixed = on;
+                if !on {
+                    self.mixing.clear();
+                    self.cuts.clear();
+                }
+            }
+            Op::Cut { cut } => self.cut = cut,
+            Op::Mixing { runs, cuts } => {
+                if self.mixed {
+                    self.mixing = runs;
+                    self.cuts = cuts;
+                }
+            }
             Op::Carry { tracks, kind } => {
                 if let Some(last) = self.queue.len().checked_sub(1) {
                     self.put_after(last, tracks, kind, true);
@@ -881,9 +1030,40 @@ impl Session {
         mixed_at(&self.queue, &self.groups, row)
     }
 
+    /// Where the row at `row` plays from, when it is a part of a rendered
+    /// stream: a run of the mixed queue that holds it in its order, see
+    /// `mixing`, or else its mix segment, see `mixed`. A run laid over a mix
+    /// segment's rows carries the segment's plan on from its first track, so
+    /// it sounds as the segment's own stream does up to where it goes on
+    /// differently, and the player goes from one to the other as it does
+    /// for an edit.
+    pub fn streamed(&self, row: usize) -> Option<Streamed<'_>> {
+        streamed_at(&self.queue, &self.groups, &self.mixing, row)
+    }
+
+    /// The render of the stream named `anchor`, see `anchor_of`, as the
+    /// session has it now: the current row's, when it plays from that
+    /// stream, else a run's or a mix segment's that starts with that track.
+    pub fn render_for(&self, anchor: i64) -> Option<&MixSegment> {
+        if let Some(streamed) = self.streamed(self.index).filter(|streamed| streamed.anchor() == anchor) {
+            return Some(streamed.render);
+        }
+        let segments = self.groups.iter().filter_map(|group| match &group.kind {
+            GroupKind::Mix(mix) => Some(mix),
+            _ => None,
+        });
+        self.mixing.iter().chain(segments).find(|render| anchor_of(render) == anchor)
+    }
+
+    /// How the row at `row` goes into the next while the queue is mixed:
+    /// mixed, cut, or not known yet, the server not having got there.
+    pub fn join(&self, row: usize) -> Option<Join> {
+        join_at(&self.queue, &self.mixing, &self.cuts, row)
+    }
+
     /// How long the row at `row` plays for, see `length_at`.
     pub fn length(&self, row: usize) -> Option<f64> {
-        length_at(&self.queue, &self.groups, row)
+        length_at(&self.queue, &self.groups, &self.mixing, row)
     }
 
     /// Where the current track is at second `at` of mix `group`'s stream,
@@ -2040,6 +2220,102 @@ mod tests {
         // One shaped otherwise reads as a mix with nothing to play from.
         let group: Group = serde_json::from_str(r#"{"id":3,"kind":{"kind":"mix","plan":[1]},"tracks":[7]}"#).unwrap();
         assert_eq!(group.kind, GroupKind::Mix(MixSegment::default()));
+    }
+
+    /// A run of 1, 2 and 3 over 300 seconds, each handing over 100 seconds
+    /// after the one before.
+    fn run() -> MixRun {
+        let cue = |track_id, enters, transition: Option<(f64, f64)>| MixCue {
+            track_id,
+            enters,
+            leaves: transition.map_or(300.0, |(_, end)| end),
+            transition,
+            swap: transition.map(|(a, b)| (a + b) / 2.0),
+        };
+        MixSegment {
+            key: "run".into(),
+            seconds: 300.0,
+            cues: vec![cue(1, 0.0, Some((90.0, 110.0))), cue(2, 90.0, Some((190.0, 210.0))), cue(3, 190.0, None)],
+            ways: vec![MixWay::default(); 2],
+            ..MixSegment::default()
+        }
+    }
+
+    fn streamed_rows(session: &Session) -> Vec<Option<(i64, usize)>> {
+        (0..session.queue.len()).map(|row| session.streamed(row).map(|streamed| (streamed.anchor(), streamed.cue))).collect()
+    }
+
+    #[test]
+    fn a_mixed_queue_plays_its_runs_rows_from_their_streams() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        session.queue[3].duration = Some(200);
+        // Taken only while the queue is mixed.
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        assert!(session.mixing.is_empty());
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        assert_eq!(streamed_rows(&session), vec![Some((1, 0)), Some((1, 1)), Some((1, 2)), None]);
+        assert_eq!((0..4).map(|row| session.length(row)).collect::<Vec<_>>(), vec![Some(100.0), Some(100.0), Some(100.0), Some(200.0)]);
+        assert_eq!((0..4).map(|row| session.join(row)).collect::<Vec<_>>(), vec![Some(Join::Mixed), Some(Join::Mixed), Some(Join::Cut), None]);
+        assert_eq!(session.render_for(1).map(|render| render.key.as_str()), Some("run"));
+
+        // A row moved out of the run's order plays plainly, and so do those
+        // it was between; nothing is said of how they join any more.
+        let mut moved = session.clone();
+        apply(&mut moved, Op::Move { from: 1, to: 3 });
+        assert_eq!(streamed_rows(&moved), vec![None, None, None, None]);
+        assert_eq!(moved.join(0), None);
+
+        // Off, the runs go with it.
+        apply(&mut session, Op::Mixed { on: false });
+        assert!(session.mixing.is_empty() && session.cuts.is_empty());
+        assert_eq!(streamed_rows(&session), vec![None; 4]);
+    }
+
+    #[test]
+    fn a_run_laid_over_a_mix_segment_is_what_its_rows_play() {
+        let mut session = mixing();
+        apply(&mut session, Op::Mixed { on: true });
+        let segment = mix();
+        // The run carries the segment's plan on into track 1, which is queued
+        // before it here; what matters is the order of its own rows.
+        let mut carried = segment.clone();
+        carried.key = "carried".into();
+        apply(&mut session, Op::Mixing { runs: vec![carried], cuts: Vec::new() });
+        let streamed = session.streamed(3).unwrap();
+        assert_eq!((streamed.anchor(), streamed.cue, streamed.render.key.as_str()), (11, 1, "carried"));
+        assert_eq!(session.mixed(3).map(|mixed| mixed.cue), Some(1), "the segment's own mapping stays");
+        assert_eq!(session.render_for(11).map(|render| render.key.as_str()), Some("carried"));
+        // Without the run, the segment's own.
+        session.mixing.clear();
+        assert_eq!(session.render_for(11).map(|render| render.key.as_str()), Some("k"));
+        assert_eq!(session.render_for(99), None);
+    }
+
+    #[test]
+    fn a_mixed_session_reads_in_older_and_newer_builds() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Cut { cut: Cut::Whole });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        let json = serde_json::to_string(&session).unwrap();
+        let read: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, session);
+        // The server cuts the JSON at the queue: nothing with text before it.
+        let queue = json.find(r#""queue":"#).unwrap();
+        assert!(!json[..queue].contains(r#""cut""#) && !json[..queue].contains(r#""mixing""#));
+
+        // From a build before it, and one with a style this one does not know.
+        let mut old: serde_json::Value = serde_json::to_value(&session).unwrap();
+        for field in ["mixed", "cut", "mixing", "cuts"] {
+            old.as_object_mut().unwrap().remove(field);
+        }
+        let read: Session = serde_json::from_value(old.clone()).unwrap();
+        assert!(!read.mixed && read.cut == Cut::Dj && read.mixing.is_empty());
+        old["cut"] = "by-ear".into();
+        assert_eq!(serde_json::from_value::<Session>(old).unwrap().cut, Cut::Dj);
+        let op: Op = serde_json::from_str(r#"{"op":"cut","cut":"whole"}"#).unwrap();
+        assert_eq!(op, Op::Cut { cut: Cut::Whole });
     }
 
     /// `mix()` kept to track `through` and going on into `rest`, each

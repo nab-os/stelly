@@ -1,0 +1,308 @@
+//! A mixed queue laid out: which neighbours are mixed into each other, in
+//! runs the server renders as streams, and which are cut, see
+//! `Session::mixed`.
+//!
+//! The server looks at the next stretch of the queue from the track playing,
+//! about `HORIZON` of it, and goes from row to row asking whether each track
+//! mixes into the next. Those that do are chained into a run, one plan from
+//! its first track as a mix segment's is; where two do not, the run ends,
+//! the first is cut into the next without a gap, and a new run starts with
+//! the next. Whether two mix, and how, is the server's to say, by its ranking
+//! of ways and the cut style asked for: here only the walk, so that it is
+//! the same wherever it is tested.
+//!
+//! What is heard is never changed. The stream the current row plays from,
+//! a run's or a mix segment's, is kept as it is up to the first track whose
+//! way out an edit could still change, as for an edit of a mix segment, see
+//! `MixSegment::open_from`: the run goes on from there, and sounds the same
+//! as the old one up to where that track starts mixing out, so the player
+//! hands over from one to the other without a gap. A plain track already
+//! playing stays one, and is cut into the next row, where the first run
+//! starts.
+//!
+//! A mix segment's rows that still follow its plan keep the ways it was
+//! planned with, which are taken as they come, the segment's own stretch
+//! carried on past the horizon too: its stream has them rendered already,
+//! and a run that is the segment's own plan is the segment's render.
+
+use crate::api::{MixPlan, MixWay};
+use crate::session::{GroupKind, Session, MIX_JOINED_UP_TO};
+
+/// How far ahead of the listener the queue is mixed, seconds: as far as a
+/// render keeps ahead of them.
+pub const HORIZON: f64 = 10.0 * 60.0;
+
+/// What a track of no known length is counted as, seconds.
+const UNKNOWN_LENGTH: f64 = 240.0;
+
+/// How many tracks a run holds at most, unless they are a mix segment's own
+/// stretch: a run being heard keeps its first track, which sets its tempo,
+/// and grows as the queue plays on, so past this a new run starts, cut into,
+/// as a mix carried on that has grown too long is, see `MIX_JOINED_UP_TO`.
+pub const RUN_UP_TO: usize = MIX_JOINED_UP_TO;
+
+/// The queue's next stretch as the mixer lays it out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// Each run's plan, in queue order, of two tracks or more.
+    pub runs: Vec<MixPlan>,
+    /// The tracks cut into the row after them.
+    pub cuts: Vec<i64>,
+    /// The run that holds the current row, when it plays from a stream: its
+    /// place in `runs`, and the first of its tracks whose way out this
+    /// layout may have changed, all before it being the old stream's.
+    pub heard: Option<(usize, usize)>,
+}
+
+fn single(track: i64) -> MixPlan {
+    MixPlan { tracks: vec![track], ..MixPlan::default() }
+}
+
+/// The way a mix segment planned from the row at `row` into the next, when
+/// both still follow its plan one after the other.
+fn own_way(session: &Session, row: usize) -> Option<&MixWay> {
+    let here = session.mixed(row)?;
+    let next = session.mixed(row + 1)?;
+    if next.group != here.group || next.cue != here.cue + 1 {
+        return None;
+    }
+    match &session.groups.iter().find(|group| group.id == here.group)?.kind {
+        GroupKind::Mix(mix) => mix.ways.get(here.cue),
+        _ => None,
+    }
+}
+
+/// Lay the queue out from the current row on, see the module's comment.
+/// `way` says how the last track of a run so far goes on into the next one,
+/// given the way a mix segment planned there if it did, or that it does
+/// not.
+pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&MixWay>) -> Option<MixWay>) -> Layout {
+    let queue = &session.queue;
+    let index = session.index;
+    let mut layout = Layout::default();
+    if index >= queue.len() {
+        return layout;
+    }
+    let length = |row: usize| session.length(row).unwrap_or(UNKNOWN_LENGTH);
+
+    // Where the queue stands: the run starts with what is heard, as far as
+    // it is to stay as it is, and the row it gets to.
+    let (mut run, mut row, mut heard) = match session.streamed(index) {
+        Some(streamed) => {
+            let render = streamed.render;
+            let at = streamed.start + session.position.clamp(0.0, streamed.length());
+            let open = render.open_from(at).max(streamed.cue);
+            // Its rows up to there, as the queue holds them.
+            let open = (streamed.cue..=open)
+                .take_while(|&cue| {
+                    let row = index + cue - streamed.cue;
+                    queue.get(row).zip(render.cues.get(cue)).is_some_and(|(track, cue)| track.id == cue.track_id)
+                })
+                .last()
+                .unwrap_or(streamed.cue);
+            (render.plan().first(open + 1), index + open - streamed.cue, Some(open))
+        }
+        None => {
+            if index + 1 >= queue.len() {
+                return layout;
+            }
+            layout.cuts.push(queue[index].id);
+            (single(queue[index + 1].id), index + 1, None)
+        }
+    };
+    // Seconds from now until the row `row` ends and the next comes in.
+    let mut ahead = (length(index) - session.position).max(0.0) + (index + 1..=row).map(length).sum::<f64>();
+
+    let close = |layout: &mut Layout, run: MixPlan, heard: &mut Option<usize>| {
+        if run.tracks.len() >= 2 {
+            if let Some(open) = heard.take() {
+                layout.heard = Some((layout.runs.len(), open));
+            }
+            layout.runs.push(run);
+        }
+        *heard = None;
+    };
+    while row + 1 < queue.len() {
+        let own = own_way(session, row);
+        let next = queue[row + 1].id;
+        if ahead > HORIZON {
+            // Past the horizon only a mix segment's own stretch goes on.
+            match own.and_then(|own| way(&run, next, Some(own))) {
+                Some(found) => {
+                    run.tracks.push(next);
+                    run.ways.push(found);
+                    row += 1;
+                    continue;
+                }
+                None => break,
+            }
+        }
+        let joined = if own.is_some() || run.tracks.len() < RUN_UP_TO { way(&run, next, own) } else { None };
+        match joined {
+            Some(found) => {
+                run.tracks.push(next);
+                run.ways.push(found);
+            }
+            None => {
+                close(&mut layout, std::mem::replace(&mut run, single(next)), &mut heard);
+                layout.cuts.push(queue[row].id);
+            }
+        }
+        row += 1;
+        ahead += length(row);
+    }
+    close(&mut layout, run, &mut heard);
+    layout
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::MixCue;
+    use crate::catalogue::RemoteTrack;
+    use crate::session::{Group, MixSegment, Op};
+
+    fn track(id: i64) -> RemoteTrack {
+        RemoteTrack { id, title: format!("track {id}"), duration: Some(100), streamable: true, ..Default::default() }
+    }
+
+    fn queued(ids: &[i64], index: usize) -> Session {
+        let mut session = Session::default();
+        let op = Op::Load { tracks: ids.iter().copied().map(track).collect(), index, group: None };
+        session.apply(op, 0, 1).unwrap();
+        session
+    }
+
+    fn way(to: i64, score: f64) -> MixWay {
+        MixWay { to, score, ..MixWay::default() }
+    }
+
+    /// Ways only between the pairs listed, a mix segment's own taken as
+    /// they are; every ask written down.
+    fn ways<'a>(pairs: &[(i64, i64)], asked: &'a mut Vec<(i64, i64, bool)>) -> impl FnMut(&MixPlan, i64, Option<&MixWay>) -> Option<MixWay> + 'a {
+        let pairs = pairs.to_vec();
+        move |run, next, own| {
+            let last = *run.tracks.last().unwrap();
+            asked.push((last, next, own.is_some()));
+            own.cloned().or_else(|| pairs.contains(&(last, next)).then(|| way(next, 0.5)))
+        }
+    }
+
+    fn tracks(layout: &Layout) -> Vec<Vec<i64>> {
+        layout.runs.iter().map(|run| run.tracks.clone()).collect()
+    }
+
+    #[test]
+    fn neighbours_that_mix_make_runs_and_the_rest_are_cut() {
+        // Tracks of 100 seconds, the first playing plainly at its start: it
+        // stays plain and is cut out of, and the first run starts after it.
+        let session = queued(&[1, 2, 3, 4, 5, 6, 7], 0);
+        let mut asked = Vec::new();
+        let layout = lay_out(&session, ways(&[(1, 2), (2, 3), (3, 4), (5, 6), (6, 7)], &mut asked));
+        assert_eq!(tracks(&layout), vec![vec![2, 3, 4], vec![5, 6, 7]]);
+        assert_eq!(layout.cuts, vec![1, 4]);
+        assert_eq!(layout.runs[0].ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![3, 4]);
+        assert_eq!(layout.heard, None);
+        assert!(!asked.iter().any(|ask| ask.0 == 1), "what is playing plainly is not asked about");
+    }
+
+    #[test]
+    fn only_the_next_ten_minutes_are_looked_at() {
+        let session = queued(&(1..=20).collect::<Vec<_>>(), 0);
+        let mut asked = Vec::new();
+        let every: Vec<(i64, i64)> = (1..20).map(|k| (k, k + 1)).collect();
+        let layout = lay_out(&session, ways(&every, &mut asked));
+        // 100 seconds left of the first: the join into track k comes in
+        // (k - 1) × 100 seconds from now, and those up to ten minutes are
+        // looked at.
+        assert_eq!(tracks(&layout), vec![(2..=7).collect::<Vec<_>>()]);
+        assert_eq!(asked.len(), 5);
+    }
+
+    #[test]
+    fn a_run_grows_no_longer_than_its_cap() {
+        let mut session = queued(&(1..=80).collect::<Vec<_>>(), 0);
+        for track in &mut session.queue {
+            track.duration = Some(1);
+        }
+        let every: Vec<(i64, i64)> = (1..80).map(|k| (k, k + 1)).collect();
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(layout.runs[0].tracks.len(), RUN_UP_TO);
+        assert_eq!(layout.runs[1].tracks[0], 2 + RUN_UP_TO as i64);
+        assert!(layout.cuts.contains(&(1 + RUN_UP_TO as i64)));
+    }
+
+    fn cue(track_id: i64, enters: f64, transition: Option<(f64, f64)>) -> MixCue {
+        MixCue { track_id, enters, leaves: transition.map_or(400.0, |(_, end)| end), transition, swap: transition.map(|(a, b)| (a + b) / 2.0) }
+    }
+
+    /// A rendered run or mix of 2, 3 and 4, each 100 seconds in and mixing
+    /// out over its last 30.
+    fn rendered(key: &str) -> MixSegment {
+        MixSegment {
+            key: key.into(),
+            seconds: 300.0,
+            cues: vec![cue(2, 0.0, Some((70.0, 100.0))), cue(3, 70.0, Some((170.0, 200.0))), cue(4, 170.0, None)],
+            ways: vec![way(3, 0.9), way(4, 0.9)],
+            ..MixSegment::default()
+        }
+    }
+
+    #[test]
+    fn what_is_heard_stays_as_it_is_up_to_its_open_way_out() {
+        let mut session = queued(&[1, 2, 3, 4, 5, 6], 2);
+        session.apply(Op::Mixed { on: true }, 0, 1).unwrap();
+        session.apply(Op::Mixing { runs: vec![rendered("old")], cuts: vec![1] }, 0, 1).unwrap();
+        assert_eq!(session.streamed(2).map(|streamed| streamed.cue), Some(1));
+
+        // Early in 3's part: 3's way out may still change, so the old run is
+        // kept to 3 and the rest asked again.
+        session.position = 5.0;
+        let mut asked = Vec::new();
+        let layout = lay_out(&session, ways(&[(3, 4), (4, 5)], &mut asked));
+        assert_eq!(tracks(&layout), vec![vec![2, 3, 4, 5]]);
+        assert_eq!(layout.runs[0].ways[0], way(3, 0.9), "the way into 3 is the old one's");
+        assert_eq!(layout.runs[0].ways[1], way(4, 0.5), "3's way out asked again");
+        assert_eq!(layout.heard, Some((0, 1)));
+        assert_eq!(asked.first(), Some(&(3, 4, false)));
+
+        // Mixing out into 4 already: kept to 4, with the way it is heard by.
+        session.position = 90.0;
+        let mut asked = Vec::new();
+        let layout = lay_out(&session, ways(&[(4, 5)], &mut asked));
+        assert_eq!(tracks(&layout), vec![vec![2, 3, 4, 5]]);
+        assert_eq!(layout.runs[0].ways[1], way(4, 0.9));
+        assert_eq!(layout.heard, Some((0, 2)));
+        assert_eq!(asked.first(), Some(&(4, 5, false)));
+    }
+
+    #[test]
+    fn a_mix_segments_own_ways_are_taken_and_joins_around_it_asked() {
+        let mut session = queued(&[1], 0);
+        let mix = rendered("mix");
+        let op = Op::Append { tracks: [2, 3, 4].map(track).to_vec(), group: Some(GroupKind::Mix(mix.clone())) };
+        session.apply(op, session.queue_version, 1).unwrap();
+        session.apply(Op::Append { tracks: vec![track(5)], group: None }, session.queue_version, 1).unwrap();
+        // Track 1 plays plainly; 1 into 2 is not asked, the segment's own
+        // ways are taken, and its end is joined on to 5.
+        let mut asked = Vec::new();
+        let layout = lay_out(&session, ways(&[(4, 5)], &mut asked));
+        assert_eq!(tracks(&layout), vec![vec![2, 3, 4, 5]]);
+        assert_eq!(&layout.runs[0].ways[..2], &mix.ways[..]);
+        assert_eq!(asked, vec![(2, 3, true), (3, 4, true), (4, 5, false)]);
+
+        // A segment's own stretch goes on past the horizon.
+        let mut long = session.clone();
+        long.queue[0].duration = Some(900);
+        let layout = lay_out(&long, ways(&[(4, 5)], &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![vec![2, 3, 4]], "its own, and nothing past the horizon");
+        assert_eq!(layout.cuts, vec![1]);
+    }
+
+    #[test]
+    fn a_group_of_another_kind_has_no_ways_of_its_own() {
+        let mut session = queued(&[1, 2, 3], 0);
+        session.groups = vec![Group { id: 9, kind: GroupKind::Added, tracks: vec![1, 2, 3], continued: false }];
+        assert_eq!(own_way(&session, 1), None);
+    }
+}
