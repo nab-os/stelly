@@ -866,10 +866,19 @@ impl Session {
         }
 
         let index = self.index.min(self.queue.len() - 1);
-        let new = unduplicated(tracks, &mut identities(&self.queue[..=index]));
-        let fresh = identities(&new);
         let into = replace.filter(|group| self.groups.iter().any(|candidate| candidate.id == *group));
         let old = into.map(|group| self.members(group)).unwrap_or_default();
+        // A new list never takes a track from another segment: what is
+        // queued already stays where it is, and the list goes without it.
+        // Only the rows still to come of the group it replaces make way.
+        let staying: Vec<RemoteTrack> = self
+            .queue
+            .iter()
+            .enumerate()
+            .filter(|&(row, track)| row <= index || !old.contains(&track.id))
+            .map(|(_, track)| track.clone())
+            .collect();
+        let new = unduplicated(tracks, &mut identities(&staying));
 
         let upcoming = self.queue.split_off(index + 1);
         let at = upcoming
@@ -879,7 +888,7 @@ impl Session {
         let keep = |tracks: &[RemoteTrack]| -> Vec<RemoteTrack> {
             tracks
                 .iter()
-                .filter(|track| !old.contains(&track.id) && !fresh.contains(&track.identity()))
+                .filter(|track| !old.contains(&track.id))
                 .cloned()
                 .collect()
         };
@@ -1517,18 +1526,19 @@ mod tests {
     }
 
     #[test]
-    fn a_track_already_queued_moves_into_the_new_group() {
+    fn a_new_list_leaves_what_is_queued_where_it_is() {
         let mut session = loaded(&[1, 2, 3], 0);
         apply(&mut session, Op::Section { tracks: tracks(&[3, 4]), kind: radio(1), replace: None });
-        assert_eq!(ids(&session), vec![1, 3, 4, 2]);
+        assert_eq!(ids(&session), vec![1, 4, 2, 3]);
+        assert_eq!(added(&session), vec![vec![1, 2, 3]], "the segment it was in keeps it");
     }
 
     #[test]
-    fn a_track_is_in_one_group_at_most() {
+    fn a_new_list_does_not_take_from_an_album() {
         let mut session = Session::default();
         apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")) });
         apply(&mut session, Op::Section { tracks: tracks(&[3, 4]), kind: radio(1), replace: None });
-        assert_eq!(runs(&session), vec![vec![1, 2], vec![3, 4]]);
+        assert_eq!(runs(&session), vec![vec![1, 2, 3], vec![4]]);
     }
 
     #[test]
