@@ -14,7 +14,7 @@
 //! one line above the playing segment. Segments are the session's, see
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 
-use super::generate::{describe, Generator, Recipe};
+use super::generate::{describe, Generator, Pending, Recipe};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
 use super::player::{clear_queue, drop_group, move_group, move_to, play_at, remove_at, set_endless, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
@@ -110,6 +110,7 @@ const SLIDE: std::time::Duration = std::time::Duration::from_millis(200);
 #[component]
 pub fn QueueView() -> Element {
     let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
     let mut queue_open = player.queue_open;
     use_context_provider(|| Folds { open: Signal::new(HashSet::new()), played: Signal::new(false) });
 
@@ -214,13 +215,35 @@ pub fn QueueView() -> Element {
                 }
             }
 
-            if total == 0 {
+            if let Some(pending) = generator.pending.read().clone() {
+                PendingCard { pending }
+            }
+            if total == 0 && generator.pending.read().is_none() {
                 p { class: "muted",
                     "Nothing queued. Open a track from your space and start a radio from it, or describe a mood in the search box."
                 }
             } else if shown {
                 QueueRows {}
             }
+        }
+    }
+}
+
+/// A list or mix being made, before it lands: what it will be, what it is
+/// doing, and a bar that moves while it waits. Above the cards, not among
+/// them, so it is nothing queue-drag.js counts or drags past.
+#[component]
+fn PendingCard(pending: Pending) -> Element {
+    rsx! {
+        div { class: "queue-card pending-card",
+            div { class: "card-top",
+                span { class: "section-icon", {pending.mode.icon()} }
+                div { class: "section-text",
+                    span { class: "title ellipsis", "{pending.what}" }
+                    span { class: "muted ellipsis", "{pending.doing}" }
+                }
+            }
+            div { class: "bar waiting", div {} }
         }
     }
 }

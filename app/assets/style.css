@@ -1270,6 +1270,18 @@ span.path-end {
 .card-top { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .card-top .section-text { gap: 2px; }
 .queue-card .bar { flex: none; margin-top: 3px; background: var(--row); }
+/* A list or mix being made: a stretch of the bar that sweeps across while it
+   waits, by transform alone, which the compositor runs by itself. */
+.pending-card { padding-bottom: 6px; }
+.pending-card .bar { margin: 6px 10px 0; }
+.bar.waiting > div { width: 30%; transform-origin: left; animation: pending-sweep 1.4s ease-in-out infinite; }
+@keyframes pending-sweep {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(340%); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .bar.waiting > div { animation: none; width: 100%; opacity: 0.4; }
+}
 .card-track { display: flex; align-items: baseline; gap: 6px; min-width: 0; font-size: 11px; }
 .card-track .ellipsis { min-width: 0; font-size: 11px; }
 .card-track.now .ellipsis { color: var(--accent); }

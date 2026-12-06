@@ -110,6 +110,16 @@ impl Mode {
     }
 }
 
+/// What is being made, see `Generator::pending`.
+#[derive(Clone, PartialEq, Debug)]
+pub struct Pending {
+    pub mode: Mode,
+    /// What it will be, as its card will be headed.
+    pub what: String,
+    /// What it is doing now.
+    pub doing: String,
+}
+
 #[derive(Clone, Copy)]
 pub struct Generator {
     /// Where results go: the queue, as a group of their own.
@@ -151,6 +161,9 @@ pub struct Generator {
     /// The track whose page should show the mix's box, where what it should
     /// sound like can be said before it is made.
     pub mix_for: Signal<Option<i64>>,
+    /// A new list or mix being made, for the queue to show while it waits:
+    /// its mode, what it is, and what is happening now.
+    pub pending: Signal<Option<Pending>>,
     /// How many nearer places the next excursion passes over, or calm
     /// openers the next wave: none for a new one, one more each time it is
     /// rerolled.
@@ -186,6 +199,7 @@ impl Generator {
             weights: Signal::new(HashMap::new()),
             drift_for: Signal::new(None),
             mix_for: Signal::new(None),
+            pending: Signal::new(None),
             skip: Signal::new(0),
             shape: Signal::new(Shape::default()),
             reach: Signal::new(DEFAULT_REACH),
@@ -252,6 +266,32 @@ impl Generator {
         };
 
         let weights = self.weights.peek().clone();
+        if let (Some(recipe), None) = (&recipe, replace) {
+            generator.pending.set(Some(Pending {
+                mode,
+                what: describe(recipe, super::side::label_for),
+                doing: "finding its tracks…".into(),
+            }));
+            let mut player = self.player;
+            player.queue_open.set(true);
+        }
+        // What the list must go without: everything queued, but for the rows
+        // still to come of the group it replaces. The session would drop
+        // them anyway, see `Op::Section`; asked here, the server fills the
+        // list without them rather than leaving it short.
+        let exclude: Vec<i64> = {
+            let queue = self.player.queue.peek();
+            let index = *self.player.index.peek();
+            let replaced: Vec<i64> = replace
+                .and_then(|id| self.player.groups.peek().iter().find(|group| group.id == id).map(|group| group.tracks.clone()))
+                .unwrap_or_default();
+            queue
+                .iter()
+                .enumerate()
+                .filter(|&(row, track)| row <= index || !replaced.contains(&track.id))
+                .map(|(_, track)| track.id)
+                .collect()
+        };
 
         // Forever, not scoped: `request` is called from the row menu, which
         // closes in the same click, and a scoped task dies with it before it
@@ -264,7 +304,7 @@ impl Generator {
                         count,
                         penalty,
                         weights,
-                        exclude: Vec::new(),
+                        exclude,
                     };
                     match backend().generate(&request).await {
                         Ok(steps) => Some(steps),
@@ -280,6 +320,7 @@ impl Generator {
 
             let Some(produced) = produced else {
                 generator.busy.set(false);
+                generator.pending.set(None);
                 return;
             };
             let produced = dedup_by_recording(produced);
@@ -302,6 +343,7 @@ impl Generator {
                 generator.stale.write().remove(&group);
             }
             generator.busy.set(false);
+            generator.pending.set(None);
         });
     }
 
@@ -457,8 +499,14 @@ impl Generator {
         generator.failed.set(false);
         generator.about.set(None);
         generator.busy.set(true);
+        let what = match &like {
+            Some(like) => format!("Mix from {} → “{like}”", super::side::title_for(seed)),
+            None => format!("Mix from {}", super::side::title_for(seed)),
+        };
+        generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing: "planning the set…".into() }));
+        player.queue_open.set(true);
         spawn_forever(async move {
-            match make_mix(seed, like, count).await {
+            match make_mix(seed, like, count, generator).await {
                 Ok((tracks, kind)) => {
                     generator.route.set(tracks.iter().map(|track| track.id).collect());
                     queue_section(player, tracks, kind, None);
@@ -470,7 +518,17 @@ impl Generator {
                 }
             }
             generator.busy.set(false);
+            generator.pending.set(None);
         });
+    }
+
+    /// Say what making a list is doing now.
+    fn doing(self, doing: &str) {
+        let mut pending = self.pending;
+        let mut current = pending.write();
+        if let Some(current) = current.as_mut() {
+            current.doing = doing.to_string();
+        }
     }
 
     /// Drift from a track towards a phrase.
@@ -584,13 +642,15 @@ pub(crate) fn failure(err: &anyhow::Error) -> String {
 /// tracks from the space's rows, in plan order. One the space does not hold
 /// still gets a row, under the name it is known by, so the mix's rows stay in
 /// its order and its stream plays through.
-async fn make_mix(seed: i64, like: Option<String>, count: usize) -> Result<(Vec<RemoteTrack>, GroupKind), String> {
+async fn make_mix(seed: i64, like: Option<String>, count: usize, generator: Generator) -> Result<(Vec<RemoteTrack>, GroupKind), String> {
     let request = MixSetRequest::from(seed, like.clone(), count as f64 * MIX_MINUTES_PER_TRACK);
     let plan = backend().mix_set(&request).await.map_err(|err| mix_failure(seed, &err))?.first(count);
     if plan.tracks.len() < 2 {
         return Err(format!("nothing mixes well enough from {}", super::side::title_for(seed)));
     }
+    generator.doing("starting the render…");
     let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(seed, &err))?;
+    generator.doing("fetching its tracks…");
     let rows = backend().space_tracks(plan.tracks.clone()).await.unwrap_or_default();
     super::remember(rows.iter());
     let tracks: Vec<RemoteTrack> = plan
