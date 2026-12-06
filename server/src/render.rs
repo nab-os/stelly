@@ -36,6 +36,21 @@
 //! so a plan asked for again is served from there; the oldest are evicted
 //! past a size. A render cut short, by a restart or by nobody listening,
 //! is thrown away and starts again from the top when asked for again.
+//!
+//! A plan that starts as another rendered one does takes that one's stream
+//! as far as the two sound alike, rather than rendering it again: an edited
+//! mix, a mix or a mixed queue's run carried on, each of which keeps the
+//! start of the one before. Two plans that share their first tracks and the
+//! ways between them are laid out alike up to where the last of those starts
+//! mixing out, see `Timeline`, so their sums are the same there, sample for
+//! sample. The new render starts from a track near the end of that, alone:
+//! what it adds up before the tracks ahead of it have faded out is wrong, so
+//! it takes over a little after the last of them has, and the old stream's
+//! bytes are copied up to there. The stream is spliced at an MP3 frame,
+//! which is only safe because every frame is encoded without LAME's bit
+//! reservoir, see `Encoder::new`; the new encoder starts a few frames early
+//! on the same audio, which are dropped, so that it is in the old one's
+//! state where it takes over. See `Splice`.
 
 use crate::pipeline::audio;
 use crate::provider::{Provider, Quality};
@@ -129,16 +144,28 @@ const READ_WAIT: Duration = Duration::from_secs(3 * 60);
 /// and one at a time still renders far faster than it plays.
 const RENDERING: usize = 1;
 /// Renders kept going at once; past this, the one listened to longest ago
-/// is thrown away.
-const LIVE: usize = 4;
+/// is thrown away. A mixed queue keeps one going per run ahead, and one more
+/// while a run it has carried on takes over from the old one.
+const LIVE: usize = 6;
+/// Frames the encoder of a render that takes over from another's stream is
+/// given before it does, and whose bytes are dropped: enough for its
+/// psychoacoustic model and its transform's overlap to be in the state the
+/// old encoder was in there, see `Splice`.
+const WARM_FRAMES: u64 = 16;
+/// How long after the tracks ahead of it have faded out a render taking over
+/// from another is right, seconds: the limiter's gain, which the wrong sum
+/// before then moved, recovers over its release, a tenth of a second, and
+/// this leaves it a few times over.
+const SETTLE: f64 = 1.0;
 pub(crate) const MAX_TRACKS: usize = 200;
 /// What the mixes kept on disk come to at most, unless
 /// `STELLY_MIX_CACHE_GB` says: about 45 hours of mix.
 const CACHE_GB: f64 = 4.0;
 /// Bytes a stream response sends at a time.
 const CHUNK: u64 = 64 * 1024;
-/// Part of every key, raised when the same plan would render differently.
-const RENDER_VERSION: u32 = 1;
+/// Part of every key, raised when the same plan would render differently:
+/// 2 encodes without the bit reservoir.
+const RENDER_VERSION: u32 = 2;
 /// A whole track is ~10 MB; a slow CDN gets this long.
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
 const FETCH_TRIES: u32 = 3;
@@ -194,6 +221,10 @@ pub struct Plan {
     transitions: Vec<Transition>,
     timeline: Timeline,
     key: String,
+    /// What each track's part of the render depends on, with the way into
+    /// it: two plans whose first marks are the same are laid out alike that
+    /// far, see `shared`.
+    marks: Vec<String>,
 }
 
 impl Plan {
@@ -215,34 +246,55 @@ impl Plan {
     }
 
     fn new(ids: Vec<i64>, tracks: Vec<Track>, ways: &[Way]) -> Result<Self> {
-        ensure!(tracks[0].bpm().is_some(), "the first track has no tempo to set the mix's");
-        // The plan names phrases by their place in each track's analysis: one
-        // analysed again since may have others there.
-        let at = |segment: Option<&Segment>, (start, end): (f64, f64)| {
-            segment.is_some_and(|s| (s.start - start).abs() < 1e-3 && (s.end - end).abs() < 1e-3)
-        };
-        for (k, way) in ways.iter().enumerate() {
-            ensure!(way.to == ids[k + 1], "way {k} goes into track {} rather than {}", way.to, ids[k + 1]);
-            ensure!(
-                at(tracks[k].segments.get(way.out), way.out_at) && at(tracks[k + 1].segments.get(way.into), way.into_at),
-                "the way from track {} into {} was planned on another analysis of them: plan the mix again",
-                ids[k],
-                ids[k + 1]
-            );
-        }
-        let transitions: Vec<Transition> = ways.iter().enumerate().map(|(k, way)| way.transition(k + 1)).collect();
         let chain: Vec<&Track> = tracks.iter().collect();
-        let last_to = tracks.last().map_or(0.0, |t| t.analysis.seconds);
-        let timeline = Timeline::of(&chain, &transitions, 0.0, last_to)?;
-        ensure!(timeline.end() >= MIN_SECONDS, "the mix is too short to play");
-        // What is before a track's entry goes out once it is rendered: one
-        // that came in earlier than the track before it would be too late.
-        for (k, pair) in timeline.enters.windows(2).enumerate() {
-            ensure!(pair[1] >= pair[0], "track {} comes in before track {}: plan the mix again", ids[k + 1], ids[k]);
-        }
+        let (transitions, timeline) = laid_out(&ids, &chain, ways)?;
         let key = key_of(&ids, ways, &tracks);
-        Ok(Self { ids, tracks, transitions, timeline, key })
+        let marks = marks_of(&ids, ways, &tracks);
+        Ok(Self { ids, tracks, transitions, timeline, key, marks })
     }
+}
+
+/// Whether `request` would render, without copying its tracks as a plan
+/// does: what a mixed queue asks of every track it adds to a run.
+pub fn renders(mix: &Mix, request: &RenderRequest) -> Result<()> {
+    let RenderRequest { tracks: ids, ways } = request;
+    ensure!(!ids.is_empty() && ids.len() <= MAX_TRACKS, "a mix of {} tracks is not rendered", ids.len());
+    ensure!(ways.len() + 1 == ids.len(), "a mix wants one way fewer than tracks");
+    let tracks = ids
+        .iter()
+        .map(|&id| mix.track(id).with_context(|| format!("track {id} has no mix analysis")))
+        .collect::<Result<Vec<_>>>()?;
+    laid_out(ids, &tracks, ways).map(|_| ())
+}
+
+/// A plan's tracks and ways checked against each other and laid out in
+/// time, see `Plan::new`.
+fn laid_out(ids: &[i64], tracks: &[&Track], ways: &[Way]) -> Result<(Vec<Transition>, Timeline)> {
+    ensure!(tracks[0].bpm().is_some(), "the first track has no tempo to set the mix's");
+    // The plan names phrases by their place in each track's analysis: one
+    // analysed again since may have others there.
+    let at = |segment: Option<&Segment>, (start, end): (f64, f64)| {
+        segment.is_some_and(|s| (s.start - start).abs() < 1e-3 && (s.end - end).abs() < 1e-3)
+    };
+    for (k, way) in ways.iter().enumerate() {
+        ensure!(way.to == ids[k + 1], "way {k} goes into track {} rather than {}", way.to, ids[k + 1]);
+        ensure!(
+            at(tracks[k].segments.get(way.out), way.out_at) && at(tracks[k + 1].segments.get(way.into), way.into_at),
+            "the way from track {} into {} was planned on another analysis of them: plan the mix again",
+            ids[k],
+            ids[k + 1]
+        );
+    }
+    let transitions: Vec<Transition> = ways.iter().enumerate().map(|(k, way)| way.transition(k + 1)).collect();
+    let last_to = tracks.last().map_or(0.0, |t| t.analysis.seconds);
+    let timeline = Timeline::of(tracks, &transitions, 0.0, last_to)?;
+    ensure!(timeline.end() >= MIN_SECONDS, "the mix is too short to play");
+    // What is before a track's entry goes out once it is rendered: one
+    // that came in earlier than the track before it would be too late.
+    for (k, pair) in timeline.enters.windows(2).enumerate() {
+        ensure!(pair[1] >= pair[0], "track {} comes in before track {}: plan the mix again", ids[k + 1], ids[k]);
+    }
+    Ok((transitions, timeline))
 }
 
 /// What a render depends on, hashed: the tracks, their tempos and lengths,
@@ -257,6 +309,77 @@ fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
         hasher.update(format!("|{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at));
     }
     hex(&hasher.finalize()[..16])
+}
+
+/// What the key hashes, track by track: each with the way into it, the
+/// first with how every render is made.
+fn marks_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> Vec<String> {
+    ids.iter()
+        .zip(tracks)
+        .enumerate()
+        .map(|(k, (id, track))| {
+            let into = match k.checked_sub(1).and_then(|k| ways.get(k)) {
+                Some(way) => format!("{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at),
+                None => format!("v{RENDER_VERSION} {RATE} {LEVEL}"),
+            };
+            format!("{id} {:?} {}|{into}", track.bpm(), track.analysis.seconds)
+        })
+        .collect()
+}
+
+/// How many of their first tracks two plans share, each reached by the same
+/// way: the timelines of the two are the same up to where the last of them
+/// starts mixing out.
+fn shared(a: &[String], b: &[String]) -> usize {
+    a.iter().zip(b).take_while(|(a, b)| a == b).count()
+}
+
+/// Where a render of a plan takes over from an old render's stream: from
+/// `track` on it is rendered, alone, and its stream is the old one's up to
+/// MP3 frame `frame`, its own from there.
+///
+/// The tracks before `track` are not rendered, so the new sum is short of
+/// them, and wrong, until the last of them has faded out; the limiter over
+/// it is right again `SETTLE` later. Its encoder is fed from there, at a
+/// frame's start, so its frames fall where the old one's do, and the first
+/// `WARM_FRAMES` of what it encodes are dropped. Up to the frame after the
+/// splice the old render must sound as the new one does, which holds up to
+/// where the last track the two share starts mixing out in either, and its
+/// stream must be written that far.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Splice {
+    track: usize,
+    frame: u64,
+}
+
+impl Splice {
+    /// The best place to take over from a render that shares `shared` first
+    /// tracks with `plan`, whose last shared track starts mixing out at
+    /// `old_mixes_out`, the set's seconds, and which has `written` bytes of
+    /// its stream: as late as can be, so that as little as can be is
+    /// rendered again. None when nothing can be taken.
+    fn find(plan: &Plan, shared: usize, old_mixes_out: f64, written: u64) -> Option<Self> {
+        let last = shared.checked_sub(1)?;
+        let timeline = &plan.timeline;
+        let mixes_out = timeline.windows.get(last).map_or(timeline.end(), |window| window.0);
+        let agrees = samples(old_mixes_out.min(mixes_out));
+        (1..=last).rev().find_map(|track| {
+            let faded = (0..track).map(|k| samples(timeline.leaves[k])).max()?;
+            let frame = (faded + samples(SETTLE)).div_ceil(FRAME_SAMPLES) + WARM_FRAMES;
+            let fits = (frame + 2) * FRAME_SAMPLES <= agrees && frame * FRAME_BYTES <= written;
+            fits.then_some(Self { track, frame })
+        })
+    }
+
+    /// The render's first sample fed to the encoder.
+    fn fed_from(&self) -> u64 {
+        (self.frame - WARM_FRAMES) * FRAME_SAMPLES
+    }
+
+    /// The bytes taken from the old stream.
+    fn bytes(&self) -> u64 {
+        self.frame * FRAME_BYTES
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -439,7 +562,13 @@ struct Renderer<'a> {
 
 impl<'a> Renderer<'a> {
     fn new(plan: &'a Plan) -> Self {
-        Self { plan, next: 0, pending: (Vec::new(), Vec::new()), base: 0 }
+        Self::from(plan, 0)
+    }
+
+    /// From track `track` on, as though the ones before it were silent.
+    fn from(plan: &'a Plan, track: usize) -> Self {
+        let base = if track == 0 { 0 } else { samples(plan.timeline.enters[track]) };
+        Self { plan, next: track, pending: (Vec::new(), Vec::new()), base }
     }
 
     fn done(&self) -> bool {
@@ -579,6 +708,11 @@ fn lame(err: impl std::fmt::Debug) -> anyhow::Error {
 
 impl Encoder {
     fn new() -> Result<Self> {
+        Self::built(false)
+    }
+
+    /// With the bit reservoir or without, see `new`; only measured with it.
+    fn built(reservoir: bool) -> Result<Self> {
         use mp3lame_encoder::{Bitrate, Builder, Mode, Quality};
         let mut builder = Builder::new().context("LAME could not make an encoder")?;
         builder.set_num_channels(2).map_err(lame)?;
@@ -590,6 +724,16 @@ impl Encoder {
         // A VBR or LAME tag is an extra frame at the start, and its counts are
         // only known at the end.
         builder.set_to_write_vbr_tag(false).map_err(lame)?;
+        // Every frame holds its own audio, rather than some of it in the
+        // bytes the frames before it left over, so a stream can be spliced
+        // at any frame: see the module's comment. What it costs is measured
+        // by `how_much_a_carried_on_render_saves`: on a beat with hats of
+        // noise, the transients the reservoir lends bits to, 1.5 dB of
+        // signal to noise at the same bitrate, 21.8 against 23.3; nothing on
+        // tones, and no time.
+        // SAFETY: the builder's own pointer, before it is built.
+        let set = unsafe { mp3lame_encoder::ffi::lame_set_disable_reservoir(builder.as_ptr(), (!reservoir).into()) };
+        ensure!(set == 0, "LAME would not set its bit reservoir");
         Ok(Self { lame: builder.build().map_err(lame)?, out: Vec::new() })
     }
 
@@ -607,11 +751,21 @@ struct Output {
     encoder: Encoder,
     written: u64,
     limit: u64,
+    /// Encoded bytes still to be dropped rather than written: a warming
+    /// encoder's, see `Splice`.
+    skip: u64,
 }
 
 impl Output {
+    fn new(file: std::fs::File, limit: u64) -> Result<Self> {
+        Ok(Self { file, encoder: Encoder::new()?, written: 0, limit, skip: 0 })
+    }
+
     fn encode(&mut self, left: &[f32], right: &[f32]) -> Result<()> {
         let bytes = self.encoder.encode(left, right)?;
+        let dropped = (self.skip as usize).min(bytes.len());
+        self.skip -= dropped as u64;
+        let bytes = &bytes[dropped..];
         let room = self.limit.saturating_sub(self.written) as usize;
         let bytes = &bytes[..bytes.len().min(room)];
         self.file.write_all(bytes)?;
@@ -692,6 +846,11 @@ struct Meta {
     audio_bytes: u64,
     tracks: Vec<MixCue>,
     complete: bool,
+    /// The plan's marks, which a render of another plan that starts the
+    /// same way is matched against, see `Splice`. Absent from renders from
+    /// before it, which nothing is taken from.
+    #[serde(default)]
+    plan: Vec<String>,
 }
 
 impl Meta {
@@ -820,18 +979,29 @@ impl Drop for Slot<'_> {
     }
 }
 
-/// Render `plan` into `output`, a track at a time as its listener needs it.
-/// True when it is all there, false when it stopped for want of a listener.
-fn render_all(plan: &Plan, live: &Live, output: &mut Output, source: &dyn Source, slots: &Slots) -> Result<bool> {
-    let mut renderer = Renderer::new(plan);
+/// Render `plan` into `output`, a track at a time as its listener needs it,
+/// from where `splice` takes over when the output starts with an old
+/// render's stream. True when it is all there, false when it stopped for
+/// want of a listener.
+fn render_all(plan: &Plan, live: &Live, output: &mut Output, source: &dyn Source, slots: &Slots, splice: Option<Splice>) -> Result<bool> {
+    let mut renderer = match splice {
+        Some(splice) => Renderer::from(plan, splice.track),
+        None => Renderer::new(plan),
+    };
+    let fed_from = splice.map_or(0, |splice| splice.fed_from());
     while !renderer.done() {
         if !live.wait_for_listener(output.written) {
             return Ok(false);
         }
+        let from = renderer.base;
         let slot = slots.take();
         let part = renderer.render_next(|k| fetch(source, plan.ids[k]))?;
         drop(slot);
         let Some((left, right)) = part else { break };
+        // What comes before the encoder's first sample is wrong, or the old
+        // stream's already.
+        let skip = (fed_from.saturating_sub(from) as usize).min(left.len());
+        let (left, right) = (&left[skip..], &right[skip..]);
         for (left, right) in left.chunks(ENCODE_SECONDS * RATE as usize).zip(right.chunks(ENCODE_SECONDS * RATE as usize)) {
             output.encode(left, right)?;
             live.progress.send_modify(|p| p.written = output.written);
@@ -839,6 +1009,19 @@ fn render_all(plan: &Plan, live: &Live, output: &mut Output, source: &dyn Source
     }
     output.finish()?;
     Ok(true)
+}
+
+/// The start of an old render's stream, up to where `splice` takes over,
+/// copied into `output`, whose encoder is set to drop what it warms up on.
+fn take_over(output: &mut Output, old: &Path, splice: Splice) -> Result<()> {
+    use std::io::Read;
+    let bytes = splice.bytes();
+    let mut from = std::fs::File::open(old).with_context(|| format!("opening {}", old.display()))?;
+    let copied = std::io::copy(&mut (&mut from).take(bytes), &mut output.file)?;
+    ensure!(copied == bytes, "the old stream had {copied} bytes of the {bytes} taken from it");
+    output.written = bytes;
+    output.skip = WARM_FRAMES * FRAME_BYTES;
+    Ok(())
 }
 
 // ------------------------------------------------------------------ service
@@ -903,7 +1086,36 @@ impl RenderService {
         Some((path, meta))
     }
 
-    /// The render of `plan`: the one going on, the one on disk, or a new one.
+    /// The render whose stream a new render of `plan` takes over from the
+    /// furthest along, see `Splice`, among those going on, `live`, and
+    /// those on disk: its stream's path, and where.
+    fn taken_over(&self, plan: &Plan, live: &HashMap<String, Arc<Live>>) -> Option<(PathBuf, Splice)> {
+        let delay = DELAY as f64 / RATE as f64;
+        let splice = |meta: &Meta, written: u64| {
+            let shared = shared(&plan.marks, &meta.plan);
+            let last = meta.tracks.get(shared.checked_sub(1)?)?;
+            let mixes_out = last.transition.map_or(last.leaves, |(start, _)| start) - delay;
+            Splice::find(plan, shared, mixes_out, written)
+        };
+        let going = live.values().filter(|job| job.progress.borrow().failed.is_none()).filter_map(|job| {
+            let found = splice(&job.meta, job.progress.borrow().written)?;
+            Some((audio_path(&self.dir, &job.key, &job.meta.secret), found))
+        });
+        let kept = std::fs::read_dir(&self.dir).into_iter().flatten().flatten().filter_map(|entry| {
+            let path = entry.path();
+            let key = path.file_stem()?.to_str()?.to_string();
+            if path.extension().is_none_or(|e| e != "json") || live.contains_key(&key) {
+                return None;
+            }
+            let meta = read_meta(&path).filter(|meta| meta.complete && shared(&plan.marks, &meta.plan) >= 2)?;
+            let found = splice(&meta, meta.audio_bytes)?;
+            Some((audio_path(&self.dir, &key, &meta.secret), found))
+        });
+        going.chain(kept).max_by_key(|(_, splice)| splice.frame)
+    }
+
+    /// The render of `plan`: the one going on, the one on disk, or a new one,
+    /// which takes what it can from another's stream, see `Splice`.
     /// Blocking: it reads and writes the directory.
     pub fn start(&self, plan: Plan) -> Result<MixRender> {
         let key = plan.key.clone();
@@ -932,11 +1144,13 @@ impl RenderService {
             audio_bytes: audio_bytes(end),
             tracks: plan.timeline.cues(&plan.ids),
             complete: false,
+            plan: plan.marks.clone(),
         };
+        let taken = self.taken_over(&plan, &live);
         let path = audio_path(&self.dir, &key, &meta.secret);
         let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         write_meta(&self.meta_path(&key), &meta)?;
-        let output = Output { file, encoder: Encoder::new()?, written: 0, limit: meta.audio_bytes };
+        let output = Output::new(file, meta.audio_bytes)?;
         let job = Arc::new(Live::new(key.clone(), meta));
         live.insert(key.clone(), job.clone());
         make_room(&mut live, &key);
@@ -949,7 +1163,26 @@ impl RenderService {
             let job = thread;
             let mut output = output;
             let rendered = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                render_all(&plan, &job, &mut output, source.as_ref(), &slots)
+                let splice = match taken {
+                    Some((old, splice)) => match take_over(&mut output, &old, splice) {
+                        Ok(()) => {
+                            job.progress.send_modify(|p| p.written = output.written);
+                            Some(splice)
+                        }
+                        // The old render went meanwhile: this one is
+                        // rendered whole.
+                        Err(_) => {
+                            use std::io::Seek;
+                            output.file.set_len(0)?;
+                            output.file.rewind()?;
+                            output.written = 0;
+                            output.skip = 0;
+                            None
+                        }
+                    },
+                    None => None,
+                };
+                render_all(&plan, &job, &mut output, source.as_ref(), &slots, splice)
             }));
             drop(output);
             let mut meta = job.meta.clone();
@@ -1524,12 +1757,7 @@ pub(crate) mod tests {
         let path = dir.join("a.mp3");
         let n = RATE as u64 * 3 + 777;
         let tone: Vec<f32> = (0..n).map(|i| (0.3 * (i as f64 * 0.05).sin()) as f32).collect();
-        let mut output = Output {
-            file: std::fs::File::create(&path).unwrap(),
-            encoder: Encoder::new().unwrap(),
-            written: 0,
-            limit: audio_bytes(n),
-        };
+        let mut output = Output::new(std::fs::File::create(&path).unwrap(), audio_bytes(n)).unwrap();
         for chunk in tone.chunks(10_000) {
             output.encode(chunk, chunk).unwrap();
         }
@@ -1568,7 +1796,7 @@ pub(crate) mod tests {
         let now = SystemTime::now();
         // Four finished renders of 1000 bytes, the first used longest ago.
         for (i, key) in ["a", "b", "c", "d"].iter().enumerate() {
-            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true };
+            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true, plan: Vec::new() };
             write_meta(&dir.join(format!("{key}.json")), &meta).unwrap();
             let audio = audio_path(&dir, key, &meta.secret);
             std::fs::write(&audio, vec![0u8; 1000]).unwrap();
@@ -1576,7 +1804,7 @@ pub(crate) mod tests {
             file.set_modified(now - Duration::from_secs(100 - i as u64 * 10)).unwrap();
         }
         // One cut short by the last run, and a stray.
-        let half = Meta { secret: "sx".into(), audio_bytes: 5000, tracks: Vec::new(), complete: false };
+        let half = Meta { secret: "sx".into(), audio_bytes: 5000, tracks: Vec::new(), complete: false, plan: Vec::new() };
         write_meta(&dir.join("x.json"), &half).unwrap();
         std::fs::write(audio_path(&dir, "x", "sx"), vec![0u8; 10]).unwrap();
         std::fs::write(dir.join("y-sy.mp3"), vec![0u8; 10]).unwrap();
@@ -1703,5 +1931,181 @@ pub(crate) mod tests {
         assert_eq!(sought[0], 0xff, "a frame starts there");
         assert!(service.status(&key, None).unwrap().rendered >= past);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// `count` tracks of `seconds` around 128 bpm, ids from 21, each mixed
+    /// out of its phrase `out` into the next one's first; with their audio.
+    fn set_of(count: usize, seconds: f64, out: usize) -> (Vec<i64>, Vec<Track>, Vec<Way>, HashMap<i64, Stereo>) {
+        let ids: Vec<i64> = (21..21 + count as i64).collect();
+        let bpms: Vec<f64> = (0..count).map(|k| 126.0 + (k % 3) as f64 * 2.0).collect();
+        let tracks: Vec<Track> = bpms.iter().map(|&bpm| track(bpm, seconds)).collect();
+        let ways = (0..count - 1).map(|k| way(&tracks, &ids, k, out, 0)).collect();
+        let audio = ids
+            .iter()
+            .zip(&bpms)
+            .enumerate()
+            .map(|(k, (&id, &bpm))| (id, audio(bpm, seconds, 200.0 + 37.0 * k as f64, 0.4 + 0.1 * (k % 4) as f32)))
+            .collect();
+        (ids, tracks, ways, audio)
+    }
+
+    /// The finished stream of `plan` from `service`, and the render's
+    /// status, once it is all there.
+    fn rendered(service: &RenderService, plan: Plan) -> (Vec<u8>, MixRender) {
+        let key = plan.key.clone();
+        let started = service.start(plan).unwrap();
+        // Told the listener is at the end, so it renders on to there.
+        let end = started.seconds;
+        let deadline = Instant::now() + Duration::from_secs(300);
+        loop {
+            let status = service.status(&key, Some(end)).unwrap();
+            assert!(status.failed.is_none(), "{status:?}");
+            if status.done {
+                let secret = status.stream.rsplit('/').next().unwrap();
+                return (std::fs::read(audio_path(&service.dir, &key, secret)).unwrap(), status);
+            }
+            assert!(Instant::now() < deadline, "rendered in time");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    fn rms(v: &[f32]) -> f64 {
+        (v.iter().map(|x| (x * x) as f64).sum::<f64>() / v.len().max(1) as f64).sqrt()
+    }
+
+    #[test]
+    fn a_render_takes_over_late_in_what_it_shares_with_the_old_one() {
+        let (ids, tracks, ways, _) = set_of(5, 80.0, 2);
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        // Sharing the first three: from the second on, its tail faded out,
+        // a second to settle and the encoder's warming, before the third
+        // starts mixing out.
+        let found = Splice::find(&plan, 3, plan.timeline.windows[2].0, u64::MAX).unwrap();
+        assert_eq!(found.track, 2);
+        let settled = samples(plan.timeline.leaves[1] + SETTLE);
+        assert!(found.fed_from() >= settled && found.fed_from() < settled + FRAME_SAMPLES);
+        assert!((found.frame + 2) * FRAME_SAMPLES <= samples(plan.timeline.windows[2].0));
+        // The old one mixing out of it earlier, or not written that far, has
+        // it taken over earlier, or not at all.
+        let earlier = Splice::find(&plan, 3, plan.timeline.leaves[1] + 0.5, u64::MAX).unwrap();
+        assert_eq!(earlier.track, 1);
+        assert_eq!(Splice::find(&plan, 3, plan.timeline.windows[2].0, found.bytes() - 1).map(|s| s.track), Some(1));
+        assert_eq!(Splice::find(&plan, 3, plan.timeline.windows[2].0, 0), None);
+        assert_eq!(Splice::find(&plan, 1, f64::INFINITY, u64::MAX), None, "the first track alone is nothing to take");
+    }
+
+    /// A mix carried on: the old one's stream up to near its last track's
+    /// way out, the same to the byte, then the new one's, which sounds as a
+    /// render of it from the top does, splice and all.
+    #[test]
+    fn a_render_carried_on_takes_the_old_stream_and_sounds_as_a_whole_one() {
+        let (ids, tracks, ways, audio) = set_of(5, 80.0, 2);
+        let old = Plan::new(ids[..4].to_vec(), tracks[..4].to_vec(), &ways[..3]).unwrap();
+        let (dir, renders) = service("taken", audio.clone());
+        let (old_bytes, _) = rendered(&renders, old);
+        let carried = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let splice = Splice::find(&carried, 4, f64::INFINITY, u64::MAX).unwrap();
+        let (bytes, status) = rendered(&renders, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
+
+        let (scratch_dir, scratch) = service("scratch", audio);
+        let (whole, whole_status) = rendered(&scratch, carried);
+        assert_eq!(bytes.len(), whole.len(), "as long as a render from the top");
+        assert_eq!(status.tracks, whole_status.tracks, "with the same cues");
+        let at = splice.bytes() as usize;
+        assert_eq!(bytes[..at], old_bytes[..at], "the old stream up to the splice");
+        assert_eq!(bytes[..at], whole[..at], "which a render from the top has too");
+        assert_ne!(bytes[at..], old_bytes[at..old_bytes.len().min(bytes.len())]);
+
+        // Decoded, a second at a time, against the render from the top.
+        let decode = |bytes: &[u8], name: &str| {
+            let path = dir.join(name);
+            std::fs::write(&path, bytes).unwrap();
+            stelly_audio::decode::decode_file_stereo(&path).unwrap()
+        };
+        let (ours, theirs) = (decode(&bytes, "ours.mp3"), decode(&whole, "theirs.mp3"));
+        assert_eq!(ours.len(), theirs.len());
+        let second = RATE as usize;
+        let spliced = at / FRAME_BYTES as usize * FRAME_SAMPLES as usize;
+        let mut worst = (0.0, 0);
+        for start in (0..ours.len() - second).step_by(second / 4) {
+            for (a, b) in [(&ours.left, &theirs.left), (&ours.right, &theirs.right)] {
+                let (a, b) = (&a[start..start + second], &b[start..start + second]);
+                let difference: Vec<f32> = a.iter().zip(b).map(|(x, y)| x - y).collect();
+                let off = rms(&difference) / rms(b).max(1e-6);
+                if off > worst.0 {
+                    worst = (off, start);
+                }
+            }
+        }
+        assert!(
+            worst.0 < 0.05,
+            "{:.1}s in, {:.1}s from the splice, the stream strays {:.4} from a render from the top",
+            worst.1 as f64 / second as f64,
+            (worst.1 as f64 - spliced as f64) / second as f64,
+            worst.0
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&scratch_dir);
+    }
+
+    /// What taking over saves, and what encoding without the bit reservoir
+    /// costs: `cargo test -p stelly-server --release render:: -- --ignored
+    /// --nocapture`. Tracks of four minutes, as on the server.
+    #[test]
+    #[ignore]
+    fn how_much_a_carried_on_render_saves() {
+        let (ids, tracks, ways, audio) = set_of(9, 240.0, 12);
+        let (dir, renders) = service("saves", audio.clone());
+        let started = Instant::now();
+        rendered(&renders, Plan::new(ids[..8].to_vec(), tracks[..8].to_vec(), &ways[..7]).unwrap());
+        println!("8 tracks from the top: {:?}", started.elapsed());
+        let started = Instant::now();
+        rendered(&renders, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
+        println!("carried on by one: {:?}", started.elapsed());
+        let (scratch_dir, scratch) = service("saves-scratch", audio.clone());
+        let started = Instant::now();
+        rendered(&scratch, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
+        println!("9 tracks from the top: {:?}", started.elapsed());
+
+        // Signal to noise of a minute of the first track, with hats of
+        // noise on its off-beats, the transients the reservoir is for, with
+        // the reservoir and without, at the same bitrate, and how long each
+        // encodes.
+        let source = &audio[&ids[0]];
+        let mut noise = 12345u32;
+        let beat = 60.0 / tracks[0].bpm().unwrap();
+        let mut busy = |channel: &[f32]| -> Vec<f32> {
+            let hats: Vec<f32> = channel[..SOURCE_RATE as usize * 60]
+                .iter()
+                .enumerate()
+                .map(|(i, x)| {
+                    noise = noise.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                    let since = (i as f64 / SOURCE_RATE as f64 + beat / 2.0) % beat;
+                    x + 0.3 * (noise as f32 / u32::MAX as f32 - 0.5) * (-since * 40.0).exp() as f32
+                })
+                .collect();
+            crate::pipeline::audio::resample(&hats, SOURCE_RATE, RATE)
+        };
+        let left = busy(&source.left);
+        let right = busy(&source.right);
+        for reservoir in [true, false] {
+            let mut encoder = Encoder::built(reservoir).unwrap();
+            let started = Instant::now();
+            let mut bytes = Vec::new();
+            for (l, r) in left.chunks(RATE as usize).zip(right.chunks(RATE as usize)) {
+                bytes.extend_from_slice(encoder.encode(l, r).unwrap());
+            }
+            let took = started.elapsed();
+            let path = dir.join(format!("reservoir-{reservoir}.mp3"));
+            std::fs::write(&path, &bytes).unwrap();
+            let decoded = stelly_audio::decode::decode_file_stereo(&path).unwrap();
+            let delay = DELAY as usize;
+            let n = (decoded.len() - delay).min(left.len()) - RATE as usize;
+            let noise: Vec<f32> = (0..n).map(|i| decoded.left[i + delay] - left[i]).collect();
+            let snr = 20.0 * (rms(&left[..n]) / rms(&noise)).log10();
+            println!("reservoir {reservoir}: {snr:.2} dB signal to noise, encoded in {took:?}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&scratch_dir);
     }
 }
