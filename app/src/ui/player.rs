@@ -53,6 +53,11 @@ pub struct Player {
 }
 
 impl Player {
+    /// Move the session to `position` seconds into the track playing.
+    pub fn seek(self, position: f64) {
+        seek(self, position);
+    }
+
     /// What is playing, peeked: a list reading it is not drawn again on
     /// every change of track. Its rows' highlight is moved instead, see
     /// `use_playing_highlight`.

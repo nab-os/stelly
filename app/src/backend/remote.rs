@@ -676,6 +676,16 @@ impl Remote {
         self.get(&format!("/api/mix/state/{track_id}")).await
     }
 
+    /// A mix-analysed track's waveform: per column its loudest sample then
+    /// its RMS, a byte each. `None` while the server is making it, for a
+    /// track analysed before waveforms were kept: ask again in a few seconds.
+    pub async fn mix_peaks(&self, track_id: i64) -> Result<Option<Vec<u8>>> {
+        let path = format!("/api/mix/peaks/{track_id}");
+        let body = self.exchange("GET", &path, self.http.get(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        // A waveform always has a column, so nothing at all is the 202.
+        Ok((!body.as_ref().is_empty()).then(|| body.as_ref().to_vec()))
+    }
+
     /// The mix queue: what waits and why, and the selection last asked for.
     pub async fn mix_queue(&self) -> Result<MixQueue> {
         self.get("/api/mix/queue").await

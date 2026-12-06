@@ -253,7 +253,7 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
     // key over the space's, which are of a 90s excerpt.
     let mix = use_mix_state(track.id);
     let mixed = match &*mix.read() {
-        Some(Ok(MixState::Analysed { summary })) => Some(summary.clone()),
+        Some(Ok(MixState::Analysed { summary })) => Some((**summary).clone()),
         _ => None,
     };
 
@@ -631,9 +631,10 @@ fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
     state
 }
 
-/// The whole track as stelly-mix hears it: tempo and grid, key, loudness,
-/// bars, phrases and sections. A track not analysed yet says where it stands,
-/// with a button to have it done now.
+/// The whole track as stelly-mix hears it: its waveform with its bars,
+/// phrases, sections and drops, then tempo and grid, key, loudness and
+/// structure. A track not analysed yet says where it stands, with a button
+/// to have it done now.
 #[component]
 fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> Element {
     let analyse_now = move |_| {
@@ -651,7 +652,10 @@ fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> El
         match &*mix.read() {
             None => rsx! { p { class: "muted", "…" } },
             Some(Err(err)) => rsx! { p { class: "muted", "{err}" } },
-            Some(Ok(MixState::Analysed { summary })) => mix_facts(summary),
+            Some(Ok(MixState::Analysed { summary })) => rsx! {
+                super::waveform::MixWave { track_id, summary: (**summary).clone() }
+                {mix_facts(summary)}
+            },
             Some(Ok(MixState::Analysing)) => rsx! { p { class: "muted", "analysing the whole track…" } },
             Some(Ok(MixState::Queued { reason, ahead })) => rsx! {
                 div { class: "mix-wait",

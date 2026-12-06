@@ -919,6 +919,42 @@ button.adding:disabled {
 .mix-wait { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; }
 .mix-wait p { margin: 0; }
 
+/* A mix-analysed track's waveform, stelly-mix's colours: faint bars, the
+   phrases in the accent, sections warm, drops red. Stretched to the page's
+   width, its strokes kept a pixel wide whatever the stretch. */
+.mix-wave {
+  position: relative;
+  height: 96px;
+  margin-bottom: 6px;
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg);
+}
+.mix-wave.playing { cursor: pointer; }
+.mix-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.mix-wave svg * { vector-effect: non-scaling-stroke; }
+.mix-wave .peak { fill: none; stroke: #3b4360; stroke-width: 1; }
+.mix-wave .rms { fill: none; stroke: #6b7698; stroke-width: 1; }
+.mix-wave .bar { stroke: #ffffff12; stroke-width: 1; }
+.mix-wave .phrase { stroke: #7aa2f766; stroke-width: 1; }
+.mix-wave .section { stroke: #e0af68; stroke-width: 1.5; }
+.mix-wave .drop { stroke: var(--danger); stroke-width: 2.5; }
+.mix-wave-head {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 2px;
+  background: var(--text);
+  pointer-events: none;
+}
+.mix-wave-note { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; }
+.mix-wave-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; font-size: 12px; }
+.mix-wave-legend i { display: inline-block; width: 10px; height: 2px; margin-right: 5px; vertical-align: middle; }
+.mix-wave-legend i.bar { background: #ffffff40; }
+.mix-wave-legend i.phrase { background: var(--accent); }
+.mix-wave-legend i.section { background: #e0af68; }
+.mix-wave-legend i.drop { background: var(--danger); }
+
 /* Folded to a few lines by default, faded out where it is cut. */
 .bio {
   max-height: 4.6em;
