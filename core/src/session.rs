@@ -508,7 +508,15 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<GroupKind>,
     },
-    /// Insert right after the current track.
+    /// Insert right after the current track. With a `group`, the tracks are
+    /// one, an album played next, say. Without one they join the segment of
+    /// the track playing, whatever made it, so a track put next never cuts
+    /// the segment it lands in into two: an album, a generated list, a mix,
+    /// whose stream then plays the rows either side of it as plain tracks.
+    /// The app puts a track next into a mix through the mix's own edit
+    /// instead, which keeps it mixed. Servers before this put such tracks in
+    /// an `Added` segment of their own there, unless the track playing was in
+    /// one, which cut any other segment in two.
     PlayNext {
         tracks: Vec<RemoteTrack>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -766,8 +774,14 @@ impl Session {
                 let length = self.queue.len();
                 let tracks = unduplicated(tracks, &mut identities(&self.queue));
                 if !tracks.is_empty() {
-                    if let Some(kind) = group {
-                        self.group(kind, None, ids(&tracks));
+                    let joining = ids(&tracks);
+                    match group {
+                        Some(kind) => self.group(kind, None, joining),
+                        None => {
+                            if let Some(playing) = self.current().map(|track| track.id) {
+                                self.join_after(playing, joining);
+                            }
+                        }
                     }
                     let at = if length == 0 { 0 } else { (self.index + 1).min(length) };
                     self.queue.splice(at..at, tracks);
@@ -949,6 +963,21 @@ impl Session {
         }
     }
 
+    /// Put `tracks` in the group of track `after`, right after it among its
+    /// members, taking them out of any other: what a track put next does,
+    /// see `Op::PlayNext`. Nothing when `after` is in no group, the tracks
+    /// being left to `adopt` then.
+    fn join_after(&mut self, after: i64, tracks: Vec<i64>) {
+        let joining: HashSet<i64> = tracks.iter().copied().collect();
+        for group in &mut self.groups {
+            group.tracks.retain(|id| !joining.contains(id));
+        }
+        if let Some(group) = self.groups.iter_mut().find(|group| group.tracks.contains(&after)) {
+            let at = group.tracks.iter().position(|id| *id == after).map_or(group.tracks.len(), |p| p + 1);
+            group.tracks.splice(at..at, tracks);
+        }
+    }
+
     /// An id no group has: the op's own, as ids always were, unless an op
     /// makes more than one, as `adopt` can.
     fn fresh_group_id(&self) -> u64 {
@@ -969,9 +998,11 @@ impl Session {
 
     /// Every run of tracks in no group joins the `Added` segment just
     /// before it, or else becomes one. One rule for everything that adds a
-    /// track without saying what made it, a play next, an add to queue, a
-    /// queue loaded from a list, and for sessions from before every track
-    /// had a segment.
+    /// track without saying what made it, an add to queue, a queue loaded
+    /// from a list, a play next with nothing playing in a segment, and for
+    /// sessions from before every track had a segment. A play next joins
+    /// the segment of the track playing before it gets here, see
+    /// `Op::PlayNext`.
     fn adopt(&mut self) {
         let grouped: HashSet<i64> = self.groups.iter().flat_map(|group| group.tracks.iter().copied()).collect();
         let mut at = 0;
@@ -2029,6 +2060,35 @@ mod tests {
         assert_eq!(clocked.position(), held);
     }
 
+    /// A track put next joins the segment it lands in, whatever made it,
+    /// rather than cutting it in two with an `Added` segment of its own.
+    #[test]
+    fn a_track_put_next_joins_the_segment_playing() {
+        let mut session = Session::default();
+        apply(&mut session, Op::Append { tracks: tracks(&[1, 2, 3]), group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: Some(radio(4)) });
+        apply(&mut session, Op::Jump { index: 1 });
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[9, 8]), group: None });
+        assert_eq!(ids(&session), vec![1, 2, 9, 8, 3, 4, 5]);
+        assert_eq!(runs(&session), vec![vec![1, 2, 9, 8, 3], vec![4, 5]]);
+        assert!(added(&session).is_empty(), "no segment of its own");
+        assert_eq!(session.segments().len(), 2, "the album is still one run");
+
+        // A generated list takes it the same way.
+        apply(&mut session, Op::Jump { index: 5 });
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
+        assert_eq!(runs(&session), vec![vec![1, 2, 9, 8, 3], vec![4, 7, 5]]);
+
+        // Played next with a kind of its own, it is a segment of its own.
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[6]), group: Some(album("b")) });
+        assert_eq!(runs(&session).len(), 3);
+
+        // Into an empty queue: what was added by hand.
+        let mut session = Session::default();
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[1]), group: None });
+        assert_eq!(added(&session), vec![vec![1]]);
+    }
+
     #[test]
     fn what_is_added_by_hand_joins_the_segment_beside_it() {
         let mut session = loaded(&[1, 2], 0);
@@ -2250,11 +2310,14 @@ mod tests {
         apply(&mut session, Op::Remove { at: 3 });
         assert_eq!(mixed_rows(&session), vec![None, None, None, None, Some(3)]);
 
-        // A track played next in the middle of it cuts it in two.
+        // A track played next in the middle of it joins it as a plain row:
+        // the mix stays one segment, its rows either side of it plain.
         let mut session = mixing();
         apply(&mut session, Op::Jump { index: 3 });
+        let mix = session.group_of(12).unwrap().id;
         apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 7, 13, 14]);
+        assert_eq!(session.group_of(7).unwrap().id, mix);
         assert_eq!(mixed_rows(&session), vec![None, None, Some(0), None, None, None, Some(3)]);
     }
 
