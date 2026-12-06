@@ -13,13 +13,25 @@ Each step is one PR; the PR that does a step marks it here.
   from `mix.bpm` through its own index, never the entries: the excerpt's
   detected tempo agrees with the grid on only 61% of tracks (half time on
   17%, 3:2 on 15%), gives ambient a median of 118 BPM and drum and bass 115,
-  where the grid gives 173. On the 228k track space the grid covers 64%;
-  the rest count as the mean tempo until analysed. Against a calm to intense
-  ordering of 18 genres, the energy's genre medians agree at 0.975 with the
-  grid's tempo, 0.967 with the excerpt's. Each z-scored
-  over the space, an unknown one counting as the mean, then the blend ranked
-  into a percentile: 0 the calmest track, 1 the most intense. Worked out the
-  first time a wave asks, in about 7 ms on 156k tracks. On the production
+  where the grid gives 173. On the 228k track space the grid covers 98.5%
+  since 2026-12-06 (64% before the backfill of what failed on 2026-10-26,
+  when no provider answered); the rest count as the mean tempo. Against a
+  calm to intense ordering of 18 genres, the energy's genre medians agree
+  at 0.975 with the grid's tempo, 0.967 with the excerpt's.
+- **Raw measures, not the space's columns.** build-space scales each
+  track's block to unit length after z-scoring it, so `mood.energy` there
+  is energy against the track's seven other moods. The CLAP axes are
+  scored again from each track's own embedding with the text tower's
+  directions, and loudness read in LUFS; the space's columns stand in only
+  without a tower. Whole-track measures from stelly-mix were tried in their
+  place and lost: its phrases' onset rate runs against energy (-0.13 over
+  genres), a blend of its loudness, onset rate, brightness and tempo orders
+  genres at 0.928 against 0.971, and its whole-track loudness in place of
+  the excerpt's changes nothing (0.971 both).
+- Each measure is z-scored over the space, an unknown one counting as the
+  mean, then the blend ranked into a percentile: 0 the calmest track, 1 the
+  most intense. Worked out the first time a wave asks, in about 0.6 s on
+  228k tracks. On the production
   space the calmest are spa and meditation music, the middle house, the top
   170 BPM trance, metal and fast rap.
 - **Two shapes, the listener's pick.**
@@ -58,11 +70,10 @@ Each step is one PR; the PR that does a step marks it here.
 |---|---|---|---|
 | 1 | Core: `energy` (the blend, the shapes), `Navigator::wave`, `Engine::energy` | M | this one |
 | 2 | `Recipe::Wave { seed, shape, reach, skip }`, served by `/api/space/generate`; the app's wave mode: sine or saw, the reach slider, rerolls | M | |
-| 3 | Tempo from the stelly-mix grid: `mix.bpm`, its index, filled on store and once from the entries | S | |
+| 3 | Tempo from the stelly-mix grid: `mix.bpm`, its index, filled on store and once from the entries; CLAP axes and loudness raw, not the space's normalised columns | S | |
 
 ## Later
 
 - Under a wave's queue header, the energy it aimed at and the energy it got.
-- Mix analyses for the 36% of the space without one (trance is at 9%), so
-  their tempo counts; and energy re-read when they land, not at the next
-  load of the space.
+- Energy re-read when new mix analyses land, not at the next load of the
+  space.
