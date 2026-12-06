@@ -1238,6 +1238,7 @@ span.path-end {
 
 .queue-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   flex: none;
@@ -1246,7 +1247,7 @@ span.path-end {
   border-bottom: 1px solid var(--row);
 }
 .queue-head h2 { margin: 0; color: var(--text); }
-.queue-where { font-variant-numeric: tabular-nums; }
+.queue-where { font-variant-numeric: tabular-nums; white-space: nowrap; }
 .queue-drawer > p { margin: 8px 6px; }
 
 /* A segment, an album or a generated list or what was added by hand, as a
@@ -1386,7 +1387,7 @@ span.path-end {
 
 /* Under a row of a mix, how it goes on into the next: a thin line of its
    own, under the row's text, which the row wraps onto. */
-.queue-row { flex-wrap: wrap; }
+.queue-row { flex-wrap: wrap; position: relative; }
 .way-line {
   flex-basis: 100%;
   display: flex;
@@ -2135,12 +2136,16 @@ span.path-end {
    line where the two are mixed, a dashed one where they are cut. Thin and
    faint, the queue's own rows being what is read. */
 .join-mark {
-  flex-basis: 100%;
+  /* Laid over the row's foot rather than in its line, so it takes no room
+     from the title or the remove cross. */
+  position: absolute;
+  left: 56px;
+  bottom: 0;
+  width: 72px;
   height: 0;
-  margin: 2px 0 -3px 50px;
   border-top: 2px solid transparent;
-  max-width: 72px;
   opacity: 0.55;
+  pointer-events: none;
 }
 .join-mark.mixed { border-top-color: var(--accent); }
-.join-mark.cut { border-top: 1px dashed var(--muted); max-width: 24px; }
+.join-mark.cut { border-top: 1px dashed var(--muted); width: 24px; }
