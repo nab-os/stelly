@@ -107,6 +107,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/select", post(mix_select))
         .route("/api/mix/next/{id}", get(mix_next))
         .route("/api/mix/between", get(mix_between))
+        .route("/api/mix/fits", post(mix_fits))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
         .route("/api/mix/render", post(mix_render))
@@ -1228,6 +1229,35 @@ async fn mix_between(
         Ok(found) => Ok(Json(found)),
         Err(crate::bridges::Refused::Nowhere) => Err(Failure::unprocessable("ask for a track before or after, or both")),
         Err(crate::bridges::Refused::Unknown(id)) => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+    }
+}
+
+/// The most spots `/api/mix/fits` weighs at once: more than a queue shows.
+const FITS_SPOTS: usize = 200;
+
+/// How one track would go in at each of a list of spots, in their order:
+/// what the queue shows while a track is dragged over it, asked once per
+/// drag; see `bridges::fits`.
+async fn mix_fits(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<stelly_core::api::MixFitsRequest>,
+) -> Reply<Vec<stelly_core::api::MixBridge>> {
+    if request.spots.len() > FITS_SPOTS {
+        return Err(Failure::unprocessable(format!("at most {FITS_SPOTS} spots at once")));
+    }
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let stretch = request.stretch.unwrap_or_else(default_stretch);
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::fits(&mix, scale, request.track_id, &request.spots, stretch)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match found {
+        Some(found) => Ok(Json(found)),
+        None => Err(Failure::not_found(format!("track {} has no mix analysis", request.track_id))),
     }
 }
 

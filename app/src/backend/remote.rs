@@ -5,8 +5,8 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFitsRequest, MixPlan, MixQueue, MixRender,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -738,6 +738,18 @@ impl Remote {
             path.push_str(&format!("&only={}", list(only)));
         }
         self.get(&path).await
+    }
+
+    /// How `track_id` would go in at each of `spots`, in their order: its way
+    /// in from the track before, its way out into the one after and the two
+    /// as one score. `None` when it has no mix analysis.
+    pub async fn mix_fits(&self, track_id: i64, spots: Vec<MixSpot>) -> Result<Option<Vec<MixBridge>>> {
+        let request = MixFitsRequest { track_id, spots, stretch: None };
+        match self.post("/api/mix/fits", &request).await {
+            Ok(fits) => Ok(Some(fits)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// The mix queue: what waits and why, and the selection last asked for.

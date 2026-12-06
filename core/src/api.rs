@@ -654,6 +654,26 @@ impl MixBridge {
     }
 }
 
+/// What `/api/mix/fits` is asked: how one track would go in at each of a
+/// few spots of the queue, each named by the tracks either side of it. The
+/// queue asks it once as a track is dragged over it, for every gap it shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixFitsRequest {
+    pub track_id: i64,
+    pub spots: Vec<MixSpot>,
+    /// How far a tempo may move, in percent, as `/api/mix/next` takes it;
+    /// the server's default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch: Option<f64>,
+}
+
+/// A spot between two tracks, either side absent at an end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MixSpot {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
 /// A track's tempo and key, for a list of tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixBrief {

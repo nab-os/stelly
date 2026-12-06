@@ -23,9 +23,9 @@
 //! which comes out the same for the library as read, and is kept while the
 //! library grows by a little: see `Scales`.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use stelly_core::api::{MixBridge, MixWay};
+use stelly_core::api::{MixBridge, MixSpot, MixWay};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -245,6 +245,37 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
     Ok(kept)
 }
 
+/// How `track` would go in at each of `spots`, in their order, as
+/// `/api/mix/fits` answers a track dragged over the queue: each a bridge as
+/// `between` weighs a track asked about by name, its way in from the spot's
+/// track before and its way out into the one after, and the two as one
+/// score, 0 where it does not mix in or out. A side with no mix analysis
+/// has no way, so the track does not fit there; nor does it beside itself.
+/// `None` when `track` has no mix analysis. A few phrase pairs a spot, so
+/// dozens of spots are a moment's work; the same pair asked twice is
+/// weighed once.
+pub fn fits(mix: &Mix, scale: SoundScale, track_id: i64, spots: &[MixSpot], stretch: f64) -> Option<Vec<MixBridge>> {
+    let track = mix.track(track_id)?;
+    let options = transitions::Options { max_stretch: stretch / 100.0, sound: scale, ..Default::default() };
+    let mut ins: HashMap<i64, Option<MixWay>> = HashMap::new();
+    let mut outs: HashMap<i64, Option<MixWay>> = HashMap::new();
+    let answer = spots
+        .iter()
+        .map(|spot| {
+            let into = spot.from.filter(|from| *from != track_id).and_then(|from| {
+                ins.entry(from).or_insert_with(|| way(mix.track(from)?, track, track_id, &options)).clone()
+            });
+            let out = spot.to.filter(|to| *to != track_id).and_then(|to| {
+                outs.entry(to).or_insert_with(|| way(track, mix.track(to)?, to, &options)).clone()
+            });
+            let fits = (spot.from.is_none() || into.is_some()) && (spot.to.is_none() || out.is_some());
+            let score = if fits { combined(into.as_ref().map(|w| w.score), out.as_ref().map(|w| w.score)) } else { 0.0 };
+            MixBridge { track_id, into, out, score }
+        })
+        .collect();
+    Some(answer)
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -368,6 +399,45 @@ pub(crate) mod tests {
         assert!(found[1].out.is_none(), "123 is not within 6% of 131");
         assert!(!found[1].fits(true, true));
         assert_eq!(found[1].score, 0.0);
+    }
+
+    #[test]
+    fn a_track_weighed_at_many_spots_scores_as_between_weighs_it_at_each() {
+        let mix = Mix::new(synthetic(300, 8));
+        let scale = Scales::default().of(&mix);
+        let spot = |from, to| MixSpot { from, to };
+        let spots = [
+            spot(Some(1), Some(2)),
+            spot(Some(3), Some(4)),
+            spot(Some(5), None),
+            spot(None, Some(6)),
+            spot(Some(1), Some(2)),
+            spot(Some(7), Some(8)),
+        ];
+        // A track that mixes in from somewhere among them, so that some
+        // spots fit and some do not.
+        let track = (9..300).find(|&id| {
+            let found = fits(&mix, scale, id, &spots, 6.0).unwrap();
+            found.iter().any(|b| b.score > 0.0) && found.iter().any(|b| b.score == 0.0)
+        });
+        let track = track.expect("a track that fits some spots and not others");
+        let found = fits(&mix, scale, track, &spots, 6.0).unwrap();
+        assert_eq!(found.len(), spots.len());
+        for (spot, bridge) in spots.iter().zip(&found) {
+            let mut asked = ask(spot.from, spot.to);
+            asked.only = Some(vec![track]);
+            let weighed = between(&mix, scale, &asked).unwrap();
+            assert_eq!(weighed.as_slice(), std::slice::from_ref(bridge), "{spot:?}");
+        }
+        assert_eq!(found[0], found[4], "the same spot twice, the same answer");
+
+        // Beside itself, or a side with no analysis, it does not fit; a
+        // track with no analysis is not answered.
+        let odd = fits(&mix, scale, track, &[spot(Some(track), Some(2)), spot(Some(9999), None), spot(None, None)], 6.0).unwrap();
+        assert!(odd[0].into.is_none() && odd[0].score == 0.0);
+        assert!(odd[1].into.is_none() && odd[1].score == 0.0);
+        assert_eq!((odd[2].into.as_ref(), odd[2].out.as_ref(), odd[2].score), (None, None, 0.0));
+        assert!(fits(&mix, scale, 9999, &spots, 6.0).is_none());
     }
 
     #[test]
