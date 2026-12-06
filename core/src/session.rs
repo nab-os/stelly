@@ -242,6 +242,17 @@ impl MixSegment {
         Some((cue, self.spans()[cue]))
     }
 
+    /// Where track `track_id` is at second `at` of the stream, when it has a
+    /// part of it. Read against the render it is about: an edited mix is
+    /// another render, whose parts may lie elsewhere.
+    pub fn place(&self, track_id: i64, at: f64) -> Option<InMix> {
+        let (cue, (start, end)) = self.span_of(track_id)?;
+        // The last track's part ends with the stream, which the element
+        // says itself, as it does at the end of any track.
+        let past = at >= end && cue + 1 < self.cues.len();
+        Some(InMix { position: (at - start).clamp(0.0, end - start), length: end - start, past })
+    }
+
     /// The track whose part of the stream holds second `at` of it: the
     /// first's before the stream starts, the last's past its end.
     pub fn cue_at(&self, at: f64) -> Option<usize> {
@@ -339,9 +350,10 @@ pub enum Op {
     /// Queue a group in place of the upcoming rest of `replace`, a reroll,
     /// or else after the last upcoming generated group, or after the rest of
     /// the group playing, or right after the current track: generated lists
-    /// queue up one after the other, without cutting into an album. Tracks
-    /// it repeats from what is still to come move into it; what has played
-    /// or is playing is not queued again.
+    /// queue up one after the other, without cutting into an album. What it
+    /// repeats of the rest of the queue stays where it is and is left out of
+    /// it, except in a mix, which takes the rows of its tracks still to come
+    /// into its own; what has played or is playing is not queued again.
     Section {
         tracks: Vec<RemoteTrack>,
         kind: GroupKind,
@@ -836,11 +848,14 @@ impl Session {
         let GroupKind::Mix(mix) = &self.groups.iter().find(|candidate| candidate.id == group)?.kind else {
             return None;
         };
-        let (cue, (start, end)) = mix.span_of(self.current()?.id)?;
-        // The last track's part ends with the stream, which the element
-        // says itself, as it does at the end of any track.
-        let past = at >= end && cue + 1 < mix.cues.len();
-        Some(InMix { position: (at - start).clamp(0.0, end - start), length: end - start, past })
+        mix.place(self.current()?.id, at)
+    }
+
+    /// Where the current track is in mix `group`'s stream, when it plays
+    /// from it: the start of its part and how far into that the session is.
+    pub fn stream_at(&self, group: u64) -> Option<f64> {
+        let mixed = self.mixed(self.index).filter(|mixed| mixed.group == group)?;
+        Some(mixed.start + self.position.clamp(0.0, mixed.length()))
     }
 
     fn members(&self, group: u64) -> HashSet<i64> {
@@ -870,12 +885,19 @@ impl Session {
         let old = into.map(|group| self.members(group)).unwrap_or_default();
         // A new list never takes a track from another segment: what is
         // queued already stays where it is, and the list goes without it.
-        // Only the rows still to come of the group it replaces make way.
+        // Only the rows still to come of the group it replaces make way. A
+        // mix is the exception: its stream plays its tracks in its order, so
+        // a row of it left elsewhere would break it in two, and a track added
+        // to a mix from the queue is moved into it.
+        let mut leaving = old.clone();
+        if matches!(kind, GroupKind::Mix(_)) {
+            leaving.extend(tracks.iter().map(|track| track.id));
+        }
         let staying: Vec<RemoteTrack> = self
             .queue
             .iter()
             .enumerate()
-            .filter(|&(row, track)| row <= index || !old.contains(&track.id))
+            .filter(|&(row, track)| row <= index || !leaving.contains(&track.id))
             .map(|(_, track)| track.clone())
             .collect();
         let new = unduplicated(tracks, &mut identities(&staying));
@@ -888,7 +910,7 @@ impl Session {
         let keep = |tracks: &[RemoteTrack]| -> Vec<RemoteTrack> {
             tracks
                 .iter()
-                .filter(|track| !old.contains(&track.id))
+                .filter(|track| !leaving.contains(&track.id))
                 .cloned()
                 .collect()
         };
@@ -1889,6 +1911,99 @@ mod tests {
         // One shaped otherwise reads as a mix with nothing to play from.
         let group: Group = serde_json::from_str(r#"{"id":3,"kind":{"kind":"mix","plan":[1]},"tracks":[7]}"#).unwrap();
         assert_eq!(group.kind, GroupKind::Mix(MixSegment::default()));
+    }
+
+    /// `mix()` kept to track `through` and going on into `rest`, each
+    /// track 100 seconds after the one before, as a render of it would.
+    fn replanned(through: i64, rest: &[i64]) -> MixSegment {
+        let old = mix();
+        let keep = old.cues.iter().position(|cue| cue.track_id == through).unwrap();
+        let mut cues = old.cues[..keep].to_vec();
+        let mut at = old.cues[keep].enters;
+        for (k, &track_id) in std::iter::once(&through).chain(rest).enumerate() {
+            let last = k == rest.len();
+            let out = (at + 90.0, at + 120.0);
+            cues.push(MixCue {
+                track_id,
+                enters: at,
+                leaves: if last { at + 120.0 } else { out.1 },
+                transition: (!last).then_some(out),
+                swap: (!last).then_some(out.0 + 15.0),
+            });
+            at = out.0;
+        }
+        let mut ways = old.ways[..keep].to_vec();
+        ways.extend(rest.iter().map(|&to| MixWay { to, ..MixWay::default() }));
+        let seconds = cues.last().unwrap().leaves;
+        MixSegment { key: format!("to {through}"), seconds, cues, ways, ..old }
+    }
+
+    #[test]
+    fn replanning_a_mix_never_cuts_the_track_playing() {
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        session.position = 30.0;
+        let (group, cue) = (session.group_of(12).unwrap().id, session.cue);
+        let new = replanned(13, &[8, 9]);
+        // Sent: the new plan but what has played and is playing.
+        apply(&mut session, Op::Section { tracks: tracks(&[13, 8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 8, 9]);
+        assert_eq!((session.index, session.cue, session.position), (3, cue, 30.0), "nothing jumps or seeks");
+        assert_eq!(session.group_of(12).unwrap().id, group, "the same segment");
+        assert_eq!(session.group_of(12).unwrap().kind, GroupKind::Mix(new.clone()));
+        assert_eq!(mixed_rows(&session), vec![None, None, Some(0), Some(1), Some(2), Some(3), Some(4)]);
+        // The track playing is where it was in the old stream, and the old
+        // and new streams sound alike until 13 mixes out.
+        assert_eq!(session.stream_at(group), Some(115.0 + 30.0));
+        assert_eq!(mix().agrees_with(&new), 300.0);
+        assert!(new.open_from(145.0) <= 1, "12's way out can still change");
+    }
+
+    #[test]
+    fn a_mix_replanned_from_the_track_playing_keeps_it_and_what_has_played() {
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        let group = session.group_of(12).unwrap().id;
+        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(replanned(12, &[8, 9])), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 8, 9]);
+        assert_eq!(session.index, 3);
+        let mut members = session.group_of(12).unwrap().tracks.clone();
+        members.sort();
+        assert_eq!(members, vec![8, 9, 11, 12], "what has played stays in it");
+        assert_eq!(mixed_rows(&session), vec![None, None, Some(0), Some(1), Some(2), Some(3)]);
+    }
+
+    #[test]
+    fn a_mix_takes_its_tracks_from_the_rest_of_the_queue() {
+        // 7 was added by hand after the mix, then added to it after 12.
+        let mut session = mixing();
+        apply(&mut session, Op::Append { tracks: tracks(&[7, 5]), group: None });
+        let group = session.group_of(12).unwrap().id;
+        apply(&mut session, Op::Section { tracks: tracks(&[12, 7, 13, 14]), kind: GroupKind::Mix(replanned(12, &[7, 13, 14])), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 7, 13, 14, 5]);
+        assert_eq!(session.group_of(7).unwrap().id, group);
+        assert_eq!(session.group_of(5).unwrap().kind, GroupKind::Added);
+        assert!(mixed_rows(&session)[2..7].iter().all(Option::is_some));
+
+        // A list still leaves what is queued where it is.
+        let mut session = mixing();
+        apply(&mut session, Op::Append { tracks: tracks(&[7]), group: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 8, 7]);
+    }
+
+    #[test]
+    fn a_track_dropped_from_a_mix_leaves_its_neighbours_mixed() {
+        let mut session = mixing();
+        let group = session.group_of(12).unwrap().id;
+        // 13 out, 12 mixed straight into 14.
+        let mut new = mix();
+        new.key = "without 13".into();
+        new.cues.remove(2);
+        new.ways.remove(2);
+        apply(&mut session, Op::Section { tracks: tracks(&[12, 14]), kind: GroupKind::Mix(new), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 14]);
+        assert_eq!(mixed_rows(&session), vec![None, None, Some(0), Some(1), Some(2)]);
     }
 
     #[test]
