@@ -2,10 +2,12 @@
 //! waveform, as the server's `/api/mix/next` ranks it: the best few tracks
 //! to mix into, each with where the mix leaves this one and enters the next,
 //! how far the next one's tempo moves to meet it, how far the key moves, the
-//! step in loudness, and whether a drop is lost in it.
+//! step in loudness, and whether a drop is lost in it. Each can be heard,
+//! see `mix_preview`.
 
 use super::icons;
 use super::library::Library;
+use super::mix_preview::{use_previews, Hear, HearLine};
 use super::player::{play_next, Player};
 use super::{Cover, Selection};
 use crate::api::{MixBrief, MixWay, TrackMeta};
@@ -30,6 +32,7 @@ struct Next {
 #[component]
 pub fn MixNext(track_id: i64, camelot: Option<String>) -> Element {
     let next = use_resource(move || async move { ways_out(track_id).await });
+    use_previews();
 
     rsx! {
         div { class: "mix-next",
@@ -44,7 +47,7 @@ pub fn MixNext(track_id: i64, camelot: Option<String>) -> Element {
                 Some(Ok(Some(ways))) => rsx! {
                     ul { class: "list mix-next-list",
                         for next in ways.iter().cloned() {
-                            WayOut { key: "{next.way.to}", from: camelot.clone(), next }
+                            WayOut { key: "{next.way.to}", track_id, from: camelot.clone(), next }
                         }
                     }
                 },
@@ -83,10 +86,11 @@ fn joined(ways: Vec<MixWay>, rows: Vec<TrackMeta>, briefs: Vec<MixBrief>) -> Vec
         .collect()
 }
 
-/// One way out as a row: the track, clickable to its page, the transition in
-/// a line under it, its score, and what can be done with it.
+/// One way out of `track_id` as a row: the track, clickable to its page, the
+/// transition in a line under it, how hearing it is going, its score, and
+/// what can be done with it.
 #[component]
-fn WayOut(from: Option<String>, next: Next) -> Element {
+fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
     let player = use_context::<Player>();
     let library = use_context::<Library>();
     let selection = use_context::<Selection>().0;
@@ -99,6 +103,7 @@ fn WayOut(from: Option<String>, next: Next) -> Element {
         None => (format!("track {id}"), String::new(), None),
     };
     let line = detail(&way, from.as_deref(), camelot.as_deref());
+    let heard = way.clone();
     let drop = drops_note(way.drop_lands, way.cuts_drop);
 
     rsx! {
@@ -125,6 +130,7 @@ fn WayOut(from: Option<String>, next: Next) -> Element {
                         span { class: if lost { "mix-next-drop lost" } else { "mix-next-drop" }, "{note}" }
                     }
                 }
+                HearLine { to: id }
             }
             span {
                 class: "mix-next-score {score_class(way.score)}",
@@ -132,10 +138,7 @@ fn WayOut(from: Option<String>, next: Next) -> Element {
                 "{way.score:.2}"
             }
             div { class: "row-actions",
-                // Step 9b of the queue plan: a "hear" button here, which has
-                // the server render this transition, from `way.out` in the
-                // track playing into `way.into` in this one, and plays it.
-                // The server has no route for that yet.
+                Hear { from: track_id, way: heard }
                 button {
                     class: "icon-btn",
                     title: "play next",

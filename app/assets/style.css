@@ -981,6 +981,12 @@ button.adding:disabled {
 .mix-next-score.high { color: var(--path-a); }
 .mix-next-score.mid { color: #e0af68; }
 .mix-next-score.low { color: var(--muted); }
+/* A way being heard: what the render or the preview is on, over a bar that
+   sweeps while it waits and fills as it plays; or why it could not be. */
+.mix-hear { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 12px; }
+.mix-hear > .muted { flex: none; }
+.mix-hear .bar { max-width: 160px; }
+.mix-hear-failed { min-width: 0; color: var(--danger); }
 
 /* Folded to a few lines by default, faded out where it is cut. */
 .bio {

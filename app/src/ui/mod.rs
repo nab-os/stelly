@@ -11,6 +11,7 @@ pub mod icons;
 pub mod library;
 pub mod menu;
 mod mix_next;
+mod mix_preview;
 #[cfg(target_os = "android")]
 mod now_playing;
 pub(crate) mod pace;
