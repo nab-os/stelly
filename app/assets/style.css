@@ -1332,6 +1332,10 @@ span.path-end {
 .section-actions { display: flex; gap: 8px; flex: none; }
 .section-actions .link { font-size: 11px; }
 .section-actions .link:disabled { opacity: 0.5; cursor: default; text-decoration: none; }
+/* A mix card's "save", asking for the name in its place. */
+.save-mix { display: inline-flex; align-items: center; gap: 6px; min-width: 0; }
+.save-mix input { width: 14em; min-width: 0; padding: 2px 6px; font-size: 12px; }
+.section-actions .error, .section-actions > .muted { font-size: 11px; }
 .section-status { margin: 0; padding: 4px 10px; background: var(--bg); font-size: 11px; }
 .section-cover { flex: none; width: 36px; height: 36px; border-radius: 4px; }
 .card-top .section-icon { width: 36px; height: 36px; border-radius: 4px; background: var(--row); }

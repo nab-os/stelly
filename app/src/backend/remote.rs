@@ -6,7 +6,7 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex,
+    MixSelect, MixSetRequest, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -773,6 +773,34 @@ impl Remote {
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// This account's saved mixes, the newest first, without their plans.
+    pub async fn saved_mixes(&self) -> Result<Vec<SavedMix>> {
+        self.get("/api/mixes").await
+    }
+
+    /// One saved mix with its plan.
+    pub async fn saved_mix(&self, id: i64) -> Result<SavedMix> {
+        self.get(&format!("/api/mixes/{id}")).await
+    }
+
+    /// Keep a mix's plan under a name.
+    pub async fn save_mix(&self, mix: &SaveMix) -> Result<SavedMix> {
+        self.post("/api/mixes", mix).await
+    }
+
+    pub async fn rename_mix(&self, id: i64, name: &str) -> Result<()> {
+        let path = format!("/api/mixes/{id}");
+        let request = self.http.put(self.url(&path)).json(&serde_json::json!({ "name": name })).timeout(REQUEST_TIMEOUT);
+        self.exchange("PUT", &path, request).await?;
+        Ok(())
+    }
+
+    pub async fn delete_mix(&self, id: i64) -> Result<()> {
+        let path = format!("/api/mixes/{id}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
     }
 
     pub async fn generate(&self, request: &GenerateRequest) -> Result<Vec<Step>> {

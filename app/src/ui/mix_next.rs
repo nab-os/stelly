@@ -158,7 +158,7 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
 
 /// The transition in one line: "out at 4:12 → in at 0:36 · -2.9% tempo ·
 /// 5A → 6A (1 step) · +1.5 LU". What is not known is left out.
-fn detail(way: &MixWay, from: Option<&str>, to: Option<&str>) -> String {
+pub(super) fn detail(way: &MixWay, from: Option<&str>, to: Option<&str>) -> String {
     let at = format!("out at {} → in at {}", minutes(way.out_at.0), minutes(way.into_at.0));
     [Some(at), tempo_change(way.ratio), key_move(from, to, way.key_steps), way.energy.map(|lu| format!("{lu:+.1} LU"))]
         .into_iter()
@@ -204,7 +204,7 @@ fn key_move(from: Option<&str>, to: Option<&str>, steps: Option<u32>) -> Option<
 /// What the mix does with the drops, as stelly-mix words it, and whether one
 /// is lost: a drop that falls inside the mix is the thing to avoid, one that
 /// lands just after the hand-over the thing to look for.
-fn drops_note(drop_lands: Option<f64>, cuts_drop: bool) -> Option<(String, bool)> {
+pub(super) fn drops_note(drop_lands: Option<f64>, cuts_drop: bool) -> Option<(String, bool)> {
     match (drop_lands, cuts_drop) {
         (_, true) => Some(("mixes over a drop".into(), true)),
         (Some(at), false) => Some((format!("drops {at:.0}s in"), false)),
@@ -213,7 +213,7 @@ fn drops_note(drop_lands: Option<f64>, cuts_drop: bool) -> Option<(String, bool)
 }
 
 /// stelly-mix's three bands of score.
-fn score_class(score: f64) -> &'static str {
+pub(super) fn score_class(score: f64) -> &'static str {
     if score >= 0.6 {
         "high"
     } else if score >= 0.4 {

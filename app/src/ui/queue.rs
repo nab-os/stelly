@@ -726,6 +726,10 @@ fn CardHead(
                         }
                     }
                 }
+                // A mix is kept by its plan, under mixes in Library.
+                if matches!(group.kind, GroupKind::Mix(_)) {
+                    super::mixes::SaveMixAction { group: id }
+                }
                 // Played through, there is nothing left of it to take out.
                 if !done {
                     button {

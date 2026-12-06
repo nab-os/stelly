@@ -13,6 +13,7 @@ pub mod menu;
 pub mod mix_edit;
 mod mix_next;
 mod mix_preview;
+pub mod mixes;
 #[cfg(target_os = "android")]
 mod now_playing;
 pub(crate) mod pace;

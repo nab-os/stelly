@@ -124,6 +124,21 @@ missing is an app that shows any of it, and a way to play it.
   software as stelly-mix does today: Rekordbox and Engine XML, Traktor
   NML, Serato and Mixxx cues in the files, or a plain playlist and cue
   sheet, written into a folder by the desktop app.
+  Step 11 keeps a mix by its plan, its tracks in order and the way from
+  each into the next, never its render: a render is thrown away once
+  nobody listens, and the same plan is rendered again the same. Each
+  person's are in the server's `mixes` table, with a name, what it was to
+  sound like, its length and the day, behind `/api/mixes` (list, save,
+  and by id get, rename, delete). Saved from a mix card's actions, under a
+  name that is "Mix from X" unless another is typed; listed under Library
+  as "mixes", beside the playlists; opened, a saved mix shows its tracks
+  with the transition into each, and plays again through
+  `/api/mix/render`, as a mix made now does, its card pending in the queue
+  meanwhile. A plan names phrases by their place in each track's analysis,
+  so one whose tracks were analysed again since is refused by the render
+  ("plan the mix again"): the page says so and offers a mix of as many
+  tracks planned again from its first. The provider's playlist is the
+  tracks alone. The DJ exports take a saved mix's plan.
 - **The track page shows the mix's view of a track.** Its waveform with
   bars, phrases, sections and drops, and where to go next, each transition
   one click from being heard. The waveform needs peaks, which the server
