@@ -348,6 +348,7 @@ fn Shell() -> Element {
     let player = use_context_provider(|| Player {
         queue: Signal::new(Vec::new()),
         groups: Signal::new(Vec::new()),
+        endless: Signal::new(false),
         index: Signal::new(0),
         playing: Signal::new(false),
         position: Signal::new((0.0, 0.0)),

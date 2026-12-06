@@ -305,6 +305,50 @@ impl Generator {
         }
     }
 
+    /// More of a segment: its mode carried on from its last track, as an
+    /// endless queue would, landing right after it and picking nothing
+    /// already queued. See `GroupKind::carried_on`.
+    pub fn extend(self, group: u64) {
+        let mut generator = self;
+        let player = self.player;
+        let queue = player.queue.peek().clone();
+        let Some(kind) = player.groups.peek().iter().find(|g| g.id == group).map(|g| (g.kind.clone(), g.tracks.clone())) else {
+            return;
+        };
+        let Some(last) = queue.iter().rev().find(|track| kind.1.contains(&track.id)).map(|track| track.id) else {
+            return;
+        };
+        let request = GenerateRequest {
+            recipe: kind.0.carried_on(last),
+            count: *self.count.peek(),
+            penalty: *self.artist_penalty.peek(),
+            weights: self.weights.peek().clone(),
+            exclude: queue.iter().map(|track| track.id).collect(),
+        };
+        generator.status.set(None);
+        generator.failed.set(false);
+        generator.about.set(Some(group));
+        generator.busy.set(true);
+        spawn_forever(async move {
+            match backend().generate(&request).await {
+                Ok(steps) => {
+                    let steps = dedup_by_recording(steps);
+                    super::remember(steps.iter().map(|step| &step.track));
+                    if steps.is_empty() {
+                        generator.status.set(Some("nothing more found".into()));
+                    } else {
+                        super::player::extend_group(player, group, steps.iter().map(|step| as_remote(&step.track)).collect());
+                    }
+                }
+                Err(err) => {
+                    generator.status.set(Some(failure(&err)));
+                    generator.failed.set(true);
+                }
+            }
+            generator.busy.set(false);
+        });
+    }
+
     /// Take what is left of a group out of the queue, and forget it. What is
     /// playing keeps playing, even if the group put it there.
     pub fn stop(self, group: u64) {

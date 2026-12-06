@@ -24,6 +24,8 @@ pub struct Player {
     /// The albums and generated lists the queue holds, each shown, moved and
     /// dropped as one; see `Session::groups`.
     pub groups: Signal<Vec<Group>>,
+    /// The queue keeps itself going, see `Session::endless`.
+    pub endless: Signal<bool>,
     pub index: Signal<usize>,
     pub playing: Signal<bool>,
     /// (position, duration) in seconds. From the audio element on the output,
@@ -318,6 +320,7 @@ fn show(mut player: Player) {
 
     set_if_changed(player.queue, session.queue.clone());
     set_if_changed(player.groups, session.groups.clone());
+    set_if_changed(player.endless, session.endless);
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);
     set_if_changed(player.output, session.output);
@@ -866,6 +869,21 @@ pub fn move_group(player: Player, group: u64, to: usize) {
 /// Take what is left of a group out of the queue.
 pub fn drop_group(player: Player, group: u64) {
     commit(player, Op::DropGroup { group });
+}
+
+/// On to whatever follows a group.
+pub fn skip_group(player: Player, group: u64) {
+    commit(player, Op::SkipGroup { group });
+}
+
+/// More of a group, in right after its last row.
+pub fn extend_group(player: Player, group: u64, tracks: Vec<RemoteTrack>) {
+    commit(player, Op::Extend { group, tracks });
+}
+
+/// Have the server keep the queue going, or stop it.
+pub fn set_endless(player: Player, on: bool) {
+    commit(player, Op::Endless { on });
 }
 
 /// Replace what follows the current track, leaving it and what came before.

@@ -16,7 +16,7 @@
 
 use super::generate::{describe, Generator, Recipe};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
-use super::player::{clear_queue, drop_group, move_group, move_to, play_at, remove_at, set_upcoming, Player};
+use super::player::{clear_queue, drop_group, move_group, move_to, play_at, remove_at, set_endless, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
 use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
@@ -171,6 +171,7 @@ pub fn QueueView() -> Element {
     let shown = queue_open() || rows_up();
 
     let total = player.queue.read().len();
+    let endless = *player.endless.read();
     let current = *player.index.read();
 
     rsx! {
@@ -185,9 +186,18 @@ pub fn QueueView() -> Element {
                     span { class: "muted queue-where", "{(current + 1).min(total)} of {total}" }
                 }
                 span { class: "spacer" }
-                // Step 4 of docs/queue-plan.md puts the `endless` toggle
-                // here, first among the chips: the queue keeping itself
-                // going, which is the session's and not this drawer's.
+                // The queue keeping itself going: the session's, so every
+                // device shows it, and the server does the keeping.
+                button {
+                    class: if endless { "chip active" } else { "chip" },
+                    title: if endless {
+                        "the queue keeps going in its last segment's mode; tap to let it end"
+                    } else {
+                        "keep the queue going: near its end, more in its last segment's mode"
+                    },
+                    onclick: move |_| set_endless(player, !endless),
+                    "endless"
+                }
                 button {
                     class: "chip",
                     title: "reorder what follows by the shortest route through the space",
@@ -491,6 +501,7 @@ fn CardHead(
     let mut open = use_context::<Folds>().open;
 
     let id = group.id;
+    let playing = segment.playing;
     // In queue order, for the map and the save.
     let tracks: Vec<i64> = player
         .queue
@@ -560,7 +571,13 @@ fn CardHead(
             div { class: "card-top",
                 {art}
                 div { class: "section-text",
-                    span { class: "title ellipsis", title: "{hint}", "{title}" }
+                    span { class: "title ellipsis", title: "{hint}",
+                        "{title}"
+                        // Put there by the server keeping the queue going.
+                        if group.continued {
+                            span { class: "muted", " · continued" }
+                        }
+                    }
                     Progress { segment, before: about_it, after: note, seconds }
                 }
                 span { class: "chevron", {icons::chevron()} }
@@ -580,9 +597,25 @@ fn CardHead(
         }
         if opened {
             div { class: "section-actions card-actions",
-                // Step 3 of docs/queue-plan.md adds "extend", more of the
-                // same from its last track, and "skip", on to the next
-                // segment, here, first in the row.
+                // More of the same from its last track, and on to the
+                // next segment: the two a segment is most often wanted for.
+                if !done {
+                    button {
+                        class: "link",
+                        title: "more of the same, carried on from its last track",
+                        disabled: *generator.busy.read(),
+                        onclick: move |_| generator.extend(id),
+                        "extend"
+                    }
+                }
+                if playing {
+                    button {
+                        class: "link",
+                        title: "on to what follows it",
+                        onclick: move |_| skip_group(player, id),
+                        "skip"
+                    }
+                }
                 if let Some(recipe) = recipe.filter(|_| !done) {
                     button {
                         class: "link",
@@ -689,7 +722,7 @@ mod tests {
     }
 
     fn group(id: u64, tracks: &[i64]) -> Group {
-        Group { id, kind: GroupKind::Added, tracks: tracks.to_vec() }
+        Group { id, kind: GroupKind::Added, tracks: tracks.to_vec(), continued: false }
     }
 
     // A session saved before every track had a group can still hold rows in
