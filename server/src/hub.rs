@@ -89,6 +89,9 @@ pub struct Hub {
     mix: Arc<crate::mix::MixService>,
     /// Planned mixes rendered as streams.
     render: Arc<crate::render::RenderService>,
+    /// The waveforms of mix-analysed tracks, made for those from before
+    /// they were kept.
+    peaks: Arc<crate::peaks::PeaksService>,
     /// The loaded space, which every client's navigation runs against.
     space: Arc<SpaceService>,
 }
@@ -190,6 +193,7 @@ impl Hub {
         Self {
             mix: Arc::new(crate::mix::MixService::new(paths.clone(), space.clone(), log.clone())),
             render: Arc::new(crate::render::RenderService::from_paths(&paths)),
+            peaks: Arc::new(crate::peaks::PeaksService::new(db::Db::shared(&paths.db_path), log.clone())),
             space,
             env_dir: paths.env_dir.clone(),
             db_path: paths.db_path.clone(),
@@ -217,6 +221,19 @@ impl Hub {
 
     pub fn render(&self) -> &Arc<crate::render::RenderService> {
         &self.render
+    }
+
+    /// A mix-analysed track's waveform, `None` for a track with no mix
+    /// analysis. One analysed before waveforms were kept has its audio
+    /// fetched for it now, and is `Making` until it is done.
+    pub async fn mix_peaks(&self, id: i64) -> Result<Option<crate::peaks::Peaks>> {
+        if let Some(peaks) = self.peaks.stored(id).await? {
+            return Ok(Some(crate::peaks::Peaks::Ready(peaks)));
+        }
+        if self.mix.mix().await?.track(id).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.peaks.make(id, self.provider())))
     }
 
     pub fn space(&self) -> &Arc<SpaceService> {

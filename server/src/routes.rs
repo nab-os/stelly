@@ -100,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/tracks/{id}", get(mix_track))
         .route("/api/mix/tracks/{id}/analyse", post(mix_track_analyse))
         .route("/api/mix/state/{id}", get(mix_state))
+        .route("/api/mix/peaks/{id}", get(mix_peaks))
         .route("/api/mix/briefs", post(mix_briefs))
         .route("/api/mix/queue", get(mix_queue))
         .route("/api/mix/liked", get(mix_liked))
@@ -1055,6 +1056,20 @@ async fn mix_track(State(state): State<AppState>, _: PlayAuth, Path(id): Path<i6
     let mix = state.hub.mix().mix().await?;
     let track = mix.track(id).cloned().ok_or_else(|| Failure::not_found(format!("track {id} has no mix analysis")))?;
     Ok(Json(track))
+}
+
+/// A mix-analysed track's waveform, as raw bytes: per column of the whole
+/// track its loudest sample then its RMS, 0 to 255 of the track's loudest,
+/// so as many columns as half its length. 202 with no body while it is
+/// being made for a track analysed before waveforms were kept: ask again.
+async fn mix_peaks(State(state): State<AppState>, _: PlayAuth, Path(id): Path<i64>) -> Result<Response, Failure> {
+    use crate::peaks::Peaks;
+    match state.hub.mix_peaks(id).await? {
+        None => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+        Some(Peaks::Ready(peaks)) => Ok(([(header::CONTENT_TYPE, "application/octet-stream")], peaks).into_response()),
+        Some(Peaks::Making) => Ok((StatusCode::ACCEPTED, [(header::RETRY_AFTER, "3")]).into_response()),
+        Some(Peaks::Failed(why)) => Err(Failure::unavailable(format!("the waveform of track {id} could not be made: {why}"))),
+    }
 }
 
 /// Where a track stands for mixing, and what its analysis found once it has

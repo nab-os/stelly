@@ -140,6 +140,17 @@ CREATE INDEX IF NOT EXISTS idx_mix_current ON mix(version, drops);
 -- Every track's tempo, read from the index alone for the same reason.
 CREATE INDEX IF NOT EXISTS idx_mix_tempo ON mix(track_id, bpm);
 
+-- Each mix-analysed track's waveform, for the track page: per column of the
+-- whole track its loudest sample then its RMS, a byte each, ~2KB a track.
+-- Its own table rather than a column of `mix`, which is gigabytes: adding
+-- one rewrites nothing here, and nothing that walks `mix` reads these. See
+-- server/src/peaks.rs.
+CREATE TABLE IF NOT EXISTS mix_peaks (
+    track_id  INTEGER PRIMARY KEY,
+    peaks     BLOB NOT NULL,
+    made_at   TEXT NOT NULL
+);
+
 -- Tracks the mix analysis failed on, apart from `failures`, which stops
 -- `analyse` retrying: a track can fail one and not the other.
 CREATE TABLE IF NOT EXISTS mix_failures (

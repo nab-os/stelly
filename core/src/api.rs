@@ -505,7 +505,8 @@ pub struct OrderRequest {
 // ------------------------------------------------------------------ the mix
 
 /// What a track's whole-length analysis for mixing found, as the app shows
-/// it: its tempo, key and shape, without the beats and phrases themselves.
+/// it: its tempo, key and shape, and where its bars, phrases, sections and
+/// drops start, for its waveform; not its beats or phrases' embeddings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MixSummary {
     pub bpm: Option<f64>,
@@ -532,13 +533,24 @@ pub struct MixSummary {
     /// Where each section starts, seconds.
     pub sections: Vec<f64>,
     pub seconds: f64,
+    /// Where each bar starts, seconds. Empty from a server older than the
+    /// waveform, as are the two below.
+    #[serde(default)]
+    pub downbeats: Vec<f64>,
+    /// Where each eight-bar phrase starts, seconds.
+    #[serde(default)]
+    pub phrase_starts: Vec<f64>,
+    /// Where the low end comes back after a breakdown or a build, seconds.
+    #[serde(default)]
+    pub drops: Vec<f64>,
 }
 
 /// Where a track stands for mixing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum MixState {
-    Analysed { summary: MixSummary },
+    /// Boxed: with its bars and phrases it is several times the others.
+    Analysed { summary: Box<MixSummary> },
     /// Waiting its turn: why it was queued, "asked", "liked", "selection" or
     /// "played", and how many go before it.
     Queued { reason: String, ahead: usize },
