@@ -1436,6 +1436,13 @@ pub fn clear_queue(player: Player) {
     commit(player, Op::Clear);
 }
 
+/// Put a track picked by hand in at row `at`, in place of the row there
+/// when `replace`, else just before it; it joins the segment where it lands,
+/// see `Op::Place`.
+pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool) {
+    commit(player, Op::Place { track, at, replace });
+}
+
 pub fn remove_at(player: Player, at: usize) {
     commit(player, Op::Remove { at });
 }

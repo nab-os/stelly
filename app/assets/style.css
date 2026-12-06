@@ -2149,3 +2149,128 @@ span.path-end {
 }
 .join-mark.mixed { border-top-color: var(--accent); }
 .join-mark.cut { border-top: 1px dashed var(--muted); width: 24px; }
+
+/* The strip at the top of the queue: the tracks that mix best out of the
+   one playing, a row of small tiles to scroll through sideways, under a
+   line that folds it. For a track with no mix analysis, only a line. */
+.mix-strip { flex: none; display: flex; flex-direction: column; gap: 6px; margin-top: 8px; min-width: 0; }
+.mix-strip-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 12px;
+  color: var(--muted);
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mix-strip-head .title { color: var(--text); }
+.mix-strip-head .chevron .icon { width: 14px; height: 14px; }
+.mix-strip-head.open .chevron { transform: rotate(180deg); }
+.mix-strip-note { flex: none; max-width: 50%; margin-left: auto; }
+.mix-strip-none { margin: 0; font-size: 12px; }
+.mix-strip-list { display: flex; gap: 6px; overflow-x: auto; padding-bottom: 4px; }
+.mix-strip-tile {
+  flex: none;
+  width: 168px;
+  display: grid;
+  grid-template-columns: 40px 1fr;
+  gap: 4px 8px;
+  padding: 6px;
+  border-radius: 8px;
+  background: var(--bg);
+  min-width: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.mix-strip-tile .thumb { width: 40px; height: 40px; }
+.mix-strip-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
+.mix-strip-detail { font-size: 11px; font-variant-numeric: tabular-nums; }
+.mix-strip-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }
+.mix-strip-foot .mix-next-score { margin-right: auto; }
+.mix-strip-foot .icon-btn { width: 26px; height: 26px; }
+.mix-strip-foot .icon-btn .icon { width: 14px; height: 14px; }
+@media (hover: hover) and (pointer: fine) {
+  .mix-strip-tile { cursor: grab; }
+  .mix-strip-tile:hover { background: var(--row-hover); }
+}
+
+/* Outside a mix, "replace…" and "insert…" show only on a row's hover, the
+   latter at its foot, over the gap it puts a track in; on a touch screen
+   they are in the row's menu instead, so the queue reads as before. */
+.queue-replace.plain { display: none; }
+.gap-pick { display: none; }
+@media (hover: hover) and (pointer: fine) {
+  .queue-replace.plain { display: inline; visibility: hidden; }
+  .queue-row:hover .queue-replace.plain { visibility: visible; }
+  .gap-pick {
+    position: absolute;
+    right: 44px;
+    bottom: 0;
+    transform: translateY(50%);
+    z-index: 2;
+    padding: 0 6px;
+    border-radius: 8px;
+    background: var(--panel);
+    line-height: 16px;
+  }
+  .gap-pick .link { font-size: 11px; }
+  .queue-row:hover .gap-pick { display: block; }
+}
+
+/* A track dragged over the queue: at each gap still to come, a marker of
+   how well it would mix in there, the combined score of its way in and
+   way out; the one it would drop at drawn larger, with a line across. */
+.queue-card { position: relative; }
+.drop-gap {
+  position: absolute;
+  right: 8px;
+  bottom: 0;
+  transform: translateY(50%);
+  z-index: 3;
+  padding: 0 6px;
+  border-radius: 8px;
+  border: 1px solid currentColor;
+  background: var(--panel);
+  font-size: 10px;
+  line-height: 14px;
+  font-variant-numeric: tabular-nums;
+  pointer-events: none;
+}
+.drop-gap.good { color: var(--path-a); }
+.drop-gap.fair { color: #e0af68; }
+.drop-gap.poor, .drop-gap.none { color: var(--danger); }
+.drop-gap.waiting, .drop-gap.plain, .drop-gap.queued { color: var(--muted); }
+.drop-gap.target { transform: translateY(50%) scale(1.25); font-weight: 600; }
+.drop-gap.target::before {
+  content: "";
+  position: absolute;
+  right: calc(100% + 4px);
+  top: 50%;
+  width: 300px;
+  border-top: 2px solid currentColor;
+}
+.queue-list { overflow-x: hidden; }
+.mix-drag-ghost {
+  position: fixed;
+  left: 0;
+  top: 0;
+  z-index: 1000;
+  max-width: 240px;
+  padding: 4px 10px;
+  border-radius: 8px;
+  background: var(--row-hover);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  pointer-events: none;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
+}
+body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-select: none; -webkit-user-select: none; }
+.hero-drag { display: contents; }
+@media (hover: hover) and (pointer: fine) {
+  .hero-drag .hero-art { cursor: grab; }
+}

@@ -13,9 +13,17 @@
 //! hover. The gestures live in `queue-drag.js`. What has played folds into
 //! one line above the playing segment. Segments are the session's, see
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
+//!
+//! Above the cards, a strip of the tracks that mix best out of the one
+//! playing, see `mix_strip`. Any row still to come can have a track picked
+//! for its place, and any gap after the track playing one put in it, see
+//! `mix_pick`; a track dragged from any list over the queue shows at each of
+//! those gaps how well it would mix in there, see `mix_drag`.
 
 use super::generate::{describe, Generator, Pending, Recipe};
+use super::mix_drag::{use_mix_drag, DropGap};
 use super::mix_edit::{picks_under, remove_row, ways_under, Spot, WayLine};
+use super::mix_strip::MixStrip;
 use super::mix_pick::{EndLine, PickLink, PickUnder};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
 use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_mixed, set_upcoming, skip_group, Player};
@@ -115,6 +123,7 @@ pub fn QueueView() -> Element {
     let generator = use_context::<Generator>();
     let mut queue_open = player.queue_open;
     use_context_provider(|| Folds { open: Signal::new(HashSet::new()), played: Signal::new(false) });
+    use_mix_drag();
 
     // Long-lived: this component stays mounted whether or not the drawer is
     // open, so the channel outlives any one gesture. The script delegates
@@ -236,6 +245,9 @@ pub fn QueueView() -> Element {
                 }
             }
 
+            if total > 0 && shown {
+                MixStrip {}
+            }
             if let Some(pending) = generator.pending.read().clone() {
                 PendingCard { pending }
             }
@@ -495,6 +507,29 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
     // what can be picked for it, see `mix_pick`. Peeked as the lengths are,
     // and only for an opened mix.
     let mixing = run.segment.as_ref().is_some_and(|(group, _)| matches!(group.kind, GroupKind::Mix(_)));
+    // Outside a mix a pick is a plain row, under the card's segment, or
+    // under none for rows in no group.
+    let picked = group.unwrap_or(0);
+    // The row after each, for the gap below it that a dragged track is
+    // dropped in, see `mix_drag`; and whether the row is a track of a mix
+    // still following its plan, where only a track that mixes goes in.
+    let (after, in_mix): (Vec<Option<i64>>, Vec<bool>) = {
+        let queue = player.queue.peek();
+        let groups = player.groups.peek();
+        rows.clone()
+            .map(|row| (queue.get(row + 1).map(|track| track.id), crate::session::mixed_at(&queue, &groups, row).is_some()))
+            .unzip()
+    };
+    // A folded card that is playing or to come takes a dropped track too:
+    // the playing one right after the track playing, any other at its end.
+    let folded_gap = (!opened && !done).then(|| {
+        let queue = player.queue.peek();
+        let at = if playing { index + 1 } else { rows.end };
+        let from = queue.get(at - 1).map(|track| track.id).unwrap_or_default();
+        let to = queue.get(at).map(|track| track.id);
+        let groups = player.groups.peek();
+        (at, from, to, crate::session::mixed_at(&queue, &groups, at - 1).is_some())
+    });
     let (ways, picks) = if opened && mixing {
         let session = Session {
             queue: player.queue.peek().clone(),
@@ -513,6 +548,9 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
             class,
             "data-group": group.map(|id| id.to_string()),
             "data-first": "{first}",
+            if let Some((at, from, to, in_mix)) = folded_gap {
+                DropGap { at, from, to, in_mix }
+            }
             match run.segment.clone() {
                 Some((group, segment)) => rsx! {
                     CardHead { group, segment, current, next, opened, done }
@@ -528,7 +566,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
             }
             if opened {
                 ol { class: "card-rows",
-                    for ((((((row, track), key), length), way), pick), join) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins) {
+                    for ((((((((row, track), key), length), way), pick), join), after), in_mix) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins).zip(after).zip(in_mix) {
                         li {
                             key: "{key}",
                             class: if row == index { "queue-row playing" } else { "queue-row" },
@@ -556,6 +594,10 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                                 span { class: "queue-replace",
                                     PickLink { group, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to mix in here in its place" }
                                 }
+                            } else if !mixing && row > index {
+                                span { class: "queue-replace plain",
+                                    PickLink { group: picked, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to put here in its place" }
+                                }
                             }
                             span { class: "muted duration", "{length}" }
                             button {
@@ -580,8 +622,20 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                             if let Some((group, _, true)) = pick {
                                 EndLine { group, track_id: track.id }
                             }
+                            // Outside a mix, the gap below a row is picked
+                            // for at its foot, on hover.
+                            if !mixing && row >= index {
+                                span { class: "gap-pick",
+                                    PickLink { group: picked, spot: Spot::After(track.id), label: "insert…", hint: "pick a track to put in between this one and the next" }
+                                }
+                            }
+                            if row >= index {
+                                DropGap { at: row + 1, from: track.id, to: after, in_mix }
+                            }
                             if let Some((group, _, _)) = pick {
                                 PickUnder { group, track_id: track.id }
+                            } else if !mixing {
+                                PickUnder { group: picked, track_id: track.id }
                             }
                         }
                     }

@@ -489,6 +489,9 @@ fn QueueItems(index: usize) -> Element {
         .find(|group| group.tracks.contains(&track.id))
         .filter(|group| matches!(group.kind, GroupKind::Mix(_)))
         .map(|group| group.id);
+    // Its segment, which a picker for it is opened under; 0 for a row in
+    // none, as the queue has it.
+    let segment = player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).map_or(0, |group| group.id);
     let can_add = mix.is_none() && index > current && has_mix(player);
     let replaceable = mix.and_then(|_| replaceable(player, index));
 
@@ -563,6 +566,38 @@ fn QueueItems(index: usize) -> Element {
                     }
                 },
                 "Replan the rest from here"
+            }
+        }
+        // Outside a mix, a track picked for this row's place or the gap
+        // below it, see `mix_pick`: what hovering the row offers with a
+        // pointer.
+        if mix.is_none() && index >= current {
+            div { class: "menu-rule" }
+            if index > current {
+                button {
+                    class: "menu-item",
+                    title: "pick a track to put here in its place, the best to mix there first",
+                    onclick: {
+                        let id = track.id;
+                        move |_| {
+                            *super::mix_pick::PICKING.write() = Some((segment, Spot::Replace(id)));
+                            menu.set(None);
+                        }
+                    },
+                    "Replace…"
+                }
+            }
+            button {
+                class: "menu-item",
+                title: "pick a track to put in between this one and the next, the best to mix there first",
+                onclick: {
+                    let id = track.id;
+                    move |_| {
+                        *super::mix_pick::PICKING.write() = Some((segment, Spot::After(id)));
+                        menu.set(None);
+                    }
+                },
+                "Insert after…"
             }
         }
         if can_add {

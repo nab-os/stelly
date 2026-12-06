@@ -1,22 +1,28 @@
-//! Picking a track for a spot in a mix, opened under a row of an opened mix
+//! Picking a track for a spot of the queue, opened under a row of an opened
 //! card: in place of a track still to come ("replace…" on its row, or its
-//! menu), or between two of them ("insert…" on the line that joins them),
-//! or after the last ("add…" under it).
+//! menu), or between two of them ("insert…" on the line that joins them in
+//! a mix, at the foot of the row elsewhere), or after a mix's last ("add…"
+//! under it). Both show on a row's hover where there is a pointer, and are
+//! in the row's menu on a touch screen.
 //!
 //! The picker lists the tracks the server finds going best between the
 //! spot's neighbours, `/api/mix/between`: each with its cover, its title and
 //! artist, how its tempo and key move on the way in and the way out, the
 //! score of each way and the two as one, and the way in to hear, see
 //! `mix_preview`. Under them, a search over the space by title, each track
-//! found weighed there too, or said not to mix there. Choosing one puts it
-//! in by its two ways, the rest of the mix as it was, rendered and landed
-//! as every edit of a mix is, see `mix_edit::fill`.
+//! found weighed there too, or said not to mix there. In a mix, choosing one
+//! puts it in by its two ways, the rest of the mix as it was, rendered and
+//! landed as every edit of a mix is, see `mix_edit::fill`. Anywhere else the
+//! picker weighs the same between the rows either side, those of them
+//! analysed for mixing, but any track not queued can be chosen, mixing or
+//! not: it goes in as a plain row and joins the segment where it lands, see
+//! `mix_edit::place`, and a mixed queue mixes it in where it can.
 //!
-//! One picker is open at a time, across the queue: `PICKING`, by mix and by
-//! the track it is under, so it stays with its row while rows move.
+//! One picker is open at a time, across the queue: `PICKING`, by segment and
+//! by the track it is under, so it stays with its row while rows move.
 
 use super::generate::Generator;
-use super::mix_edit::{fill, opening, Opening, Spot};
+use super::mix_edit::{fill, opening, place, Opening, Spot};
 use super::mix_next::{drops_note, key_move, score_class, tempo_change};
 use super::mix_preview::{use_previews, Hear, HearLine};
 use super::player::Player;
@@ -26,7 +32,7 @@ use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 
-/// The spot a track is being picked for, and its mix: one at a time.
+/// The spot a track is being picked for, and its segment: one at a time.
 pub static PICKING: GlobalSignal<Option<(u64, Spot)>> = Signal::global(|| None);
 
 /// How many of the best bridges are listed: enough to choose from, few
@@ -47,11 +53,14 @@ struct Candidate {
     refused: Option<String>,
 }
 
-/// The keys of the spot's neighbours, for the key moves.
+/// The keys of the spot's neighbours, for the key moves, and whether
+/// neither has a mix analysis to weigh anything against, which only a spot
+/// outside a mix can have.
 #[derive(Clone, Debug, Default, PartialEq)]
 struct Ends {
     from: Option<String>,
     to: Option<String>,
+    unweighed: bool,
 }
 
 /// A link that opens the picker for `spot`, or closes it when it is open.
@@ -141,7 +150,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
         return rsx! {
             div { class: "mix-pick clickable", onclick: move |event: Event<MouseData>| event.stop_propagation(),
                 div { class: "mix-pick-head",
-                    span { class: "muted", "this part of the mix is playing, or has played: it can no longer change" }
+                    span { class: "muted", "this part of the queue is playing, or has played: it can no longer change" }
                     button { class: "icon-btn", title: "close", onclick: close, {icons::close()} }
                 }
             }
@@ -166,6 +175,9 @@ fn Picker(group: u64, spot: Spot) -> Element {
             match &*ranked.read() {
                 None => rsx! { p { class: "muted mix-pick-note", "weighing what goes here…" } },
                 Some(Err(err)) => rsx! { p { class: "muted mix-pick-note", "{err}" } },
+                Some(Ok((list, ends))) if list.is_empty() && ends.unweighed => rsx! {
+                    p { class: "muted mix-pick-note", "neither track either side is analysed for mixing: search for one to put here below" }
+                },
                 Some(Ok((list, _))) if list.is_empty() => rsx! {
                     p { class: "muted mix-pick-note", "nothing analysed for mixing goes well here: search for one below" }
                 },
@@ -215,6 +227,10 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
         None => (super::side::title_for(id), String::new(), super::side::cover_for(id)),
     };
     let fits = refused.is_none() && bridge.is_some();
+    // Outside a mix any track not queued goes in, mixing there or not.
+    let plain = opened.gap.is_none();
+    let choosable = if plain { !opened.except.contains(&id) } else { fits };
+    let chosen = track.as_ref().map(super::generate::as_remote).or_else(|| super::space_track(id));
     let into = bridge.as_ref().and_then(|bridge| bridge.into.clone());
     let out = bridge.as_ref().and_then(|bridge| bridge.out.clone());
     let into_line = into.as_ref().map(|way| way_line("in", way, ends.from.as_deref(), camelot.as_deref()));
@@ -224,7 +240,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
     let from = opened.from;
 
     rsx! {
-        li { class: if fits { "mix-pick-row" } else { "mix-pick-row refused" },
+        li { class: if choosable { "mix-pick-row" } else { "mix-pick-row refused" },
             Cover { url: image, class: "thumb" }
             div { class: "mix-pick-main",
                 span { class: "title ellipsis",
@@ -257,15 +273,30 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                 if let (Some(from), Some(way)) = (from, into.clone().filter(|_| fits)) {
                     Hear { from, way }
                 }
-                if let Some(bridge) = bridge.filter(|_| fits) {
+                if let (false, Some(bridge)) = (plain, bridge.filter(|_| fits)) {
                     button {
                         class: "mix-pick-choose",
                         title: "put it in the mix here",
                         disabled: busy,
+                        onclick: {
+                            let opened = opened.clone();
+                            move |event: Event<MouseData>| {
+                                event.stop_propagation();
+                                *PICKING.write() = None;
+                                fill(player, generator, group, spot, &opened, bridge.clone());
+                            }
+                        },
+                        "choose"
+                    }
+                }
+                if let (true, Some(chosen)) = (plain && choosable, chosen) {
+                    button {
+                        class: "mix-pick-choose",
+                        title: if fits { "put it in the queue here" } else { "put it in the queue here, cut rather than mixed" },
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
                             *PICKING.write() = None;
-                            fill(player, generator, group, spot, &opened, bridge.clone());
+                            place(player, generator, group, spot, &opened, chosen.clone());
                         },
                         "choose"
                     }
@@ -287,6 +318,15 @@ fn headings(spot: Spot, opened: &Opening, title: impl Fn(i64) -> String) -> (Str
         Spot::Replace(id) => format!("In place of {}", title(id)),
         Spot::After(_) => "A track to put in".to_string(),
     };
+    if opened.gap.is_none() {
+        let place = match (opened.from, opened.to) {
+            (Some(from), Some(to)) => format!("between {} and {}", title(from), title(to)),
+            (Some(from), None) => format!("after {}, at the end of the queue", title(from)),
+            (None, Some(to)) => format!("before {}", title(to)),
+            (None, None) => String::new(),
+        };
+        return (heading, place);
+    }
     (heading, place)
 }
 
@@ -305,20 +345,43 @@ fn known_title(player: Player, id: i64) -> String {
     queue.iter().find(|track| track.id == id).map_or_else(|| super::side::title_for(id), |track| track.title.clone())
 }
 
+/// The spot as it is weighed: in a mix as it is, both sides analysed; outside
+/// one, only its sides that have a mix analysis, asked once, `None` when
+/// neither has. The server refuses a side it has no analysis of.
+async fn weighed(opened: &Opening) -> Option<Opening> {
+    if opened.gap.is_some() {
+        return Some(opened.clone());
+    }
+    let sides: Vec<i64> = opened.from.into_iter().chain(opened.to).collect();
+    let analysed: Vec<i64> = backend().mix_briefs(sides).await.unwrap_or_default().into_iter().map(|brief| brief.track_id).collect();
+    weighed_sides(opened, &analysed)
+}
+
+/// `opened` with only its sides in `analysed`, `None` when that is neither.
+fn weighed_sides(opened: &Opening, analysed: &[i64]) -> Option<Opening> {
+    let keep = |side: Option<i64>| side.filter(|id| analysed.contains(id));
+    let (from, to) = (keep(opened.from), keep(opened.to));
+    (from.is_some() || to.is_some()).then(|| Opening { from, to, ..opened.clone() })
+}
+
 /// The best bridges for the spot, with the rows and keys of their tracks
 /// and the neighbours' keys.
 async fn ranked(opened: &Opening) -> Result<(Vec<Candidate>, Ends), String> {
+    let Some(weighing) = weighed(opened).await else {
+        return Ok((Vec::new(), Ends { unweighed: true, ..Ends::default() }));
+    };
     let bridges = backend()
-        .mix_between(opened.from, opened.to, SHOWN, &opened.except, None)
+        .mix_between(weighing.from, weighing.to, SHOWN, &weighing.except, None)
         .await
         .map_err(|err| format!("{err:#}"))?;
     let ids: Vec<i64> = bridges.iter().map(|bridge| bridge.track_id).collect();
-    let (rows, keys) = described(opened, ids.clone()).await;
+    let (rows, keys) = described(&weighing, ids.clone()).await;
     let bridges: HashMap<i64, MixBridge> = bridges.into_iter().map(|bridge| (bridge.track_id, bridge)).collect();
-    Ok((candidates(&ids, rows, &keys, bridges, opened), ends(opened, &keys)))
+    Ok((candidates(&ids, rows, &keys, bridges, &weighing), ends(&weighing, &keys)))
 }
 
-/// The tracks a search of the space finds, each weighed at the spot.
+/// The tracks a search of the space finds, each weighed at the spot, when
+/// there is anything either side to weigh it against.
 async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends), String> {
     let found = backend().space_search(text, SpaceSort::Rank, false, FOUND).await.map_err(|err| format!("{err:#}"))?;
     super::remember(&found.tracks);
@@ -326,12 +389,28 @@ async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends)
     if ids.is_empty() {
         return Ok((Vec::new(), Ends::default()));
     }
-    let weighed = backend().mix_between(opened.from, opened.to, ids.len(), &[], Some(&ids));
-    let (weighed, keys) = futures_util::future::join(weighed, briefs(opened, ids.clone())).await;
+    let Some(weighing) = weighed(opened).await else {
+        // Nothing either side to weigh against: each is only said to be
+        // queued already or not.
+        let unweighed = ids
+            .iter()
+            .zip(found.tracks)
+            .map(|(&id, track)| Candidate {
+                id,
+                track: Some(track),
+                camelot: None,
+                bridge: None,
+                refused: opened.except.contains(&id).then(|| "in the queue already".to_string()),
+            })
+            .collect();
+        return Ok((unweighed, Ends { unweighed: true, ..Ends::default() }));
+    };
+    let asked = backend().mix_between(weighing.from, weighing.to, ids.len(), &[], Some(&ids));
+    let (asked, keys) = futures_util::future::join(asked, briefs(&weighing, ids.clone())).await;
     let bridges: HashMap<i64, MixBridge> =
-        weighed.map_err(|err| format!("{err:#}"))?.into_iter().map(|bridge| (bridge.track_id, bridge)).collect();
+        asked.map_err(|err| format!("{err:#}"))?.into_iter().map(|bridge| (bridge.track_id, bridge)).collect();
     let keys = keyed(keys);
-    Ok((candidates(&ids, found.tracks, &keys, bridges, opened), ends(opened, &keys)))
+    Ok((candidates(&ids, found.tracks, &keys, bridges, &weighing), ends(&weighing, &keys)))
 }
 
 /// The rows of `ids` in the space, remembered, and the keys of those and of
@@ -355,7 +434,7 @@ fn keyed(briefs: anyhow::Result<Vec<MixBrief>>) -> HashMap<i64, Option<String>> 
 
 fn ends(opened: &Opening, keys: &HashMap<i64, Option<String>>) -> Ends {
     let key = |id: Option<i64>| id.and_then(|id| keys.get(&id).cloned().flatten());
-    Ends { from: key(opened.from), to: key(opened.to) }
+    Ends { from: key(opened.from), to: key(opened.to), unweighed: false }
 }
 
 /// Each of `ids`, in order, with its row, key and bridge, and why it cannot
@@ -382,7 +461,7 @@ fn candidates(
 /// when it can.
 fn refusal(id: i64, bridge: Option<&MixBridge>, opened: &Opening) -> Option<String> {
     if opened.except.contains(&id) {
-        return Some("in the mix already, or played".into());
+        return Some(if opened.gap.is_some() { "in the mix already, or played" } else { "in the queue already" }.into());
     }
     let Some(bridge) = bridge else {
         return Some("not analysed for mixing".into());
@@ -401,7 +480,7 @@ mod tests {
     use stelly_core::mix_edit::Gap;
 
     fn opened(from: Option<i64>, to: Option<i64>) -> Opening {
-        Opening { gap: Gap::After(0), from, to, except: vec![1, 2, 3] }
+        Opening { gap: Some(Gap::After(0)), from, to, except: vec![1, 2, 3] }
     }
 
     fn way(to: i64) -> MixWay {
@@ -442,7 +521,19 @@ mod tests {
         assert_eq!(got[0].refused.as_deref(), Some("not analysed for mixing"));
         assert!(got[0].track.is_none());
         assert_eq!((got[1].refused.clone(), got[1].camelot.as_deref()), (None, Some("6A")));
-        assert_eq!(ends(&asked, &keys), Ends { from: Some("5A".into()), to: None });
+        assert_eq!(ends(&asked, &keys), Ends { from: Some("5A".into()), to: None, unweighed: false });
+    }
+
+    #[test]
+    fn a_plain_spot_is_weighed_against_its_analysed_sides_only() {
+        let plain = Opening { gap: None, ..opened(Some(1), Some(2)) };
+        assert_eq!(weighed_sides(&plain, &[1, 2]), Some(plain.clone()));
+        assert_eq!(weighed_sides(&plain, &[2]).map(|o| (o.from, o.to)), Some((None, Some(2))));
+        assert_eq!(weighed_sides(&plain, &[7]), None);
+        // Queued already, outside a mix, is said so.
+        assert_eq!(refusal(3, None, &plain).as_deref(), Some("in the queue already"));
+        let title = |id: i64| format!("t{id}");
+        assert_eq!(headings(Spot::After(1), &Opening { to: None, ..plain.clone() }, title).1, "after t1, at the end of the queue");
     }
 
     #[test]

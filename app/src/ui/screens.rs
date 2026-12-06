@@ -263,6 +263,7 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
     if in_space {
         super::glimpse(&track);
     }
+    super::mix_drag::offer(&track);
     use_effect(move || {
         if in_space {
             selection.set(Some(seed));
@@ -275,7 +276,14 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
     rsx! {
         div { class: "page",
             div { class: "hero",
-                Cover { url: track.image.clone(), class: "hero-art eager" }
+                // Dragged by its cover onto the queue, see `mix_drag`.
+                div {
+                    class: "hero-drag",
+                    "data-mix-drag": "",
+                    "data-track": "{track.id}",
+                    title: "drag it into the queue",
+                    Cover { url: track.image.clone(), class: "hero-art eager" }
+                }
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{track.title}" }
                     {artist_link(library, track.artist_id, track.artist.clone(), "hero-line")}

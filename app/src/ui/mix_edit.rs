@@ -26,7 +26,7 @@
 //! by the ways the server weighed it there with, the rest as it was.
 
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
-use super::player::{queue_after, queue_section, remove_at, Player};
+use super::player::{place_at, play_next, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay};
 use crate::backend::backend;
@@ -318,8 +318,15 @@ pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) 
 /// Mix `track` into the mix playing, or the next one to come, right after
 /// the track it is on, see the module's comment.
 pub fn add_to_mix(player: Player, generator: Generator, track: RemoteTrack) {
+    let Some(group) = target(&snapshot(player)) else { return };
+    mix_in(player, generator, group, track);
+}
+
+/// Mix `track` into mix `group` right after the track it is on: what
+/// `add_to_mix` does to the mix it finds, and the queue's strip of what to
+/// mix next to the mix playing.
+pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTrack) {
     let session = snapshot(player);
-    let Some(group) = target(&session) else { return };
     let Some(mix) = segment(&session, group) else { return };
     let mut generator = generator;
     if mix.tracks().contains(&track.id) {
@@ -440,10 +447,12 @@ impl Spot {
 
 /// What a picker for a spot asks the server with: the gap in the plan, the
 /// tracks either side of it, and the tracks a pick may not be, the mix's
-/// own and what the queue has played.
+/// own and what the queue has played. A spot outside a mix has no gap: the
+/// tracks either side are the queue's rows, and a pick may be no track the
+/// queue holds.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Opening {
-    pub gap: Gap,
+    pub gap: Option<Gap>,
     pub from: Option<i64>,
     pub to: Option<i64>,
     pub except: Vec<i64>,
@@ -464,18 +473,82 @@ fn gap_of(session: &Session, group: u64, mix: &MixSegment, spot: Spot) -> Option
     open_from(session, group, mix).is_some_and(|open| open <= gap.first_change()).then_some(gap)
 }
 
-/// What a picker for `spot` in mix `group` asks with, when it can still be
-/// changed.
+/// The mix a spot is in, when its row is a track of one that still follows
+/// its plan: a pick there goes in by the mix's ways, rendered as an edit.
+/// Anywhere else a pick is a plain row of the queue, see `plain_opening`.
+pub fn mix_of_spot(session: &Session, spot: Spot) -> Option<u64> {
+    let row = session.queue.iter().position(|track| track.id == spot.track())?;
+    session.mixed(row).map(|here| here.group)
+}
+
+/// What a picker for `spot` asks with, when it can still be changed: in mix
+/// `group` when the spot is one of its, else among the queue's rows.
 pub fn opening(player: Player, group: u64, spot: Spot) -> Option<Opening> {
     let session = snapshot(player);
-    let mix = segment(&session, group)?;
-    let gap = gap_of(&session, group, &mix, spot)?;
+    match mix_of_spot(&session, spot) {
+        Some(mix) if mix == group => mix_opening(&session, group, spot),
+        Some(_) => None,
+        None => plain_opening(&session, spot),
+    }
+}
+
+fn mix_opening(session: &Session, group: u64, spot: Spot) -> Option<Opening> {
+    let mix = segment(session, group)?;
+    let gap = gap_of(session, group, &mix, spot)?;
     let (from, to) = gap.ends(&mix.plan());
-    let mut except = played(&session);
+    let mut except = played(session);
     except.extend(mix.tracks());
     let mut except: Vec<i64> = except.into_iter().collect();
     except.sort_unstable();
-    Some(Opening { gap, from, to, except })
+    Some(Opening { gap: Some(gap), from, to, except })
+}
+
+/// A spot among the queue's plain rows: in place of a row still to come,
+/// between the row before it and the one after; or after the track playing
+/// or one to come, between it and the next row. The tracks either side are
+/// what is weighed, whatever their segments, and a pick may be no track the
+/// queue holds, since a queue never holds one twice.
+pub fn plain_opening(session: &Session, spot: Spot) -> Option<Opening> {
+    let row = session.queue.iter().position(|track| track.id == spot.track())?;
+    let id = |at: usize| session.queue.get(at).map(|track| track.id);
+    let (from, to) = match spot {
+        Spot::Replace(_) if row > session.index => (id(row - 1), id(row + 1)),
+        Spot::After(_) if row >= session.index => (id(row), id(row + 1)),
+        _ => return None,
+    };
+    let mut except: Vec<i64> = session.queue.iter().map(|track| track.id).collect();
+    except.sort_unstable();
+    except.dedup();
+    Some(Opening { gap: None, from, to, except })
+}
+
+/// Where in the queue a plain pick for `spot` goes: the row it replaces, or
+/// the one it goes in before, and whether it replaces it.
+fn plain_place(session: &Session, spot: Spot) -> Option<(usize, bool)> {
+    let row = session.queue.iter().position(|track| track.id == spot.track())?;
+    Some(match spot {
+        Spot::Replace(_) => (row, true),
+        Spot::After(_) => (row + 1, false),
+    })
+}
+
+/// Put `track` in the queue at a plain `spot`, the picker having been opened
+/// with `opened`: unless the queue has changed around the spot since. It
+/// joins the segment where it lands, see `Op::Place`.
+pub fn place(player: Player, generator: Generator, group: u64, spot: Spot, opened: &Opening, track: RemoteTrack) {
+    let session = snapshot(player);
+    let now = plain_opening(&session, spot);
+    if now.as_ref().map(|now| (now.from, now.to)) != Some((opened.from, opened.to)) {
+        say(generator, group, "the queue changed around there meanwhile: pick again".into());
+        return;
+    }
+    if session.queue.iter().any(|queued| queued.id == track.id) {
+        say(generator, group, format!("{} is in the queue already", track.title));
+        return;
+    }
+    if let Some((at, replace)) = plain_place(&session, spot) {
+        place_at(player, track, at, replace);
+    }
 }
 
 /// For each row of a run, its mix and whether a track can be picked in its
@@ -532,7 +605,71 @@ pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened
     edit(player, generator, group, doing, async move { Ok(plan) }, None);
 }
 
-/// Say `message` on mix `group`'s card, as a failure.
+/// Put `track` next, as the queue's strip of what to mix next does: into
+/// the mix the track playing is a track of, right after it, see `mix_in`;
+/// anywhere else as a plain play next, which a mixed queue then mixes.
+pub fn put_next(player: Player, generator: Generator, track: RemoteTrack) {
+    let session = snapshot(player);
+    match session.mixed(session.index) {
+        Some(here) => mix_in(player, generator, here.group, track),
+        None => play_next(player, vec![track]),
+    }
+}
+
+/// How a track dropped at row `at` goes in, the row before it being `from`:
+/// by mix `group`'s ways, opened there as `Opening`, when `from` is a track
+/// of a mix still following its plan, or plainly. `None` when nothing goes
+/// in there: before the track playing, or past the end.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Landing {
+    Mix { group: u64, from: i64, opened: Option<Opening> },
+    Plain,
+}
+
+/// Where a track dropped at row `at` lands, see `Landing`.
+pub fn landing(session: &Session, at: usize) -> Option<Landing> {
+    if at <= session.index || at > session.queue.len() {
+        return None;
+    }
+    let from = session.queue[at - 1].id;
+    let spot = Spot::After(from);
+    Some(match mix_of_spot(session, spot) {
+        Some(group) => Landing::Mix { group, from, opened: mix_opening(session, group, spot) },
+        None => Landing::Plain,
+    })
+}
+
+/// Drop `track` at row `at`, weighed there as `fit`, as dragging it over
+/// the queue does: into a mix by the ways it was weighed with, when the row
+/// before is a track of one, refused when it does not mix in there or the
+/// mix can no longer change there; anywhere else as a plain row, which joins
+/// the segment where it lands.
+pub fn drop_at(player: Player, generator: Generator, at: usize, track: RemoteTrack, fit: Option<MixBridge>) {
+    let session = snapshot(player);
+    let Some(landing) = landing(&session, at) else { return };
+    let near = session.group_of(session.queue[at - 1].id).map_or(0, |group| group.id);
+    if session.queue.iter().any(|queued| queued.id == track.id) {
+        say(generator, near, format!("{} is in the queue already", track.title));
+        return;
+    }
+    match landing {
+        Landing::Plain => place_at(player, track, at, false),
+        Landing::Mix { group, opened: None, .. } => {
+            say(generator, group, format!("the mix can no longer change where {} was dropped", track.title));
+        }
+        Landing::Mix { group, from, opened: Some(opened) } => {
+            // Weighed against the queue's next row; at the mix's end, the
+            // mix has none to go out into.
+            let bridge = fit.map(|fit| MixBridge { out: fit.out.filter(|_| opened.to.is_some()), ..fit });
+            match bridge.filter(|bridge| bridge.fits(opened.from.is_some(), opened.to.is_some())) {
+                Some(bridge) => fill(player, generator, group, Spot::After(from), &opened, bridge),
+                None => say(generator, group, format!("{} does not mix in there", track.title)),
+            }
+        }
+    }
+}
+
+/// Say `message` on segment `group`'s card, as a failure.
 fn say(generator: Generator, group: u64, message: String) {
     let mut generator = generator;
     generator.about.set(Some(group));
@@ -706,6 +843,39 @@ mod tests {
         assert_eq!(picks(&session)[1], Some((true, false)));
         let gap = gap_of(&session, 2, &mix, Spot::Replace(11)).unwrap();
         assert_eq!(gap.ends(&mix.plan()), (None, Some(12)));
+    }
+
+    #[test]
+    fn a_spot_outside_a_mix_is_among_the_queues_rows() {
+        let session = mixing();
+        // 5 follows the mix's last track, 13, at the end of the queue.
+        let replace = plain_opening(&session, Spot::Replace(5)).unwrap();
+        assert_eq!((replace.gap, replace.from, replace.to), (None, Some(13), None));
+        assert_eq!(replace.except, vec![1, 5, 11, 12, 13], "nothing the queue holds");
+        assert_eq!(plain_place(&session, Spot::Replace(5)), Some((4, true)));
+        assert_eq!(plain_place(&session, Spot::After(5)), Some((5, false)));
+        // Played: nothing in its place, and nothing after it but what plays.
+        assert_eq!(plain_opening(&session, Spot::Replace(1)), None);
+        assert_eq!(plain_opening(&session, Spot::After(1)), None);
+        assert_eq!(mix_of_spot(&session, Spot::After(12)), Some(2));
+        assert_eq!(mix_of_spot(&session, Spot::After(5)), None);
+    }
+
+    #[test]
+    fn a_dropped_track_lands_in_a_mix_after_one_of_its_tracks_else_plainly() {
+        let session = mixing();
+        assert_eq!(landing(&session, 1), None, "before the track playing");
+        assert_eq!(landing(&session, 6), None, "past the end");
+        assert_eq!(landing(&session, 5), Some(Landing::Plain));
+        let Some(Landing::Mix { group, from, opened: Some(opened) }) = landing(&session, 3) else { panic!("in the mix") };
+        assert_eq!((group, from, opened.gap, opened.from, opened.to), (2, 12, Some(Gap::After(1)), Some(12), Some(13)));
+        // After the mix's last track, before 5: onto the mix's end.
+        let Some(Landing::Mix { opened: Some(opened), .. }) = landing(&session, 4) else { panic!("at the mix's end") };
+        assert_eq!((opened.from, opened.to), (Some(13), None));
+        // Right after 11 while it mixes out: the mix can no longer change.
+        let mut mixing_out = mixing();
+        mixing_out.position = 105.0;
+        assert_eq!(landing(&mixing_out, 2), Some(Landing::Mix { group: 2, from: 11, opened: None }));
     }
 
     #[test]
