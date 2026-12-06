@@ -176,7 +176,7 @@ fn minutes(seconds: f64) -> String {
 /// How much the next track is sped up or slowed down to meet this one, in
 /// percent of its own tempo. `ratio` is its tempo over the one it plays at,
 /// so a ratio over 1 is a slow down.
-fn tempo_change(ratio: f64) -> Option<String> {
+pub(super) fn tempo_change(ratio: f64) -> Option<String> {
     if !ratio.is_finite() || ratio <= 0.0 {
         return None;
     }
@@ -186,7 +186,7 @@ fn tempo_change(ratio: f64) -> Option<String> {
 
 /// How far the key moves round the Camelot wheel, "5A → 6A (1 step)", or
 /// only the steps when either key is unknown.
-fn key_move(from: Option<&str>, to: Option<&str>, steps: Option<u32>) -> Option<String> {
+pub(super) fn key_move(from: Option<&str>, to: Option<&str>, steps: Option<u32>) -> Option<String> {
     let steps = steps.map(|n| match n {
         0 => "same key".to_string(),
         1 => "1 step".to_string(),

@@ -1,6 +1,7 @@
-//! Editing a mix segment from the queue: keeping it to a track and planning
-//! the rest anew, mixing a track in, dropping one, and the line between two
-//! of its rows that says how one mixes into the next.
+//! Editing a mix segment from the queue: putting a picked track in place of
+//! one or between two, keeping it to a track and planning the rest anew,
+//! mixing a track in, dropping one, and the line between two of its rows
+//! that says how one mixes into the next.
 //!
 //! Every edit is a new plan made of the old one's start and something new,
 //! see `stelly_core::mix_edit`, rendered by the server as a stream of its
@@ -21,12 +22,13 @@
 //! of the mix. When there is no way out of it into the next track, the rest
 //! is planned anew from it. Dropping a track mixes the track before it
 //! straight into the one after it, or plans anew from the one before when
-//! the two do not mix.
+//! the two do not mix. A track picked for a spot, see `mix_pick`, goes in
+//! by the ways the server weighed it there with, the rest as it was.
 
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
 use super::player::{queue_section, remove_at, Player};
 use super::side::title_for;
-use crate::api::{MixPlan, MixSetRequest, MixWay};
+use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, MixSegment, Session};
@@ -34,7 +36,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use std::future::Future;
-use stelly_core::mix_edit::{dropped, first_change, inserted, joined, unrepeated, way_to};
+use stelly_core::mix_edit::{bridged, dropped, first_change, inserted, joined, unrepeated, way_to, Gap};
 
 /// How many of a track's best ways out are asked for when looking for the
 /// way into one track: enough to reach most of those within its tempo.
@@ -241,18 +243,12 @@ pub fn add_to_mix(player: Player, generator: Generator, track: RemoteTrack) {
     let Some(group) = target(&session) else { return };
     let Some(mix) = segment(&session, group) else { return };
     let mut generator = generator;
-    let say = |message: String| {
-        let mut generator = generator;
-        generator.about.set(Some(group));
-        generator.failed.set(true);
-        generator.status.set(Some(message));
-    };
     if mix.tracks().contains(&track.id) {
-        say(format!("{} is in the mix already", track.title));
+        say(generator, group, format!("{} is in the mix already", track.title));
         return;
     }
     if played(&session).contains(&track.id) {
-        say(format!("{} has played already", track.title));
+        say(generator, group, format!("{} has played already", track.title));
         return;
     }
     let Some(anchor) = open_from(&session, group, &mix) else { return };
@@ -321,10 +317,7 @@ pub fn remove_row(player: Player, generator: Generator, row: usize) {
         }
     });
     if open_from(&session, group, &mix).is_some_and(|open| cue > 0 && open > cue - 1) {
-        let mut generator = generator;
-        generator.about.set(Some(group));
-        generator.failed.set(true);
-        generator.status.set(Some(format!("the mix is already mixing into {}", name(&session, dropping))));
+        say(generator, group, format!("the mix is already mixing into {}", name(&session, dropping)));
         return;
     }
     let doing = format!("dropping {}…", name(&session, dropping));
@@ -347,6 +340,125 @@ pub fn remove_row(player: Player, generator: Generator, row: usize) {
         }
     };
     edit(player, generator, group, doing, plan, Some(otherwise));
+}
+
+/// Where in a mix a track is being picked for, by its tracks rather than
+/// their places, which an edit moves: in place of a track, or after one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Spot {
+    Replace(i64),
+    After(i64),
+}
+
+impl Spot {
+    /// The track it is under in the queue.
+    pub fn track(self) -> i64 {
+        match self {
+            Spot::Replace(id) | Spot::After(id) => id,
+        }
+    }
+}
+
+/// What a picker for a spot asks the server with: the gap in the plan, the
+/// tracks either side of it, and the tracks a pick may not be, the mix's
+/// own and what the queue has played.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Opening {
+    pub gap: Gap,
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    pub except: Vec<i64>,
+}
+
+/// The gap `spot` is in mix `group`, when it can still be changed: a track
+/// still to come, following the plan, whose way in is not being heard yet,
+/// for a replacement; a track not played, following the plan, not mixing
+/// out yet, for one put in after it.
+fn gap_of(session: &Session, group: u64, mix: &MixSegment, spot: Spot) -> Option<Gap> {
+    let row = session.queue.iter().position(|track| track.id == spot.track())?;
+    let here = session.mixed(row).filter(|here| here.group == group)?;
+    let gap = match spot {
+        Spot::Replace(_) if row > session.index => Gap::Replace(here.cue),
+        Spot::After(_) if row >= session.index => Gap::After(here.cue),
+        _ => return None,
+    };
+    open_from(session, group, mix).is_some_and(|open| open <= gap.first_change()).then_some(gap)
+}
+
+/// What a picker for `spot` in mix `group` asks with, when it can still be
+/// changed.
+pub fn opening(player: Player, group: u64, spot: Spot) -> Option<Opening> {
+    let session = snapshot(player);
+    let mix = segment(&session, group)?;
+    let gap = gap_of(&session, group, &mix, spot)?;
+    let (from, to) = gap.ends(&mix.plan());
+    let mut except = played(&session);
+    except.extend(mix.tracks());
+    let mut except: Vec<i64> = except.into_iter().collect();
+    except.sort_unstable();
+    Some(Opening { gap, from, to, except })
+}
+
+/// For each row of a run, its mix and whether a track can be picked in its
+/// place, and whether it is its mix's last track with one to be put in
+/// after it: what an opened mix card offers on its rows, beside the lines
+/// `ways_under` gives.
+pub fn picks_under(session: &Session, rows: std::ops::Range<usize>) -> Vec<Option<(u64, bool, bool)>> {
+    rows.map(|row| {
+        let here = session.mixed(row)?;
+        let mix = segment(session, here.group)?;
+        let id = mix.cues.get(here.cue)?.track_id;
+        let replace = gap_of(session, here.group, &mix, Spot::Replace(id)).is_some();
+        let end = here.cue + 1 == mix.cues.len() && gap_of(session, here.group, &mix, Spot::After(id)).is_some();
+        Some((here.group, replace, end))
+    })
+    .collect()
+}
+
+/// The mix and the track of the row at `row`, when a track can be picked in
+/// its place: for its menu.
+pub fn replaceable(player: Player, row: usize) -> Option<(u64, i64)> {
+    let session = snapshot(player);
+    let (group, replace, _) = picks_under(&session, row..row + 1).pop().flatten()?;
+    replace.then(|| (group, session.queue[row].id))
+}
+
+/// Put `bridge`'s track in mix `group` at `spot`, by its ways, the picker
+/// having been opened with `opened`: unless the mix has changed around the
+/// spot since, or moved on into it.
+pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened: &Opening, bridge: MixBridge) {
+    let session = snapshot(player);
+    let Some(mix) = segment(&session, group) else { return };
+    let title = name(&session, bridge.track_id);
+    let Some(gap) = gap_of(&session, group, &mix, spot) else {
+        say(generator, group, format!("the mix has moved on past where {title} was to go"));
+        return;
+    };
+    if gap.ends(&mix.plan()) != (opened.from, opened.to) {
+        say(generator, group, "the mix was changed meanwhile: pick again".into());
+        return;
+    }
+    if played(&session).contains(&bridge.track_id) {
+        say(generator, group, format!("{title} has played already"));
+        return;
+    }
+    let Some(plan) = bridged(mix.plan(), gap, &bridge) else {
+        say(generator, group, format!("{title} does not mix in there"));
+        return;
+    };
+    let doing = match spot {
+        Spot::Replace(old) => format!("putting {title} in place of {}…", name(&session, old)),
+        Spot::After(after) => format!("putting {title} in after {}…", name(&session, after)),
+    };
+    edit(player, generator, group, doing, async move { Ok(plan) }, None);
+}
+
+/// Say `message` on mix `group`'s card, as a failure.
+fn say(generator: Generator, group: u64, message: String) {
+    let mut generator = generator;
+    generator.about.set(Some(group));
+    generator.failed.set(true);
+    generator.status.set(Some(message));
 }
 
 /// A tempo ratio as the change heard, signed: the incoming track slowed
@@ -388,12 +500,10 @@ pub fn way_words(way: &MixWay) -> String {
 }
 
 /// The line under a row of a mix that goes on into the next row: how it
-/// does, and, while that can still change, a way to plan the rest anew from
-/// the row. A click on it is not a click on the row.
+/// does, and, while that can still change, a way to pick a track to put in
+/// between the two, see `mix_pick`. A click on it is not a click on the row.
 #[component]
 pub fn WayLine(group: u64, track_id: i64, way: MixWay, open: bool) -> Element {
-    let player = use_context::<Player>();
-    let generator = use_context::<Generator>();
     let words = way_words(&way);
     let mut hint = format!("out at {} of this track, into the next at {}", clock(way.out_at.0), clock(way.into_at.0));
     if way.cuts_drop {
@@ -410,16 +520,7 @@ pub fn WayLine(group: u64, track_id: i64, way: MixWay, open: bool) -> Element {
                 span { class: "way-warn", title: "a drop falls inside the transition", "drop" }
             }
             if open {
-                button {
-                    class: "link",
-                    title: "keep the mix as it is to this track and plan the rest anew from it",
-                    disabled: *generator.busy.read(),
-                    onclick: move |event: Event<MouseData>| {
-                        event.stop_propagation();
-                        keep_to(player, generator, group, track_id);
-                    },
-                    "replan from here"
-                }
+                super::mix_pick::PickLink { group, spot: Spot::After(track_id), label: "insert…", hint: "pick a track to mix in between these two" }
             }
         }
     }
@@ -498,6 +599,33 @@ mod tests {
         assert_eq!(droppable(&session, 3).map(|(group, _, cue)| (group, cue)), Some((2, 2)));
         assert_eq!(droppable(&session, 1), None, "playing");
         assert_eq!(droppable(&session, 4), None, "not in a mix");
+    }
+
+    #[test]
+    fn a_track_is_picked_only_where_the_mix_can_still_change() {
+        let mut session = mixing();
+        let picks = |session: &Session| -> Vec<Option<(bool, bool)>> {
+            picks_under(session, 0..5).into_iter().map(|pick| pick.map(|(_, replace, end)| (replace, end))).collect()
+        };
+        // 11 playing: not replaced; 12 and 13 still to come; after 13, the end.
+        assert_eq!(picks(&session), vec![None, Some((false, false)), Some((true, false)), Some((true, true)), None]);
+        // 11 mixing out into 12: the way into 12 is heard already.
+        session.position = 105.0;
+        assert_eq!(picks(&session), vec![None, Some((false, false)), Some((false, false)), Some((true, true)), None]);
+        let mix = segment(&session, 2).unwrap();
+        assert_eq!(gap_of(&session, 2, &mix, Spot::After(11)), None, "11 is mixing out");
+        assert_eq!(gap_of(&session, 2, &mix, Spot::After(12)), Some(Gap::After(1)));
+        assert_eq!(gap_of(&session, 2, &mix, Spot::Replace(13)), Some(Gap::Replace(2)));
+        assert_eq!(gap_of(&session, 1, &mix, Spot::Replace(13)), None, "another mix's");
+
+        // Not playing yet, its first track can be replaced, with nothing
+        // before it to mix in from.
+        session.index = 0;
+        session.position = 0.0;
+        let mix = segment(&session, 2).unwrap();
+        assert_eq!(picks(&session)[1], Some((true, false)));
+        let gap = gap_of(&session, 2, &mix, Spot::Replace(11)).unwrap();
+        assert_eq!(gap.ends(&mix.plan()), (None, Some(12)));
     }
 
     #[test]

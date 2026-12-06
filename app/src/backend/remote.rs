@@ -5,7 +5,7 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBrief, MixPlan, MixQueue, MixRender,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixPlan, MixQueue, MixRender,
     MixSelect, MixSetRequest, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
@@ -712,6 +712,32 @@ impl Remote {
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// The tracks that go between `from` and `to` in a mix, the best `limit`
+    /// first, leaving out `except`; or, given `only`, how well each of those
+    /// goes there, a track with no mix analysis left out. A side may be
+    /// none, for the start or the end of a mix, but not both.
+    pub async fn mix_between(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        limit: usize,
+        except: &[i64],
+        only: Option<&[i64]>,
+    ) -> Result<Vec<MixBridge>> {
+        let list = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let mut path = format!("/api/mix/between?limit={limit}&except={}", list(except));
+        if let Some(from) = from {
+            path.push_str(&format!("&from={from}"));
+        }
+        if let Some(to) = to {
+            path.push_str(&format!("&to={to}"));
+        }
+        if let Some(only) = only {
+            path.push_str(&format!("&only={}", list(only)));
+        }
+        self.get(&path).await
     }
 
     /// The mix queue: what waits and why, and the selection last asked for.

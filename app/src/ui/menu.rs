@@ -12,7 +12,7 @@
 //! since gone.
 
 use super::generate::{Generator, Mode, PathEnd};
-use super::mix_edit::{add_to_mix, has_mix, keep_to, remove_row};
+use super::mix_edit::{add_to_mix, has_mix, keep_to, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
     clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_next, play_list,
@@ -490,6 +490,7 @@ fn QueueItems(index: usize) -> Element {
         .filter(|group| matches!(group.kind, GroupKind::Mix(_)))
         .map(|group| group.id);
     let can_add = mix.is_none() && index > current && has_mix(player);
+    let replaceable = mix.and_then(|_| replaceable(player, index));
 
     rsx! {
         div { class: "menu-head",
@@ -540,6 +541,17 @@ fn QueueItems(index: usize) -> Element {
 
         if let Some(group) = mix.filter(|_| index >= current) {
             div { class: "menu-rule" }
+            if let Some((group, id)) = replaceable {
+                button {
+                    class: "menu-item",
+                    title: "pick a track to mix in here in its place",
+                    onclick: move |_| {
+                        *super::mix_pick::PICKING.write() = Some((group, Spot::Replace(id)));
+                        menu.set(None);
+                    },
+                    "Replace…"
+                }
+            }
             button {
                 class: "menu-item",
                 title: "keep the mix as it is to this track and plan the rest anew from it",
@@ -550,7 +562,7 @@ fn QueueItems(index: usize) -> Element {
                         menu.set(None);
                     }
                 },
-                "Replan the mix from here"
+                "Replan the rest from here"
             }
         }
         if can_add {

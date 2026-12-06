@@ -12,6 +12,7 @@ pub mod icons;
 pub mod library;
 pub mod menu;
 pub mod mix_edit;
+mod mix_pick;
 mod mix_next;
 mod mix_preview;
 pub mod mixes;

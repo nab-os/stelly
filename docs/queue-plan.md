@@ -86,8 +86,32 @@ missing is an app that shows any of it, and a way to play it.
   is a new plan, the old one's start and something new, rendered as a new
   stream and put in place of the mix's rows still to come, the segment
   keeping its id; what has played and what is playing stay.
-  - *Replan from here*, on a row's line or its menu: the mix kept to that
-    track, and a set planned on from it, as `like` as the mix, as many
+  - *Replace…*, on a row still to come whose way in is not yet heard, or
+    in its menu, and *insert…*, on the line between two rows, or *add…*
+    under the last: a picker opens under the row (`ui/mix_pick.rs`) with
+    the tracks that go best between the spot's neighbours, each with its
+    cover, title and artist, the tempo change and key move of its way in
+    and of its way out, each way's score and the two as one, and its way
+    in to hear; then a search of the space by title, each track found
+    weighed there too, or said to be in the mix already, not analysed for
+    mixing, or not to mix in or out there. Chosen, it goes in by those two
+    ways, the rest of the mix as it was, rendered and landed as every edit
+    is. The ranking is the server's, `/api/mix/between?from=A&to=B`, A or B
+    left out at the start or the end of the mix: A's best 300 ways out, as
+    `/api/mix/next` ranks them, each weighed against B alone, which is a
+    few phrase pairs, ranked by the geometric mean of the two ways'
+    scores, held back by the weaker join as the ear is and still on one
+    way's scale; at the start every track is weighed against B. With
+    `only=` it weighs the tracks a search found instead. Weighing a pair
+    wants the library's sound scale, which stelly-mix keeps to itself, so
+    the server measures it the same way once and keeps it while the
+    library grows by under 2%. On a synthetic 20,000-track library on 32
+    cores: 23 ms between two tracks, 57 ms at a mix's start, 1 ms for a
+    search's eight, 0.3 s to measure the scale the first time.
+    This replaced replanning as the way to change a track: a replan was
+    too automatic, the rest of the mix chosen for the listener.
+  - *Replan the rest from here*, in a row's menu only: the mix kept to
+    that track, and a set planned on from it, as `like` as the mix, as many
     tracks as followed it, cut before anything the queue has played or the
     kept part holds, since the set planner takes no list of tracks to
     leave out. Being the same planner from the same track, it can come out
@@ -180,7 +204,7 @@ missing is an app that shows any of it, and a way to play it.
 | 5 | Server: render a planned mix as a stream ahead of playback, encoded and kept, with its cues; serve it with ranges | L | |
 | 6 | `GroupKind::Mix`: a mix segment plays its stream, its time mapped to tracks for the queue, progress and skip | L | |
 | 7 | A mix mode in the generate panel: a set from a track, optionally towards a description, landing as a mix segment | M | |
-| 8 | Editing a mix segment: its transitions shown, keep to here and replan the rest, add and drop tracks | M | |
+| 8 | Editing a mix segment: its transitions shown, keep to here and replan the rest, add and drop tracks; a track picked to replace one or go between two, from the server's ranking of what bridges them or a search | M | |
 | 9 | Track page: where to go next from `/api/mix/next`, each transition rendered on asking and played | M | |
 | 10 | Track page: the waveform with bars, phrases, sections and drops; peaks kept by the server | M | |
 | 11 | Saved mixes under Library: play again, export to the provider as a playlist | M | |

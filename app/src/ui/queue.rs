@@ -15,7 +15,8 @@
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 
 use super::generate::{describe, Generator, Pending, Recipe};
-use super::mix_edit::{remove_row, ways_under, WayLine};
+use super::mix_edit::{picks_under, remove_row, ways_under, Spot, WayLine};
+use super::mix_pick::{EndLine, PickLink, PickUnder};
 use super::menu::{open_menu, ContextMenu, MenuTarget};
 use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
@@ -463,10 +464,11 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             })
             .collect()
     };
-    // In a mix, how each row goes on into the next, drawn under it. Peeked
-    // as the lengths are, and only for an opened mix.
+    // In a mix, how each row goes on into the next, drawn under it, and
+    // what can be picked for it, see `mix_pick`. Peeked as the lengths are,
+    // and only for an opened mix.
     let mixing = run.segment.as_ref().is_some_and(|(group, _)| matches!(group.kind, GroupKind::Mix(_)));
-    let ways = if opened && mixing {
+    let (ways, picks) = if opened && mixing {
         let session = Session {
             queue: player.queue.peek().clone(),
             groups: player.groups.peek().clone(),
@@ -474,9 +476,9 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             position: player.position.peek().0,
             ..Session::default()
         };
-        ways_under(&session, rows.clone())
+        (ways_under(&session, rows.clone()), picks_under(&session, rows.clone()))
     } else {
-        vec![None; rows.len()]
+        (vec![None; rows.len()], vec![None; rows.len()])
     };
 
     rsx! {
@@ -499,7 +501,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             }
             if opened {
                 ol { class: "card-rows",
-                    for ((((row, track), key), length), way) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways) {
+                    for (((((row, track), key), length), way), pick) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks) {
                         li {
                             key: "{key}",
                             class: if row == index { "queue-row playing" } else { "queue-row" },
@@ -523,6 +525,11 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
                                     }
                                 }
                             }
+                            if let Some((group, true, _)) = pick {
+                                span { class: "queue-replace",
+                                    PickLink { group, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to mix in here in its place" }
+                                }
+                            }
                             span { class: "muted duration", "{length}" }
                             button {
                                 class: "queue-remove",
@@ -535,6 +542,12 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
                             }
                             if let Some((group, way, open)) = way {
                                 WayLine { group, track_id: track.id, way, open }
+                            }
+                            if let Some((group, _, true)) = pick {
+                                EndLine { group, track_id: track.id }
+                            }
+                            if let Some((group, _, _)) = pick {
+                                PickUnder { group, track_id: track.id }
                             }
                         }
                     }
