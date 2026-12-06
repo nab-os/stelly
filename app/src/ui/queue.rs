@@ -22,7 +22,7 @@ use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Group, GroupKind, Segment, Session};
+use crate::session::{length_at, Group, GroupKind, Segment, Session};
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
 use dioxus::core::Task;
@@ -418,6 +418,19 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
         _ => "queue-card",
     };
     let keys = super::row_keys(tracks.iter().map(|track| track.id));
+    // A row of a mix lasts as long as its part of the stream, not the whole
+    // track. Peeked: what changes it, the queue's order or its groups,
+    // changes this card's props too.
+    let lengths: Vec<String> = {
+        let (queue, groups) = (player.queue.peek(), player.groups.peek());
+        rows.clone()
+            .zip(&tracks)
+            .map(|(row, track)| match length_at(&queue, &groups, row) {
+                Some(seconds) if seconds > 0.0 => format!("{}:{:02}", seconds as i64 / 60, seconds as i64 % 60),
+                _ => track.duration_label(),
+            })
+            .collect()
+    };
 
     rsx! {
         div {
@@ -439,7 +452,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
             }
             if opened {
                 ol { class: "card-rows",
-                    for ((row, track), key) in rows.clone().zip(tracks).zip(keys) {
+                    for (((row, track), key), length) in rows.clone().zip(tracks).zip(keys).zip(lengths) {
                         li {
                             key: "{key}",
                             class: if row == index { "queue-row playing" } else { "queue-row" },
@@ -463,7 +476,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize) -> Element {
                                     }
                                 }
                             }
-                            span { class: "muted duration", "{track.duration_label()}" }
+                            span { class: "muted duration", "{length}" }
                             button {
                                 class: "queue-remove",
                                 title: "remove from the queue",
@@ -533,6 +546,18 @@ fn CardHead(
             "queued by hand, a play next or an add to queue".to_string(),
             None,
         ),
+        GroupKind::Mix(mix) => (
+            rsx! { span { class: "section-icon", {icons::mix()} } },
+            match &mix.like {
+                Some(like) => format!("Mix · {} → “{like}”", mix.from),
+                None => format!("Mix · {}", mix.from),
+            },
+            match &mix.like {
+                Some(like) => format!("Mix from {} sounding like “{like}”, played as one stream", mix.from),
+                None => format!("Mix from {}, played as one stream", mix.from),
+            },
+            None,
+        ),
         // What a newer build made that this one cannot name.
         GroupKind::Other => (
             rsx! { span { class: "section-icon", {icons::list()} } },
@@ -541,16 +566,30 @@ fn CardHead(
             None,
         ),
     };
+    // How the server's render of a mix is getting on, as the player last
+    // asked: only the mix the session is in is asked about.
+    let rendering = match &group.kind {
+        GroupKind::Mix(mix) => player.render.read().as_ref().filter(|seen| seen.key == mix.key).cloned(),
+        _ => None,
+    };
     let note = if busy {
         Some("working…".to_string())
     } else if stale && !done {
         Some("the space changed, reroll for a fresh one".to_string())
+    } else if let Some(failed) = rendering.as_ref().and_then(|seen| seen.failed.clone()) {
+        Some(format!("the render stopped: {failed}"))
+    } else if rendering.is_some_and(|seen| seen.behind) {
+        Some("rendering…".to_string())
     } else {
         None
     };
-    let seconds = current.as_ref().and_then(|track| track.duration).map(|seconds| seconds as f64);
+    // In a mix, the track's part of the stream.
+    let seconds = segment.length;
 
     let generated = matches!(group.kind, GroupKind::Generated { .. });
+    // More of a mix would have to be planned on from it, which editing a
+    // mix is for.
+    let extends = !matches!(group.kind, GroupKind::Mix(_));
     let recipe = match &group.kind {
         GroupKind::Generated { recipe } => Some(recipe.clone()),
         _ => None,
@@ -599,7 +638,7 @@ fn CardHead(
             div { class: "section-actions card-actions",
                 // More of the same from its last track, and on to the
                 // next segment: the two a segment is most often wanted for.
-                if !done {
+                if !done && extends {
                     button {
                         class: "link",
                         title: "more of the same, carried on from its last track",

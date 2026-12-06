@@ -38,9 +38,12 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
   has three tracks or fewer to go, the server generates the next one from
   the last track, in the same mode: radio walks on, a wave starts another
   wave, an excursion goes one place further, a mood keeps its phrase, a
-  drift its phrase from where it got to, a mix plans another mix; after
-  an album, a path or what was added by hand, radio. Nothing already in
-  the session is picked again. Each such segment says it was continued.
+  drift its phrase from where it got to; after an album, a path, a mix or
+  what was added by hand, radio. Nothing already in the session is picked
+  again. Each such segment says it was continued. A mix does not plan
+  another mix yet: one planned from its last track would be a second
+  stream starting on the track the first one ends with, heard twice where
+  the two meet, and joining them is replanning a mix's rest, step 8's.
 
 ## Mixing in Stelly
 
@@ -68,6 +71,13 @@ missing is an app that shows any of it, and a way to play it.
   cues map the stream's time to the track playing, which is how the queue
   shows it, how a mix segment's progress is counted, and how skipping a
   track becomes a seek.
+- **A track in a mix is its part of the stream**, from the bass swap into
+  it to the swap out of it: that is where the queue moves on to it, and
+  its position and length are counted in that part, for the seek bar,
+  the card's progress and the time left. The output moves the session on
+  at each swap as at the end of a track, and finds the next one where the
+  stream already is, so nothing reloads. A row moved out of the plan's
+  order, or next to one moved or removed, plays as a plain track.
 - **Edited in the queue.** A mix segment, opened, shows its tracks and the
   transitions between them; keep the mix to here and replan the rest, add
   a track, drop one. What is already rendered and still wanted stays.
@@ -117,7 +127,8 @@ missing is an app that shows any of it, and a way to play it.
   edit throws away: for now ten minutes past the furthest a listener has
   fetched or reported (`?at=` on the render's status), a track at a time,
   going on again at seven; nobody listening for half an hour throws the
-  render away. Step 6 may want it nearer, from the session's position.
+  render away. Step 6 kept it there: the output says where it is every
+  half minute, every few seconds while it waits for the render.
 - DJ exports want the tracks as files: the server fetches them as it does
   to analyse them, and hands them to the desktop app, which is the only
   one that writes a folder.

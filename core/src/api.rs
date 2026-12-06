@@ -637,6 +637,53 @@ pub struct MixBrief {
     pub camelot: Option<String>,
 }
 
+/// What a set is to be, as `/api/mix/set` takes it: stelly-mix's
+/// `api::SetRequest`, field for field, every one of which it wants.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixSetRequest {
+    /// The track to start from; without one, the best match for `like`.
+    pub first: Option<i64>,
+    /// What the set should sound like.
+    pub like: Option<String>,
+    pub minutes: f64,
+    /// Largest tempo change from the first track's, percent.
+    pub stretch: f64,
+    pub beam: usize,
+    pub min_transition: f64,
+}
+
+impl MixSetRequest {
+    /// A set from `first`, sounding like `like` if anything, of about
+    /// `minutes`, with stelly-mix's own defaults for the rest.
+    pub fn from(first: i64, like: Option<String>, minutes: f64) -> Self {
+        Self { first: Some(first), like, minutes, stretch: 6.0, beam: 8, min_transition: 0.35 }
+    }
+}
+
+/// A set planned by `/api/mix/set`: its tracks in order, and the way from
+/// each into the next, which `/api/mix/render` takes as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixPlan {
+    pub tracks: Vec<i64>,
+    pub ways: Vec<MixWay>,
+    /// Set seconds up to the last transition.
+    #[serde(default)]
+    pub seconds: f64,
+    #[serde(default)]
+    pub mean_score: f64,
+}
+
+impl MixPlan {
+    /// The first `count` tracks of it, and the ways between them: a set is
+    /// planned by length, and cut to the number of tracks asked for.
+    pub fn first(mut self, count: usize) -> Self {
+        let count = count.max(1);
+        self.tracks.truncate(count);
+        self.ways.truncate(self.tracks.len().saturating_sub(1));
+        self
+    }
+}
+
 /// One track of a rendered mix, in the stream's seconds: what the player
 /// shows as playing at a given time, and where a skip to it seeks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -758,6 +805,15 @@ pub struct ApiError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_plan_is_cut_with_its_ways() {
+        let plan = MixPlan { tracks: vec![1, 2, 3, 4], ways: vec![MixWay::default(); 3], ..Default::default() };
+        let cut = plan.clone().first(2);
+        assert_eq!((cut.tracks, cut.ways.len()), (vec![1, 2], 1));
+        assert_eq!(plan.clone().first(10), plan);
+        assert_eq!(plan.first(0).tracks, vec![1], "a track at least");
+    }
 
     #[test]
     fn admin_was_called_pipeline() {

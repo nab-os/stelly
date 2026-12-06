@@ -1280,6 +1280,37 @@ mod tests {
 
     const SOURCE_RATE: u32 = 44_100;
 
+    /// The app speaks to the set planner and the render in its own types,
+    /// which have to read as stelly-mix's on the way in and out.
+    #[test]
+    fn the_apps_plan_and_request_read_as_stelly_mixs() {
+        let request = stelly_core::api::MixSetRequest::from(7, Some("dub".into()), 40.0);
+        let read: stelly_mix::api::SetRequest = serde_json::from_value(serde_json::to_value(&request).unwrap()).unwrap();
+        assert_eq!((read.first, read.like.as_deref(), read.minutes), (Some(7), Some("dub"), 40.0));
+        let defaults = stelly_mix::api::SetRequest::default();
+        assert_eq!((read.stretch, read.beam, read.min_transition), (defaults.stretch, defaults.beam, defaults.min_transition));
+
+        let way = Way {
+            to: 2,
+            score: 0.8,
+            sound: 0.7,
+            ratio: 1.01,
+            key_steps: Some(1),
+            energy: None,
+            out: 3,
+            out_at: (60.0, 75.0),
+            into: 1,
+            into_at: (8.0, 23.0),
+            drop_lands: None,
+            cuts_drop: false,
+        };
+        let planned = stelly_mix::api::SetPlan { tracks: vec![1, 2], ways: vec![way.clone()], seconds: 300.0, mean_score: 0.8 };
+        let plan: stelly_core::api::MixPlan = serde_json::from_value(serde_json::to_value(&planned).unwrap()).unwrap();
+        let asked: RenderRequest = serde_json::from_value(serde_json::to_value(&plan).unwrap()).unwrap();
+        assert_eq!(asked.tracks, vec![1, 2]);
+        assert_eq!(asked.ways, vec![way]);
+    }
+
     /// A track of `seconds` at `bpm`, its phrases eight bars long from 0.
     fn track(bpm: f64, seconds: f64) -> Track {
         let mut track: Track = serde_json::from_value(serde_json::json!({

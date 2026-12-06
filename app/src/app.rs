@@ -359,6 +359,7 @@ fn Shell() -> Element {
         devices: Signal::new(Vec::new()),
         output: Signal::new(None),
         me: Signal::new(None),
+        render: Signal::new(None),
     });
 
     let library = use_context_provider(Library::new);

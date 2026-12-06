@@ -256,6 +256,18 @@ pub fn neighbours() -> Element {
     })
 }
 
+/// A mix: one track handed to the next, the outgoing one going down as
+/// the incoming one comes up, as a crossfader draws it.
+pub fn mix() -> Element {
+    stroked(rsx! {
+        path { d: "M3 7h5l8 10h5M3 17h5l8-10h5" }
+        g { fill: "currentColor", stroke: "none",
+            circle { cx: "3", cy: "7", r: "2" }
+            circle { cx: "21", cy: "17", r: "2" }
+        }
+    })
+}
+
 /// Hop to the nearest, then the nearest from there, with nowhere in
 /// particular to end.
 pub fn radio() -> Element {

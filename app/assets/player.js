@@ -22,8 +22,15 @@
   // fetches enough to start, a second or so from the CDN. So it waits until
   // it can play and only then moves up to where the session is by now, rather
   // than starting where it was when asked and sounding behind.
+  //
+  // A mix's stream is one long file holding many tracks, and Rust sends it
+  // somewhere in it with a `mark`, which every time report after carries:
+  // a report sent before the element got there is then told apart from one
+  // sent after, and not read as the stream being somewhere it no longer is.
   let swaps = 0;
-  window.stellyPlayUrl = (url, start, autoplay) => {
+  let marked = 0;
+  window.stellyPlayUrl = (url, start, autoplay, mark) => {
+    if (mark !== undefined) marked = mark;
     const swap = ++swaps;
     const asked = performance.now();
     audio.src = url;
@@ -56,7 +63,8 @@
     audio.removeAttribute("src");
     audio.load();
   };
-  window.stellySeekTo = (seconds) => {
+  window.stellySeekTo = (seconds, mark) => {
+    if (mark !== undefined) marked = mark;
     audio.currentTime = Math.max(0, seconds);
   };
   window.stellyVolume = (value) => {
@@ -107,6 +115,8 @@
   }
 
   audio.addEventListener("ended", () => dioxus.send({ type: "ended" }));
+  // Out of what it has fetched: in a mix, maybe waiting on the render.
+  audio.addEventListener("waiting", () => dioxus.send({ type: "waiting" }));
   audio.addEventListener("play", () => {
     if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
     dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0 });
@@ -138,6 +148,7 @@
       type: "time",
       position: audio.currentTime || 0,
       duration: Number.isFinite(audio.duration) ? audio.duration : 0,
+      mark: marked,
     });
   });
 

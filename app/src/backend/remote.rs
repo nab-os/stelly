@@ -5,9 +5,9 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixQueue, MixSelect, MixState,
-    MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex, SpaceInfo, SpaceSearch,
-    SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixPlan, MixQueue, MixRender,
+    MixSelect, MixSetRequest, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex,
+    SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
 use crate::catalogue::{Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack, SearchResults};
@@ -745,6 +745,34 @@ impl Remote {
         let path = format!("/api/mix/tracks/{track_id}/analyse");
         let _: serde_json::Value = self.post_within(&path, &(), std::time::Duration::from_secs(11 * 60)).await?;
         Ok(())
+    }
+
+    /// A set planned from a track, or a description. A beam search over
+    /// every mix-analysed track, which takes seconds rather than the usual
+    /// moment.
+    pub async fn mix_set(&self, request: &MixSetRequest) -> Result<MixPlan> {
+        self.post_within("/api/mix/set", request, std::time::Duration::from_secs(90)).await
+    }
+
+    /// Have the server render a planned mix as a stream, or find the render
+    /// it already has of it.
+    pub async fn mix_render(&self, plan: &MixPlan) -> Result<MixRender> {
+        self.post("/api/mix/render", plan).await
+    }
+
+    /// How far the render of `key` has got. `at`, the stream's second the
+    /// listener is at, keeps the render going ahead of it. `None` when the
+    /// server has no such render, having thrown it away: ask for it again.
+    pub async fn mix_render_status(&self, key: &str, at: Option<f64>) -> Result<Option<MixRender>> {
+        let path = match at {
+            Some(at) => format!("/api/mix/render/{key}?at={:.1}", at.max(0.0)),
+            None => format!("/api/mix/render/{key}"),
+        };
+        match self.get(&path).await {
+            Ok(render) => Ok(Some(render)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     pub async fn generate(&self, request: &GenerateRequest) -> Result<Vec<Step>> {
