@@ -396,12 +396,14 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let offline = use_context::<super::Space>().offline.read().is_some();
     let mut menu_open = use_signal(|| false);
     let mut phrase = use_signal(String::new);
+    let mut sounds_like = use_signal(String::new);
 
     let id = track.id;
     let from = *generator.from.read();
     let busy = *generator.busy.read();
     let steer = generator.can_steer();
     let drifting = *generator.drift_for.read() == Some(id);
+    let mixing = *generator.mix_for.read() == Some(id);
     let locked = !in_space;
     let why = if locked { " (add it to your space first)" } else { "" };
 
@@ -435,7 +437,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                         // anywhere outside it closes it.
                         div { class: "split-scrim", onclick: move |_| menu_open.set(false) }
                         div { class: "split-menu",
-                            for mode in [Mode::Radio, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift] {
+                            for mode in [Mode::Radio, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift, Mode::Mix] {
                                 button {
                                     key: "{mode.label()}",
                                     class: "split-item",
@@ -443,15 +445,21 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                                     title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
                                     onclick: move |_| {
                                         menu_open.set(false);
-                                        if mode == Mode::Drift {
-                                            generator.aim_drift(id);
-                                        } else {
-                                            start(mode);
+                                        match mode {
+                                            Mode::Drift => generator.aim_drift(id),
+                                            Mode::Mix => generator.aim_mix(id),
+                                            _ => start(mode),
                                         }
                                     },
                                     {mode.icon()}
                                     span { class: "split-text",
-                                        span { class: "title", if mode == Mode::Drift { "Drift…" } else { "{mode.title()}" } }
+                                        span { class: "title",
+                                            match mode {
+                                                Mode::Drift => "Drift…".to_string(),
+                                                Mode::Mix => "Mix…".to_string(),
+                                                _ => mode.title().to_string(),
+                                            }
+                                        }
                                         span { class: "muted", "{mode.blurb()}" }
                                     }
                                 }
@@ -537,6 +545,43 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                         class: "chip",
                         title: "never mind",
                         onclick: move |_| { let mut drift_for = generator.drift_for; drift_for.set(None); },
+                        "×"
+                    }
+                }
+            }
+
+            // The mix's box: what it should sound like, which can be left
+            // empty, said before it is planned.
+            if mixing && !locked {
+                div { class: "start-row drift-row",
+                    {icons::mix()}
+                    input {
+                        class: "search",
+                        disabled: !steer,
+                        placeholder: if steer { "sounds like… (optional) deep rolling techno" } else { "sounds like… needs the CLAP text tower on the server" },
+                        value: "{sounds_like}",
+                        oninput: move |event| sounds_like.set(event.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Enter && !*generator.busy.peek() {
+                                selection.set(Some(id));
+                                generator.mix(id, Some(sounds_like.peek().clone()));
+                            }
+                        },
+                    }
+                    button {
+                        class: "primary",
+                        disabled: busy,
+                        title: "{generator.count} tracks planned to mix from this one, rendered by the server as one stream",
+                        onclick: move |_| {
+                            selection.set(Some(id));
+                            generator.mix(id, Some(sounds_like.peek().clone()));
+                        },
+                        "Mix"
+                    }
+                    button {
+                        class: "chip",
+                        title: "never mind",
+                        onclick: move |_| { let mut mix_for = generator.mix_for; mix_for.set(None); },
                         "×"
                     }
                 }

@@ -16,6 +16,11 @@
 //!   - **wave**: energy rising and falling, calm at the start and at its
 //!     peak at the end, as a sine or a saw. From a track, or from what you
 //!     know.
+//!
+//! And a mix, which is not chosen out of the space but planned by the
+//! server's set planner from the tracks analysed for mixing, in an order that
+//! mixes, and rendered by it as one stream: it lands as a mix segment, which
+//! plays as a DJ set does, see `GroupKind::Mix`.
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -23,9 +28,9 @@ use crate::backend::backend;
 use super::icons;
 use super::player::{drop_group, queue_section, Player};
 pub use crate::api::Recipe;
-use crate::api::{GenerateRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
+use crate::api::{GenerateRequest, MixSetRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
 use crate::catalogue::RemoteTrack;
-use crate::session::GroupKind;
+use crate::session::{GroupKind, MixSegment};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -37,7 +42,13 @@ pub enum Mode {
     Mood,
     Excursion,
     Wave,
+    Mix,
 }
+
+/// Minutes a set is planned for, per track asked for: a track in a mix is
+/// heard from its best way in to its best way out, a few minutes, and the
+/// plan is cut to the count after.
+const MIX_MINUTES_PER_TRACK: f64 = 4.0;
 
 impl Mode {
     pub fn label(self) -> &'static str {
@@ -49,6 +60,7 @@ impl Mode {
             Mode::Mood => "mood",
             Mode::Excursion => "excursion",
             Mode::Wave => "wave",
+            Mode::Mix => "mix",
         }
     }
 
@@ -61,6 +73,7 @@ impl Mode {
             Mode::Mood => icons::mood(),
             Mode::Excursion => icons::excursion(),
             Mode::Wave => icons::wave(),
+            Mode::Mix => icons::mix(),
         }
     }
 
@@ -73,6 +86,7 @@ impl Mode {
             Mode::Mood => "Whatever sounds like a phrase",
             Mode::Excursion => "Somewhere next door you haven't been",
             Mode::Wave => "Starts slow, ends high",
+            Mode::Mix => "One continuous DJ mix",
         }
     }
 
@@ -86,6 +100,7 @@ impl Mode {
             Mode::Mood => "Mood",
             Mode::Excursion => "Excursion",
             Mode::Wave => "Wave",
+            Mode::Mix => "Mix",
         }
     }
 
@@ -133,6 +148,9 @@ pub struct Generator {
     /// The track whose page should show drift's phrase box, asked for from
     /// a row's menu, which has no room to type in.
     pub drift_for: Signal<Option<i64>>,
+    /// The track whose page should show the mix's box, where what it should
+    /// sound like can be said before it is made.
+    pub mix_for: Signal<Option<i64>>,
     /// How many nearer places the next excursion passes over, or calm
     /// openers the next wave: none for a new one, one more each time it is
     /// rerolled.
@@ -167,6 +185,7 @@ impl Generator {
             tower: Signal::new(false),
             weights: Signal::new(HashMap::new()),
             drift_for: Signal::new(None),
+            mix_for: Signal::new(None),
             skip: Signal::new(0),
             shape: Signal::new(Shape::default()),
             reach: Signal::new(DEFAULT_REACH),
@@ -180,6 +199,12 @@ impl Generator {
 
     /// Produce a sequence, queued as a new group.
     pub fn run(self, selected: Option<i64>) {
+        if *self.mode.peek() == Mode::Mix {
+            if let Some(seed) = selected {
+                self.mix(seed, None);
+            }
+            return;
+        }
         let mut skip = self.skip;
         skip.set(0);
         self.produce(selected, None);
@@ -222,6 +247,8 @@ impl Generator {
             }),
             Mode::Excursion => Some(Recipe::Excursion { seed: selected, skip }),
             Mode::Wave => Some(Recipe::Wave { seed: selected, shape, reach, skip }),
+            // Not a walk through the space, see `mix`.
+            Mode::Mix => None,
         };
 
         let weights = self.weights.peek().clone();
@@ -408,6 +435,44 @@ impl Generator {
         generator.drift_for.set(Some(id));
     }
 
+    /// Ask for the mix's box on a track's page, where what it should sound
+    /// like can be said, or left out.
+    pub fn aim_mix(self, id: i64) {
+        let mut generator = self;
+        generator.mix_for.set(Some(id));
+    }
+
+    /// A DJ mix from `seed`, sounding like `like` if that says anything, of
+    /// as many tracks as the others are long: planned by the server, which
+    /// starts rendering it as one stream at once, and queued as a mix
+    /// segment, landing as a generated list does. See `GroupKind::Mix`.
+    pub fn mix(self, seed: i64, like: Option<String>) {
+        let mut generator = self;
+        let mut player = self.player;
+        let like = like.map(|like| like.trim().to_string()).filter(|like| !like.is_empty());
+        let count = *self.count.peek();
+        generator.mode.set(Mode::Mix);
+        generator.mix_for.set(None);
+        generator.status.set(None);
+        generator.failed.set(false);
+        generator.about.set(None);
+        generator.busy.set(true);
+        spawn_forever(async move {
+            match make_mix(seed, like, count).await {
+                Ok((tracks, kind)) => {
+                    generator.route.set(tracks.iter().map(|track| track.id).collect());
+                    queue_section(player, tracks, kind, None);
+                    player.queue_open.set(true);
+                }
+                Err(message) => {
+                    generator.status.set(Some(message));
+                    generator.failed.set(true);
+                }
+            }
+            generator.busy.set(false);
+        });
+    }
+
     /// Drift from a track towards a phrase.
     pub fn drift(self, seed: i64, phrase: &str) {
         let mut generator = self;
@@ -512,6 +577,55 @@ pub(crate) fn failure(err: &anyhow::Error) -> String {
         "Couldn't reach the server. Try again once it's back.".into()
     } else {
         format!("{err:#}")
+    }
+}
+
+/// Plan a mix, have it rendered, and make its rows and its segment: the
+/// tracks from the space's rows, in plan order. One the space does not hold
+/// still gets a row, under the name it is known by, so the mix's rows stay in
+/// its order and its stream plays through.
+async fn make_mix(seed: i64, like: Option<String>, count: usize) -> Result<(Vec<RemoteTrack>, GroupKind), String> {
+    let request = MixSetRequest::from(seed, like.clone(), count as f64 * MIX_MINUTES_PER_TRACK);
+    let plan = backend().mix_set(&request).await.map_err(|err| mix_failure(seed, &err))?.first(count);
+    if plan.tracks.len() < 2 {
+        return Err(format!("nothing mixes well enough from {}", super::side::title_for(seed)));
+    }
+    let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(seed, &err))?;
+    let rows = backend().space_tracks(plan.tracks.clone()).await.unwrap_or_default();
+    super::remember(rows.iter());
+    let tracks: Vec<RemoteTrack> = plan
+        .tracks
+        .iter()
+        .map(|&id| match rows.iter().find(|row| row.track_id == id) {
+            Some(row) => as_remote(row),
+            None => RemoteTrack { id, title: super::side::title_for(id), streamable: true, ..Default::default() },
+        })
+        .collect();
+    let from = tracks.first().map_or_else(|| super::side::title_for(seed), |track| track.title.clone());
+    let kind = GroupKind::Mix(MixSegment {
+        from,
+        like,
+        key: render.key,
+        stream: render.stream,
+        seconds: render.seconds,
+        cues: render.tracks,
+        ways: plan.ways,
+    });
+    Ok((tracks, kind))
+}
+
+/// Why a mix could not be made, in words: the server's own message, except
+/// for the track it was to start from having no analysis for mixing, which
+/// is said with what to do about it.
+fn mix_failure(seed: i64, err: &anyhow::Error) -> String {
+    let message = format!("{err:#}");
+    let title = super::side::title_for(seed);
+    if message.contains(&format!("track {seed} has no mix analysis")) {
+        format!("{title} has no mix analysis yet: analyse it under “For mixing” on its page first")
+    } else if message.contains("has no tempo") {
+        format!("{title} has no steady tempo to set a mix's")
+    } else {
+        failure(err)
     }
 }
 
