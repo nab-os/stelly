@@ -49,7 +49,8 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
   order: an album or tracks added by hand after it change nothing
   (`Session::onward`). Radio walks on, neighbours go on as the last
   track's neighbours, a wave starts another wave, an excursion goes one
-  place further, a favourites radio walks on inside the favourites, a mood
+  place further, a favourites radio walks on inside the favourites, an
+  artist radio inside that artist's catalogue, a mood
   keeps its phrase, a drift its phrase from where it got to; a path, whose
   destination is behind it, goes on as radio, and so does a queue that has
   neither. Nothing already in the session is picked again. Each such
@@ -70,6 +71,26 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
     the last track as favourites, and when the queue holds them all it
     ends there. Fewer than eight favourites is no radio, and the app asks
     for a few more likes.
+  - *Artist radio, through one catalogue.* Radio that only steps onto one
+    artist's tracks in the space, hidden ones left out
+    (`Recipe::Artist { artist, name, seed, skip }`, `"mode":"artist"`,
+    `Navigator::artist_radio`); `name` is kept in the recipe so its card is
+    headed *<Artist> radio* without a lookup. With no track, from the
+    *radio* chip on an artist's page, shown once some of theirs is on the
+    map, it opens on the track nearest the middle of their catalogue, the
+    mean of their rows, which leaves the walk the most of it to go through;
+    each reroll opens on the nearest track of another of their albums, the
+    nearest albums first. From a track, which need not be theirs, from the
+    start menu on its page and a row's menu, *Radio from <artist>'s
+    catalogue*. Every track is theirs, so radio's artist penalty and
+    cooldown are off; the no-same-album-twice rule holds, so it moves
+    between their records, and where it leaves nothing it takes one step
+    without it and keeps to it again. Radio's pulls hold, and what is queued
+    is never picked. Carried on, endless or extended, it goes on from the
+    last track as the same artist's radio, and when the queue holds all of
+    their tracks it ends there and the endless queue stops topping up, as
+    the favourites radio does. Fewer than three of their tracks is no
+    radio, and the app says to add more of their albums.
   - *A mix keeps mixing.* When it ends the queue, a set is planned on from
     its last track, as `like` as the mix and as long as a segment, and
     joined onto its plan (`mix_edit::extended`), so its last track now
@@ -483,6 +504,7 @@ drawer; beside it on a wide screen, the queue stays.
 | 16 | Mixing seen from the queue: the strip of what mixes next from the track playing, the picker on every row and gap with `Op::Place`, a track dragged over the queue showing how it mixes at each gap from `/api/mix/fits` | L | mix-in-queue |
 | 17 | The DJ view: the track playing's waveform with its transition and a countdown, a timeline of the next tracks and how each goes into the next with replace, drop and insert, the shelf of candidates out of a chosen gap's track, the mixed and cut controls; the queue calm again, a track put next joining the segment playing | L | dj-view |
 | 18 | Favourites radio: `Recipe::Favourites`, radio kept to liked tracks and liked albums' tracks, from a track or from the newest likes, carried on as itself; the chip on Favourites and the start and row menus | M | favourites-radio |
+| 19 | Artist radio: `Recipe::Artist`, radio kept to one artist's tracks in the space, albums alternating, from a track or from the middle of their catalogue, carried on as itself; the chip on an artist's page and the start and row menus | M | artist-radio |
 
 ## Open questions
 
