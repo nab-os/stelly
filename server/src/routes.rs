@@ -904,13 +904,15 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
         Recipe::Wave { .. } => energy_axes(state).await.map(std::sync::Arc::new),
         _ => None,
     };
-    // Whose ears it is for: radio steers away from what they have heard,
-    // and an excursion, or a wave without a seed, leaves from what they know.
-    let history = match &body.recipe {
-        Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } => state.hub.history(user_id).await?,
-        _ => Default::default(),
-    };
+    let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
     on_space(state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await
+}
+
+/// Whether a recipe is for someone's ears: radio steers away from what they
+/// have heard, an excursion, or a wave without a seed, leaves from what they
+/// know, and a favourites radio keeps to what they like.
+fn wants_history(recipe: &Recipe) -> bool {
+    matches!(recipe, Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } | Recipe::Favourites { .. })
 }
 
 /// CLAP's energy and danceability directions, one after the other, as a
@@ -1562,6 +1564,16 @@ mod tests {
         assert!(!accepts_zstd(&with(header::ACCEPT_ENCODING, "zstd;q=0, gzip")));
         assert!(!accepts_zstd(&with(header::ACCEPT_ENCODING, "gzip, br")));
         assert!(!accepts_zstd(&HeaderMap::new()));
+    }
+
+    /// A favourites radio is built from the asker's likes, so the route has
+    /// to read them, as it does for the other modes that are about them.
+    #[test]
+    fn a_favourites_radio_reads_whose_likes_they_are() {
+        assert!(wants_history(&Recipe::Favourites { seed: None, skip: 0 }));
+        assert!(wants_history(&Recipe::Favourites { seed: Some(1), skip: 2 }));
+        assert!(wants_history(&Recipe::Radio { seed: 1 }));
+        assert!(!wants_history(&Recipe::Neighbours { seed: 1 }));
     }
 
     #[test]

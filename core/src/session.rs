@@ -198,13 +198,14 @@ pub const MIX_JOINED_UP_TO: usize = 60;
 impl Recipe {
     /// What carries a list made by this recipe on from `last`, its last
     /// track: more of the same from there, or radio for a path, which has no
-    /// destination left.
+    /// destination left. Favourites go on as favourites from it.
     pub fn carried_on(&self, last: i64) -> Recipe {
         match self {
             Recipe::Drift { phrase, .. } => Recipe::Drift { seed: last, phrase: phrase.clone() },
             Recipe::Mood { phrase } => Recipe::Mood { phrase: phrase.clone() },
             Recipe::Excursion { .. } => Recipe::Excursion { seed: Some(last), skip: 0 },
             Recipe::Wave { shape, reach, .. } => Recipe::Wave { seed: Some(last), shape: *shape, reach: *reach, skip: 0 },
+            Recipe::Favourites { .. } => Recipe::Favourites { seed: Some(last), skip: 0 },
             Recipe::Neighbours { .. } => Recipe::Neighbours { seed: last },
             Recipe::Radio { .. } | Recipe::Path { .. } => Recipe::Radio { seed: last },
         }
@@ -1288,8 +1289,8 @@ impl Session {
     /// the last generated list or mix up to that row, in queue order, from
     /// that row's track. An album or tracks added by hand after it change
     /// nothing, and so a radio goes on as radio, a list of neighbours as the
-    /// track's neighbours, and a wave, an excursion, a mood or a drift as
-    /// they do; a path, whose destination is behind it, as radio, and so
+    /// track's neighbours, and a wave, an excursion, a favourites radio, a
+    /// mood or a drift as they do; a path, whose destination is behind it, as radio, and so
     /// does a queue that has neither. A mix goes on mixing: joined onto
     /// when that track is its last, otherwise as a new mix after it.
     pub fn onward(&self, row: usize) -> Option<Onward> {
@@ -2223,6 +2224,12 @@ mod tests {
         assert_eq!(generate(&session, 8), Some(Carry::Generate(Recipe::Radio { seed: 9 })));
         let mood = Recipe::Mood { phrase: "rain".into() };
         assert_eq!(mood.carried_on(4), mood);
+        // Favourites go on as favourites from the last track, opening on it
+        // rather than on another like.
+        let favourites = Recipe::Favourites { seed: None, skip: 3 };
+        assert_eq!(favourites.carried_on(4), Recipe::Favourites { seed: Some(4), skip: 0 });
+        apply(&mut session, Op::Append { tracks: tracks(&[10]), group: Some(GroupKind::Generated { recipe: favourites }) });
+        assert_eq!(generate(&session, 9), Some(Carry::Generate(Recipe::Favourites { seed: Some(10), skip: 0 })));
     }
 
     /// A mix of tracks 11 to 14 over 400 seconds, the third transition

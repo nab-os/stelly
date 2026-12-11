@@ -321,18 +321,10 @@ impl SpaceService {
         let index_of = &loaded.engine.space.index_of;
         let catalog = loaded.engine.catalog();
         let shown = |id: &i64| index_of.get(id).is_some_and(|&i| !catalog.is_blocked(i));
-        let albums: HashSet<&str> = history.liked_albums.iter().map(String::as_str).collect();
-        let mut liked: HashSet<i64> = history.liked_tracks.iter().copied().filter(|id| shown(id)).collect();
-        if !albums.is_empty() {
-            for i in catalog.visible() {
-                let track = catalog.get(i);
-                if !track.album_id.is_empty() && albums.contains(track.album_id.as_str()) {
-                    liked.insert(track.track_id);
-                }
-            }
-        }
+        // A favourites radio's favourites, which the weighting has no say in.
+        let favourites = loaded.engine.navigator(&HashMap::new()).favourites(history);
         Some(Mine {
-            liked: liked.into_iter().collect(),
+            liked: (0..favourites.len()).filter(|&i| favourites[i]).map(|i| catalog.get(i).track_id).collect(),
             heard: history.heard.keys().copied().filter(|id| shown(id)).collect(),
         })
     }
@@ -421,6 +413,9 @@ impl SpaceService {
                 None => Vec::new(),
             },
             (Recipe::Radio { seed }, _) => navigator.radio_nearest(*seed, count, request.penalty, &constraints, history),
+            (Recipe::Favourites { seed, skip }, _) => {
+                navigator.favourites_radio(*seed, *skip, count, request.penalty, &constraints, history)
+            }
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
             (Recipe::Path { a, b, even: false }, _) => navigator.graph_path(*a, *b, 16, count, PATH_BUDGET),
             (Recipe::Drift { seed, .. }, Some(embedding)) => {

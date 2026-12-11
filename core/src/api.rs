@@ -451,6 +451,17 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// Radio kept to the listener's favourites, the tracks they like and
+    /// every track of an album they like, for when they want what they know.
+    /// From `seed`, which need not be one of them, or else from one of their
+    /// likes, the newest first, `skip` passing over that many for a reroll.
+    /// It ends when the favourites run out rather than going past them.
+    Favourites {
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        skip: u32,
+    },
 }
 
 /// How a wave's energy moves.
