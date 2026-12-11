@@ -1906,7 +1906,8 @@ fn BrowseScreen() -> Element {
                         "queue"
                     }
                 }
-                // Home is what you know: the way out of it starts here.
+                // Home is what you know: the way out of it starts here, and
+                // so does staying inside it.
                 if home {
                     button {
                         class: "chip",
@@ -1923,6 +1924,14 @@ fn BrowseScreen() -> Element {
                         onclick: move |_| generator.wave_home(),
                         {icons::wave()}
                         "slow to high"
+                    }
+                    button {
+                        class: "chip",
+                        title: "a radio that keeps to the tracks you like and those of the albums you like, from one of your newest likes",
+                        disabled: *generator.busy.read(),
+                        onclick: move |_| generator.favourites_radio(),
+                        {icons::heart(true)}
+                        "favourites radio"
                     }
                 }
             }

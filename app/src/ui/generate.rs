@@ -4,10 +4,13 @@
 //! the queue as a group of its own, after the generated ones already there or
 //! else after what is playing, which can be rerolled, saved, moved or stopped
 //! from its header there. The group is the session's, so it outlives a
-//! reload. Seven modes, because they differ only in how the sequence is
+//! reload. Eight modes, because they differ only in how the sequence is
 //! chosen:
 //!   - **neighbours**: the k most similar tracks.
 //!   - **radio**: a greedy walk, pushed away from artists already used.
+//!   - **favourites radio**: radio that keeps to the tracks you like and
+//!     those of the albums you like, for when you want what you know. From
+//!     a track, or from your newest likes.
 //!   - **path**: A to B, shortest route or evenly paced.
 //!   - **drift**: away from a track, towards a phrase.
 //!   - **mood**: whatever sounds like a phrase, no track needed.
@@ -37,6 +40,7 @@ use std::collections::{HashMap, HashSet};
 pub enum Mode {
     Neighbours,
     Radio,
+    Favourites,
     Path,
     Drift,
     Mood,
@@ -55,6 +59,7 @@ impl Mode {
         match self {
             Mode::Neighbours => "neighbours",
             Mode::Radio => "radio",
+            Mode::Favourites => "favourites",
             Mode::Path => "path",
             Mode::Drift => "drift",
             Mode::Mood => "mood",
@@ -68,6 +73,7 @@ impl Mode {
         match self {
             Mode::Neighbours => icons::neighbours(),
             Mode::Radio => icons::radio(),
+            Mode::Favourites => icons::heart(true),
             Mode::Path => icons::path(),
             Mode::Drift => icons::drift(),
             Mode::Mood => icons::mood(),
@@ -81,6 +87,7 @@ impl Mode {
         match self {
             Mode::Neighbours => "The tracks most alike",
             Mode::Radio => "Keep walking, never repeat",
+            Mode::Favourites => "Radio that keeps to what you like",
             Mode::Path => "Walk here from the path's start",
             Mode::Drift => "Away, towards a phrase",
             Mode::Mood => "Whatever sounds like a phrase",
@@ -95,6 +102,7 @@ impl Mode {
         match self {
             Mode::Neighbours => "Neighbours",
             Mode::Radio => "Radio",
+            Mode::Favourites => "Favourites radio",
             Mode::Path => "Path",
             Mode::Drift => "Drift",
             Mode::Mood => "Mood",
@@ -250,6 +258,7 @@ impl Generator {
         let recipe = match mode {
             Mode::Neighbours => selected.map(|seed| Recipe::Neighbours { seed }),
             Mode::Radio => selected.map(|seed| Recipe::Radio { seed }),
+            Mode::Favourites => Some(Recipe::Favourites { seed: selected, skip }),
             Mode::Path => match (from, to) {
                 (Some(a), Some(b)) => Some(Recipe::Path { a, b, even }),
                 _ => None,
@@ -334,6 +343,7 @@ impl Generator {
                         Mode::Mood => "nothing found, try other words",
                         Mode::Excursion => "nowhere to go yet: like or play a few tracks first",
                         Mode::Wave if selected.is_none() => "nowhere to start yet: like or play a few tracks first",
+                        Mode::Favourites => "too few favourites to play from: like a few more tracks or albums first",
                         _ => "nothing found, try a different start",
                     }
                     .into(),
@@ -364,11 +374,13 @@ impl Generator {
 
     /// Make a group again from what made it. The rows still to come are
     /// swapped for the new ones; those already played stay where they are.
-    /// An excursion goes one place further instead, and a wave opens one
-    /// track further: the same one again is not what asking twice means.
+    /// An excursion goes one place further instead, a wave opens one track
+    /// further, and favourites without a track open on another like: the
+    /// same one again is not what asking twice means.
     pub fn reroll(self, group: u64, recipe: &Recipe) {
         match recipe {
             Recipe::Excursion { seed, skip } => self.rerun(&Recipe::Excursion { seed: *seed, skip: skip + 1 }, Some(group)),
+            Recipe::Favourites { seed, skip } => self.rerun(&Recipe::Favourites { seed: *seed, skip: skip + 1 }, Some(group)),
             Recipe::Wave { seed, shape, reach, skip } => self.rerun(
                 &Recipe::Wave { seed: *seed, shape: *shape, reach: *reach, skip: skip + 1 },
                 Some(group),
@@ -615,6 +627,11 @@ impl Generator {
                 generator.mode.set(Mode::Radio);
                 generator.produce(Some(*seed), replace);
             }
+            Recipe::Favourites { seed, skip } => {
+                generator.mode.set(Mode::Favourites);
+                generator.skip.set(*skip);
+                generator.produce(*seed, replace);
+            }
             Recipe::Path { a, b, even } => {
                 generator.mode.set(Mode::Path);
                 generator.from.set(Some(*a));
@@ -652,6 +669,14 @@ impl Generator {
     pub fn explore(self) {
         let mut generator = self;
         generator.mode.set(Mode::Excursion);
+        generator.run(None);
+    }
+
+    /// A favourites radio with no track to start from: it opens on one of
+    /// your newest likes.
+    pub fn favourites_radio(self) {
+        let mut generator = self;
+        generator.mode.set(Mode::Favourites);
         generator.run(None);
     }
 
@@ -785,6 +810,8 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
     match recipe {
         Recipe::Neighbours { seed } => format!("Neighbours of {}", label(Some(*seed))),
         Recipe::Radio { seed } => format!("Radio from {}", label(Some(*seed))),
+        Recipe::Favourites { seed: Some(seed), .. } => format!("Favourites radio from {}", label(Some(*seed))),
+        Recipe::Favourites { seed: None, .. } => "Favourites radio from your newest likes".into(),
         Recipe::Path { a, b, even } => format!(
             "Path {} → {}{}",
             label(Some(*a)),

@@ -690,6 +690,16 @@ fn GenerationItems(track_id: i64) -> Element {
         }
         button {
             class: "menu-item",
+            title: "radio that only plays the tracks you like and those of the albums you like",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Favourites, track_id);
+                menu.set(None);
+            },
+            "Radio from my favourites"
+        }
+        button {
+            class: "menu-item",
             onclick: move |_| {
                 selection.set(Some(track_id));
                 generator.request(Mode::Excursion, track_id);

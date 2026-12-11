@@ -445,7 +445,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                         // anywhere outside it closes it.
                         div { class: "split-scrim", onclick: move |_| menu_open.set(false) }
                         div { class: "split-menu",
-                            for mode in [Mode::Radio, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift, Mode::Mix] {
+                            for mode in [Mode::Radio, Mode::Favourites, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift, Mode::Mix] {
                                 button {
                                     key: "{mode.label()}",
                                     class: "split-item",
