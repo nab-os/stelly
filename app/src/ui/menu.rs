@@ -667,6 +667,12 @@ fn GenerationItems(track_id: i64) -> Element {
     // naming A twice is how you get a path from a track to itself.
     let from = *generator.from.read();
     let to = *generator.to.read();
+    // Whose catalogue an artist radio from this track keeps to, when the
+    // space has told us whose it is.
+    let by = super::space_row_or_glimpse(track_id)
+        .filter(|track| track.artist_id >= 0 && !track.artist.is_empty())
+        .map(|track| (track.artist_id, track.artist));
+    let by_name = by.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
 
     rsx! {
         button {
@@ -697,6 +703,18 @@ fn GenerationItems(track_id: i64) -> Element {
                 menu.set(None);
             },
             "Radio from my favourites"
+        }
+        if let Some((artist, name)) = by.clone() {
+            button {
+                class: "menu-item",
+                title: "radio that only plays this artist's tracks on the map, from this one",
+                onclick: move |_| {
+                    selection.set(Some(track_id));
+                    generator.artist_radio(artist, name.clone(), Some(track_id));
+                    menu.set(None);
+                },
+                "Radio from {by_name}'s catalogue"
+            }
         }
         button {
             class: "menu-item",

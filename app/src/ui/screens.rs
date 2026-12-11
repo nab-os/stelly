@@ -414,6 +414,9 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let mixing = *generator.mix_for.read() == Some(id);
     let locked = !in_space;
     let why = if locked { " (add it to your space first)" } else { "" };
+    // Whose catalogue an artist radio from here keeps to, when it has one.
+    let by = track.artist_id.filter(|_| !track.artist.is_empty()).map(|artist| (artist, track.artist.clone()));
+    let by_name = track.artist.clone();
 
     // From this track: it is the one in hand, for the map, and the seed.
     let mut start = move |mode: Mode| {
@@ -469,6 +472,23 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                                             }
                                         }
                                         span { class: "muted", "{mode.blurb()}" }
+                                    }
+                                }
+                            }
+                            // Its artist's catalogue, from here: named, since
+                            // whose radio it is is the point of it.
+                            if let Some((artist, name)) = by.clone() {
+                                button {
+                                    class: "split-item",
+                                    onclick: move |_| {
+                                        menu_open.set(false);
+                                        selection.set(Some(id));
+                                        generator.artist_radio(artist, name.clone(), Some(id));
+                                    },
+                                    {Mode::Artist.icon()}
+                                    span { class: "split-text",
+                                        span { class: "title", "{by_name} radio" }
+                                        span { class: "muted", "Radio through their tracks on the map, from this one" }
                                     }
                                 }
                             }
@@ -1084,6 +1104,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     let library = use_context::<Library>();
     let reach = use_context::<SpaceReach>().0;
     let blocklist = use_context::<Blocklist>();
+    let generator = use_context::<Generator>();
     let mut menu = use_context::<ContextMenu>().0;
     let status = use_signal(|| None::<String>);
     let mut expanded = use_signal(|| false);
@@ -1122,6 +1143,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     let grid = library.layout() == TracksView::Grid;
     // Over their own releases, which is what adding them takes; the albums
     // they are only featured or credited on are other artists' to add.
+    let on_map = reach.read().1.contains(&artist.id);
     let held = {
         let reach = reach.read();
         let own: Vec<&RemoteAlbum> = shelf
@@ -1161,6 +1183,21 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                             target: Target::Artist(artist.id),
                             title: "analyse every album of theirs and put them on the map",
                             status,
+                        }
+                        // Only once some of theirs is on the map, which is
+                        // all the radio can play.
+                        if on_map {
+                            button {
+                                class: "chip",
+                                title: "a radio that keeps to their tracks on the map, from one near the middle of them",
+                                disabled: *generator.busy.read(),
+                                onclick: {
+                                    let (id, name) = (artist.id, artist.name.clone());
+                                    move |_| generator.artist_radio(id, name.clone(), None)
+                                },
+                                {icons::artist()}
+                                "radio"
+                            }
                         }
                         if *blocklist.editable.read() {
                             button {

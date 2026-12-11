@@ -41,6 +41,7 @@ pub enum Mode {
     Neighbours,
     Radio,
     Favourites,
+    Artist,
     Path,
     Drift,
     Mood,
@@ -60,6 +61,7 @@ impl Mode {
             Mode::Neighbours => "neighbours",
             Mode::Radio => "radio",
             Mode::Favourites => "favourites",
+            Mode::Artist => "artist radio",
             Mode::Path => "path",
             Mode::Drift => "drift",
             Mode::Mood => "mood",
@@ -74,6 +76,7 @@ impl Mode {
             Mode::Neighbours => icons::neighbours(),
             Mode::Radio => icons::radio(),
             Mode::Favourites => icons::heart(true),
+            Mode::Artist => icons::artist(),
             Mode::Path => icons::path(),
             Mode::Drift => icons::drift(),
             Mode::Mood => icons::mood(),
@@ -88,6 +91,7 @@ impl Mode {
             Mode::Neighbours => "The tracks most alike",
             Mode::Radio => "Keep walking, never repeat",
             Mode::Favourites => "Radio that keeps to what you like",
+            Mode::Artist => "Radio through one artist's tracks",
             Mode::Path => "Walk here from the path's start",
             Mode::Drift => "Away, towards a phrase",
             Mode::Mood => "Whatever sounds like a phrase",
@@ -103,6 +107,7 @@ impl Mode {
             Mode::Neighbours => "Neighbours",
             Mode::Radio => "Radio",
             Mode::Favourites => "Favourites radio",
+            Mode::Artist => "Artist radio",
             Mode::Path => "Path",
             Mode::Drift => "Drift",
             Mode::Mood => "Mood",
@@ -183,6 +188,8 @@ pub struct Generator {
     /// How a wave measures energy: 0 against the tracks around its start,
     /// 1 against the whole space.
     pub reach: Signal<f32>,
+    /// Whose catalogue an artist radio keeps to, their id and name.
+    pub artist: Signal<Option<(i64, String)>>,
 }
 
 impl Generator {
@@ -213,6 +220,7 @@ impl Generator {
             skip: Signal::new(0),
             shape: Signal::new(Shape::default()),
             reach: Signal::new(DEFAULT_REACH),
+            artist: Signal::new(None),
         }
     }
 
@@ -252,6 +260,7 @@ impl Generator {
         let (from, to) = (*self.from.peek(), *self.to.peek());
         let skip = *self.skip.peek();
         let (shape, reach) = (*self.shape.peek(), *self.reach.peek());
+        let artist = self.artist.peek().clone();
 
         // Built from the same peeked inputs the walk uses, so the label can
         // never describe a different run than the rows below it.
@@ -259,6 +268,7 @@ impl Generator {
             Mode::Neighbours => selected.map(|seed| Recipe::Neighbours { seed }),
             Mode::Radio => selected.map(|seed| Recipe::Radio { seed }),
             Mode::Favourites => Some(Recipe::Favourites { seed: selected, skip }),
+            Mode::Artist => artist.map(|(artist, name)| Recipe::Artist { artist, name, seed: selected, skip }),
             Mode::Path => match (from, to) {
                 (Some(a), Some(b)) => Some(Recipe::Path { a, b, even }),
                 _ => None,
@@ -344,6 +354,7 @@ impl Generator {
                         Mode::Excursion => "nowhere to go yet: like or play a few tracks first",
                         Mode::Wave if selected.is_none() => "nowhere to start yet: like or play a few tracks first",
                         Mode::Favourites => "too few favourites to play from: like a few more tracks or albums first",
+                        Mode::Artist => "too few of their tracks on the map to make a radio of: add more of their albums first",
                         _ => "nothing found, try a different start",
                     }
                     .into(),
@@ -375,12 +386,17 @@ impl Generator {
     /// Make a group again from what made it. The rows still to come are
     /// swapped for the new ones; those already played stay where they are.
     /// An excursion goes one place further instead, a wave opens one track
-    /// further, and favourites without a track open on another like: the
-    /// same one again is not what asking twice means.
+    /// further, favourites without a track open on another like, and an
+    /// artist radio without one on another of their albums: the same one
+    /// again is not what asking twice means.
     pub fn reroll(self, group: u64, recipe: &Recipe) {
         match recipe {
             Recipe::Excursion { seed, skip } => self.rerun(&Recipe::Excursion { seed: *seed, skip: skip + 1 }, Some(group)),
             Recipe::Favourites { seed, skip } => self.rerun(&Recipe::Favourites { seed: *seed, skip: skip + 1 }, Some(group)),
+            Recipe::Artist { artist, name, seed, skip } => self.rerun(
+                &Recipe::Artist { artist: *artist, name: name.clone(), seed: *seed, skip: skip + 1 },
+                Some(group),
+            ),
             Recipe::Wave { seed, shape, reach, skip } => self.rerun(
                 &Recipe::Wave { seed: *seed, shape: *shape, reach: *reach, skip: skip + 1 },
                 Some(group),
@@ -632,6 +648,12 @@ impl Generator {
                 generator.skip.set(*skip);
                 generator.produce(*seed, replace);
             }
+            Recipe::Artist { artist, name, seed, skip } => {
+                generator.mode.set(Mode::Artist);
+                generator.artist.set(Some((*artist, name.clone())));
+                generator.skip.set(*skip);
+                generator.produce(*seed, replace);
+            }
             // Made by a newer Stelly, in a mode this one cannot make again.
             Recipe::Other => {
                 generator.status.set(Some("made by a newer version of Stelly: update to make it again".into()));
@@ -683,6 +705,15 @@ impl Generator {
         let mut generator = self;
         generator.mode.set(Mode::Favourites);
         generator.run(None);
+    }
+
+    /// An artist radio through `artist`'s tracks on the map, from `seed`, or
+    /// without one from a track near the middle of their catalogue.
+    pub fn artist_radio(self, artist: i64, name: String, seed: Option<i64>) {
+        let mut generator = self;
+        generator.artist.set(Some((artist, name)));
+        generator.mode.set(Mode::Artist);
+        generator.run(seed);
     }
 
     /// A wave from what you like and have played, with no track to start
@@ -809,6 +840,16 @@ pub enum PathEnd {
     B,
 }
 
+/// An artist radio's artist, as a heading names them: their name, or a
+/// stand-in for a recipe that came without one.
+pub(crate) fn artist_name(name: &str) -> &str {
+    if name.is_empty() {
+        "Artist"
+    } else {
+        name
+    }
+}
+
 /// The result's heading. Says what made these rows, because with generation
 /// explicit they outlive the selection and the tab that produced them.
 pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -> String {
@@ -817,6 +858,8 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
         Recipe::Radio { seed } => format!("Radio from {}", label(Some(*seed))),
         Recipe::Favourites { seed: Some(seed), .. } => format!("Favourites radio from {}", label(Some(*seed))),
         Recipe::Favourites { seed: None, .. } => "Favourites radio from your newest likes".into(),
+        Recipe::Artist { name, seed: Some(seed), .. } => format!("{} radio from {}", artist_name(name), label(Some(*seed))),
+        Recipe::Artist { name, seed: None, .. } => format!("{} radio", artist_name(name)),
         Recipe::Other => "A list made by a newer version of Stelly".into(),
         Recipe::Path { a, b, even } => format!(
             "Path {} → {}{}",
@@ -922,5 +965,19 @@ mod tests {
             step(3, None),
         ];
         assert_eq!(dedup_by_recording(steps).len(), 3);
+    }
+
+    /// An artist radio is headed by whose it is, and one from a recipe that
+    /// came without a name still reads as a heading.
+    #[test]
+    fn an_artist_radio_is_described_by_its_artist() {
+        use super::{describe, Recipe};
+        let label = |id: Option<i64>| format!("track {}", id.unwrap_or_default());
+        let seedless = Recipe::Artist { artist: 1, name: "Low".into(), seed: None, skip: 0 };
+        assert_eq!(describe(&seedless, label), "Low radio");
+        let seeded = Recipe::Artist { artist: 1, name: "Low".into(), seed: Some(4), skip: 2 };
+        assert_eq!(describe(&seeded, label), "Low radio from track 4");
+        let nameless = Recipe::Artist { artist: 1, name: String::new(), seed: None, skip: 0 };
+        assert_eq!(describe(&nameless, label), "Artist radio");
     }
 }

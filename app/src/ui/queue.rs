@@ -895,6 +895,11 @@ fn heading(recipe: &Recipe) -> (Element, String) {
         Recipe::Neighbours { seed } => (Mode::Neighbours, title_for(*seed)),
         Recipe::Radio { seed } => (Mode::Radio, title_for(*seed)),
         Recipe::Favourites { seed, .. } => (Mode::Favourites, seed.map_or_else(|| "your likes".into(), title_for)),
+        // Headed by whose radio it is rather than by the mode's name.
+        Recipe::Artist { name, seed, .. } => {
+            let from = seed.map_or_else(|| "their catalogue".into(), title_for);
+            return (Mode::Artist.icon(), format!("{} radio · {from}", super::generate::artist_name(name)));
+        }
         Recipe::Other => (Mode::Radio, "a newer Stelly's".into()),
         Recipe::Path { a, b, .. } => (Mode::Path, format!("{} → {}", title_for(*a), title_for(*b))),
         Recipe::Drift { seed, phrase } => (Mode::Drift, format!("{} → “{phrase}”", title_for(*seed))),
