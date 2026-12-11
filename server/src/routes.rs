@@ -910,9 +910,17 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
 
 /// Whether a recipe is for someone's ears: radio steers away from what they
 /// have heard, an excursion, or a wave without a seed, leaves from what they
-/// know, and a favourites radio keeps to what they like.
+/// know, a favourites radio keeps to what they like, and an artist radio
+/// steers away from what they have heard of that artist's.
 fn wants_history(recipe: &Recipe) -> bool {
-    matches!(recipe, Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } | Recipe::Favourites { .. })
+    matches!(
+        recipe,
+        Recipe::Radio { .. }
+            | Recipe::Excursion { .. }
+            | Recipe::Wave { .. }
+            | Recipe::Favourites { .. }
+            | Recipe::Artist { .. }
+    )
 }
 
 /// CLAP's energy and danceability directions, one after the other, as a
@@ -1573,6 +1581,7 @@ mod tests {
         assert!(wants_history(&Recipe::Favourites { seed: None, skip: 0 }));
         assert!(wants_history(&Recipe::Favourites { seed: Some(1), skip: 2 }));
         assert!(wants_history(&Recipe::Radio { seed: 1 }));
+        assert!(wants_history(&Recipe::Artist { artist: 1, name: String::new(), seed: None, skip: 0 }));
         assert!(!wants_history(&Recipe::Neighbours { seed: 1 }));
     }
 

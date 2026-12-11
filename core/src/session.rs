@@ -198,7 +198,8 @@ pub const MIX_JOINED_UP_TO: usize = 60;
 impl Recipe {
     /// What carries a list made by this recipe on from `last`, its last
     /// track: more of the same from there, or radio for a path, which has no
-    /// destination left. Favourites go on as favourites from it.
+    /// destination left. Favourites go on as favourites from it, and an
+    /// artist radio as that artist's.
     pub fn carried_on(&self, last: i64) -> Recipe {
         match self {
             Recipe::Drift { phrase, .. } => Recipe::Drift { seed: last, phrase: phrase.clone() },
@@ -206,6 +207,9 @@ impl Recipe {
             Recipe::Excursion { .. } => Recipe::Excursion { seed: Some(last), skip: 0 },
             Recipe::Wave { shape, reach, .. } => Recipe::Wave { seed: Some(last), shape: *shape, reach: *reach, skip: 0 },
             Recipe::Favourites { .. } => Recipe::Favourites { seed: Some(last), skip: 0 },
+            Recipe::Artist { artist, name, .. } => {
+                Recipe::Artist { artist: *artist, name: name.clone(), seed: Some(last), skip: 0 }
+            }
             Recipe::Neighbours { .. } => Recipe::Neighbours { seed: last },
             // A mode this build cannot make goes on as radio, as one with
             // nowhere further to go does.
@@ -1291,10 +1295,11 @@ impl Session {
     /// the last generated list or mix up to that row, in queue order, from
     /// that row's track. An album or tracks added by hand after it change
     /// nothing, and so a radio goes on as radio, a list of neighbours as the
-    /// track's neighbours, and a wave, an excursion, a favourites radio, a
-    /// mood or a drift as they do; a path, whose destination is behind it, as radio, and so
-    /// does a queue that has neither. A mix goes on mixing: joined onto
-    /// when that track is its last, otherwise as a new mix after it.
+    /// track's neighbours, and a wave, an excursion, a favourites radio, an
+    /// artist radio, a mood or a drift as they do; a path, whose destination
+    /// is behind it, as radio, and so does a queue that has neither. A mix
+    /// goes on mixing: joined onto when that track is its last, otherwise as
+    /// a new mix after it.
     pub fn onward(&self, row: usize) -> Option<Onward> {
         let from = self.queue.get(row)?.id;
         let navigation = self.queue[..=row].iter().rev().find_map(|track| {
@@ -2239,6 +2244,12 @@ mod tests {
         assert_eq!(favourites.carried_on(4), Recipe::Favourites { seed: Some(4), skip: 0 });
         apply(&mut session, Op::Append { tracks: tracks(&[10]), group: Some(GroupKind::Generated { recipe: favourites }) });
         assert_eq!(generate(&session, 9), Some(Carry::Generate(Recipe::Favourites { seed: Some(10), skip: 0 })));
+        // An artist radio goes on as the same artist's, from the last track.
+        let artist = Recipe::Artist { artist: 5, name: "Low".into(), seed: None, skip: 2 };
+        let onward = Recipe::Artist { artist: 5, name: "Low".into(), seed: Some(11), skip: 0 };
+        assert_eq!(artist.carried_on(11), onward);
+        apply(&mut session, Op::Append { tracks: tracks(&[11]), group: Some(GroupKind::Generated { recipe: artist }) });
+        assert_eq!(generate(&session, 10), Some(Carry::Generate(onward)));
     }
 
     /// A mix of tracks 11 to 14 over 400 seconds, the third transition

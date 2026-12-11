@@ -462,6 +462,21 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// Radio kept to one artist's catalogue in the space, for when the
+    /// listener wants to go through what they made. `name` is the artist's,
+    /// so a heading needs no lookup. From `seed`, which need not be theirs,
+    /// or else from one of their tracks near the middle of their catalogue,
+    /// `skip` going to that many other albums for a reroll. It ends when
+    /// their tracks run out rather than going past them.
+    Artist {
+        artist: i64,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        skip: u32,
+    },
     /// A mode this build does not know, from a newer app or server. Read as
     /// one rather than failing the list, and with it the whole session, as
     /// every new mode did to the apps from before it: such a list shows,

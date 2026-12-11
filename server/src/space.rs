@@ -416,6 +416,9 @@ impl SpaceService {
             (Recipe::Favourites { seed, skip }, _) => {
                 navigator.favourites_radio(*seed, *skip, count, request.penalty, &constraints, history)
             }
+            (Recipe::Artist { artist, seed, skip, .. }, _) => {
+                navigator.artist_radio(*artist, *seed, *skip, count, &constraints, history)
+            }
             // A mode only a newer build knows: nothing to make here.
             (Recipe::Other, _) => Vec::new(),
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
