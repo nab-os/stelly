@@ -36,7 +36,10 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
   to the apps from before it, and Wave to those before 2.11. `GroupKind`
   gains a catch-all `Other`, which the session rules treat as a plain
   segment, so from this release on a new kind only shows as "a segment"
-  in an old app. Apps from before it still need updating once.
+  in an old app. Apps from before it still need updating once. The
+  catch-all is the group's kind only: a generated list whose recipe is a
+  mode an app does not know still fails it, which is why the favourites
+  radio's `Recipe::Favourites` comes in this same release.
 - **Infinite: the server keeps it going.** The session lives on the
   server, which plays on while every app is shut and a phone asleep, so
   that is where it is topped up. With `endless` on, when the last segment
@@ -45,11 +48,27 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
   order: an album or tracks added by hand after it change nothing
   (`Session::onward`). Radio walks on, neighbours go on as the last
   track's neighbours, a wave starts another wave, an excursion goes one
-  place further, a mood keeps its phrase, a drift its phrase from where it
-  got to; a path, whose destination is behind it, goes on as radio, and so
-  does a queue that has neither. Nothing already in the session is picked
-  again. Each such segment says it was continued. A segment's extend goes
-  on the same way from its own last track.
+  place further, a favourites radio walks on inside the favourites, a mood
+  keeps its phrase, a drift its phrase from where it got to; a path, whose
+  destination is behind it, goes on as radio, and so does a queue that has
+  neither. Nothing already in the session is picked again. Each such
+  segment says it was continued. A segment's extend goes on the same way
+  from its own last track.
+  - *Favourites radio, for comfort.* Radio that only steps onto the
+    listener's favourites, the tracks they like and every track of an
+    album they like, not a liked artist's whole catalogue
+    (`Recipe::Favourites { seed, skip }`, `Navigator::favourites_radio`).
+    From a track, which need not be a favourite itself, on its page's start
+    menu and a row's menu; or with none, from the chip on Favourites beside
+    *somewhere new* and *slow to high*, opening on their newest like, one
+    per artist, each reroll on the next. Radio's artist penalty and pulls
+    hold, the most played favourites pulled back a little, so a session
+    goes round more of them; where radio's cooldown and album rule leave
+    nothing but favourites remain, it plays on without them. It never goes
+    past the favourites: carried on, endless or extended, it goes on from
+    the last track as favourites, and when the queue holds them all it
+    ends there. Fewer than eight favourites is no radio, and the app asks
+    for a few more likes.
   - *A mix keeps mixing.* When it ends the queue, a set is planned on from
     its last track, as `like` as the mix and as long as a segment, and
     joined onto its plan (`mix_edit::extended`), so its last track now
@@ -462,6 +481,7 @@ drawer; beside it on a wide screen, the queue stays.
 | 15 | Renders take over another's stream where their plans agree, frames without the bit reservoir; stretches rendered out of order for a far skip; the track itself played until its stream is there | L | mixed-queue |
 | 16 | Mixing seen from the queue: the strip of what mixes next from the track playing, the picker on every row and gap with `Op::Place`, a track dragged over the queue showing how it mixes at each gap from `/api/mix/fits` | L | mix-in-queue |
 | 17 | The DJ view: the track playing's waveform with its transition and a countdown, a timeline of the next tracks and how each goes into the next with replace, drop and insert, the shelf of candidates out of a chosen gap's track, the mixed and cut controls; the queue calm again, a track put next joining the segment playing | L | dj-view |
+| 18 | Favourites radio: `Recipe::Favourites`, radio kept to liked tracks and liked albums' tracks, from a track or from the newest likes, carried on as itself; the chip on Favourites and the start and row menus | M | favourites-radio |
 
 ## Open questions
 
