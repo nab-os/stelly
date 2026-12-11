@@ -36,10 +36,11 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
   to the apps from before it, and Wave to those before 2.11. `GroupKind`
   gains a catch-all `Other`, which the session rules treat as a plain
   segment, so from this release on a new kind only shows as "a segment"
-  in an old app. Apps from before it still need updating once. The
-  catch-all is the group's kind only: a generated list whose recipe is a
-  mode an app does not know still fails it, which is why the favourites
-  radio's `Recipe::Favourites` comes in this same release.
+  in an old app. Apps from before it still need updating once. A
+  generated list's recipe has its own catch-all, `Recipe::Other`, so a
+  mode an app does not know reads as a list it cannot make again rather
+  than failing the session: it shows, plays and can be dropped, and an
+  endless queue carries it on as radio.
 - **Infinite: the server keeps it going.** The session lives on the
   server, which plays on while every app is shut and a phone asleep, so
   that is where it is topped up. With `endless` on, when the last segment

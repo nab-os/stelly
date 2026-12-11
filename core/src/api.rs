@@ -462,6 +462,12 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// A mode this build does not know, from a newer app or server. Read as
+    /// one rather than failing the list, and with it the whole session, as
+    /// every new mode did to the apps from before it: such a list shows,
+    /// plays and can be dropped, but not made again here.
+    #[serde(other)]
+    Other,
 }
 
 /// How a wave's energy moves.

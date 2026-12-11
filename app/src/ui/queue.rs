@@ -895,6 +895,7 @@ fn heading(recipe: &Recipe) -> (Element, String) {
         Recipe::Neighbours { seed } => (Mode::Neighbours, title_for(*seed)),
         Recipe::Radio { seed } => (Mode::Radio, title_for(*seed)),
         Recipe::Favourites { seed, .. } => (Mode::Favourites, seed.map_or_else(|| "your likes".into(), title_for)),
+        Recipe::Other => (Mode::Radio, "a newer Stelly's".into()),
         Recipe::Path { a, b, .. } => (Mode::Path, format!("{} → {}", title_for(*a), title_for(*b))),
         Recipe::Drift { seed, phrase } => (Mode::Drift, format!("{} → “{phrase}”", title_for(*seed))),
         Recipe::Mood { phrase } => (Mode::Mood, format!("“{phrase}”")),

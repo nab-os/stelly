@@ -632,6 +632,11 @@ impl Generator {
                 generator.skip.set(*skip);
                 generator.produce(*seed, replace);
             }
+            // Made by a newer Stelly, in a mode this one cannot make again.
+            Recipe::Other => {
+                generator.status.set(Some("made by a newer version of Stelly: update to make it again".into()));
+                generator.failed.set(true);
+            }
             Recipe::Path { a, b, even } => {
                 generator.mode.set(Mode::Path);
                 generator.from.set(Some(*a));
@@ -812,6 +817,7 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
         Recipe::Radio { seed } => format!("Radio from {}", label(Some(*seed))),
         Recipe::Favourites { seed: Some(seed), .. } => format!("Favourites radio from {}", label(Some(*seed))),
         Recipe::Favourites { seed: None, .. } => "Favourites radio from your newest likes".into(),
+        Recipe::Other => "A list made by a newer version of Stelly".into(),
         Recipe::Path { a, b, even } => format!(
             "Path {} → {}{}",
             label(Some(*a)),

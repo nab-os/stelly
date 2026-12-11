@@ -207,7 +207,9 @@ impl Recipe {
             Recipe::Wave { shape, reach, .. } => Recipe::Wave { seed: Some(last), shape: *shape, reach: *reach, skip: 0 },
             Recipe::Favourites { .. } => Recipe::Favourites { seed: Some(last), skip: 0 },
             Recipe::Neighbours { .. } => Recipe::Neighbours { seed: last },
-            Recipe::Radio { .. } | Recipe::Path { .. } => Recipe::Radio { seed: last },
+            // A mode this build cannot make goes on as radio, as one with
+            // nowhere further to go does.
+            Recipe::Radio { .. } | Recipe::Path { .. } | Recipe::Other => Recipe::Radio { seed: last },
         }
     }
 }
@@ -2124,6 +2126,13 @@ mod tests {
 
     /// What a later build adds is read as a plain segment, not a reason to
     /// fail the whole session.
+    #[test]
+    fn a_mode_not_known_yet_reads_as_other() {
+        let group: Group = serde_json::from_str(r#"{"id":4,"kind":{"kind":"generated","recipe":{"mode":"jukebox","seed":7}},"tracks":[7]}"#).unwrap();
+        assert_eq!(group.kind, GroupKind::Generated { recipe: Recipe::Other });
+        assert_eq!(Recipe::Other.carried_on(7), Recipe::Radio { seed: 7 });
+    }
+
     #[test]
     fn a_kind_not_known_yet_reads_as_other() {
         let kind: GroupKind = serde_json::from_str(r#"{"kind":"jukebox","plan":{"tracks":[1,2]}}"#).unwrap();
