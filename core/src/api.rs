@@ -638,6 +638,10 @@ pub enum Blend {
     BassSwap,
     Crossfade,
     Cut,
+    /// A blend this build does not know, from a newer one: the render's own
+    /// choice is used instead.
+    #[serde(other)]
+    Unknown,
 }
 
 /// One way from a mix-analysed track into another, as `/api/mix/next` ranks

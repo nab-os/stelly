@@ -132,10 +132,11 @@ pub fn unwire(way: &MixWay) -> Way {
         into_at: way.into_at,
         drop_lands: way.drop_lands,
         cuts_drop: way.cuts_drop,
-        blend: way.blend.map(|blend| match blend {
-            Blend::BassSwap => transitions::Blend::BassSwap,
-            Blend::Crossfade => transitions::Blend::Crossfade,
-            Blend::Cut => transitions::Blend::Cut,
+        blend: way.blend.and_then(|blend| match blend {
+            Blend::BassSwap => Some(transitions::Blend::BassSwap),
+            Blend::Crossfade => Some(transitions::Blend::Crossfade),
+            Blend::Cut => Some(transitions::Blend::Cut),
+            Blend::Unknown => None,
         }),
     }
 }
@@ -377,6 +378,13 @@ pub(crate) mod tests {
             let json = serde_json::to_value(&sent).unwrap();
             assert_eq!(json.get("blend"), wired.map(|_| serde_json::to_value(blend).unwrap()).as_ref());
         }
+    }
+
+    #[test]
+    fn an_unknown_blend_word_reads_as_unknown_and_renders_as_default() {
+        let read: MixWay = serde_json::from_str(r#"{"to":2,"blend":"swirl"}"#).unwrap();
+        assert_eq!(read.blend, Some(Blend::Unknown));
+        assert_eq!(unwire(&read).blend, None);
     }
 
     #[test]
