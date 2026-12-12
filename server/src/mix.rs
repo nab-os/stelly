@@ -106,6 +106,7 @@ pub async fn select(paths: &Paths, selection: &Selection, job: &Job, space: Opti
                 count: *count,
                 penalty: 0.0,
                 weights: Default::default(),
+                exclude: Vec::new(),
             };
             Ok(space.generate(&request, Some(&embedding), &Default::default()).unwrap_or_default().into_iter().map(|s| s.track.track_id).collect())
         }
@@ -185,6 +186,7 @@ fn around(space: &SpaceService, seeds: &[i64], count: usize) -> Vec<i64> {
             count: count + 1,
             penalty: 0.0,
             weights: Default::default(),
+            exclude: Vec::new(),
         };
         for step in space.generate(&request, None, &Default::default()).unwrap_or_default() {
             if seen.insert(step.track.track_id) {
@@ -268,6 +270,9 @@ pub fn summary(track: &Track) -> MixSummary {
         phrases: analysis.phrases.len(),
         sections: analysis.sections.clone(),
         seconds: analysis.seconds,
+        downbeats: analysis.downbeats.clone(),
+        phrase_starts: analysis.phrases.clone(),
+        drops: analysis.drops.as_ref().map(|d| d.at.clone()).unwrap_or_default(),
     }
 }
 
@@ -275,7 +280,7 @@ pub fn summary(track: &Track) -> MixSummary {
 /// which only the worker knows.
 fn state_of(conn: &mut SqliteConnection, id: i64) -> Result<MixState> {
     if let Some(track) = stored(conn, id)? {
-        return Ok(MixState::Analysed { summary: summary(&track) });
+        return Ok(MixState::Analysed { summary: Box::new(summary(&track)) });
     }
     #[derive(QueryableByName)]
     struct Place {
@@ -849,6 +854,9 @@ pub struct MixService {
     /// Each track as it is recorded, and why not when it failed, for whoever
     /// is waiting on one.
     finished: tokio::sync::broadcast::Sender<(i64, std::result::Result<(), String>)>,
+    /// The library's sound scale, for weighing one pair of tracks outside
+    /// stelly-mix's ranking: see `bridges`.
+    scales: crate::bridges::Scales,
     log: Arc<LogBuffer>,
 }
 
@@ -879,6 +887,7 @@ impl MixService {
             settled: tokio::sync::Notify::new(),
             analysing: Default::default(),
             finished: tokio::sync::broadcast::channel(256).0,
+            scales: Default::default(),
             log,
         }
     }
@@ -887,6 +896,12 @@ impl MixService {
     /// is answered while it is read again after analyses: see `Reading`.
     pub async fn mix(&self) -> Result<Arc<Mix>> {
         self.library.mix().await
+    }
+
+    /// The sound scale of `mix`, measured the first time and kept: see
+    /// `bridges::Scales`. Blocking for the measuring, a fraction of a second.
+    pub fn scale(&self, mix: &Mix) -> stelly_mix::transitions::SoundScale {
+        self.scales.of(mix)
     }
 
     /// Read the library again now, if it was loaded: after a dedupe, which
@@ -1434,11 +1449,13 @@ struct Outcome {
     /// The audio could not be had for now, which says nothing of the track:
     /// it stays queued rather than failed.
     unreachable: bool,
+    /// The waveform, from the same samples, for the track page.
+    peaks: Vec<u8>,
 }
 
 impl Outcome {
     fn failed(err: impl std::fmt::Display) -> Self {
-        Outcome { mix: Err(err.to_string()), features: None, unreachable: false }
+        Outcome { mix: Err(err.to_string()), features: None, unreachable: false, peaks: Vec::new() }
     }
 }
 
@@ -1562,7 +1579,8 @@ fn start_workers(paths: &Paths, n: usize, feed: &Arc<Feed>, report: mpsc::Sender
                         }
                     };
                     let features = work.needs_features.then(|| excerpt_features(&pcm, &mut encoder).map_err(|err| format!("{err:#}")));
-                    Outcome { mix, features, unreachable: false }
+                    let peaks = crate::peaks::of(&pcm.samples);
+                    Outcome { mix, features, unreachable: false, peaks }
                 }));
                 let outcome = outcome.unwrap_or_else(|_| Outcome::failed("the analysis panicked"));
                 if report.send((work.id, name, outcome)).is_err() {
@@ -1604,6 +1622,9 @@ fn record(conn: &mut SqliteConnection, id: i64, name: &str, outcome: Outcome, jo
     Ok(match outcome.mix {
         Ok(track) => {
             store(conn, id, &track)?;
+            if !outcome.peaks.is_empty() {
+                crate::peaks::store(conn, id, &outcome.peaks)?;
+            }
             let joined = if spaced { ", and its excerpt for the space" } else { "" };
             let drops = track.analysis.drops.as_ref().map_or(0, |d| d.at.len());
             let line = format!("{name}: {} phrases, {drops} drops{joined}", track.segments.len());
@@ -1671,7 +1692,7 @@ fn excerpt_features(pcm: &audio::Pcm, encoder: &mut stelly_audio::clap::AudioEnc
 }
 
 /// The whole track, lossy, and what format it is in.
-async fn download(client: &Provider, http: &reqwest::Client, id: i64) -> Result<(Vec<u8>, Option<String>)> {
+pub(crate) async fn download(client: &Provider, http: &reqwest::Client, id: i64) -> Result<(Vec<u8>, Option<String>)> {
     let file = client.file(id, Quality::Lossy).await?;
     Ok((crate::pipeline::audio::fetch_whole(http, &file.url).await?, file.mime_type))
 }
@@ -1792,6 +1813,18 @@ mod tests {
             .unwrap();
         assert_eq!(order(conn, &[]), [(2, Reason::Selection)]);
         assert_eq!(queued(conn).unwrap(), 1);
+    }
+
+    #[test]
+    fn an_analysis_is_kept_with_its_waveform_and_a_failure_without() {
+        let conn = &mut database("peaks");
+        let job = Job::new(|_: &str| {}, Arc::new(AtomicBool::new(false)));
+        let analysed = Outcome { mix: Ok(bare_track()), features: None, unreachable: false, peaks: vec![255, 90] };
+        assert!(record(conn, 1, "one", analysed, &job).unwrap().ok);
+        assert_eq!(crate::peaks::stored(conn, 1).unwrap(), Some(vec![255, 90]));
+        let failed = Outcome { peaks: vec![255, 90], ..Outcome::failed("no tempo") };
+        assert!(!record(conn, 2, "two", failed, &job).unwrap().ok);
+        assert_eq!(crate::peaks::stored(conn, 2).unwrap(), None);
     }
 
     #[test]

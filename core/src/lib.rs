@@ -4,7 +4,10 @@
 
 pub mod api;
 pub mod catalogue;
+pub mod export;
 pub mod logbuffer;
+pub mod mix_edit;
+pub mod mixing;
 pub mod recording;
 pub mod phrases;
 pub mod session;

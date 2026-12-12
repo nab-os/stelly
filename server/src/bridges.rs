@@ -1,0 +1,481 @@
+//! The tracks that go between two of a mix's: what `/api/mix/between` ranks
+//! when a track of a mix is replaced, or one put in between two.
+//!
+//! A track C goes between A and B when A mixes into C and C into B, each by
+//! the best way stelly-mix finds between the two, its tempo within reach of
+//! the one before. The candidates are A's best few hundred ways out, the
+//! same ranking `/api/mix/next` answers with, each then weighed against B
+//! alone, which is a handful of phrase pairs rather than a pass over the
+//! library. With no A, at the start of a mix, every track is weighed against
+//! B, one pass over the library as a ranking of ways out is; with no B, at
+//! its end, A's ways out are the answer.
+//!
+//! The two ways make one score as their geometric mean: in the same order as
+//! their product, so a bridge is held back by its weaker join as a listener
+//! hears it, a great way in not making up for a clumsy way out as a mean
+//! would let it, and still on the scale of one way's score, so a bridge's
+//! reads beside the ways the mix already has.
+//!
+//! stelly-mix weighs how alike two phrases sound against what a good match
+//! is in the library, a scale it measures once over the library and keeps
+//! to itself. Weighing one pair outside its ranking wants that scale, so it
+//! is measured here the same way over the same tracks in the same order,
+//! which comes out the same for the library as read, and is kept while the
+//! library grows by a little: see `Scales`.
+
+use std::collections::{HashMap, HashSet};
+use std::sync::Mutex;
+use stelly_core::api::{MixBridge, MixSpot, MixWay};
+use stelly_mix::api::Way;
+use stelly_mix::library::Track;
+use stelly_mix::mix::Mix;
+use stelly_mix::transitions::{self, SoundScale};
+
+/// How many of A's ways out are weighed against B: past a few hundred a way
+/// in scores too little for any way out to make a good bridge of it.
+pub const CANDIDATES: usize = 300;
+
+/// The library grown by more than this share of itself since its scale was
+/// measured has it measured again. stelly-mix keeps its own as it was when
+/// the library was read, however much is added; this follows it closely
+/// enough without measuring on every ask while analyses come in.
+const REMEASURE: f64 = 0.02;
+
+/// What is asked: the tracks either side, how far a tempo may move, how many
+/// bridges, the tracks not to suggest, and, instead of a ranking, the tracks
+/// to weigh there by name.
+#[derive(Debug, Default)]
+pub struct Ask {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+    /// Percent, as `/api/mix/next` takes it.
+    pub stretch: f64,
+    pub limit: usize,
+    pub except: HashSet<i64>,
+    pub only: Option<Vec<i64>>,
+}
+
+/// Why nothing could be answered.
+#[derive(Debug, PartialEq)]
+pub enum Refused {
+    /// Neither side asked for.
+    Nowhere,
+    /// A side that has no mix analysis.
+    Unknown(i64),
+}
+
+/// The library's sound scale, measured once and kept while the library is
+/// about the size it was then.
+#[derive(Default)]
+pub struct Scales(Mutex<Option<(usize, SoundScale)>>);
+
+impl Scales {
+    /// The scale of `mix`, measured again only when it has grown or shrunk
+    /// by more than `REMEASURE` since. Measured under the lock, so two asks
+    /// at once measure it once.
+    pub fn of(&self, mix: &Mix) -> SoundScale {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let len = mix.len();
+        if let Some((measured, scale)) = *held {
+            if (len as f64 - measured as f64).abs() <= REMEASURE * measured.max(1) as f64 {
+                return scale;
+            }
+        }
+        let tracks = library(mix);
+        let refs: Vec<&Track> = tracks.iter().map(|(_, track)| *track).collect();
+        let scale = SoundScale::of(&refs);
+        *held = Some((len, scale));
+        scale
+    }
+}
+
+/// Every track of the library with its id, in the library's own order.
+fn library(mix: &Mix) -> Vec<(i64, &Track)> {
+    mix.summaries().into_iter().filter_map(|summary| Some((summary.id, mix.track(summary.id)?))).collect()
+}
+
+/// stelly-mix's way as the app reads it, field for field.
+pub fn wire(way: Way) -> MixWay {
+    MixWay {
+        to: way.to,
+        score: way.score,
+        sound: way.sound,
+        ratio: way.ratio,
+        key_steps: way.key_steps,
+        energy: way.energy,
+        out: way.out,
+        out_at: way.out_at,
+        into: way.into,
+        into_at: way.into_at,
+        drop_lands: way.drop_lands,
+        cuts_drop: way.cuts_drop,
+    }
+}
+
+/// The app's way as stelly-mix's, field for field, as the render takes it.
+pub fn unwire(way: &MixWay) -> Way {
+    Way {
+        to: way.to,
+        score: way.score,
+        sound: way.sound,
+        ratio: way.ratio,
+        key_steps: way.key_steps,
+        energy: way.energy,
+        out: way.out,
+        out_at: way.out_at,
+        into: way.into,
+        into_at: way.into_at,
+        drop_lands: way.drop_lands,
+        cuts_drop: way.cuts_drop,
+    }
+}
+
+/// The best way from `from` into `to`, known to the app as `to_id`, as
+/// `/api/mix/next` would rank it among the others, or none when the two do
+/// not mix: too far apart in tempo, or in sound, or one recording twice.
+pub fn way(from: &Track, to: &Track, to_id: i64, options: &transitions::Options) -> Option<MixWay> {
+    let found = transitions::from(from, std::slice::from_ref(&to), options);
+    found.first().map(|transition| wire(Way::of(transition, from, to, to_id)))
+}
+
+/// The two ways' scores as one, see the module's comment; a side with no
+/// track is left out, and a way below nothing counts as nothing.
+pub fn combined(into: Option<f64>, out: Option<f64>) -> f64 {
+    match (into, out) {
+        (Some(into), Some(out)) => (into.max(0.0) * out.max(0.0)).sqrt(),
+        (Some(one), None) | (None, Some(one)) => one.max(0.0),
+        (None, None) => 0.0,
+    }
+}
+
+/// The bridges `ask` wants, best first, or the tracks it names, in its
+/// order, each with what is known of its ways; a named track with no mix
+/// analysis is left out. `scale` is the library's, see `Scales`.
+pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>, Refused> {
+    let side = |id: Option<i64>| -> Result<Option<(i64, &Track)>, Refused> {
+        id.map(|id| mix.track(id).map(|track| (id, track)).ok_or(Refused::Unknown(id))).transpose()
+    };
+    let (from, to) = (side(ask.from)?, side(ask.to)?);
+    if from.is_none() && to.is_none() {
+        return Err(Refused::Nowhere);
+    }
+    let options = transitions::Options { max_stretch: ask.stretch / 100.0, sound: scale, ..Default::default() };
+    let bridge = |id: i64, track: &Track, into: Option<MixWay>| -> MixBridge {
+        let into = into.or_else(|| from.and_then(|(_, from)| way(from, track, id, &options)));
+        let out = to.and_then(|(to_id, to)| way(track, to, to_id, &options));
+        let fits = (from.is_none() || into.is_some()) && (to.is_none() || out.is_some());
+        let score = if fits { combined(into.as_ref().map(|w| w.score), out.as_ref().map(|w| w.score)) } else { 0.0 };
+        MixBridge { track_id: id, into, out, score }
+    };
+    // Another release of a song already there is no bridge: the album cut
+    // of the track it leaves, or the radio edit of one in the mix, would
+    // only play it twice. stelly-mix's own rule, as its sets keep it.
+    let avoid: Vec<&Track> = ask
+        .except
+        .iter()
+        .copied()
+        .chain(ask.from)
+        .chain(ask.to)
+        .filter_map(|id| mix.track(id))
+        .collect();
+    let wanted = |id: i64| {
+        !ask.except.contains(&id)
+            && Some(id) != ask.from
+            && Some(id) != ask.to
+            && mix.track(id).is_none_or(|track| !avoid.iter().any(|other| transitions::same_song(track, other)))
+    };
+
+    if let Some(only) = &ask.only {
+        let mut seen = HashSet::new();
+        return Ok(only
+            .iter()
+            .filter(|id| seen.insert(**id))
+            .filter_map(|&id| Some(bridge(id, mix.track(id)?, None)))
+            .collect());
+    }
+
+    let mut found: Vec<MixBridge> = match from {
+        Some((from_id, _)) => {
+            // Its ways out, as the track page ranks them; A's way into a
+            // candidate is the one found there.
+            let reach = if to.is_some() { CANDIDATES } else { ask.limit + ask.except.len() + 1 };
+            let ways = mix.next(from_id, ask.stretch, reach).map_err(|_| Refused::Unknown(from_id))?;
+            ways.into_iter()
+                .filter(|way| wanted(way.to))
+                .filter_map(|way| {
+                    let track = mix.track(way.to)?;
+                    Some(bridge(way.to, track, Some(wire(way))))
+                })
+                .filter(|bridge| bridge.out.is_some() || to.is_none())
+                .collect()
+        }
+        // The start of a mix: every track that mixes into B.
+        None => {
+            let tracks = library(mix);
+            let weigh = |part: &[(i64, &Track)]| -> Vec<MixBridge> {
+                part.iter().filter(|(id, _)| wanted(*id)).map(|&(id, track)| bridge(id, track, None)).filter(|b| b.out.is_some()).collect()
+            };
+            let threads = std::thread::available_parallelism().map_or(4, |n| n.get());
+            if tracks.len() < 2000 || threads < 2 {
+                weigh(&tracks)
+            } else {
+                let chunk = tracks.len().div_ceil(threads);
+                std::thread::scope(|scope| {
+                    let handles: Vec<_> = tracks.chunks(chunk).map(|part| scope.spawn(|| weigh(part))).collect();
+                    handles.into_iter().flat_map(|h| h.join().expect("a bridge thread panicked")).collect()
+                })
+            }
+        }
+    };
+    found.sort_by(|a, b| b.score.total_cmp(&a.score));
+    // One release of a song among the bridges, the one that bridges best.
+    let mut kept: Vec<MixBridge> = Vec::with_capacity(ask.limit);
+    for bridge in found {
+        if kept.len() == ask.limit {
+            break;
+        }
+        let song = mix.track(bridge.track_id);
+        let again = song.is_some_and(|track| {
+            kept.iter().any(|other| mix.track(other.track_id).is_some_and(|other| transitions::same_song(track, other)))
+        });
+        if !again {
+            kept.push(bridge);
+        }
+    }
+    Ok(kept)
+}
+
+/// How `track` would go in at each of `spots`, in their order, as
+/// `/api/mix/fits` answers a track dragged over the queue: each a bridge as
+/// `between` weighs a track asked about by name, its way in from the spot's
+/// track before and its way out into the one after, and the two as one
+/// score, 0 where it does not mix in or out. A side with no mix analysis
+/// has no way, so the track does not fit there; nor does it beside itself.
+/// `None` when `track` has no mix analysis. A few phrase pairs a spot, so
+/// dozens of spots are a moment's work; the same pair asked twice is
+/// weighed once.
+pub fn fits(mix: &Mix, scale: SoundScale, track_id: i64, spots: &[MixSpot], stretch: f64) -> Option<Vec<MixBridge>> {
+    let track = mix.track(track_id)?;
+    let options = transitions::Options { max_stretch: stretch / 100.0, sound: scale, ..Default::default() };
+    let mut ins: HashMap<i64, Option<MixWay>> = HashMap::new();
+    let mut outs: HashMap<i64, Option<MixWay>> = HashMap::new();
+    let answer = spots
+        .iter()
+        .map(|spot| {
+            let into = spot.from.filter(|from| *from != track_id).and_then(|from| {
+                ins.entry(from).or_insert_with(|| way(mix.track(from)?, track, track_id, &options)).clone()
+            });
+            let out = spot.to.filter(|to| *to != track_id).and_then(|to| {
+                outs.entry(to).or_insert_with(|| way(track, mix.track(to)?, to, &options)).clone()
+            });
+            let fits = (spot.from.is_none() || into.is_some()) && (spot.to.is_none() || out.is_some());
+            let score = if fits { combined(into.as_ref().map(|w| w.score), out.as_ref().map(|w| w.score)) } else { 0.0 };
+            MixBridge { track_id, into, out, score }
+        })
+        .collect();
+    Some(answer)
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use rand::rngs::StdRng;
+    use rand::{Rng, SeedableRng};
+
+    const DIMENSIONS: usize = 512;
+
+    /// A unit vector near `base`, `spread` apart.
+    fn near(base: &[f32], spread: f32, rng: &mut StdRng) -> Vec<f32> {
+        let v: Vec<f32> = base.iter().map(|x| x + spread * (rng.random::<f32>() - 0.5)).collect();
+        let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
+        v.into_iter().map(|x| x / norm).collect()
+    }
+
+    /// A track of its own name at `bpm`, its phrases sounding like `genre`.
+    fn track(n: usize, bpm: f64, seconds: f64, genre: &[f32], rng: &mut StdRng) -> Track {
+        let mut track = crate::render::tests::track(bpm, seconds);
+        track.path = format!("/synthetic/{n}-{}.flac", rng.random::<u32>()).into();
+        for segment in &mut track.segments {
+            segment.embedding = near(genre, 0.6, rng);
+        }
+        track
+    }
+
+    /// `count` tracks in a few genres between 116 and 132 bpm, ids from 1;
+    /// the same for the same seed.
+    pub(crate) fn synthetic(count: usize, seed: u64) -> Vec<(i64, Track)> {
+        let mut rng = StdRng::seed_from_u64(seed);
+        let genres: Vec<Vec<f32>> = (0..6).map(|_| near(&[0.0; DIMENSIONS], 2.0, &mut rng)).collect();
+        (0..count)
+            .map(|n| {
+                let genre = &genres[n % genres.len()];
+                let bpm = 116.0 + 16.0 * rng.random::<f64>();
+                let seconds = 200.0 + 160.0 * rng.random::<f64>();
+                (n as i64 + 1, track(n, bpm, seconds, genre, &mut rng))
+            })
+            .collect()
+    }
+
+    fn ask(from: Option<i64>, to: Option<i64>) -> Ask {
+        Ask { from, to, stretch: 6.0, limit: 20, ..Ask::default() }
+    }
+
+    #[test]
+    fn the_scale_measured_here_is_the_librarys() {
+        // Weighed with it, a pair scores as the library's ranking has it.
+        let mix = Mix::new(synthetic(300, 1));
+        let scale = Scales::default().of(&mix);
+        let options = transitions::Options { max_stretch: 0.06, sound: scale, ..Default::default() };
+        let mut checked = 0;
+        for from in [1, 2, 3] {
+            for ranked in mix.next(from, 6.0, 40).unwrap() {
+                let weighed = way(mix.track(from).unwrap(), mix.track(ranked.to).unwrap(), ranked.to, &options);
+                assert_eq!(weighed, Some(wire(ranked)));
+                checked += 1;
+            }
+        }
+        assert!(checked > 20, "only {checked} ways to compare");
+    }
+
+    #[test]
+    fn a_bridge_mixes_in_from_one_side_and_out_into_the_other() {
+        let mix = Mix::new(synthetic(400, 2));
+        let scale = Scales::default().of(&mix);
+        let mut asked = ask(Some(1), Some(7));
+        asked.except = [13, 19].into();
+        let found = between(&mix, scale, &asked).unwrap();
+        assert!(!found.is_empty());
+        assert!(found.len() <= 20);
+        for bridge in &found {
+            let (into, out) = (bridge.into.as_ref().unwrap(), bridge.out.as_ref().unwrap());
+            assert_eq!((into.to, out.to), (bridge.track_id, 7));
+            assert!(![1, 7, 13, 19].contains(&bridge.track_id));
+            assert!((bridge.score - (into.score.max(0.0) * out.score.max(0.0)).sqrt()).abs() < 1e-12);
+        }
+        assert!(found.windows(2).all(|pair| pair[0].score >= pair[1].score), "best first");
+        // The way in is the one the track page ranks.
+        let ranked = mix.next(1, 6.0, CANDIDATES).unwrap();
+        let first = ranked.into_iter().find(|way| way.to == found[0].track_id).unwrap();
+        assert_eq!(found[0].into, Some(wire(first)));
+    }
+
+    #[test]
+    fn a_mixs_ends_have_one_side() {
+        let mix = Mix::new(synthetic(300, 3));
+        let scale = Scales::default().of(&mix);
+        let end = between(&mix, scale, &ask(Some(4), None)).unwrap();
+        assert!(!end.is_empty());
+        assert!(end.iter().all(|b| b.out.is_none() && b.into.as_ref().is_some_and(|w| w.to == b.track_id)));
+        assert!(end.iter().all(|b| b.score == b.into.as_ref().unwrap().score.max(0.0)));
+
+        let start = between(&mix, scale, &ask(None, Some(4))).unwrap();
+        assert!(!start.is_empty());
+        assert!(start.iter().all(|b| b.into.is_none() && b.out.as_ref().is_some_and(|w| w.to == 4)));
+        assert!(start.windows(2).all(|pair| pair[0].score >= pair[1].score));
+
+        assert_eq!(between(&mix, scale, &ask(None, None)), Err(Refused::Nowhere));
+        assert_eq!(between(&mix, scale, &ask(Some(9999), Some(4))), Err(Refused::Unknown(9999)));
+    }
+
+    #[test]
+    fn a_track_asked_about_by_name_says_whether_it_mixes_there() {
+        // Three tracks of one sound: 2 a step from 1 and from 3 in tempo, 4
+        // too far from 3's to mix into it.
+        let mut rng = StdRng::seed_from_u64(4);
+        let genre = near(&[0.0; DIMENSIONS], 2.0, &mut rng);
+        let entries: Vec<(i64, Track)> = [(1, 124.0), (2, 125.0), (3, 123.0), (4, 131.0)]
+            .into_iter()
+            .map(|(id, bpm)| (id, track(id as usize, bpm, 300.0, &genre, &mut rng)))
+            .chain(synthetic(40, 5).into_iter().map(|(id, track)| (id + 100, track)))
+            .collect();
+        let mix = Mix::new(entries);
+        let scale = Scales::default().of(&mix);
+        let mut asked = ask(Some(1), Some(3));
+        asked.only = Some(vec![2, 4, 2, 999]);
+        let found = between(&mix, scale, &asked).unwrap();
+        assert_eq!(found.iter().map(|b| b.track_id).collect::<Vec<_>>(), vec![2, 4], "once each, the unknown left out");
+        assert!(found[0].fits(true, true) && found[0].score > 0.0);
+        assert!(found[1].into.is_some(), "131 is within 6% of 124");
+        assert!(found[1].out.is_none(), "123 is not within 6% of 131");
+        assert!(!found[1].fits(true, true));
+        assert_eq!(found[1].score, 0.0);
+    }
+
+    #[test]
+    fn a_track_weighed_at_many_spots_scores_as_between_weighs_it_at_each() {
+        let mix = Mix::new(synthetic(300, 8));
+        let scale = Scales::default().of(&mix);
+        let spot = |from, to| MixSpot { from, to };
+        let spots = [
+            spot(Some(1), Some(2)),
+            spot(Some(3), Some(4)),
+            spot(Some(5), None),
+            spot(None, Some(6)),
+            spot(Some(1), Some(2)),
+            spot(Some(7), Some(8)),
+        ];
+        // A track that mixes in from somewhere among them, so that some
+        // spots fit and some do not.
+        let track = (9..300).find(|&id| {
+            let found = fits(&mix, scale, id, &spots, 6.0).unwrap();
+            found.iter().any(|b| b.score > 0.0) && found.iter().any(|b| b.score == 0.0)
+        });
+        let track = track.expect("a track that fits some spots and not others");
+        let found = fits(&mix, scale, track, &spots, 6.0).unwrap();
+        assert_eq!(found.len(), spots.len());
+        for (spot, bridge) in spots.iter().zip(&found) {
+            let mut asked = ask(spot.from, spot.to);
+            asked.only = Some(vec![track]);
+            let weighed = between(&mix, scale, &asked).unwrap();
+            assert_eq!(weighed.as_slice(), std::slice::from_ref(bridge), "{spot:?}");
+        }
+        assert_eq!(found[0], found[4], "the same spot twice, the same answer");
+
+        // Beside itself, or a side with no analysis, it does not fit; a
+        // track with no analysis is not answered.
+        let odd = fits(&mix, scale, track, &[spot(Some(track), Some(2)), spot(Some(9999), None), spot(None, None)], 6.0).unwrap();
+        assert!(odd[0].into.is_none() && odd[0].score == 0.0);
+        assert!(odd[1].into.is_none() && odd[1].score == 0.0);
+        assert_eq!((odd[2].into.as_ref(), odd[2].out.as_ref(), odd[2].score), (None, None, 0.0));
+        assert!(fits(&mix, scale, 9999, &spots, 6.0).is_none());
+    }
+
+    #[test]
+    fn two_ways_make_one_score_held_back_by_the_weaker() {
+        assert_eq!(combined(Some(0.81), Some(0.49)), 0.63);
+        assert!(combined(Some(0.9), Some(0.1)) < combined(Some(0.5), Some(0.5)));
+        assert_eq!(combined(Some(0.7), None), 0.7);
+        assert_eq!(combined(Some(-0.1), Some(0.9)), 0.0);
+        assert_eq!(combined(None, None), 0.0);
+    }
+
+    /// How long an ask takes on a library the size of `STELLY_BRIDGE_TRACKS`
+    /// (10,000 by default): `cargo test -p stelly-server --release bridges::
+    /// -- --ignored --nocapture`.
+    #[test]
+    #[ignore]
+    fn how_long_an_ask_takes() {
+        let count = std::env::var("STELLY_BRIDGE_TRACKS").ok().and_then(|n| n.parse().ok()).unwrap_or(10_000);
+        let started = std::time::Instant::now();
+        let mix = Mix::new(synthetic(count, 6));
+        println!("{count} tracks made in {:?}", started.elapsed());
+        let scales = Scales::default();
+        let started = std::time::Instant::now();
+        scales.of(&mix);
+        println!("scale measured in {:?}", started.elapsed());
+        let timed = |name: &str, asked: Ask| {
+            let started = std::time::Instant::now();
+            let found = between(&mix, scales.of(&mix), &asked).unwrap();
+            println!("{name}: {} found in {:?}", found.len(), started.elapsed());
+        };
+        timed("between two", ask(Some(1), Some(2)));
+        timed("at the end", ask(Some(1), None));
+        timed("at the start", ask(None, Some(2)));
+        let mut named = ask(Some(1), Some(2));
+        named.only = Some((3..23).collect());
+        timed("twenty by name", named);
+        let started = std::time::Instant::now();
+        let _ = mix.next(1, 6.0, 30).unwrap();
+        println!("/api/mix/next alone: {:?}", started.elapsed());
+    }
+}

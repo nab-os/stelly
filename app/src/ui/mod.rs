@@ -5,11 +5,20 @@
 //! server, and what the client knows of it is what it has been told.
 
 pub mod crawler;
+mod dj_export;
 pub mod family;
 pub mod generate;
 pub mod icons;
 pub mod library;
 pub mod menu;
+pub mod mix_edit;
+mod mix_drag;
+mod mix_pick;
+mod dj;
+mod dj_shelf;
+mod mix_next;
+mod mix_preview;
+pub mod mixes;
 #[cfg(target_os = "android")]
 mod now_playing;
 pub(crate) mod pace;
@@ -25,6 +34,7 @@ pub mod side;
 #[cfg(all(feature = "desktop", not(feature = "mobile")))]
 mod titlebar;
 pub mod tour;
+mod waveform;
 pub(crate) mod window;
 
 #[cfg(all(feature = "desktop", not(feature = "mobile")))]
@@ -229,7 +239,12 @@ pub(crate) async fn space_meta(track_id: i64) -> Option<TrackMeta> {
 /// the component drawn again when it arrives; until then, and for a track the
 /// space does not hold, `None`.
 pub(crate) fn space_row(track_id: i64) -> Option<TrackMeta> {
-    let mut space = consume_context::<Space>();
+    // Outside the window's components, in a task spawned at the root, say,
+    // there is no space to ask through or redraw with: what is known
+    // already is the answer.
+    let Some(mut space) = try_consume_context::<Space>() else {
+        return known(track_id);
+    };
     space.seen.read();
     if let Some(found) = known(track_id) {
         return Some(found);

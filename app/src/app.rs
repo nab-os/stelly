@@ -348,6 +348,11 @@ fn Shell() -> Element {
     let player = use_context_provider(|| Player {
         queue: Signal::new(Vec::new()),
         groups: Signal::new(Vec::new()),
+        endless: Signal::new(false),
+        mixed: Signal::new(false),
+        cut: Signal::new(Default::default()),
+        mixing: Signal::new(Vec::new()),
+        cuts: Signal::new(Vec::new()),
         index: Signal::new(0),
         playing: Signal::new(false),
         position: Signal::new((0.0, 0.0)),
@@ -358,6 +363,7 @@ fn Shell() -> Element {
         devices: Signal::new(Vec::new()),
         output: Signal::new(None),
         me: Signal::new(None),
+        render: Signal::new(None),
     });
 
     let library = use_context_provider(Library::new);
@@ -368,6 +374,7 @@ fn Shell() -> Element {
     let crawler = use_context_provider(Crawler::new);
     let pipeline = use_context_provider(Pipeline::new);
     use_context_provider(Family::new);
+    use_context_provider(crate::ui::mixes::Mixes::new);
 
     // What is known of the space: nothing for the first frame, then what the
     // disk had, then whatever the server says behind the window. Nothing

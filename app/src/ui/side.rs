@@ -3,8 +3,10 @@
 //! player, and the knobs that shape every result, kept in settings.
 
 use super::generate::{failure, Generator};
+use super::player::{set_cut, Player};
 use super::{space_row_or_glimpse, Space, Weights};
 use crate::api::Shape;
+use crate::session::Cut;
 use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -46,6 +48,11 @@ pub(crate) fn label_for(id: Option<i64>) -> String {
 /// The title alone, for a header with little room.
 pub(crate) fn title_for(id: i64) -> String {
     space_row_or_glimpse(id).map(|track| track.title).unwrap_or_else(|| id.to_string())
+}
+
+/// A track's cover, when the space or a glimpse of it knows one.
+pub(crate) fn cover_for(id: i64) -> Option<String> {
+    space_row_or_glimpse(id).and_then(|track| track.image)
 }
 
 /// Keep the weights for this account, so its other devices, and this one
@@ -90,11 +97,13 @@ pub fn GenerateRow() -> Element {
     };
     let even = *generator.even.read();
     let shape = *generator.shape.read();
+    let player = use_context::<Player>();
+    let cut = *player.cut.read();
 
     rsx! {
         section { class: "panel setting generate-setting",
             h2 { "Generate" }
-            p { class: "muted", "How a radio, path, wave, drift or mood comes out, from the next one on." }
+            p { class: "muted", "How a radio, path, wave, drift or mood comes out, from the next one on, and how a mixed queue is mixed." }
 
             div { class: "slider",
                 label { "tracks" }
@@ -178,6 +187,24 @@ pub fn GenerateRow() -> Element {
                     {
                         let reach = *generator.reach.read();
                         if reach < 0.2 { "near".to_string() } else if reach > 0.8 { "everywhere".to_string() } else { format!("{reach:.2}") }
+                    }
+                }
+            }
+
+            // The session's, so every device hears the same mix: the server
+            // renders it.
+            div { class: "field",
+                span { class: "muted", title: "how the queue's tracks go into each other while it is mixed", "mixed queue" }
+                for (option, word, title) in [
+                    (Cut::Dj, "like a DJ", "from the best way out of a track to the best way into the next, wherever they are, as a mix does: tracks play in part"),
+                    (Cut::Whole, "mostly whole", "only from a track's last phrases into the next one's first, so each plays nearly all through"),
+                ] {
+                    button {
+                        key: "{word}",
+                        class: if cut == option { "chip active" } else { "chip" },
+                        title: "{title}",
+                        onclick: move |_| set_cut(player, option),
+                        "{word}"
                     }
                 }
             }

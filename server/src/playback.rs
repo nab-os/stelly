@@ -64,6 +64,11 @@ struct Inner {
     /// stream before the old one is noticed closed.
     connected: HashMap<i64, (String, usize)>,
     tracker: Tracker,
+    /// An endless queue's keeper is running for this session, see
+    /// `endless`, so a second one is not started.
+    kept: bool,
+    /// A mixed queue's mixer is running for this session, see `mixer`.
+    mixed: bool,
 }
 
 impl Inner {
@@ -187,6 +192,108 @@ impl Playback {
             }
         }
         Ok(())
+    }
+
+    /// Every change from now on, as the devices see them.
+    pub fn subscribe(&self) -> watch::Receiver<Arc<Published>> {
+        self.published.subscribe()
+    }
+
+    /// Become this session's endless keeper, unless one already is.
+    pub fn claim_keeper(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.kept, true)
+    }
+
+    pub fn release_keeper(&self) {
+        self.inner.lock().unwrap().kept = false;
+    }
+
+    /// Become this session's mixer, unless one already is.
+    pub fn claim_mixer(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.mixed, true)
+    }
+
+    pub fn release_mixer(&self) {
+        self.inner.lock().unwrap().mixed = false;
+    }
+
+    /// Lay a mixed queue's runs and cuts over it, see `Op::Mixing`, as laid
+    /// out from the queue at `queue_version` playing row `index`. Refused
+    /// when the queue or the row playing has moved since, or when a run
+    /// would change the way out of a track the stream it carries on is
+    /// already at or past, which the player could not hand over from without
+    /// a cut, see `MixSegment::open_from`. Whether it holds now.
+    pub fn mix(&self, queue_version: u64, index: usize, runs: Vec<stelly_core::session::MixRun>, cuts: Vec<i64>) -> bool {
+        use stelly_core::session::anchor_of;
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.clocked.snapshot();
+        if !session.mixed || session.queue_version != queue_version || session.index != index {
+            return false;
+        }
+        if let Some(heard) = session.streamed(index) {
+            let at = heard.start + session.position.clamp(0.0, heard.length());
+            let open = heard.render.open_from(at);
+            let carried = runs.iter().find(|run| anchor_of(run) == heard.anchor() && run.key != heard.render.key);
+            let changes = carried.and_then(|run| stelly_core::mix_edit::first_change(&heard.render.plan(), &run.plan()));
+            if changes.is_some_and(|first| first < open) {
+                return false;
+            }
+        }
+        if session.mixing == runs && session.cuts == cuts {
+            return true;
+        }
+        if self.apply(&mut inner, Op::Mixing { runs, cuts }, queue_version, 0).is_err() {
+            return false;
+        }
+        self.publish(&mut inner);
+        true
+    }
+
+    /// Put an endless queue's next segment at its end, see `Op::Carry`.
+    /// Whether the queue changed: it does not when every track was in it
+    /// already.
+    pub fn carry(&self, tracks: Vec<stelly_core::catalogue::RemoteTrack>, kind: stelly_core::session::GroupKind) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.clocked.session.queue_version;
+        // No device made it: the server's own, `0`, is never one's id.
+        if self.apply(&mut inner, Op::Carry { tracks, kind }, before, 0).is_err() {
+            return false;
+        }
+        let changed = inner.clocked.session.queue_version != before;
+        self.publish(&mut inner);
+        changed
+    }
+
+    /// Put an endless queue's mix carried on in place of what is left of mix
+    /// `group`, see `Op::Section`: `mix` is its new plan and render, `tracks`
+    /// its rows, and `changed` the first of its tracks whose way out differs
+    /// from the old plan's, whose key was `old_key`. Refused when the mix has
+    /// been edited meanwhile, or the stream has got to where the two differ,
+    /// which the new one would cut into. Whether it landed.
+    pub fn rejoin(&self, group: u64, old_key: &str, changed: usize, tracks: Vec<RemoteTrack>, mix: stelly_core::session::MixSegment) -> bool {
+        use stelly_core::session::GroupKind;
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.clocked.snapshot();
+        let old = session.groups.iter().find(|candidate| candidate.id == group).and_then(|group| match &group.kind {
+            GroupKind::Mix(old) if old.key == old_key => Some(old.clone()),
+            _ => None,
+        });
+        let Some(old) = old else { return false };
+        if session.mix_open_from(group, &old).is_none_or(|open| open > changed) {
+            return false;
+        }
+        let played = (session.index + 1).min(session.queue.len());
+        let played: std::collections::HashSet<i64> = session.queue[..played].iter().map(|track| track.id).collect();
+        let tracks = tracks.into_iter().filter(|track| !played.contains(&track.id)).collect();
+        let before = session.queue_version;
+        let op = Op::Section { tracks, kind: GroupKind::Mix(mix), replace: Some(group) };
+        if self.apply(&mut inner, op, before, 0).is_err() {
+            return false;
+        }
+        self.publish(&mut inner);
+        true
     }
 
     pub fn snapshot(&self) -> Session {

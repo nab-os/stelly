@@ -87,6 +87,13 @@ pub struct Hub {
     log: Arc<LogBuffer>,
     /// Whole tracks analysed for mixing, and the job that adds to them.
     mix: Arc<crate::mix::MixService>,
+    /// Planned mixes rendered as streams.
+    render: Arc<crate::render::RenderService>,
+    /// Saved mixes written for DJ software, waiting for the app to fetch them.
+    exports: Arc<crate::export::ExportService>,
+    /// The waveforms of mix-analysed tracks, made for those from before
+    /// they were kept.
+    peaks: Arc<crate::peaks::PeaksService>,
     /// The loaded space, which every client's navigation runs against.
     space: Arc<SpaceService>,
 }
@@ -187,6 +194,9 @@ impl Hub {
         crate::provider::share_catalogue(&paths.db_path, catalogue);
         Self {
             mix: Arc::new(crate::mix::MixService::new(paths.clone(), space.clone(), log.clone())),
+            render: Arc::new(crate::render::RenderService::from_paths(&paths)),
+            exports: Arc::new(crate::export::ExportService::new(paths.export_dir.clone())),
+            peaks: Arc::new(crate::peaks::PeaksService::new(db::Db::shared(&paths.db_path), log.clone())),
             space,
             env_dir: paths.env_dir.clone(),
             db_path: paths.db_path.clone(),
@@ -210,6 +220,33 @@ impl Hub {
 
     pub fn mix(&self) -> &Arc<crate::mix::MixService> {
         &self.mix
+    }
+
+    pub fn render(&self) -> &Arc<crate::render::RenderService> {
+        &self.render
+    }
+
+    pub fn exports(&self) -> &Arc<crate::export::ExportService> {
+        &self.exports
+    }
+
+    /// Where a DJ export fetches its tracks: the provider's bulk lane, in
+    /// `quality` as far as the provider allows.
+    pub fn export_fetch(&self, quality: Quality) -> Result<crate::export::ProviderFetch> {
+        crate::export::ProviderFetch::new(self.provider(), quality)
+    }
+
+    /// A mix-analysed track's waveform, `None` for a track with no mix
+    /// analysis. One analysed before waveforms were kept has its audio
+    /// fetched for it now, and is `Making` until it is done.
+    pub async fn mix_peaks(&self, id: i64) -> Result<Option<crate::peaks::Peaks>> {
+        if let Some(peaks) = self.peaks.stored(id).await? {
+            return Ok(Some(crate::peaks::Peaks::Ready(peaks)));
+        }
+        if self.mix.mix().await?.track(id).is_none() {
+            return Ok(None);
+        }
+        Ok(Some(self.peaks.make(id, self.provider())))
     }
 
     pub fn space(&self) -> &Arc<SpaceService> {
@@ -568,6 +605,34 @@ impl Hub {
 
     pub async fn set_tuning(&self, user_id: i64, weights: std::collections::HashMap<String, f32>) -> Result<()> {
         self.db.write(move |conn| crate::tuning::save(conn, user_id, &weights)).await
+    }
+
+    // ------------------------------------------------------------ saved mixes
+
+    /// A person's saved mixes, the newest first, see `mixes`.
+    pub async fn saved_mixes(&self, user_id: i64) -> Result<Vec<stelly_core::api::SavedMix>> {
+        self.db.read(move |conn| crate::mixes::list(conn, user_id)).await
+    }
+
+    /// One of a person's saved mixes with its plan, `None` when they have
+    /// no such mix.
+    pub async fn saved_mix(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::api::SavedMix>> {
+        self.db.read(move |conn| crate::mixes::get(conn, user_id, id)).await
+    }
+
+    /// Keep a mix, checked with `mixes::check` first.
+    pub async fn save_mix(&self, user_id: i64, mix: stelly_core::api::SaveMix) -> Result<stelly_core::api::SavedMix> {
+        self.db.write(move |conn| crate::mixes::save(conn, user_id, &mix, likes::now())).await
+    }
+
+    /// Whether they had the mix to rename.
+    pub async fn rename_mix(&self, user_id: i64, id: i64, name: String) -> Result<bool> {
+        self.db.write(move |conn| crate::mixes::rename(conn, user_id, id, &name)).await
+    }
+
+    /// Whether they had the mix to delete.
+    pub async fn delete_mix(&self, user_id: i64, id: i64) -> Result<bool> {
+        self.db.write(move |conn| crate::mixes::delete(conn, user_id, id)).await
     }
 
     // --------------------------------------------------------- text steering

@@ -251,6 +251,31 @@ pub struct TrackMeta {
     pub y: Option<f32>,
 }
 
+impl TrackMeta {
+    /// The track as the queue holds it, which speaks in the provider's terms.
+    pub fn as_remote(&self) -> crate::catalogue::RemoteTrack {
+        crate::catalogue::RemoteTrack {
+            id: self.track_id,
+            title: self.title.clone(),
+            artist: self.artist.clone(),
+            artist_id: Some(self.artist_id).filter(|id| *id >= 0),
+            album: self.album.clone(),
+            album_id: Some(self.album_id.clone()).filter(|id| !id.is_empty()),
+            duration: None,
+            streamable: true,
+            hires: false,
+            image: self.image.clone(),
+            isrc: self.isrc.clone(),
+            // Neither travels through the space, `TrackMeta` carries a
+            // release *year*, folded into the era block, not the full date,
+            // and never carried a credit string at all.
+            released: None,
+            performers: None,
+            liked_at: None,
+        }
+    }
+}
+
 /// One row of a generated sequence.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Step {
@@ -426,6 +451,38 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// Radio kept to the listener's favourites, the tracks they like and
+    /// every track of an album they like, for when they want what they know.
+    /// From `seed`, which need not be one of them, or else from one of their
+    /// likes, the newest first, `skip` passing over that many for a reroll.
+    /// It ends when the favourites run out rather than going past them.
+    Favourites {
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        skip: u32,
+    },
+    /// Radio kept to one artist's catalogue in the space, for when the
+    /// listener wants to go through what they made. `name` is the artist's,
+    /// so a heading needs no lookup. From `seed`, which need not be theirs,
+    /// or else from one of their tracks near the middle of their catalogue,
+    /// `skip` going to that many other albums for a reroll. It ends when
+    /// their tracks run out rather than going past them.
+    Artist {
+        artist: i64,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        skip: u32,
+    },
+    /// A mode this build does not know, from a newer app or server. Read as
+    /// one rather than failing the list, and with it the whole session, as
+    /// every new mode did to the apps from before it: such a list shows,
+    /// plays and can be dropped, but not made again here.
+    #[serde(other)]
+    Other,
 }
 
 /// How a wave's energy moves.
@@ -457,6 +514,10 @@ pub struct GenerateRequest {
     pub penalty: f32,
     #[serde(default)]
     pub weights: HashMap<String, f32>,
+    /// Tracks not to pick, the ones already queued: more of a segment, or an
+    /// endless queue's next one, must not play anything twice.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub exclude: Vec<i64>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -476,7 +537,8 @@ pub struct OrderRequest {
 // ------------------------------------------------------------------ the mix
 
 /// What a track's whole-length analysis for mixing found, as the app shows
-/// it: its tempo, key and shape, without the beats and phrases themselves.
+/// it: its tempo, key and shape, and where its bars, phrases, sections and
+/// drops start, for its waveform; not its beats or phrases' embeddings.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MixSummary {
     pub bpm: Option<f64>,
@@ -503,13 +565,24 @@ pub struct MixSummary {
     /// Where each section starts, seconds.
     pub sections: Vec<f64>,
     pub seconds: f64,
+    /// Where each bar starts, seconds. Empty from a server older than the
+    /// waveform, as are the two below.
+    #[serde(default)]
+    pub downbeats: Vec<f64>,
+    /// Where each eight-bar phrase starts, seconds.
+    #[serde(default)]
+    pub phrase_starts: Vec<f64>,
+    /// Where the low end comes back after a breakdown or a build, seconds.
+    #[serde(default)]
+    pub drops: Vec<f64>,
 }
 
 /// Where a track stands for mixing.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "state", rename_all = "kebab-case")]
 pub enum MixState {
-    Analysed { summary: MixSummary },
+    /// Boxed: with its bars and phrases it is several times the others.
+    Analysed { summary: Box<MixSummary> },
     /// Waiting its turn: why it was queued, "asked", "liked", "selection" or
     /// "played", and how many go before it.
     Queued { reason: String, ahead: usize },
@@ -556,12 +629,302 @@ pub struct MixSelect {
     pub selection: String,
 }
 
+/// One way from a mix-analysed track into another, as `/api/mix/next` ranks
+/// them: stelly-mix's `api::Way`, read field for field. Every field has a
+/// default, so a server that adds one or drops one is still read.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixWay {
+    /// The track mixed into.
+    pub to: i64,
+    /// How good the transition is, roughly 0..1, the best first.
+    pub score: f64,
+    /// How alike the two phrases sound, 0..1.
+    pub sound: f64,
+    /// The incoming track's tempo over the one it will play at, octaves
+    /// folded: above 1 it is slowed down to meet the one playing.
+    pub ratio: f64,
+    /// Steps round the Camelot wheel between the two keys, when both are known.
+    pub key_steps: Option<u32>,
+    /// The incoming track's loudness minus the outgoing one's, LU.
+    pub energy: Option<f64>,
+    /// The phrase mixed out of, in the track playing, and its seconds.
+    pub out: usize,
+    pub out_at: (f64, f64),
+    /// The phrase mixed into, in the next track, and its seconds.
+    pub into: usize,
+    pub into_at: (f64, f64),
+    /// Where the incoming track's drop lands, seconds from the mix's start,
+    /// when it lands just after the hand-over.
+    pub drop_lands: Option<f64>,
+    /// A drop of either track falls inside the mix, where it is lost.
+    pub cuts_drop: bool,
+}
+
+/// A track that goes between two of a mix's, as `/api/mix/between` ranks
+/// them: mixed into from the one before by `into` and out into the one
+/// after by `out`. Either is absent when there is no track on that side, or
+/// when the track does not mix with it, which only a track asked about by
+/// name, with `only`, is answered with.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct MixBridge {
+    pub track_id: i64,
+    pub into: Option<MixWay>,
+    pub out: Option<MixWay>,
+    /// How well it goes there, on the scale of one way's score: the
+    /// geometric mean of the two ways' scores, or the one way's when there
+    /// is a track on one side only, and 0 when it does not mix in or out.
+    pub score: f64,
+}
+
+impl MixBridge {
+    /// Whether it mixes in from the track before, when there is one, and
+    /// out into the track after, when there is one.
+    pub fn fits(&self, before: bool, after: bool) -> bool {
+        (!before || self.into.is_some()) && (!after || self.out.is_some())
+    }
+}
+
+/// What `/api/mix/fits` is asked: how one track would go in at each of a
+/// few spots of the queue, each named by the tracks either side of it. The
+/// queue asks it once as a track is dragged over it, for every gap it shows.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixFitsRequest {
+    pub track_id: i64,
+    pub spots: Vec<MixSpot>,
+    /// How far a tempo may move, in percent, as `/api/mix/next` takes it;
+    /// the server's default when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stretch: Option<f64>,
+}
+
+/// A spot between two tracks, either side absent at an end.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct MixSpot {
+    pub from: Option<i64>,
+    pub to: Option<i64>,
+}
+
 /// A track's tempo and key, for a list of tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixBrief {
     pub track_id: i64,
     pub bpm: Option<f64>,
     pub camelot: Option<String>,
+}
+
+/// What a set is to be, as `/api/mix/set` takes it: stelly-mix's
+/// `api::SetRequest`, field for field, every one of which it wants.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixSetRequest {
+    /// The track to start from; without one, the best match for `like`.
+    pub first: Option<i64>,
+    /// What the set should sound like.
+    pub like: Option<String>,
+    pub minutes: f64,
+    /// Largest tempo change from the first track's, percent.
+    pub stretch: f64,
+    pub beam: usize,
+    pub min_transition: f64,
+}
+
+impl MixSetRequest {
+    /// A set from `first`, sounding like `like` if anything, of about
+    /// `minutes`, with stelly-mix's own defaults for the rest.
+    pub fn from(first: i64, like: Option<String>, minutes: f64) -> Self {
+        Self { first: Some(first), like, minutes, stretch: 6.0, beam: 8, min_transition: 0.35 }
+    }
+}
+
+/// A set planned by `/api/mix/set`: its tracks in order, and the way from
+/// each into the next, which `/api/mix/render` takes as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixPlan {
+    pub tracks: Vec<i64>,
+    pub ways: Vec<MixWay>,
+    /// Set seconds up to the last transition.
+    #[serde(default)]
+    pub seconds: f64,
+    #[serde(default)]
+    pub mean_score: f64,
+}
+
+impl MixPlan {
+    /// The first `count` tracks of it, and the ways between them: a set is
+    /// planned by length, and cut to the number of tracks asked for.
+    pub fn first(mut self, count: usize) -> Self {
+        let count = count.max(1);
+        self.tracks.truncate(count);
+        self.ways.truncate(self.tracks.len().saturating_sub(1));
+        self
+    }
+}
+
+/// One track of a rendered mix, in the stream's seconds: what the player
+/// shows as playing at a given time, and where a skip to it seeks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixCue {
+    pub track_id: i64,
+    /// When it starts to be heard: the start of the transition into it, or 0
+    /// for the first.
+    pub enters: f64,
+    /// When it is last heard: the end of the transition out of it, or the end
+    /// of the stream for the last.
+    pub leaves: f64,
+    /// The transition out of it, start and end, and where its bass hands over
+    /// to the next one's; none for the last.
+    pub transition: Option<(f64, f64)>,
+    pub swap: Option<f64>,
+    /// Where the track's own seconds lie along the stream: its second `x` is
+    /// the stream's `own.0 + x * own.1`, the second its tempo matched to the
+    /// mix's. What a player playing the track itself while the stream is not
+    /// rendered there yet goes by. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub own: Option<(f64, f64)>,
+}
+
+/// A planned mix as the server renders it: one stream, the tracks along it,
+/// and how much of it can be played yet.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct MixRender {
+    /// The same plan always has the same key, and is rendered once.
+    pub key: String,
+    /// The stream's path on the server, for the audio element: it carries
+    /// its own secret, since an audio element sends no bearer token.
+    pub stream: String,
+    /// The stream's length, seconds, known from the plan before any of it is
+    /// rendered.
+    pub seconds: f64,
+    /// Seconds from its start rendered and ready to play. A seek past this
+    /// waits for the render to get there.
+    pub rendered: f64,
+    pub done: bool,
+    /// Why the render stopped, if it failed; what was rendered before still
+    /// plays.
+    pub failed: Option<String>,
+    pub tracks: Vec<MixCue>,
+}
+
+/// A mix someone kept, as `/api/mixes` lists them. What is kept is the plan,
+/// never the render: a render is thrown away once nobody has listened to it
+/// for a while, and the same plan asked for again is rendered again the same.
+/// The plan is also all a DJ export needs, with the tracks' own analyses.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SavedMix {
+    pub id: i64,
+    pub name: String,
+    /// What it was asked to sound like, if anything.
+    pub like: Option<String>,
+    /// The track it starts from, which it is planned again from when the
+    /// tracks' analyses have moved on from the plan.
+    pub first: i64,
+    /// How many tracks it has.
+    pub tracks: usize,
+    /// The stream's length, as it was rendered when it was saved.
+    pub seconds: f64,
+    /// Unix seconds.
+    pub created_at: i64,
+    /// Its tracks in order and the ways between them, which
+    /// `/api/mix/render` takes as they are. Only when one saved mix is asked
+    /// for: a listing leaves it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub plan: Option<MixPlan>,
+}
+
+/// A mix to keep, as `/api/mixes` takes it: the plan it was rendered from,
+/// what it was to sound like, and the length of its stream.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SaveMix {
+    pub name: String,
+    #[serde(default)]
+    pub like: Option<String>,
+    pub plan: MixPlan,
+    #[serde(default)]
+    pub seconds: f64,
+}
+
+// --------------------------------------------------------------- DJ exports
+
+/// A program a saved mix can be exported for, as `/api/mix/exports/targets`
+/// lists them, in stelly-mix's words.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportTarget {
+    /// What `/api/mixes/{id}/export` is asked for: "rekordbox", "traktor",
+    /// "engine", "serato", "mixxx" or "plain".
+    pub id: String,
+    /// For people: "Rekordbox", "Engine DJ", "Anything".
+    pub title: String,
+    /// What it will not manage, in a sentence, if anything.
+    pub caveat: Option<String>,
+    /// What to do with the folder once it is written.
+    pub next: String,
+    /// Whether its mix points are written into the files themselves, which
+    /// only a FLAC takes: CD quality or better.
+    pub in_files: bool,
+}
+
+/// A saved mix to export, as `/api/mixes/{id}/export` takes it.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct ExportRequest {
+    /// An `ExportTarget`'s id.
+    pub target: String,
+    /// The quality the tracks are fetched in, as the provider allows it.
+    #[serde(default)]
+    pub quality: crate::catalogue::Quality,
+}
+
+/// How far an export has got on the server.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExportStage {
+    /// Behind another export: the server writes one at a time.
+    #[default]
+    Waiting,
+    /// Fetching the tracks from the provider, `done` of `total`.
+    Fetching,
+    /// Writing the folder: the tracks copied in and their cues, `done` of
+    /// `total`, then the playlist and the target's own files.
+    Writing,
+    /// The folder is written, its files to fetch.
+    Ready,
+    Failed,
+}
+
+/// One file of an export's folder, as `/api/mix/exports/{job}/files/{n}`
+/// serves it, `n` its place in `ExportJob::files`.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportFile {
+    /// Its name in the folder.
+    pub name: String,
+    pub bytes: u64,
+}
+
+/// A saved mix being exported, as the server reports it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ExportJob {
+    /// What it is asked about by. Long and random: it also lets its files
+    /// be fetched, by whoever asked for it.
+    pub id: String,
+    /// The saved mix exported.
+    pub mix: i64,
+    pub target: String,
+    pub stage: ExportStage,
+    pub done: usize,
+    pub total: usize,
+    pub error: Option<String>,
+    /// The folder's name, the mix's, as stelly-mix made it safe.
+    pub folder: String,
+    /// The folder's path on the server, which the target's own files name
+    /// their tracks by, and which `export::relocate` turns into wherever it
+    /// lands.
+    pub dir: String,
+    /// Once it is `Ready`.
+    pub files: Vec<ExportFile>,
 }
 
 // ----------------------------------------------------------------- the auth
@@ -648,9 +1011,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_plan_is_cut_with_its_ways() {
+        let plan = MixPlan { tracks: vec![1, 2, 3, 4], ways: vec![MixWay::default(); 3], ..Default::default() };
+        let cut = plan.clone().first(2);
+        assert_eq!((cut.tracks, cut.ways.len()), (vec![1, 2], 1));
+        assert_eq!(plan.clone().first(10), plan);
+        assert_eq!(plan.first(0).tracks, vec![1], "a track at least");
+    }
+
+    #[test]
     fn admin_was_called_pipeline() {
         assert_eq!(Scope::parse("pipeline"), Some(Scope::Admin));
         assert_eq!(serde_json::from_str::<Scope>("\"pipeline\"").unwrap(), Scope::Admin);
         assert_eq!(serde_json::to_string(&Scope::Admin).unwrap(), "\"admin\"");
+    }
+
+    #[test]
+    fn a_way_reads_as_the_server_writes_it() {
+        let sent = r#"{"to":42,"score":0.71,"sound":0.8,"ratio":1.02,"key_steps":1,"energy":-1.5,
+            "out":12,"out_at":[252.0,267.1],"into":2,"into_at":[36.0,51.1],"drop_lands":16.0,"cuts_drop":false}"#;
+        let way: MixWay = serde_json::from_str(sent).unwrap();
+        assert_eq!(way.to, 42);
+        assert_eq!(way.out_at, (252.0, 267.1));
+        assert_eq!(way.into_at, (36.0, 51.1));
+        assert_eq!(way.key_steps, Some(1));
+        assert_eq!(way.drop_lands, Some(16.0));
+
+        // From a server before drops, and with a key unknown.
+        let older = r#"{"to":7,"score":0.5,"sound":0.4,"ratio":0.97,"key_steps":null,"energy":null,
+            "out":0,"out_at":[0.0,15.0],"into":1,"into_at":[15.0,30.0]}"#;
+        let way: MixWay = serde_json::from_str(older).unwrap();
+        assert_eq!((way.to, way.key_steps, way.drop_lands, way.cuts_drop), (7, None, None, false));
     }
 }

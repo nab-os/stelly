@@ -253,7 +253,7 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
     // key over the space's, which are of a 90s excerpt.
     let mix = use_mix_state(track.id);
     let mixed = match &*mix.read() {
-        Some(Ok(MixState::Analysed { summary })) => Some(summary.clone()),
+        Some(Ok(MixState::Analysed { summary })) => Some((**summary).clone()),
         _ => None,
     };
 
@@ -263,6 +263,7 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
     if in_space {
         super::glimpse(&track);
     }
+    super::mix_drag::offer(&track);
     use_effect(move || {
         if in_space {
             selection.set(Some(seed));
@@ -275,7 +276,14 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
     rsx! {
         div { class: "page",
             div { class: "hero",
-                Cover { url: track.image.clone(), class: "hero-art eager" }
+                // Dragged by its cover onto the queue, see `mix_drag`.
+                div {
+                    class: "hero-drag",
+                    "data-mix-drag": "",
+                    "data-track": "{track.id}",
+                    title: "drag it into the queue",
+                    Cover { url: track.image.clone(), class: "hero-art eager" }
+                }
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{track.title}" }
                     {artist_link(library, track.artist_id, track.artist.clone(), "hero-line")}
@@ -396,14 +404,19 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let offline = use_context::<super::Space>().offline.read().is_some();
     let mut menu_open = use_signal(|| false);
     let mut phrase = use_signal(String::new);
+    let mut sounds_like = use_signal(String::new);
 
     let id = track.id;
     let from = *generator.from.read();
     let busy = *generator.busy.read();
     let steer = generator.can_steer();
     let drifting = *generator.drift_for.read() == Some(id);
+    let mixing = *generator.mix_for.read() == Some(id);
     let locked = !in_space;
     let why = if locked { " (add it to your space first)" } else { "" };
+    // Whose catalogue an artist radio from here keeps to, when it has one.
+    let by = track.artist_id.filter(|_| !track.artist.is_empty()).map(|artist| (artist, track.artist.clone()));
+    let by_name = track.artist.clone();
 
     // From this track: it is the one in hand, for the map, and the seed.
     let mut start = move |mode: Mode| {
@@ -435,7 +448,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                         // anywhere outside it closes it.
                         div { class: "split-scrim", onclick: move |_| menu_open.set(false) }
                         div { class: "split-menu",
-                            for mode in [Mode::Radio, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift] {
+                            for mode in [Mode::Radio, Mode::Favourites, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift, Mode::Mix] {
                                 button {
                                     key: "{mode.label()}",
                                     class: "split-item",
@@ -443,16 +456,39 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                                     title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
                                     onclick: move |_| {
                                         menu_open.set(false);
-                                        if mode == Mode::Drift {
-                                            generator.aim_drift(id);
-                                        } else {
-                                            start(mode);
+                                        match mode {
+                                            Mode::Drift => generator.aim_drift(id),
+                                            Mode::Mix => generator.aim_mix(id),
+                                            _ => start(mode),
                                         }
                                     },
                                     {mode.icon()}
                                     span { class: "split-text",
-                                        span { class: "title", if mode == Mode::Drift { "Drift…" } else { "{mode.title()}" } }
+                                        span { class: "title",
+                                            match mode {
+                                                Mode::Drift => "Drift…".to_string(),
+                                                Mode::Mix => "Mix…".to_string(),
+                                                _ => mode.title().to_string(),
+                                            }
+                                        }
                                         span { class: "muted", "{mode.blurb()}" }
+                                    }
+                                }
+                            }
+                            // Its artist's catalogue, from here: named, since
+                            // whose radio it is is the point of it.
+                            if let Some((artist, name)) = by.clone() {
+                                button {
+                                    class: "split-item",
+                                    onclick: move |_| {
+                                        menu_open.set(false);
+                                        selection.set(Some(id));
+                                        generator.artist_radio(artist, name.clone(), Some(id));
+                                    },
+                                    {Mode::Artist.icon()}
+                                    span { class: "split-text",
+                                        span { class: "title", "{by_name} radio" }
+                                        span { class: "muted", "Radio through their tracks on the map, from this one" }
                                     }
                                 }
                             }
@@ -542,6 +578,43 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                 }
             }
 
+            // The mix's box: what it should sound like, which can be left
+            // empty, said before it is planned.
+            if mixing && !locked {
+                div { class: "start-row drift-row",
+                    {icons::mix()}
+                    input {
+                        class: "search",
+                        disabled: !steer,
+                        placeholder: if steer { "sounds like… (optional) deep rolling techno" } else { "sounds like… needs the CLAP text tower on the server" },
+                        value: "{sounds_like}",
+                        oninput: move |event| sounds_like.set(event.value()),
+                        onkeydown: move |event| {
+                            if event.key() == Key::Enter && !*generator.busy.peek() {
+                                selection.set(Some(id));
+                                generator.mix(id, Some(sounds_like.peek().clone()));
+                            }
+                        },
+                    }
+                    button {
+                        class: "primary",
+                        disabled: busy,
+                        title: "{generator.count} tracks planned to mix from this one, rendered by the server as one stream",
+                        onclick: move |_| {
+                            selection.set(Some(id));
+                            generator.mix(id, Some(sounds_like.peek().clone()));
+                        },
+                        "Mix"
+                    }
+                    button {
+                        class: "chip",
+                        title: "never mind",
+                        onclick: move |_| { let mut mix_for = generator.mix_for; mix_for.set(None); },
+                        "×"
+                    }
+                }
+            }
+
             if locked {
                 span { class: "start-why muted",
                     "{track.title} isn't in your space yet. Add it to start a radio, path or drift from here."
@@ -615,7 +688,7 @@ fn spaced(role: &str) -> String {
 /// Where a track stands for mixing, asked again every few seconds while it
 /// waits its turn or is being analysed. The screen is keyed by the track, so
 /// another track starts afresh.
-fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
+pub(super) fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
     let mut state = use_signal(|| None);
     use_future(move || async move {
         loop {
@@ -631,9 +704,10 @@ fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
     state
 }
 
-/// The whole track as stelly-mix hears it: tempo and grid, key, loudness,
-/// bars, phrases and sections. A track not analysed yet says where it stands,
-/// with a button to have it done now.
+/// The whole track as stelly-mix hears it: its waveform with its bars,
+/// phrases, sections and drops, then tempo and grid, key, loudness and
+/// structure, then where to go next from it. A track not analysed yet says where it stands, with a button
+/// to have it done now.
 #[component]
 fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> Element {
     let analyse_now = move |_| {
@@ -651,7 +725,11 @@ fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> El
         match &*mix.read() {
             None => rsx! { p { class: "muted", "…" } },
             Some(Err(err)) => rsx! { p { class: "muted", "{err}" } },
-            Some(Ok(MixState::Analysed { summary })) => mix_facts(summary),
+            Some(Ok(MixState::Analysed { summary })) => rsx! {
+                super::waveform::MixWave { track_id, summary: (**summary).clone() }
+                {mix_facts(summary)}
+                super::mix_next::MixNext { track_id, camelot: summary.camelot.clone() }
+            },
             Some(Ok(MixState::Analysing)) => rsx! { p { class: "muted", "analysing the whole track…" } },
             Some(Ok(MixState::Queued { reason, ahead })) => rsx! {
                 div { class: "mix-wait",
@@ -1026,6 +1104,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     let library = use_context::<Library>();
     let reach = use_context::<SpaceReach>().0;
     let blocklist = use_context::<Blocklist>();
+    let generator = use_context::<Generator>();
     let mut menu = use_context::<ContextMenu>().0;
     let status = use_signal(|| None::<String>);
     let mut expanded = use_signal(|| false);
@@ -1064,6 +1143,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     let grid = library.layout() == TracksView::Grid;
     // Over their own releases, which is what adding them takes; the albums
     // they are only featured or credited on are other artists' to add.
+    let on_map = reach.read().1.contains(&artist.id);
     let held = {
         let reach = reach.read();
         let own: Vec<&RemoteAlbum> = shelf
@@ -1103,6 +1183,21 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                             target: Target::Artist(artist.id),
                             title: "analyse every album of theirs and put them on the map",
                             status,
+                        }
+                        // Only once some of theirs is on the map, which is
+                        // all the radio can play.
+                        if on_map {
+                            button {
+                                class: "chip",
+                                title: "a radio that keeps to their tracks on the map, from one near the middle of them",
+                                disabled: *generator.busy.read(),
+                                onclick: {
+                                    let (id, name) = (artist.id, artist.name.clone());
+                                    move |_| generator.artist_radio(id, name.clone(), None)
+                                },
+                                {icons::artist()}
+                                "radio"
+                            }
                         }
                         if *blocklist.editable.read() {
                             button {

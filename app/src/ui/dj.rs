@@ -1,0 +1,595 @@
+//! The DJ view: what is playing as a DJ follows it, a page of the main area
+//! of its own, reached from the queue's "DJ ▸" chip and a mix card's
+//! actions. The queue stays the calm list of segments; how the tracks go
+//! into each other, and what to put where, is handled here.
+//!
+//! - **Now**: the track playing, its waveform with the transition out of it
+//!   laid over, where it mixes out, which is where the next track comes in,
+//!   and where the basses swap, a line that follows it, and how long until
+//!   it mixes out. That is so whether it plays from a mix segment's stream or
+//!   a mixed queue's run's, see `Session::streamed`; played plainly, it is
+//!   how long until it ends, and the controls offer turning the queue mixed.
+//! - **Timeline**: the track playing and the next six in queue order, and
+//!   between each two how the one goes into the next: mixed, with the tempo
+//!   change, the key steps and the score, and the way to hear; cut; or
+//!   played whole. Each track still to come can be replaced or dropped, and
+//!   a track put into any gap, with the picker, see `mix_pick`: in a mix
+//!   segment through the mix's own edits, elsewhere with `Op::Place`.
+//!   Across the page on a wide screen, down it on a phone.
+//! - **Candidates**: the shelf of what mixes best out of the track before
+//!   the gap chosen in the timeline, the gap after the track playing unless
+//!   another is clicked, see `dj_shelf`. Its tracks drag onto any gap of the
+//!   timeline, which shows how well they would go in there as the queue
+//!   does, see `mix_drag`.
+//! - **Controls**: the mixed queue on or off, and its cut style, which
+//!   Settings has too.
+
+use super::dj_shelf::Shelf;
+use super::generate::Generator;
+use super::library::{Library, View};
+use super::mix_drag::DropGap;
+use super::mix_edit::{remove_row, Spot};
+use super::mix_next::{key_move, score_class, tempo_change};
+use super::mix_pick::{DjPick, PickLink};
+use super::mix_preview::{use_previews, Hear, HearLine};
+use super::player::{set_cut, set_mixed, Player};
+use super::waveform::{Along, Coming, MixWave};
+use super::{icons, Cover};
+use crate::api::{MixState, MixWay};
+use crate::catalogue::RemoteTrack;
+use crate::session::{Cut, GroupKind, Session};
+use dioxus::prelude::*;
+
+/// How many tracks after the one playing the timeline shows.
+const AHEAD: usize = 6;
+
+/// Open the DJ view. On a phone the queue is a drawer over the main area,
+/// so it is shut to show the view; beside it on a wide screen, it stays.
+pub fn open_dj(library: Library, player: Player) {
+    library.go(View::Dj);
+    spawn(async move {
+        let narrow = document::eval("return window.matchMedia('(max-width: 900px)').matches;").join::<bool>().await;
+        if narrow.unwrap_or(false) {
+            let mut queue_open = player.queue_open;
+            queue_open.set(false);
+        }
+    });
+}
+
+/// The session as this device has it, for the view's own reckoning.
+fn session_of(player: Player) -> Session {
+    Session {
+        queue: player.queue.read().clone(),
+        groups: player.groups.read().clone(),
+        mixing: player.mixing.read().clone(),
+        cuts: player.cuts.read().clone(),
+        mixed: *player.mixed.read(),
+        index: *player.index.read(),
+        ..Session::default()
+    }
+}
+
+/// How the row at `row` goes on into the next one.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Link {
+    /// Mixed into it, both being one stream's tracks one after the other,
+    /// by this way when the stream says.
+    Mixed(Option<MixWay>),
+    /// Cut into it without a gap: the mixed queue found no way.
+    Cut,
+    /// The queue is mixed and the server has not said yet.
+    Waiting,
+    /// Played whole, then the next: the queue is not mixed.
+    Whole,
+}
+
+/// How the row at `row` goes on into the next, `None` at the queue's end.
+pub fn link(session: &Session, row: usize) -> Option<Link> {
+    let track = session.queue.get(row)?;
+    session.queue.get(row + 1)?;
+    let here = session.streamed(row);
+    let next = session.streamed(row + 1);
+    if let (Some(here), Some(next)) = (here, next) {
+        if std::ptr::eq(here.render, next.render) && next.cue == here.cue + 1 {
+            return Some(Link::Mixed(here.render.ways.get(here.cue).cloned()));
+        }
+    }
+    Some(if !session.mixed {
+        Link::Whole
+    } else if session.cuts.contains(&track.id) {
+        Link::Cut
+    } else {
+        Link::Waiting
+    })
+}
+
+/// The transition out of the track playing, as the Now deck draws it.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Outgoing {
+    /// Laid over its waveform, in its own seconds.
+    pub coming: Coming,
+    /// How its line follows the stream it plays from, when it does.
+    pub along: Option<Along>,
+    /// Where it starts to mix out, and where the basses swap and the queue
+    /// moves on, in the session's seconds of the row: into its part of the
+    /// stream.
+    pub mixes_at: Option<f64>,
+    pub swaps_at: Option<f64>,
+    /// Where its part of the stream ends, in the same seconds, when it plays
+    /// from one: a track played whole ends with itself.
+    pub ends_at: Option<f64>,
+}
+
+/// The transition out of the track playing, when it plays from a stream:
+/// where in the stream it mixes out and the basses swap, which is the end of
+/// its part, and where those lie in its own seconds. Nothing of the kind when
+/// it plays plainly, or when the stream goes on into anything but the next
+/// row.
+pub fn outgoing(session: &Session) -> Outgoing {
+    let Some(streamed) = session.streamed(session.index) else {
+        return Outgoing::default();
+    };
+    let Some(cue) = streamed.render.cues.get(streamed.cue) else {
+        return Outgoing::default();
+    };
+    let along = Along { start: streamed.start, own: cue.own };
+    let ends_at = Some(streamed.length());
+    if !matches!(link(session, session.index), Some(Link::Mixed(_))) {
+        return Outgoing { along: Some(along), ends_at, ..Outgoing::default() };
+    }
+    let window = cue
+        .transition
+        .and_then(|(from, to)| Some((along.own_of(from)?, along.own_of(to)?)))
+        .or_else(|| streamed.render.ways.get(streamed.cue).map(|way| way.out_at));
+    let swap = cue.swap.and_then(|at| along.own_of(at));
+    Outgoing {
+        coming: Coming { window, swap },
+        along: Some(along),
+        mixes_at: cue.transition.map(|(from, _)| from - streamed.start),
+        swaps_at: ends_at,
+        ends_at,
+    }
+}
+
+/// How long until the transition, from `position` into the row: before it
+/// mixes out, then while it does until the swap. A row that does not mix
+/// into the next says how long until it ends instead, its part of a stream
+/// or the track itself, `length`; `last` when nothing follows it.
+pub fn countdown(out: &Outgoing, position: f64, length: Option<f64>, last: bool) -> Option<String> {
+    let clock = |seconds: f64| {
+        let seconds = seconds.max(0.0).ceil() as u64;
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    };
+    match (out.mixes_at, out.swaps_at) {
+        (Some(mixes), _) if position < mixes => return Some(format!("mixes out in {}", clock(mixes - position))),
+        (_, Some(swaps)) if position < swaps => return Some(format!("mixing · bass swap in {}", clock(swaps - position))),
+        (_, Some(_)) => return None,
+        _ => {}
+    }
+    let end = out.ends_at.or(length).filter(|end| position < *end)?;
+    let what = if last { "the queue ends" } else { "ends" };
+    Some(format!("{what} in {}", clock(end - position)))
+}
+
+/// How a link between two tracks reads in the timeline's gap.
+fn link_words(link: &Link) -> (String, &'static str) {
+    match link {
+        Link::Mixed(Some(way)) => {
+            let words = [tempo_change(way.ratio), key_move(None, None, way.key_steps)]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (if words.is_empty() { "mixed".into() } else { words }, "mixed")
+        }
+        Link::Mixed(None) => ("mixed".into(), "mixed"),
+        Link::Cut => ("cut, no way to mix".into(), "cut"),
+        Link::Waiting => ("mixing…".into(), "waiting"),
+        Link::Whole => ("plays whole, then the next".into(), "whole"),
+    }
+}
+
+#[component]
+pub fn DjScreen() -> Element {
+    let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
+    use_previews();
+    // The track before the gap the shelf works for, by id so it stays with
+    // it while rows move; the track playing when none is chosen, or when the
+    // one chosen has played or left the queue.
+    let aim = use_signal(|| None::<i64>);
+
+    let session = session_of(player);
+    let Some(playing) = session.current().cloned() else {
+        return rsx! {
+            div { class: "dj",
+                DjControls {}
+                p { class: "muted dj-empty", "Nothing is playing. Queue something, then come back here to see how it mixes and what to mix next." }
+            }
+        };
+    };
+    let index = session.index;
+    let from_row = aim().and_then(|id| session.queue.iter().position(|track| track.id == id)).filter(|row| *row >= index).unwrap_or(index);
+    let from = session.queue[from_row].clone();
+    // What an edit of the queue said, a mix's or a pick's: on the card of
+    // its segment in the queue, and here.
+    let about = *generator.about.read();
+    let status = about.and(generator.status.read().clone());
+    let failed = *generator.failed.read();
+
+    rsx! {
+        div { class: "dj",
+            DjControls {}
+            NowDeck { key: "{playing.id}", track: playing.clone() }
+            Timeline { aim }
+            DjPick {}
+            if let Some(message) = status {
+                p { class: if failed { "section-status error" } else { "section-status muted" }, "{message}" }
+            }
+            Shelf { key: "{from.id}", from: from.id, title: from.title.clone(), next: from_row == index }
+        }
+    }
+}
+
+/// The mixed queue on or off, "mixing…" until the server has said how the
+/// track playing goes on, and the cut style.
+#[component]
+fn DjControls() -> Element {
+    let player = use_context::<Player>();
+    let mixed = *player.mixed.read();
+    let cut = *player.cut.read();
+    let total = player.queue.read().len();
+    let current = *player.index.read();
+    let mixing_in = mixed
+        && current + 1 < total
+        && crate::session::join_at(&player.queue.read(), &player.mixing.read(), &player.cuts.read(), current).is_none();
+    rsx! {
+        div { class: "dj-controls",
+            button {
+                class: if mixed { "chip active" } else { "chip" },
+                title: if mixed {
+                    "every two tracks that mix are mixed, the rest cut without a gap; tap to play them as they are"
+                } else {
+                    "mix every two tracks of the queue into each other, as a DJ would"
+                },
+                onclick: move |_| set_mixed(player, !mixed),
+                if mixing_in { "mixing…" } else { "mixed" }
+            }
+            if !mixed {
+                span { class: "muted", "off: only mix segments are mixed, the rest plays whole" }
+            }
+            span { class: "muted dj-controls-label", "cut" }
+            for (option, word, title) in [
+                (Cut::Dj, "like a DJ", "from the best way out of a track to the best way into the next, wherever they are, as a mix does: tracks play in part"),
+                (Cut::Whole, "mostly whole", "only from a track's last phrases into the next one's first, so each plays nearly all through"),
+            ] {
+                button {
+                    key: "{word}",
+                    class: if cut == option { "chip active" } else { "chip" },
+                    title: "{title}",
+                    onclick: move |_| set_cut(player, option),
+                    "{word}"
+                }
+            }
+        }
+    }
+}
+
+/// The track playing: its waveform with the transition out of it, its line,
+/// and the countdown. Keyed by the track where it is drawn.
+#[component]
+fn NowDeck(track: RemoteTrack) -> Element {
+    let player = use_context::<Player>();
+    let state = super::screens::use_mix_state(track.id);
+    let session = session_of(player);
+    let out = outgoing(&session);
+    let next = session.queue.get(session.index + 1).cloned();
+    let how = match session.streamed(session.index) {
+        Some(_) if session.mixed(session.index).is_some() => {
+            let group = session.mixed(session.index).map(|mixed| mixed.group);
+            let name = group
+                .and_then(|id| session.groups.iter().find(|group| group.id == id))
+                .and_then(|group| match &group.kind {
+                    GroupKind::Mix(mix) => Some(format!("in the mix from {}", mix.from)),
+                    _ => None,
+                });
+            name.unwrap_or_else(|| "in a mix".into())
+        }
+        Some(_) => "in the mixed queue".to_string(),
+        None if session.mixed => "played whole".to_string(),
+        None => "played whole: the queue is not mixed".to_string(),
+    };
+
+    rsx! {
+        section { class: "dj-now",
+            div { class: "dj-now-head",
+                Cover { url: track.image.clone(), class: "dj-now-cover" }
+                div { class: "dj-now-text",
+                    span { class: "card-label", "now" }
+                    span { class: "title ellipsis", "{track.title}" }
+                    span { class: "muted ellipsis", "{track.artist} · {how}" }
+                }
+                Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.map(|next| next.title) }
+            }
+            match &*state.read() {
+                Some(Ok(MixState::Analysed { summary })) => rsx! {
+                    MixWave { track_id: track.id, summary: (**summary).clone(), coming: out.coming, along: out.along }
+                },
+                Some(Ok(MixState::Queued { .. } | MixState::Analysing)) => rsx! {
+                    p { class: "muted dj-now-note", "being analysed for mixing: its waveform comes once it is" }
+                },
+                Some(Ok(_)) => rsx! {
+                    p { class: "muted dj-now-note", "not analysed for mixing: analyse it under “For mixing” on its page to see its waveform" }
+                },
+                Some(Err(err)) => rsx! { p { class: "muted dj-now-note", "{err}" } },
+                None => rsx! {},
+            }
+        }
+    }
+}
+
+/// How long until the transition, or until the end of a track played whole,
+/// its own component so that the position, which moves twice a second,
+/// redraws this and not the deck.
+#[component]
+fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Element {
+    let player = use_context::<Player>();
+    let position = player.position.read().0;
+    let line = countdown(&out, position, length, next.is_none());
+    rsx! {
+        div { class: "dj-countdown",
+            if let Some(line) = line {
+                span { class: "dj-countdown-time", "{line}" }
+            }
+            if let Some(next) = next {
+                span { class: "muted ellipsis", "then {next}" }
+            }
+        }
+    }
+}
+
+/// One track of the timeline and the gap after it.
+struct Stop {
+    row: usize,
+    track: RemoteTrack,
+    /// The track after the gap, none at the queue's end.
+    to: Option<i64>,
+    link: Option<Link>,
+    /// What a pick for it is made under: its mix, where a pick goes in by
+    /// the mix's ways; elsewhere its segment, or none.
+    group: u64,
+    /// Whether it is a track of a mix still following its plan, where only
+    /// a track that mixes goes in after it.
+    in_mix: bool,
+}
+
+/// The track playing and the next ones, with the gaps between them.
+#[component]
+fn Timeline(aim: Signal<Option<i64>>) -> Element {
+    let player = use_context::<Player>();
+    let session = session_of(player);
+    let index = session.index;
+    let end = (index + AHEAD + 1).min(session.queue.len());
+    let aimed = aim().filter(|id| session.queue[index..].iter().any(|track| track.id == *id)).unwrap_or(session.queue[index].id);
+    let stops: Vec<Stop> = (index..end)
+        .map(|row| {
+            let track = session.queue[row].clone();
+            let mixed = session.mixed(row);
+            let group = mixed
+                .map(|mixed| mixed.group)
+                .or_else(|| session.group_of(track.id).map(|group| group.id))
+                .unwrap_or(0);
+            Stop {
+                row,
+                to: session.queue.get(row + 1).map(|next| next.id),
+                link: link(&session, row),
+                group,
+                in_mix: mixed.is_some(),
+                track,
+            }
+        })
+        .collect();
+    let more = session.queue.len() - end;
+
+    rsx! {
+        section { class: "dj-timeline-wrap",
+            div { class: "dj-section-head",
+                h3 { "Coming up" }
+                span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
+            }
+            ol { class: "dj-timeline",
+                for Stop { row, track, to, link, group, in_mix } in stops {
+                    TimelineTrack { key: "{track.id}", row, track: track.clone(), playing: row == index, group }
+                    TimelineGap { row, from: track.id, to, link, group, in_mix, aimed: aimed == track.id, aim }
+                }
+                if more > 0 {
+                    li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
+                }
+            }
+        }
+    }
+}
+
+/// One track of the timeline, with its replace and drop while it is still
+/// to come.
+#[component]
+fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, group: u64) -> Element {
+    let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
+    rsx! {
+        li { class: if playing { "dj-track playing" } else { "dj-track" },
+            Cover { url: track.image.clone(), class: "dj-track-cover" }
+            div { class: "dj-track-text",
+                span { class: "title ellipsis", "{track.title}" }
+                span { class: "muted ellipsis", "{track.artist}" }
+            }
+            if playing {
+                span { class: "card-label", "now" }
+            } else {
+                div { class: "dj-track-actions",
+                    PickLink { group, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to put here in its place" }
+                    button {
+                        class: "icon-btn",
+                        title: "drop it, the track before going on into the one after",
+                        onclick: move |_| remove_row(player, generator, row),
+                        {icons::close()}
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The gap after a track of the timeline: how it goes on into the next, the
+/// way to hear it, a track to pick for it, and, while a track is dragged,
+/// how well that one would go in there. Clicked, the shelf works for it.
+#[component]
+fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group: u64, in_mix: bool, aimed: bool, aim: Signal<Option<i64>>) -> Element {
+    let mut aim = aim;
+    let (words, kind) = match &link {
+        Some(link) => link_words(link),
+        None => ("the end of the queue".to_string(), "end"),
+    };
+    let way = match &link {
+        Some(Link::Mixed(Some(way))) => Some(way.clone()),
+        _ => None,
+    };
+    let class = if aimed { format!("dj-gap {kind} aimed") } else { format!("dj-gap {kind}") };
+    rsx! {
+        li {
+            class: "{class}",
+            title: "click for what mixes best out of the track before this gap",
+            onclick: move |_| aim.set(Some(from)),
+            span { class: "dj-gap-line" }
+            div { class: "dj-gap-body",
+                span { class: "dj-gap-words ellipsis", "{words}" }
+                if let Some(way) = way.clone() {
+                    span { class: "mix-next-score {score_class(way.score)}", title: "how well the two mix, from 0 to 1", "{way.score:.2}" }
+                }
+                div { class: "dj-gap-actions",
+                    if let Some(way) = way {
+                        Hear { from, way: way.clone() }
+                        HearLine { to: way.to }
+                    }
+                    PickLink { group, spot: Spot::After(from), label: "insert…", hint: "pick a track to put in this gap" }
+                }
+            }
+            DropGap { at: row + 1, from, to, in_mix }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::MixCue;
+    use crate::session::{Group, MixSegment};
+
+    fn track(id: i64) -> RemoteTrack {
+        RemoteTrack { id, duration: Some(300), ..RemoteTrack::default() }
+    }
+
+    /// A mix of 11, 12 and 13, each part 100 seconds long from the swap
+    /// into it, its own seconds at the stream's tempo from where it enters.
+    fn mix() -> MixSegment {
+        let cue = |track_id, enters: f64| MixCue {
+            track_id,
+            enters,
+            leaves: enters + 130.0,
+            transition: Some((enters + 100.0, enters + 130.0)),
+            swap: Some(enters + 115.0),
+            own: Some((enters - 20.0, 1.0)),
+        };
+        let mut cues = vec![cue(11, 0.0), cue(12, 100.0), cue(13, 200.0)];
+        cues[2].transition = None;
+        cues[2].swap = None;
+        let way = |to| MixWay { to, score: 0.7, ratio: 1.0, key_steps: Some(1), out_at: (120.0, 150.0), ..MixWay::default() };
+        MixSegment { key: "k".into(), seconds: 330.0, cues, ways: vec![way(12), way(13)], ..MixSegment::default() }
+    }
+
+    fn session() -> Session {
+        Session {
+            queue: [1, 11, 12, 13, 5].into_iter().map(track).collect(),
+            groups: vec![
+                Group { id: 1, kind: GroupKind::Added, tracks: vec![1, 5], continued: false },
+                Group { id: 2, kind: GroupKind::Mix(mix()), tracks: vec![11, 12, 13], continued: false },
+            ],
+            index: 1,
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn each_gap_says_how_the_track_goes_on() {
+        let mut session = session();
+        let links: Vec<Option<Link>> = (0..5).map(|row| link(&session, row)).collect();
+        assert_eq!(links[0], Some(Link::Whole), "into the mix from a plain track");
+        assert!(matches!(&links[1], Some(Link::Mixed(Some(way))) if way.to == 12));
+        assert!(matches!(&links[2], Some(Link::Mixed(Some(way))) if way.to == 13));
+        assert_eq!(links[3], Some(Link::Whole), "out of the mix's last");
+        assert_eq!(links[4], None, "the end of the queue");
+
+        // Mixed, a track the server cuts out of, and one it has not got to.
+        session.mixed = true;
+        session.cuts = vec![13];
+        assert_eq!(link(&session, 3), Some(Link::Cut));
+        assert_eq!(link(&session, 0), Some(Link::Waiting));
+    }
+
+    #[test]
+    fn the_transition_out_is_placed_in_the_tracks_own_seconds() {
+        let mut session = session();
+        // 11 plays its part from 0 to its swap at 115; it mixes out from
+        // 100, which is its own 120, as it entered the stream at its own 20.
+        let out = outgoing(&session);
+        assert_eq!(out.coming.window, Some((120.0, 150.0)));
+        assert_eq!(out.coming.swap, Some(135.0));
+        assert_eq!(out.mixes_at, Some(100.0));
+        assert_eq!(out.swaps_at, Some(115.0));
+        assert_eq!(out.along.and_then(|along| along.own_at(10.0)), Some(30.0));
+
+        // The track's own length is not what ends it: its part does.
+        let length = Some(300.0);
+        assert_eq!(countdown(&out, 58.2, length, false).as_deref(), Some("mixes out in 0:42"));
+        assert_eq!(countdown(&out, 103.0, length, false).as_deref(), Some("mixing · bass swap in 0:12"));
+        assert_eq!(countdown(&out, 115.0, length, false), None);
+
+        // The mix's last track goes on into nothing of its stream: its part
+        // runs from the swap into it, 215, to the stream's end, 330.
+        session.index = 3;
+        let out = outgoing(&session);
+        assert_eq!(out.coming, Coming::default());
+        assert!(out.along.is_some(), "still on the stream");
+        assert_eq!(countdown(&out, 10.0, length, false).as_deref(), Some("ends in 1:45"));
+
+        // A plain track has no stream, and ends with itself.
+        session.index = 0;
+        let out = outgoing(&session);
+        assert_eq!(out, Outgoing::default());
+        assert_eq!(countdown(&out, 100.0, length, false).as_deref(), Some("ends in 3:20"));
+        assert_eq!(countdown(&out, 100.0, length, true).as_deref(), Some("the queue ends in 3:20"));
+        assert_eq!(countdown(&out, 100.0, None, false), None, "its length unknown");
+    }
+
+    #[test]
+    fn a_stream_that_does_not_place_its_tracks_falls_back_on_the_way() {
+        let mut session = session();
+        if let GroupKind::Mix(mix) = &mut session.groups[1].kind {
+            for cue in &mut mix.cues {
+                cue.own = None;
+            }
+        }
+        let out = outgoing(&session);
+        assert_eq!(out.coming.window, Some((120.0, 150.0)), "the way's own out_at");
+        assert_eq!(out.coming.swap, None);
+        assert_eq!(out.along.and_then(|along| along.own_at(10.0)), None, "no line");
+    }
+
+    #[test]
+    fn a_gap_reads_as_its_link() {
+        let way = MixWay { ratio: 1.03, key_steps: Some(0), ..MixWay::default() };
+        assert_eq!(link_words(&Link::Mixed(Some(way))), ("-2.9% tempo · same key".to_string(), "mixed"));
+        assert_eq!(link_words(&Link::Cut).1, "cut");
+        assert_eq!(link_words(&Link::Whole).1, "whole");
+    }
+}
