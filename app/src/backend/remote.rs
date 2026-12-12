@@ -5,7 +5,7 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFitsRequest, MixPlan, MixQueue, MixRender,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixPlan, MixQueue, MixRender,
     MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
@@ -738,6 +738,37 @@ impl Remote {
             path.push_str(&format!("&only={}", list(only)));
         }
         self.get(&path).await
+    }
+
+    /// Every way from `from` into `to`, best first, at most `count`: judged
+    /// against `tempo` (the first track's own when none), leaving `from`
+    /// after `after` seconds of it. `None` when either has no mix analysis.
+    pub async fn mix_ways(&self, from: i64, to: i64, tempo: Option<f64>, after: Option<f64>, count: usize) -> Result<Option<Vec<MixWay>>> {
+        let mut path = format!("/api/mix/ways?from={from}&to={to}&count={count}");
+        if let Some(tempo) = tempo {
+            path.push_str(&format!("&tempo={tempo}"));
+        }
+        if let Some(after) = after {
+            path.push_str(&format!("&after={after}"));
+        }
+        match self.get(&path).await {
+            Ok(ways) => Ok(Some(ways)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// A run from `from` to `to` through `between` tracks the server
+    /// chooses, sounding like `like` if anything, leaving out `avoid`, a
+    /// tempo moving at most `stretch` percent. `None` when either end has no
+    /// mix analysis; an error saying so when there is no way there from here.
+    pub async fn mix_fill(&self, from: i64, to: i64, between: usize, like: Option<String>, avoid: Vec<i64>, stretch: f64) -> Result<Option<MixPlan>> {
+        let request = MixFillRequest { from, to, between, like, avoid, stretch };
+        match self.post("/api/mix/fill", &request).await {
+            Ok(plan) => Ok(Some(plan)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// How `track_id` would go in at each of `spots`, in their order: its way

@@ -107,6 +107,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/select", post(mix_select))
         .route("/api/mix/next/{id}", get(mix_next))
         .route("/api/mix/between", get(mix_between))
+        .route("/api/mix/ways", get(mix_ways))
+        .route("/api/mix/fill", post(mix_fill))
         .route("/api/mix/fits", post(mix_fits))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
@@ -1142,7 +1144,11 @@ async fn mix_briefs(
     _: PlayAuth,
     Json(body): Json<stelly_core::api::TracksRequest>,
 ) -> Reply<Vec<stelly_core::api::MixBrief>> {
-    Ok(Json(state.hub.mix().briefs(&body.ids).await?))
+    // As a wave reads it; without a built space there is none to say.
+    let axes = energy_axes(&state).await;
+    let ids = body.ids.clone();
+    let energies = on_space(&state, move |space| space.energies(&ids, axes.as_deref())).await.unwrap_or_default();
+    Ok(Json(state.hub.mix().briefs(&body.ids, &energies).await?))
 }
 
 /// A track's mix analysis, made now if it has none: ahead of everything
@@ -1237,9 +1243,78 @@ async fn mix_between(
     .map_err(anyhow::Error::from)?;
     match found {
         Ok(found) => Ok(Json(found)),
-        Err(crate::bridges::Refused::Nowhere) => Err(Failure::unprocessable("ask for a track before or after, or both")),
-        Err(crate::bridges::Refused::Unknown(id)) => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+        Err(refused) => Err(refusal(refused)),
     }
+}
+
+/// What a refused ask says.
+fn refusal(refused: crate::bridges::Refused) -> Failure {
+    use crate::bridges::Refused;
+    match refused {
+        Refused::Nowhere => Failure::unprocessable("ask for a track before or after, or both"),
+        Refused::Unknown(id) => Failure::not_found(format!("track {id} has no mix analysis")),
+        Refused::NoWay => Failure::unprocessable("no way there from here"),
+    }
+}
+
+/// The most ways `/api/mix/ways` answers with, and how many it does unless
+/// asked for more or fewer.
+const WAYS_MOST: usize = 20;
+const WAYS_SHOWN: usize = 5;
+
+#[derive(Deserialize)]
+struct WaysQuery {
+    from: i64,
+    to: i64,
+    tempo: Option<f64>,
+    after: Option<f64>,
+    count: Option<usize>,
+}
+
+/// Every way from one track into another, best first, one per phrase pair
+/// that mixes: what the DJ view offers for a transition; see `bridges::ways`.
+async fn mix_ways(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Query(query): Query<WaysQuery>,
+) -> Reply<Vec<stelly_core::api::MixWay>> {
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let count = query.count.unwrap_or(WAYS_SHOWN).min(WAYS_MOST);
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::ways(&mix, scale, query.from, query.to, query.tempo, query.after, count)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    found.map(Json).map_err(refusal)
+}
+
+/// A run of tracks from one to another, planned: the tracks between are the
+/// planner's to choose; see `bridges::fill`.
+async fn mix_fill(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<stelly_core::api::MixFillRequest>,
+) -> Reply<stelly_core::api::MixPlan> {
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
+        Some(description) => {
+            let query = state.hub.embed(description).await?;
+            Some((query, state.hub.embed(stelly_mix::text::BASELINE).await?))
+        }
+        None => None,
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        // Scored against every phrase, as `/api/mix/set` scores it.
+        let like = embedded.map(|(query, baseline)| mix.likeness(&query, &baseline));
+        crate::bridges::fill(&mix, scale, &request, like)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    found.map(Json).map_err(refusal)
 }
 
 /// The most spots `/api/mix/fits` weighs at once: more than a queue shows.

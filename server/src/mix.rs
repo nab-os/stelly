@@ -20,7 +20,7 @@ use crate::space::SpaceService;
 use anyhow::{bail, Context, Result};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Double, Integer, Nullable, Text};
-use std::collections::{HashSet, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Condvar, Mutex};
 use std::time::Duration;
@@ -1023,15 +1023,16 @@ impl MixService {
         Ok(queue)
     }
 
-    /// The tempo and key of those of `ids` that have them.
-    pub async fn briefs(&self, ids: &[i64]) -> Result<Vec<MixBrief>> {
+    /// The tempo and key of those of `ids` that have them, and their energy
+    /// where `energies` has it.
+    pub async fn briefs(&self, ids: &[i64], energies: &HashMap<i64, f32>) -> Result<Vec<MixBrief>> {
         let mix = self.mix().await?;
         Ok(ids
             .iter()
             .filter_map(|&id| {
                 let track = mix.track(id)?;
                 let camelot = track.analysis.key.as_ref().map(|k| k.camelot.clone());
-                Some(MixBrief { track_id: id, bpm: track.bpm(), camelot })
+                Some(MixBrief { track_id: id, bpm: track.bpm(), camelot, energy: energies.get(&id).copied() })
             })
             .collect())
     }

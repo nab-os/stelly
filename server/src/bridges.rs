@@ -25,10 +25,11 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use stelly_core::api::{Blend, MixBridge, MixSpot, MixWay};
+use stelly_core::api::{Blend, MixBridge, MixFillRequest, MixPlan, MixSpot, MixWay};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
+use stelly_mix::set;
 use stelly_mix::transitions::{self, SoundScale};
 
 /// How many of A's ways out are weighed against B: past a few hundred a way
@@ -62,6 +63,8 @@ pub enum Refused {
     Nowhere,
     /// A side that has no mix analysis.
     Unknown(i64),
+    /// No run of tracks reaches the end asked for.
+    NoWay,
 }
 
 /// The library's sound scale, measured once and kept while the library is
@@ -147,6 +150,62 @@ pub fn unwire(way: &MixWay) -> Way {
 pub fn way(from: &Track, to: &Track, to_id: i64, options: &transitions::Options) -> Option<MixWay> {
     let found = transitions::from(from, std::slice::from_ref(&to), options);
     found.first().map(|transition| wire(Way::of(transition, from, to, to_id)))
+}
+
+/// The ways from `from` into `to`, every phrase pair that mixes, best first,
+/// at most `count`. `tempo` is the tempo they are judged against, `from`'s
+/// own when absent, so a run that plays at another tempo asks for it; with
+/// `after`, only the ways that leave `from` after that second of it.
+pub fn ways(
+    mix: &Mix,
+    scale: SoundScale,
+    from: i64,
+    to: i64,
+    tempo: Option<f64>,
+    after: Option<f64>,
+    count: usize,
+) -> Result<Vec<MixWay>, Refused> {
+    let track = |id: i64| mix.track(id).ok_or(Refused::Unknown(id));
+    let (playing, next) = (track(from)?, track(to)?);
+    let options = transitions::Options { tempo, sound: scale, ..Default::default() };
+    // The way's own `to` is the id it is given, the place in a library of
+    // one is of no use.
+    Ok(transitions::pairs(playing, next, 0, &options, after)
+        .iter()
+        .take(count)
+        .map(|transition| wire(Way::of(transition, playing, next, to)))
+        .collect())
+}
+
+/// The run `ask` wants, from `ask.from` to `ask.to` through `ask.between`
+/// tracks, every transition at the first's tempo, `like` the library's
+/// likeness to a description in the library's own order when there is one.
+/// `NoWay` when no run gets there within the stretch allowed. The sound
+/// scale is the planner's own, measured over the library as it plans.
+pub fn fill(mix: &Mix, _scale: SoundScale, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
+    let entries = library(mix);
+    let place = |id: i64| entries.iter().position(|(other, _)| *other == id).ok_or(Refused::Unknown(id));
+    let (first, last) = (place(ask.from)?, place(ask.to)?);
+    let tracks: Vec<&Track> = entries.iter().map(|(_, track)| *track).collect();
+    let options = set::Options {
+        max_stretch: ask.stretch / 100.0,
+        like,
+        avoid: ask.avoid.iter().filter_map(|&id| place(id).ok()).collect(),
+        ..Default::default()
+    };
+    let plan = set::bridge(&tracks, first, last, ask.between, &options).ok_or(Refused::NoWay)?;
+    let ways = plan
+        .tracks
+        .windows(2)
+        .zip(&plan.transitions)
+        .map(|(pair, transition)| wire(Way::of(transition, tracks[pair[0]], tracks[pair[1]], entries[pair[1]].0)))
+        .collect();
+    Ok(MixPlan {
+        tracks: plan.tracks.iter().map(|&i| entries[i].0).collect(),
+        ways,
+        seconds: plan.seconds,
+        mean_score: plan.mean_score(),
+    })
 }
 
 /// The two ways' scores as one, see the module's comment; a side with no
@@ -407,6 +466,75 @@ pub(crate) mod tests {
         let ranked = mix.next(1, 6.0, CANDIDATES).unwrap();
         let first = ranked.into_iter().find(|way| way.to == found[0].track_id).unwrap();
         assert_eq!(found[0].into, Some(wire(first)));
+    }
+
+    #[test]
+    fn ways_between_two_are_the_pairs_best_first() {
+        let mix = Mix::new(synthetic(300, 7));
+        let scale = Scales::default().of(&mix);
+        let options = transitions::Options { sound: scale, ..Default::default() };
+        let (from, to) = (1, 7);
+        let found = ways(&mix, scale, from, to, None, None, 5).unwrap();
+        assert!(!found.is_empty() && found.len() <= 5);
+        assert!(found.iter().all(|w| w.to == to));
+        assert!(found.windows(2).all(|pair| pair[0].score >= pair[1].score), "best first");
+        assert_eq!(Some(&found[0]), way(mix.track(from).unwrap(), mix.track(to).unwrap(), to, &options).as_ref());
+        assert_eq!(ways(&mix, scale, from, to, None, None, 1).unwrap(), found[..1]);
+        assert_eq!(ways(&mix, scale, 9999, to, None, None, 5), Err(Refused::Unknown(9999)));
+        assert_eq!(ways(&mix, scale, from, 9999, None, None, 5), Err(Refused::Unknown(9999)));
+    }
+
+    #[test]
+    fn ways_after_a_second_start_after_it() {
+        let mix = Mix::new(synthetic(300, 7));
+        let scale = Scales::default().of(&mix);
+        let after = 100.0;
+        let later = ways(&mix, scale, 1, 7, None, Some(after), 20).unwrap();
+        assert!(!later.is_empty());
+        assert!(later.iter().all(|w| w.out_at.0 >= after), "each leaves at or after {after}");
+    }
+
+    #[test]
+    fn ways_at_a_tempo_drop_those_beyond_the_stretch() {
+        let mix = Mix::new(synthetic(300, 7));
+        let scale = Scales::default().of(&mix);
+        let own = mix.track(1).unwrap().bpm().unwrap();
+        assert!(!ways(&mix, scale, 1, 7, Some(own), None, 5).unwrap().is_empty());
+        // Past 6% of every track's tempo, which run from 116 to 132.
+        assert!(ways(&mix, scale, 1, 7, Some(150.0), None, 5).unwrap().is_empty());
+    }
+
+    #[test]
+    fn fill_starts_and_ends_on_the_two_and_avoids() {
+        let mix = Mix::new(synthetic(400, 2));
+        let scale = Scales::default().of(&mix);
+        let mut ask = MixFillRequest { from: 1, to: 13, between: 3, stretch: 6.0, ..Default::default() };
+        let plan = fill(&mix, scale, &ask, None).unwrap();
+        assert_eq!(plan.tracks.len(), 5);
+        assert_eq!((plan.tracks[0], plan.tracks[4]), (1, 13));
+        assert_eq!(plan.ways.len(), 4);
+        assert!(plan.ways.iter().zip(&plan.tracks[1..]).all(|(way, id)| way.to == *id));
+        // The same run without one of its middle tracks goes through others.
+        ask.avoid = vec![plan.tracks[2]];
+        let other = fill(&mix, scale, &ask, None).unwrap();
+        assert_eq!((other.tracks[0], other.tracks[4]), (1, 13));
+        assert!(!other.tracks.contains(&plan.tracks[2]));
+    }
+
+    #[test]
+    fn fill_unreachable_is_refused() {
+        // 90 bpm cannot reach 150 in a step or two within 6%.
+        let mut rng = StdRng::seed_from_u64(8);
+        let genre = near(&[0.0; DIMENSIONS], 2.0, &mut rng);
+        let mut entries = synthetic(60, 9);
+        entries.push((1001, track(1001, 90.0, 300.0, &genre, &mut rng)));
+        entries.push((1002, track(1002, 150.0, 300.0, &genre, &mut rng)));
+        let mix = Mix::new(entries);
+        let scale = Scales::default().of(&mix);
+        let ask = MixFillRequest { from: 1001, to: 1002, between: 2, stretch: 6.0, ..Default::default() };
+        assert_eq!(fill(&mix, scale, &ask, None), Err(Refused::NoWay));
+        let unknown = MixFillRequest { to: 9999, ..ask };
+        assert_eq!(fill(&mix, scale, &unknown, None), Err(Refused::Unknown(9999)));
     }
 
     #[test]

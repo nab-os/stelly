@@ -291,7 +291,7 @@ mod tests {
     #[test]
     fn ways_keep_the_servers_order_with_what_is_known_of_each() {
         let row = |id: i64| TrackMeta { track_id: id, title: format!("t{id}"), ..Default::default() };
-        let brief = |id: i64, key: &str| MixBrief { track_id: id, bpm: Some(124.0), camelot: Some(key.into()) };
+        let brief = |id: i64, key: &str| MixBrief { track_id: id, bpm: Some(124.0), camelot: Some(key.into()), energy: None };
         let ways: Vec<MixWay> = (1..=10).map(way).collect();
         let got = joined(ways, vec![row(3), row(1)], vec![brief(1, "6A"), brief(2, "7B")]);
         assert_eq!(got.len(), SHOWN);

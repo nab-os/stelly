@@ -725,12 +725,45 @@ pub struct MixSpot {
     pub to: Option<i64>,
 }
 
-/// A track's tempo and key, for a list of tracks.
+/// A track's tempo, key and energy, for a list of tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixBrief {
     pub track_id: i64,
     pub bpm: Option<f64>,
     pub camelot: Option<String>,
+    /// Where its energy sits among the space's tracks, 0 to 1, as a wave
+    /// reads it; none when the space is not built or does not hold it.
+    #[serde(default)]
+    pub energy: Option<f32>,
+}
+
+/// The ways from one track into another, as `/api/mix/ways` is asked: in the
+/// query, as the fields of this.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixWaysRequest {
+    pub from: i64,
+    pub to: i64,
+    /// The tempo to judge against, bpm; the first track's own when absent.
+    pub tempo: Option<f64>,
+    /// Only ways leaving after this second of the first track.
+    pub after: Option<f64>,
+    pub count: Option<usize>,
+}
+
+/// A run of tracks from one to another to plan, as `/api/mix/fill` takes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixFillRequest {
+    pub from: i64,
+    pub to: i64,
+    /// How many tracks go between the two.
+    pub between: usize,
+    /// What the run should sound like.
+    pub like: Option<String>,
+    /// Tracks the run may not use.
+    #[serde(default)]
+    pub avoid: Vec<i64>,
+    /// Largest tempo change from the first track's, percent.
+    pub stretch: f64,
 }
 
 /// What a set is to be, as `/api/mix/set` takes it: stelly-mix's

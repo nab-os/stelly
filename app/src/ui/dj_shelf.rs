@@ -281,7 +281,7 @@ mod tests {
     fn the_ways_keep_their_order_with_what_is_known() {
         let ways: Vec<MixWay> = [3, 1, 2].into_iter().map(|to| MixWay { to, ..MixWay::default() }).collect();
         let rows = vec![TrackMeta { track_id: 1, ..TrackMeta::default() }];
-        let briefs = vec![MixBrief { track_id: 2, bpm: None, camelot: Some("8A".into()) }];
+        let briefs = vec![MixBrief { track_id: 2, bpm: None, camelot: Some("8A".into()), energy: None }];
         let got = joined(ways, rows, briefs);
         assert_eq!(got.iter().map(|c| c.way.to).collect::<Vec<_>>(), vec![3, 1, 2]);
         assert!(got[1].track.is_some() && got[0].track.is_none());
