@@ -62,7 +62,7 @@ Each step is one PR, stacked; the PR that does a step marks it here. Cost:
     (`Recipe::Favourites { seed, skip }`, `Navigator::favourites_radio`).
     From a track, which need not be a favourite itself, on its page's start
     menu and a row's menu; or with none, from the chip on Favourites beside
-    *somewhere new* and *slow to high*, opening on their newest like, one
+    *somewhere new*, opening on their newest like, one
     per artist, each reroll on the next. Radio's artist penalty and pulls
     hold, the most played favourites pulled back a little, so a session
     goes round more of them; where radio's cooldown and album rule leave

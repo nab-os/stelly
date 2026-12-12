@@ -716,14 +716,6 @@ impl Generator {
         generator.run(seed);
     }
 
-    /// A wave from what you like and have played, with no track to start
-    /// from.
-    pub fn wave_home(self) {
-        let mut generator = self;
-        generator.mode.set(Mode::Wave);
-        generator.run(None);
-    }
-
     /// Run mood on a phrase, from a preset or the box.
     pub fn feel(self, phrase: &str) {
         let mut generator = self;

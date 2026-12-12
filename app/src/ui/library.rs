@@ -1919,14 +1919,6 @@ fn BrowseScreen() -> Element {
                     }
                     button {
                         class: "chip",
-                        title: "a wave from what you like and play: calm at the start, its energy rising and falling, at its highest at the end",
-                        disabled: *generator.busy.read(),
-                        onclick: move |_| generator.wave_home(),
-                        {icons::wave()}
-                        "slow to high"
-                    }
-                    button {
-                        class: "chip",
                         title: "a radio that keeps to the tracks you like and those of the albums you like, from one of your newest likes",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.favourites_radio(),
