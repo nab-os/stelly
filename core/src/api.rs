@@ -629,6 +629,17 @@ pub struct MixSelect {
     pub selection: String,
 }
 
+/// How a transition's two tracks are blended, the words stelly-mix has for
+/// them: the bass handed over at once under a fade, a plain crossfade, or a
+/// cut on the beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Blend {
+    BassSwap,
+    Crossfade,
+    Cut,
+}
+
 /// One way from a mix-analysed track into another, as `/api/mix/next` ranks
 /// them: stelly-mix's `api::Way`, read field for field. Every field has a
 /// default, so a server that adds one or drops one is still read.
@@ -659,6 +670,10 @@ pub struct MixWay {
     pub drop_lands: Option<f64>,
     /// A drop of either track falls inside the mix, where it is lost.
     pub cuts_drop: bool,
+    /// How the two are blended, when the listener chose it; absent for the
+    /// renderer's own choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend: Option<Blend>,
 }
 
 /// A track that goes between two of a mix's, as `/api/mix/between` ranks

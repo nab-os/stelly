@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use stelly_core::api::{MixBridge, MixSpot, MixWay};
+use stelly_core::api::{Blend, MixBridge, MixSpot, MixWay};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -109,6 +109,11 @@ pub fn wire(way: Way) -> MixWay {
         into_at: way.into_at,
         drop_lands: way.drop_lands,
         cuts_drop: way.cuts_drop,
+        blend: way.blend.map(|blend| match blend {
+            transitions::Blend::BassSwap => Blend::BassSwap,
+            transitions::Blend::Crossfade => Blend::Crossfade,
+            transitions::Blend::Cut => Blend::Cut,
+        }),
     }
 }
 
@@ -127,6 +132,11 @@ pub fn unwire(way: &MixWay) -> Way {
         into_at: way.into_at,
         drop_lands: way.drop_lands,
         cuts_drop: way.cuts_drop,
+        blend: way.blend.map(|blend| match blend {
+            Blend::BassSwap => transitions::Blend::BassSwap,
+            Blend::Crossfade => transitions::Blend::Crossfade,
+            Blend::Cut => transitions::Blend::Cut,
+        }),
     }
 }
 
@@ -335,6 +345,38 @@ pub(crate) mod tests {
             }
         }
         assert!(checked > 20, "only {checked} ways to compare");
+    }
+
+    #[test]
+    fn a_ways_blend_survives_wire_and_unwire() {
+        let way = |blend| Way {
+            to: 2,
+            score: 0.8,
+            sound: 0.7,
+            ratio: 1.0,
+            key_steps: None,
+            energy: None,
+            out: 3,
+            out_at: (60.0, 75.0),
+            into: 1,
+            into_at: (8.0, 23.0),
+            drop_lands: None,
+            cuts_drop: false,
+            blend,
+        };
+        for (blend, wired) in [
+            (None, None),
+            (Some(transitions::Blend::BassSwap), Some(Blend::BassSwap)),
+            (Some(transitions::Blend::Crossfade), Some(Blend::Crossfade)),
+            (Some(transitions::Blend::Cut), Some(Blend::Cut)),
+        ] {
+            let sent = wire(way(blend));
+            assert_eq!(sent.blend, wired);
+            assert_eq!(unwire(&sent), way(blend));
+            // The words are stelly-mix's, and an unchosen blend is not sent.
+            let json = serde_json::to_value(&sent).unwrap();
+            assert_eq!(json.get("blend"), wired.map(|_| serde_json::to_value(blend).unwrap()).as_ref());
+        }
     }
 
     #[test]

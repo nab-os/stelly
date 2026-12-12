@@ -41,6 +41,10 @@ serde_json = "1"
 sha2 = "0.10"
 tokio = "1.53.1"
 
+# Built against the local stelly-mix, until it is tagged v0.8.0.
+[patch."https://github.com/nab-os/stelly-mix"]
+stelly-mix = { path = "/home/sasha/Documents/repos/stelly-mix" }
+
 [profile.release]
 opt-level = 3
 lto = true

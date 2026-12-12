@@ -297,6 +297,12 @@ fn laid_out(ids: &[i64], tracks: &[&Track], ways: &[Way]) -> Result<(Vec<Transit
     Ok((transitions, timeline))
 }
 
+/// How a way is blended, as its key and marks have it: nothing when the
+/// renderer chooses, so a plan that never chose keeps the key it had.
+fn blended(way: &Way) -> String {
+    way.blend.map_or_else(String::new, |blend| format!(" {blend:?}"))
+}
+
 /// What a render depends on, hashed: the tracks, their tempos and lengths,
 /// and where each way goes out and in.
 fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
@@ -306,7 +312,7 @@ fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
         hasher.update(format!("|{id} {:?} {}", track.bpm(), track.analysis.seconds));
     }
     for way in ways {
-        hasher.update(format!("|{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at));
+        hasher.update(format!("|{} {} {:?} {:?}{}", way.out, way.into, way.out_at, way.into_at, blended(way)));
     }
     hex(&hasher.finalize()[..16])
 }
@@ -319,7 +325,7 @@ fn marks_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> Vec<String> {
         .enumerate()
         .map(|(k, (id, track))| {
             let into = match k.checked_sub(1).and_then(|k| ways.get(k)) {
-                Some(way) => format!("{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at),
+                Some(way) => format!("{} {} {:?} {:?}{}", way.out, way.into, way.out_at, way.into_at, blended(way)),
                 None => format!("v{RENDER_VERSION} {RATE} {LEVEL}"),
             };
             format!("{id} {:?} {}|{into}", track.bpm(), track.analysis.seconds)
@@ -531,6 +537,7 @@ fn render_track(plan: &Plan, k: usize, origin: u64, load: impl FnOnce() -> Resul
             energy: None,
             drop_lands: None,
             cuts_drop: false,
+            blend: None,
         };
         (anchor, 0.0, std::borrow::Cow::Owned(playing), handover)
     } else {
@@ -1759,6 +1766,7 @@ pub(crate) mod tests {
             into_at: (8.0, 23.0),
             drop_lands: None,
             cuts_drop: false,
+            blend: None,
         };
         let planned = stelly_mix::api::SetPlan { tracks: vec![1, 2], ways: vec![way.clone()], seconds: 300.0, mean_score: 0.8 };
         let plan: stelly_core::api::MixPlan = serde_json::from_value(serde_json::to_value(&planned).unwrap()).unwrap();
@@ -1824,6 +1832,7 @@ pub(crate) mod tests {
             energy: None,
             drop_lands: None,
             cuts_drop: false,
+            blend: None,
         };
         Way::of(&transition, &tracks[k], &tracks[k + 1], ids[k + 1])
     }
@@ -1865,6 +1874,34 @@ pub(crate) mod tests {
         for whole in ["bytes=0-1,5-6", "bytes=a-", "items=0-1", "bytes=5-2", "bytes=-"] {
             assert_eq!(wanted(Some(whole), 1000), Wanted::Whole, "{whole}");
         }
+    }
+
+    #[test]
+    fn a_reblended_plan_has_another_key_and_marks() {
+        let (ids, tracks, ways, _) = three();
+        let plain = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        // The second way, into the third track, blended another way.
+        let mut cut = ways.clone();
+        cut[1].blend = Some(stelly_mix::transitions::Blend::Cut);
+        let other = Plan::new(ids.clone(), tracks.clone(), &cut).unwrap();
+        assert_ne!(other.key, plain.key);
+        assert_eq!(other.marks[..2], plain.marks[..2]);
+        assert_ne!(other.marks[2], plain.marks[2]);
+        // The first way's blend changes the marks from the second track on.
+        let mut swap = ways.clone();
+        swap[0].blend = Some(stelly_mix::transitions::Blend::BassSwap);
+        let first = Plan::new(ids, tracks, &swap).unwrap();
+        assert_ne!(first.key, plain.key);
+        assert_ne!(first.key, other.key);
+        assert_eq!(first.marks[0], plain.marks[0]);
+        assert_ne!(first.marks[1], plain.marks[1]);
+    }
+
+    #[test]
+    fn an_unblended_plan_keeps_its_old_key() {
+        let (ids, tracks, ways, _) = three();
+        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        assert_eq!(plan.key, "8df0cc5ec825d3060aad4699dc61fa29");
     }
 
     #[test]
