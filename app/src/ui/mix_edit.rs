@@ -34,7 +34,7 @@
 use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
 use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, session_now, tempo_track, Choose};
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
-use super::player::{edit_section, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
+use super::player::{edit_section, give_back_kept, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay, SET_STRETCH};
 use crate::backend::backend;
@@ -63,6 +63,7 @@ fn snapshot(player: Player) -> Session {
         index: *player.index.peek(),
         position: player.position.peek().0,
         pins: player.pins.peek().clone(),
+        picks: player.picks.peek().clone(),
         ..Session::default()
     }
 }
@@ -988,8 +989,9 @@ pub async fn back_to_native(player: Player, row: usize) -> Result<(), String> {
 }
 
 /// Mix `group` cut in two after its track at `at`, the rest queued after it
-/// as a mix of its own, see `back_to_native`. Refused when the way out of
-/// that track is already being heard.
+/// as a mix of its own, see `back_to_native`, with the pins and picks its
+/// tracks had, see `kept_through_split`. Refused when the way out of that
+/// track is already being heard.
 async fn split_off(player: Player, group: u64, at: usize) -> Result<(), String> {
     let session = snapshot(player);
     let old = segment(&session, group).ok_or_else(|| "the mix is no longer queued".to_string())?;
@@ -1000,10 +1002,30 @@ async fn split_off(player: Player, group: u64, at: usize) -> Result<(), String> 
         return Err(already_mixing_out(&name(&session, cue.track_id)));
     }
     let (head, tail) = split(old.plan(), at).ok_or_else(|| "the mix was changed meanwhile: try again".to_string())?;
+    let kept = kept_through_split(&session, &tail.tracks, cue.track_id);
     let (tracks, mix) = rendered(player, tail, None, old.like.clone()).await?;
     land(player, group, &old, head, Some(NATIVE.into())).await?;
     queue_after(player, group, tracks, GroupKind::Mix(mix));
+    for op in kept {
+        give_back_kept(player, op);
+    }
     Ok(())
+}
+
+/// What the tracks `tail` of a mix split after `cut` had of the listener's,
+/// as ops that give it back: their pins, and the ways picked into or out of
+/// them, but the one across the cut, which back to native cuts. The head's
+/// edit takes the tail out of the queue, and so forgets them, before it is
+/// queued again.
+fn kept_through_split(session: &Session, tail: &[i64], cut: i64) -> Vec<Op> {
+    let pins = session.pins.iter().filter(|track| tail.contains(track)).map(|&track| Op::Pin { track, on: true });
+    let across = (cut, tail.first().copied().unwrap_or_default());
+    let picks = session
+        .picks
+        .iter()
+        .filter(|pick| (tail.contains(&pick.from) || tail.contains(&pick.to)) && (pick.from, pick.to) != across)
+        .map(|pick| Op::Pick { pick: pick.clone() });
+    pins.chain(picks).collect()
 }
 
 /// Run an edit of mix `group` whose plan is already made, see `edit`, which
@@ -1578,18 +1600,29 @@ mod tests {
         session.queue.extend(rows(&[7, 8]));
         let radio = GroupKind::Generated { recipe: crate::api::Recipe::Radio { seed: 1 } };
         session.groups.push(crate::session::Group { id: 3, kind: radio, tracks: vec![7, 8], continued: false });
+        // 13 pinned, and the ways out of it and into the tail picked.
+        apply(&mut session, Op::Pin { track: 13, on: true });
+        apply(&mut session, Op::Pick { pick: Pick { from: 13, to: 5, way: None } });
+        apply(&mut session, Op::Pick { pick: Pick { from: 11, to: 12, way: None } });
         let before = session.queue.clone();
         // Split after 11: it stays the mix, 12 and 13 a mix of their own
         // right after it.
         let head = Op::Section { tracks: rows(&[11]), kind: GroupKind::Mix(replanned(&[11], "head")), replace: Some(2) };
         let undo = undo_of(&session, &head, NATIVE.into()).expect("undoable");
+        let kept = kept_through_split(&session, &[12, 13], 11);
         apply(&mut session, Op::Edit { edit: Box::new(head), undo });
         apply(&mut session, Op::After { group: 2, tracks: rows(&[12, 13]), kind: GroupKind::Mix(replanned(&[12, 13], "tail")) });
+        for op in kept {
+            apply(&mut session, op);
+        }
         assert_eq!(session.queue, before);
+        assert_eq!(session.pins, vec![13], "the tail keeps its pin");
+        assert_eq!(session.picks, vec![Pick { from: 13, to: 5, way: None }], "and its picks, but the one across the cut");
         apply(&mut session, Op::Undo);
         assert_eq!(session.undone.as_deref(), Some("undone: back to native"));
         assert_eq!(session.queue, before, "12 and 13 back right after 11, not after the generated tracks");
         assert_eq!(session.group_of(13).map(|group| group.id), Some(2));
+        assert_eq!(session.pins, vec![13]);
     }
 
     #[test]

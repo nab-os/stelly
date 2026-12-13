@@ -1459,6 +1459,13 @@ pub fn extend_group(player: Player, group: u64, tracks: Vec<RemoteTrack>) {
     commit(player, Op::Extend { group, tracks });
 }
 
+/// Give back a pin or a pick an edit took with the rows it moved, see
+/// `mix_edit::kept_through_split`: part of that edit, not one of its own to
+/// undo.
+pub fn give_back_kept(player: Player, op: Op) {
+    commit(player, op);
+}
+
 /// A new segment right after a group's last row, see `Op::After`.
 pub fn queue_after(player: Player, group: u64, tracks: Vec<RemoteTrack>, kind: GroupKind) {
     commit(player, Op::After { group, tracks, kind });
