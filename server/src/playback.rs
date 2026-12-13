@@ -183,7 +183,11 @@ impl Playback {
     /// Apply `op`, telling the tracker what it did to the listen.
     fn apply(&self, inner: &mut Inner, op: Op, queue_version: u64, from: i64) -> Result<(), Stale> {
         let before = Moment::of(&inner.clocked);
-        let watched = self.listens.as_ref().map(|_| op.clone());
+        // An edit sent with its undo is the edit, to the tracker too.
+        let watched = self.listens.as_ref().map(|_| match &op {
+            Op::Edit { edit, .. } => (**edit).clone(),
+            op => op.clone(),
+        });
         inner.clocked.apply(op, queue_version, from)?;
         if let (Some(op), Some(listens)) = (watched, &self.listens) {
             let after = Moment::of(&inner.clocked);

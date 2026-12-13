@@ -743,11 +743,20 @@ impl Op {
         )
     }
 
-    /// Whether an undo could make the op: not an undo, a note of one, or
-    /// the server's own say. Only such an op goes in an undo entry, or in an
-    /// `Op::Edit`.
+    /// Whether an undo could make the op: one of the edits the app undoes,
+    /// or puts back with, and nothing else. Only such an op goes in an undo
+    /// entry, or in an `Op::Edit`.
     fn undo_could_make(&self) -> bool {
-        !matches!(self, Op::Edit { .. } | Op::Remember { .. } | Op::Undo | Op::Mixing { .. } | Op::Carry { .. })
+        matches!(
+            self,
+            Op::PlayNext { .. }
+                | Op::Section { .. }
+                | Op::Place { .. }
+                | Op::Remove { .. }
+                | Op::Pick { .. }
+                | Op::Unpick { .. }
+                | Op::Pin { .. }
+        )
     }
 }
 
@@ -1189,14 +1198,12 @@ impl Session {
             _ => None,
         };
         match op {
-            op if !op.undo_could_make() => Some(NOT_AN_UNDO),
             Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => Some(WOULD_CHANGE_PLAYING),
+            op if !op.undo_could_make() => Some(NOT_AN_UNDO),
             Op::Remove { at } => row(*at),
             // Put in at the end, after the track playing.
             Op::Place { at, replace: false, .. } if *at == length && *at > self.index => None,
             Op::Place { at, .. } => row(*at),
-            Op::Move { from, to } => row(*from).or(row(*to)),
-            Op::Shift { at, delta } => row(*at).or_else(|| usize::try_from(*at as i64 + delta).map_or(Some(QUEUE_CHANGED), row)),
             Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace).then_some(WOULD_CHANGE_PLAYING),
             _ => None,
         }
@@ -3090,7 +3097,12 @@ mod tests {
         apply(&mut session, edit(mixing, "mixed", vec![]));
         let nested = edit(Op::Remove { at: 2 }, "drop 8", vec![]);
         apply(&mut session, edit(nested, "drop 8 again", vec![]));
+        // Nor anything else no undo is made of: the output, the transport.
+        apply(&mut session, edit(Op::Output { device_id: None }, "output", vec![]));
+        assert_eq!(session.output, before.output, "the output stays");
+        apply(&mut session, edit(Op::Jump { index: 3 }, "jump", vec![]));
         assert_eq!((&session.queue, &session.undo, &session.cuts), (&before.queue, &before.undo, &before.cuts));
+        assert_eq!((session.index, session.output), (before.index, before.output));
         apply(&mut session, Op::Remember { undo: undo("older", vec![], vec![]) });
         apply(&mut session, Op::Undo);
         apply(&mut session, Op::Undo);
