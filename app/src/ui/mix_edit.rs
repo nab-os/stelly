@@ -1779,6 +1779,17 @@ mod tests {
     }
 
     #[test]
+    fn picks_and_unpicks_undo_to_the_picks_before() {
+        let session = Session { queue: rows(&[5, 6, 7, 8]), mixed: true, picks: vec![Pick { from: 7, to: 8, way: None }], ..Session::default() };
+        let new = Pick { from: 5, to: 6, way: None };
+        let again = Pick { from: 7, to: 8, way: Some(MixWay { to: 8, ..MixWay::default() }) };
+        let undo = undo_of(&session, &Op::Picks { picks: vec![new, again] }, "picks".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Picks { picks: vec![Pick { from: 7, to: 8, way: None }] }, Op::Unpicks { pairs: vec![(5, 6)] }]);
+        let undo = undo_of(&session, &Op::Unpicks { pairs: vec![(7, 8), (5, 6)] }, "unpicks".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Picks { picks: vec![Pick { from: 7, to: 8, way: None }] }], "only the pair it took a pick from");
+    }
+
+    #[test]
     fn undoing_a_reway_restores_the_old_way() {
         let mut session = mixing();
         let before = session.clone();
