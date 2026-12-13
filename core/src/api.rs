@@ -718,6 +718,27 @@ pub struct MixFitsRequest {
     pub stretch: Option<f64>,
 }
 
+/// What `/api/mix/onward` is asked: how many good ways lead out of each of a
+/// few tracks, at a tempo. At most `MIX_ONWARD_TRACKS` tracks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixOnwardRequest {
+    pub tracks: Vec<i64>,
+    /// The tempo the ways are judged at, each track's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<f64>,
+}
+
+/// The most tracks `/api/mix/onward` is asked about at once.
+pub const MIX_ONWARD_TRACKS: usize = 50;
+
+/// How many tracks a track mixes into well: `None` when it has no mix
+/// analysis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixOnward {
+    pub track_id: i64,
+    pub ways: Option<u32>,
+}
+
 /// A spot between two tracks, either side absent at an end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MixSpot {

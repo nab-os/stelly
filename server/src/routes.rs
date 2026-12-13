@@ -110,6 +110,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/ways", get(mix_ways))
         .route("/api/mix/fill", post(mix_fill))
         .route("/api/mix/fits", post(mix_fits))
+        .route("/api/mix/onward", post(mix_onward))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
         .route("/api/mix/render", post(mix_render))
@@ -1364,6 +1365,25 @@ async fn mix_fits(
         Some(found) => Ok(Json(found)),
         None => Err(Failure::not_found(format!("track {} has no mix analysis", request.track_id))),
     }
+}
+
+/// How many good ways lead out of each of a few tracks, what the timeline
+/// shows over the gaps ahead; see `bridges::onward`.
+async fn mix_onward(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<stelly_core::api::MixOnwardRequest>,
+) -> Reply<Vec<stelly_core::api::MixOnward>> {
+    crate::bridges::check_onward(&request).map_err(Failure::bad_request)?;
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::onward(&mix, scale, &request.tracks, request.tempo)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(found))
 }
 
 /// A set, its description, if any, embedded by the server's own text tower.

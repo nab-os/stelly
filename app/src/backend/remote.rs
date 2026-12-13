@@ -5,7 +5,7 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixPlan, MixQueue, MixRender,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixOnward, MixOnwardRequest, MixPlan, MixQueue, MixRender,
     MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
@@ -828,6 +828,12 @@ impl Remote {
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// How many tracks each of `tracks` mixes into well, at `tempo` or its
+    /// own; `None` for one with no mix analysis.
+    pub async fn mix_onward(&self, tracks: Vec<i64>, tempo: Option<f64>) -> Result<Vec<MixOnward>> {
+        self.post("/api/mix/onward", &MixOnwardRequest { tracks, tempo }).await
     }
 
     /// The mix queue: what waits and why, and the selection last asked for.

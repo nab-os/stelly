@@ -25,7 +25,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
-use stelly_core::api::{Blend, MixBridge, MixFillRequest, MixPlan, MixSpot, MixWay};
+use stelly_core::api::{Blend, MixBridge, MixFillRequest, MixOnward, MixOnwardRequest, MixPlan, MixSpot, MixWay, MIX_ONWARD_TRACKS, SET_STRETCH};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -371,6 +371,32 @@ pub fn fits(mix: &Mix, scale: SoundScale, track_id: i64, spots: &[MixSpot], stre
     Some(answer)
 }
 
+/// Why `ask` is refused, when it names more tracks than one answer holds.
+pub fn check_onward(ask: &MixOnwardRequest) -> Result<(), String> {
+    if ask.tracks.len() > MIX_ONWARD_TRACKS {
+        return Err(format!("at most {MIX_ONWARD_TRACKS} tracks at once, not {}", ask.tracks.len()));
+    }
+    Ok(())
+}
+
+/// How many tracks each of `ids` mixes into well: the tracks reachable by a
+/// way scoring at least `set::MIN_TRANSITION` within the stretch limit, at
+/// `tempo` or the track's own, one count per recording. `None` for a track
+/// with no mix analysis. In the order of `ids`.
+pub fn onward(mix: &Mix, scale: SoundScale, ids: &[i64], tempo: Option<f64>) -> Vec<MixOnward> {
+    let options = transitions::Options { max_stretch: SET_STRETCH / 100.0, tempo, sound: scale };
+    let others: Vec<&Track> = mix.summaries().iter().filter_map(|summary| mix.track(summary.id)).collect();
+    ids.iter()
+        .map(|&track_id| {
+            let ways = mix.track(track_id).map(|playing| {
+                let found = transitions::from(playing, &others, &options);
+                found.iter().filter(|transition| transition.score >= set::MIN_TRANSITION).count() as u32
+            });
+            MixOnward { track_id, ways }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
@@ -679,6 +705,40 @@ pub(crate) mod tests {
         assert!(odd[1].into.is_none() && odd[1].score == 0.0);
         assert_eq!((odd[2].into.as_ref(), odd[2].out.as_ref(), odd[2].score), (None, None, 0.0));
         assert!(fits(&mix, scale, 9999, &spots, 6.0).is_none());
+    }
+
+    #[test]
+    fn onward_counts_the_good_ways_out() {
+        let mix = Mix::new(synthetic(60, 11));
+        let scale = Scales::default().of(&mix);
+        let found = onward(&mix, scale, &[1, 2, 3], None);
+        assert_eq!(found.iter().map(|o| o.track_id).collect::<Vec<_>>(), vec![1, 2, 3]);
+        let options = transitions::Options { max_stretch: 0.06, sound: scale, ..Default::default() };
+        let others: Vec<&Track> = (1..=60).filter_map(|id| mix.track(id)).collect();
+        for one in &found {
+            let all = transitions::from(mix.track(one.track_id).unwrap(), &others, &options);
+            let good = all.iter().filter(|t| t.score >= set::MIN_TRANSITION).count() as u32;
+            assert_eq!(one.ways, Some(good));
+        }
+        assert!(found.iter().any(|o| o.ways > Some(0)), "some track has a way out");
+        // A tempo no track is within reach of (tempo folds by octaves) leaves none.
+        let far = onward(&mix, scale, &[1], Some(90.0));
+        assert_eq!(far[0].ways, Some(0));
+    }
+
+    #[test]
+    fn too_many_tracks_is_a_bad_request() {
+        let ask = |count: i64| MixOnwardRequest { tracks: (1..=count).collect(), tempo: None };
+        assert!(check_onward(&ask(50)).is_ok());
+        assert!(check_onward(&ask(51)).unwrap_err().contains("50"));
+    }
+
+    #[test]
+    fn an_unanalysed_track_has_no_count() {
+        let mix = Mix::new(synthetic(20, 11));
+        let found = onward(&mix, Scales::default().of(&mix), &[9999, 1], None);
+        assert_eq!(found[0], MixOnward { track_id: 9999, ways: None });
+        assert!(found[1].ways.is_some());
     }
 
     #[test]
