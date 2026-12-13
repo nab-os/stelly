@@ -486,9 +486,11 @@ drawer; beside it on a wide screen, the queue stays.
 ## DJ controls
 
 The DJ view first showed a set; these controls let the listener steer it.
-Every choice lives in the session (`picks`, `pins`, `undo`, after `queue`,
-each with a serde default), so every device hears the same set and an older
-build reads the session as before.
+Every choice lives in the session (`picks`, `pins`, `undo_top`,
+`undo_len`, after `queue`, each with a serde default), so every device
+hears the same set and an older build reads the session as before. The
+undo entries themselves stay on the server: the devices hear only what an
+undo would undo and how many there are.
 
 - **Ways per gap, and blends.** A mixed gap's score, or a cut gap's *mix…*,
   opens the best five ways between its two tracks (`/api/mix/ways`, every
@@ -533,8 +535,10 @@ build reads the session as before.
   the pick) it replaced and the ones that replaced them. Undoing is
   refused, and the entry dropped with a line saying why, when those rows
   have changed since (another device, the endless keeper) or when undoing
-  would change what is heard. The last ten are kept, last first; entries
-  below a refused one stay.
+  would change what is heard, the track playing or the one the stream is
+  mixing into. The last ten are kept, last first; entries below a refused
+  one stay. An edit sent to a server older than undo goes again bare, and
+  the edits after it too.
 - **Pins and fill between.** A pinned track is kept from drop and replace,
   and a replan from before it fills up to it. Plain moves, a group's drop,
   clearing and endless top-ups ignore pins. *Fill between*, from a pinned
