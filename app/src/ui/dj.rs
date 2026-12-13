@@ -291,7 +291,7 @@ fn DjControls() -> Element {
                 onclick: move |_| undo_edit(player),
                 "undo"
             }
-            if let Some(said) = undone.read().clone() {
+            if let Some((_, said)) = undone.read().clone() {
                 span { class: "muted", "{said}" }
             }
         }
@@ -301,8 +301,8 @@ fn DjControls() -> Element {
 /// What the last undo came to, see `Session::undone`, for `UNDONE_SHOWN`
 /// after each undo, the same word twice included; what it was when the view
 /// opened is not shown.
-fn use_undone(player: Player) -> Signal<Option<String>> {
-    let mut shown = use_signal(|| None::<String>);
+fn use_undone(player: Player) -> Signal<Option<(u64, String)>> {
+    let mut shown = use_signal(|| None::<(u64, String)>);
     let mut seen = use_signal(|| player.undone.peek().clone());
     use_effect(move || {
         let now = player.undone.read().clone();
@@ -310,11 +310,11 @@ fn use_undone(player: Player) -> Signal<Option<String>> {
             return;
         }
         seen.set(now.clone());
-        let Some((_, said)) = now else { return };
+        let Some(said) = now else { return };
         shown.set(Some(said.clone()));
         spawn(async move {
             tokio::time::sleep(UNDONE_SHOWN).await;
-            if shown.peek().as_deref() == Some(said.as_str()) {
+            if shown.peek().as_ref() == Some(&said) {
                 shown.set(None);
             }
         });

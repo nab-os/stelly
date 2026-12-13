@@ -374,16 +374,26 @@ async fn session(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> R
     Ok(Json(state.playback.of(device.user_id).snapshot()))
 }
 
+/// What a device's command does: an edit sent with its undo is the edit,
+/// and is checked as one.
+fn sent(op: &stelly_core::session::Op) -> &stelly_core::session::Op {
+    match op {
+        stelly_core::session::Op::Edit { edit, .. } => edit,
+        op => op,
+    }
+}
+
 async fn session_command(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
     Json(command): Json<Command>,
 ) -> Reply<serde_json::Value> {
     use stelly_core::session::Op;
-    let endless = matches!(command.op, Op::Endless { on: true });
-    let mixed = matches!(command.op, Op::Mixed { on: true });
+    let op = sent(&command.op);
+    let endless = matches!(op, Op::Endless { on: true });
+    let mixed = matches!(op, Op::Mixed { on: true });
     // The server's own, which no device sends.
-    if matches!(command.op, Op::Mixing { .. }) {
+    if matches!(op, Op::Mixing { .. }) {
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
     state
@@ -1664,6 +1674,16 @@ mod tests {
         assert!(wants_history(&Recipe::Radio { seed: 1 }));
         assert!(wants_history(&Recipe::Artist { artist: 1, name: String::new(), seed: None, skip: 0 }));
         assert!(!wants_history(&Recipe::Neighbours { seed: 1 }));
+    }
+
+    #[test]
+    fn an_edit_with_its_undo_is_checked_as_the_edit() {
+        use stelly_core::session::{Op, Undo};
+        let mixing = Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] };
+        let undo = Undo { label: "mixed".into(), ops: vec![], expect: vec![] };
+        let edit = Op::Edit { edit: Box::new(mixing.clone()), undo };
+        assert_eq!(sent(&edit), &mixing);
+        assert_eq!(sent(&Op::Play), &Op::Play);
     }
 
     #[test]

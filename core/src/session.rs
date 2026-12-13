@@ -739,9 +739,15 @@ impl Op {
                 | Op::Unpick { .. }
                 | Op::Pin { .. }
                 | Op::Remember { .. }
-                | Op::Edit { .. }
                 | Op::Undo
         )
+    }
+
+    /// Whether an undo could make the op: not an undo, a note of one, or
+    /// the server's own say. Only such an op goes in an undo entry, or in an
+    /// `Op::Edit`.
+    fn undo_could_make(&self) -> bool {
+        !matches!(self, Op::Edit { .. } | Op::Remember { .. } | Op::Undo | Op::Mixing { .. } | Op::Carry { .. })
     }
 }
 
@@ -1104,14 +1110,17 @@ impl Session {
         Ok(())
     }
 
-    /// See `Op::Edit`. Only an edit an undo could make is kept to undo.
+    /// See `Op::Edit`. Only an op an undo could make is made this way: any
+    /// other, the server's own say, changes nothing.
     fn edit(&mut self, op: Op, undo: Undo, queue_version: u64, from: i64) -> Result<(), Stale> {
-        let undoable = !matches!(op, Op::Edit { .. } | Op::Remember { .. } | Op::Undo | Op::Mixing { .. } | Op::Carry { .. });
+        if !op.undo_could_make() {
+            return Ok(());
+        }
         let before = (self.queue.clone(), self.groups.clone(), self.picks.clone(), self.pins.clone());
         self.apply(op, queue_version, from)?;
         let changed = (&self.queue, &self.groups, &self.picks, &self.pins) != (&before.0, &before.1, &before.2, &before.3);
         let left = undo.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
-        if undoable && changed && left {
+        if changed && left {
             self.remember(undo);
         }
         Ok(())
@@ -1180,7 +1189,7 @@ impl Session {
             _ => None,
         };
         match op {
-            Op::Undo | Op::Remember { .. } | Op::Edit { .. } | Op::Mixing { .. } | Op::Carry { .. } => Some(NOT_AN_UNDO),
+            op if !op.undo_could_make() => Some(NOT_AN_UNDO),
             Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => Some(WOULD_CHANGE_PLAYING),
             Op::Remove { at } => row(*at),
             // Put in at the end, after the track playing.
@@ -3073,8 +3082,18 @@ mod tests {
         apply(&mut session, edit(Op::Place { track: track(8), at: 2, replace: false }, "put in 8", vec![(3, 8)]));
         assert_eq!(ids(&session), vec![1, 2, 8, 9, 3, 4, 5]);
         assert_eq!(session.undo.len(), 1);
-        // Not an edit an undo makes: nothing kept.
+        // Not an op an undo makes: nothing made, nothing kept.
+        let before = session.clone();
         apply(&mut session, edit(Op::Undo, "undo", vec![]));
+        let mixing = Op::Mixing { runs: vec![], cuts: vec![1, 2], why: vec![], unfit: vec![] };
+        session.mixed = true;
+        apply(&mut session, edit(mixing, "mixed", vec![]));
+        let nested = edit(Op::Remove { at: 2 }, "drop 8", vec![]);
+        apply(&mut session, edit(nested, "drop 8 again", vec![]));
+        assert_eq!((&session.queue, &session.undo, &session.cuts), (&before.queue, &before.undo, &before.cuts));
+        apply(&mut session, Op::Remember { undo: undo("older", vec![], vec![]) });
+        apply(&mut session, Op::Undo);
+        apply(&mut session, Op::Undo);
         assert!(session.undo.is_empty());
 
         // An edit clears what the last undo said, and is no undo's op.
