@@ -15,7 +15,7 @@
 // play on the session while a preview plays ends the preview instead.
 //
 // It tells Rust "started" when the sound starts, "at" with how far through
-// the stretch it is, and "over" once, with a message if it failed, then
+// the stretch it is, and "over" once, with why (ended, failed, taken, replaced, stopped or left) and a message if it failed, then
 // lets its channel go.
 (async (url, start, end, id) => {
   const session = document.getElementById("player");
@@ -46,7 +46,7 @@
     audio.load();
     if (session) session.removeEventListener("play", taken);
     if (window.stellyPreview === preview) window.stellyPreview = null;
-    dioxus.send({ type: "over", message: message || null });
+    dioxus.send({ type: "over", reason, message: message || null });
     // A little later, so the message is on its way before the channel goes.
     setTimeout(release, 100);
     if (reason === "replaced") return held;

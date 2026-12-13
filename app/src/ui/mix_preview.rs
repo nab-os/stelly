@@ -87,7 +87,7 @@ enum Heard {
     Started,
     At(f64),
     /// It is over: played to the end, stopped, or failed with a message.
-    Over(Option<String>),
+    Over { message: Option<String>, reason: String },
 }
 
 /// Share one preview among the rows below, and stop it when they go, with
@@ -96,22 +96,28 @@ pub fn use_previews() {
     let previewing = use_signal(|| None);
     let rehearsing = use_signal(|| None);
     use_context_provider(|| Previewing(previewing, rehearsing));
-    use_drop(|| {
+    use_drop(move || {
+        let mut rehearsing = rehearsing;
+        rehearsing.set(None);
         document::eval("window.stellyPreview && window.stellyPreview.stop('left');");
     });
 }
 
 /// Whether the transition of `way` is the one being heard, for its gap to
 /// show it.
-pub fn is_heard(way: &MixWay) -> bool {
-    let previewing = use_context::<Previewing>();
+pub fn is_heard(previewing: Previewing, way: &MixWay) -> bool {
     let heard = previewing.0.read().as_ref().is_some_and(|p| p.to == way.to && p.out_at == way.out_at);
     heard
 }
 
+/// The previews shared by the rows, taken in a component as it renders.
+pub fn use_shared() -> Previewing {
+    use_context::<Previewing>()
+}
+
 /// Whether a rehearsal is going.
-pub fn is_rehearsing() -> bool {
-    use_context::<Previewing>().1.read().is_some()
+pub fn is_rehearsing(previewing: Previewing) -> bool {
+    previewing.1.read().is_some()
 }
 
 /// The context to rehearse with, taken in a component as it renders.
@@ -256,8 +262,9 @@ fn show(previewing: Previewing, id: u64, hearing: Option<Hearing>) {
 /// and play the stretch around it, saying how it goes.
 async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
     let fail = |message: String| {
-        end_rehearsal(previewing, id);
+        let moved = rehearsal_move(None, current(previewing, id), true);
         show(previewing, id, Some(Hearing::Failed(message)));
+        carry_out(previewing, moved);
     };
     let plan = MixPlan { tracks: vec![from, way.to], ways: vec![way], ..Default::default() };
     let mut render = match backend().mix_render(&plan).await {
@@ -302,15 +309,15 @@ async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
         let Some(heard) = heard(&message) else {
             continue;
         };
-        let over = matches!(heard, Heard::Over(_));
+        let over = matches!(heard, Heard::Over { .. });
+        let moved = match &heard {
+            Heard::Over { message, reason } => Some(rehearsal_move(Some(reason), current(previewing, id), message.is_some())),
+            _ => None,
+        };
         let next = after(&hearing, heard);
-        let finished = over && next.is_none() && current(previewing, id);
-        if over && !finished {
-            end_rehearsal(previewing, id);
-        }
         show(previewing, id, next.clone());
-        if finished {
-            advance(previewing);
+        if let Some(moved) = moved {
+            carry_out(previewing, moved);
             return;
         }
         match next {
@@ -322,11 +329,38 @@ async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
     show(previewing, id, None);
 }
 
-/// A preview that failed ends the rehearsal it was part of.
-fn end_rehearsal(previewing: Previewing, id: u64) {
-    if current(previewing, id) {
-        let mut rehearsing = previewing.1;
-        rehearsing.set(None);
+/// What a rehearsal does when its preview is over.
+#[derive(Debug, PartialEq)]
+enum Move {
+    /// Play the next transition.
+    Advance,
+    /// The rehearsal is over.
+    End,
+    /// The preview was not the one heard any more: nothing to do.
+    Ignore,
+}
+
+/// What the end of a preview means for a rehearsal: on to the next when it
+/// played out (`ended`) or failed, which is skipped; over when anything else
+/// ended it, the session taken up again, another preview, a stop, leaving.
+fn rehearsal_move(reason: Option<&str>, current: bool, failed: bool) -> Move {
+    if !current {
+        Move::Ignore
+    } else if failed || reason == Some("ended") {
+        Move::Advance
+    } else {
+        Move::End
+    }
+}
+
+fn carry_out(previewing: Previewing, moved: Move) {
+    match moved {
+        Move::Advance => advance(previewing),
+        Move::End => {
+            let mut rehearsing = previewing.1;
+            rehearsing.set(None);
+        }
+        Move::Ignore => {}
     }
 }
 
@@ -392,7 +426,10 @@ fn heard(message: &serde_json::Value) -> Option<Heard> {
     match message.get("type")?.as_str()? {
         "started" => Some(Heard::Started),
         "at" => Some(Heard::At(message.get("progress")?.as_f64()?.clamp(0.0, 1.0))),
-        "over" => Some(Heard::Over(message.get("message").and_then(|m| m.as_str()).map(str::to_string))),
+        "over" => Some(Heard::Over {
+            message: message.get("message").and_then(|m| m.as_str()).map(str::to_string),
+            reason: message.get("reason").and_then(|m| m.as_str()).unwrap_or_default().to_string(),
+        }),
         _ => None,
     }
 }
@@ -406,8 +443,8 @@ fn after(hearing: &Hearing, heard: Heard) -> Option<Hearing> {
             _ => Hearing::Playing(0.0),
         }),
         Heard::At(progress) => Some(Hearing::Playing(progress)),
-        Heard::Over(Some(message)) => Some(Hearing::Failed(message)),
-        Heard::Over(None) => None,
+        Heard::Over { message: Some(message), .. } => Some(Hearing::Failed(message)),
+        Heard::Over { message: None, .. } => None,
     }
 }
 
@@ -473,8 +510,8 @@ mod tests {
         assert_eq!(heard(&json!({ "type": "started" })), Some(Heard::Started));
         assert_eq!(heard(&json!({ "type": "at", "progress": 0.25 })), Some(Heard::At(0.25)));
         assert_eq!(heard(&json!({ "type": "at", "progress": 1.4 })), Some(Heard::At(1.0)));
-        assert_eq!(heard(&json!({ "type": "over", "message": null })), Some(Heard::Over(None)));
-        assert_eq!(heard(&json!({ "type": "over", "message": "no" })), Some(Heard::Over(Some("no".into()))));
+        assert_eq!(heard(&json!({ "type": "over", "message": null, "reason": "ended" })), Some(Heard::Over { message: None, reason: "ended".into() }));
+        assert_eq!(heard(&json!({ "type": "over", "message": "no", "reason": "failed" })), Some(Heard::Over { message: Some("no".into()), reason: "failed".into() }));
         assert_eq!(heard(&json!({ "type": "at" })), None);
         assert_eq!(heard(&json!({ "type": "other" })), None);
     }
@@ -486,11 +523,22 @@ mod tests {
         assert_eq!(after(&Hearing::Playing(0.0), Heard::At(0.5)), Some(Hearing::Playing(0.5)));
         // Started again after a stall, it keeps its place.
         assert_eq!(after(&Hearing::Playing(0.5), Heard::Started), Some(Hearing::Playing(0.5)));
-        assert_eq!(after(&Hearing::Playing(0.9), Heard::Over(None)), None);
+        assert_eq!(after(&Hearing::Playing(0.9), Heard::Over { message: None, reason: "ended".into() }), None);
         assert_eq!(
-            after(&Hearing::Starting, Heard::Over(Some("the stream could not be played".into()))),
+            after(&Hearing::Starting, Heard::Over { message: Some("the stream could not be played".into()), reason: "failed".into() }),
             Some(Hearing::Failed("the stream could not be played".into()))
         );
+    }
+
+    #[test]
+    fn a_rehearsal_moves_on_only_when_a_preview_played_out_or_failed() {
+        assert_eq!(rehearsal_move(Some("ended"), true, false), Move::Advance);
+        assert_eq!(rehearsal_move(Some("failed"), true, true), Move::Advance);
+        assert_eq!(rehearsal_move(None, true, true), Move::Advance);
+        for reason in ["taken", "replaced", "stopped", "left", ""] {
+            assert_eq!(rehearsal_move(Some(reason), true, false), Move::End, "{reason}");
+        }
+        assert_eq!(rehearsal_move(Some("ended"), false, false), Move::Ignore, "an earlier preview's");
     }
 
     #[test]

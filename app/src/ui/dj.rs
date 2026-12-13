@@ -53,7 +53,7 @@ use super::mix_drag::DropGap;
 use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
-use super::mix_preview::{is_heard, is_rehearsing, use_previews, use_rehearse, Hear, HearLine};
+use super::mix_preview::{is_heard, is_rehearsing, use_previews, use_rehearse, use_shared, Hear, HearLine};
 use super::player::{pick_ways, set_cut, set_mixed, toggle_pin, undo_edit, Player};
 use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
@@ -919,7 +919,7 @@ fn Timeline() -> Element {
     };
     let kept = keep.len();
     let steps = rehearsal(&session, index..end);
-    let rehearsing = is_rehearsing();
+    let rehearsing = is_rehearsing(use_shared());
     let start_rehearsal = use_rehearse();
 
     rsx! {
@@ -1098,12 +1098,13 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
         Ready::Cut(why) => (Some("cut"), cut_words(why).to_string()),
         Ready::Plain => (None, String::new()),
     };
-    let heard = way.as_ref().is_some_and(is_heard);
+    let previewing = use_shared();
+    let hearing = way.as_ref().is_some_and(|way| is_heard(previewing, way));
     let mut class = format!("dj-gap {kind}");
     if aimed {
         class.push_str(" aimed");
     }
-    if heard {
+    if hearing {
         class.push_str(" hearing");
     }
     let choosing = *WAYS_OPEN.read() == Some(from);
