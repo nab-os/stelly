@@ -452,9 +452,10 @@ drawer; beside it on a wide screen, the queue stays.
   segment's stream or a mixed queue's run's is one question,
   `Session::streamed`. A track not analysed for mixing has no waveform, and
   says so.
-- **Timeline.** The track playing and the next six in queue order, and
-  between each two how the one goes into the next: mixed, with the tempo
-  change, the key steps, the score and the way to hear (`mix_preview`); cut
+- **Timeline.** The track playing and the next twelve in queue order,
+  which fold to three, and between each two how the one goes
+  into the next: mixed, with the tempo change, the key steps, the score
+  and the way to hear (`mix_preview`); cut
   where the mixed queue found no way; "mixing…" where it has not said; or
   played whole while the queue is not mixed. Each track still to come has
   *replace…* and a cross to drop it, each gap *insert…*, opening the picker
