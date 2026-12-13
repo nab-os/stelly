@@ -543,9 +543,71 @@ undo would undo and how many there are.
   and a replan from before it fills up to it. Plain moves, a group's drop,
   clearing and endless top-ups ignore pins. *Fill between*, from a pinned
   track or the one playing to the next pin, plans the tracks between anew so
-  the set arrives at the second, as a mix segment. For now both pins have
-  to lie within one mix segment; across a mixed queue, or two segments, it
-  does not plan.
+  the set arrives at the second, as a mix segment, across segments and in a
+  mixed queue too (see Planning ahead).
+
+## Planning ahead
+
+Steering a set gap by gap is slow when the next half hour is wanted, or a
+way to a track at a given time. These additions make planning further on
+quick, and say what is locked and what the server may still change. They
+change nothing that is heard, and the rules of the DJ controls hold: the
+choices live in the session, every edit is an undoable `Op::Edit`, and an
+older build reads the session as before (`crate` and `plan_until` come
+after `queue`, each with a serde default and left out when empty).
+
+- **Auto-advance.** Choosing a way in *Ways to mix* moves the chooser, and
+  the selection, on to the next gap that is not planned yet, and closes it
+  at the end of the timeline. When every gap after it is planned it closes
+  rather than looping back to the start.
+- **Mine or the server's.** Each gap says whose plan it is: *yours* (a pick,
+  or a way chosen in a mix segment), *mix* (a mix segment's planned way),
+  *pinned* or *server* (the mixer's own, which may still change). *Pinned*
+  marks only the gap arriving at a pin, the mixed queue's own way into it,
+  which may still change, so keep-as-planned and auto-advance treat it as
+  the server's. *Keep the next N as planned* (N is what the timeline shows)
+  picks the way each such gap mixes by now, in one edit. A mix segment's
+  ways are already its plan, so only gaps that mix now are frozen, and the
+  edit says how many.
+- **One step further.** Each candidate shown (the shelf, *Ways to mix*'s
+  targets, the insert picker) says how many good ways lead out of it at the
+  run's tempo, "3 ways on" or "dead end". The server counts them
+  (`/api/mix/onward`): ways scoring at least `MIN_TRANSITION` (0.35) within
+  the stretch limit. The counts are asked for the candidates shown, and
+  cached.
+- **Time axis.** Each gap shows the clock time it mixes, and the timeline's
+  head where the planned stretch ends and how long it is. An *end at* time,
+  kept in the device's preferences and not shared, says how far over or
+  under the plan is. Once it has passed it still reads as over for six
+  hours, then it is taken as the next day's.
+- **Rehearse.** *Rehearse* plays the previews of the next N transitions
+  back to back, each the usual *Hear* preview of about 30 seconds, with the
+  gap being heard highlighted. It moves on when a preview plays out or
+  fails, and stops on anything else: a click, another preview, a seek.
+- **Fill between pins anywhere.** `Op::Fill { from, to, tracks, kind }`
+  puts a planned mix in place of the rows strictly between two rows, both
+  kept and both still to come, as one mix segment, so it works across
+  segments and in a mixed queue. It is refused, with nothing changed, when
+  the rows between are not the ones the plan was made for ("the queue has
+  changed since"), and for a Mix fill when one of its tracks is queued
+  elsewhere. A fill across segments takes the old rows out; its undo
+  brings them back as plain rows joining the segment before, ungrouped, and
+  says so in its label. The ways into and out of the fill that were
+  planned stay, as picks. An undo is refused once the first new track is
+  playing, since that would change what is heard.
+- **Crate.** A shared list of tracks to play at some point, in the session,
+  at most 50 (`CRATE_KEPT`, the oldest dropped). A track is not added
+  twice, and leaves once it is queued to come or playing; one that has
+  played can be crated again. Each shows the gap among those the timeline
+  shows it fits best, by `/api/mix/fits`, and its score there, to put in
+  that gap or drag onto any.
+- **Render ahead.** `Session::plan_until`, a track id, has the mixer lay
+  out and render the mixed queue up to the furthest planned gap, a pick,
+  a mix segment's way or a pin, instead of ten minutes ahead, so the status
+  dots turn ready before playback gets there. When the plan reaches beyond
+  what is laid out it offers to extend it. It is cleared once played past,
+  or when its track leaves the queue, and the mixer falls back to ten
+  minutes.
 
 ## Steps
 

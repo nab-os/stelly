@@ -26,12 +26,18 @@
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
 //!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
 //!   between its two tracks, to choose one and how it is blended, see
-//!   `dj_ways`. Under it, each track's tempo as it plays, key and energy,
-//!   and how far the run has pulled the track playing off its own tempo,
-//!   with a way back to it, see `dj_shape`. Filling between two pins is
-//!   offered only within one mix segment for now. Each gap says whose plan
-//!   it is, see `planned`, and *keep the next N as planned* picks the way
-//!   each of the server's mixes by now, see `keep_op`, in one edit.
+//!   `dj_ways`, and choosing one moves on to the next gap not planned yet.
+//!   Each gap shows the clock time it mixes, and the head where the planned
+//!   stretch ends, against an *end at* time kept on this device, see
+//!   `against_end_at`. *Rehearse* plays the previews of the next gaps back
+//!   to back. Candidates say how many ways lead on from them, see `onward`,
+//!   and *render ahead* has the server render up to the furthest planned
+//!   gap, see `Session::plan_until`. Under it, each track's tempo as it
+//!   plays, key and energy, and how far the run has pulled the track playing off its own tempo,
+//!   with a way back to it, see `dj_shape`. Filling between two pins works
+//!   across segments too, as `Op::Fill`. Each gap says whose plan it is, see
+//!   `planned`, and *keep the next N as planned* picks the way each of the
+//!   server's gaps that mix by now, see `keep_op`, in one edit.
 //!   Across the page on a wide screen, down it on a phone.
 //! - **Candidates**: the shelf of what mixes best out of the track before
 //!   the gap chosen in the timeline, the gap after the track playing unless

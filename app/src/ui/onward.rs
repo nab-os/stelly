@@ -87,7 +87,7 @@ pub fn use_onward_at(ids: Vec<i64>, anchor: Option<i64>) -> HashMap<i64, Option<
         }
     }));
     let waiting = anchor.is_some() && brief.read().is_none();
-    let tempo = brief.read().clone().flatten();
+    let tempo = (*brief.read()).flatten();
     use_onward(if waiting { Vec::new() } else { ids }, tempo)
 }
 

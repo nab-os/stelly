@@ -39,8 +39,11 @@ static FOLDED: GlobalSignal<bool> = Signal::global(|| false);
 /// it has no mix analysis.
 type Fits = Result<Option<Vec<MixBridge>>, String>;
 
+/// A track and the gaps asked about.
+type Asked = (i64, Vec<MixSpot>);
+
 /// The answers known, by track and the gaps asked about, newest last.
-static CACHE: Mutex<Vec<((i64, Vec<MixSpot>), Fits)>> = Mutex::new(Vec::new());
+static CACHE: Mutex<Vec<(Asked, Fits)>> = Mutex::new(Vec::new());
 
 fn cached(track_id: i64, spots: &[MixSpot]) -> Option<Fits> {
     let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
