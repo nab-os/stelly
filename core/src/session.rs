@@ -37,9 +37,11 @@ pub struct Session {
     pub queue_version: u64,
     pub queue: Vec<RemoteTrack>,
     /// Tracks the listener set aside to play at some point, at most
-    /// `CRATE_KEPT`, the latest last. A track leaves once it is queued or
-    /// playing. After the queue, as it holds text. Absent from servers older
-    /// than it.
+    /// `CRATE_KEPT`, the latest last. A track the queue holds, on any row,
+    /// is not put in: the queue holds each track once, so it could never be
+    /// placed. One in it leaves once it is queued or playing; a new queue
+    /// may leave it on a played row. After the queue, as it holds text.
+    /// Absent from servers older than it.
     #[serde(default, rename = "crate", skip_serializing_if = "Vec::is_empty")]
     pub crate_tracks: Vec<RemoteTrack>,
     /// The track a mixed queue is laid out and rendered as far as, past the
@@ -723,7 +725,7 @@ pub enum Op {
     /// `Op::Unpick` would.
     Unpicks { pairs: Vec<(i64, i64)> },
     /// Put a track in the crate, see `Session::crate_tracks`, unless it is
-    /// there already or the queue holds it still to come.
+    /// there already or the queue holds it, played or to come.
     Crate { track: RemoteTrack },
     /// Take a track out of the crate.
     Uncrate { track_id: i64 },
@@ -1157,7 +1159,7 @@ impl Session {
             }
             Op::Unpicks { pairs } => self.picks.retain(|pick| !pairs.contains(&(pick.from, pick.to))),
             Op::Crate { track } => {
-                if !self.to_come(track.id) && !self.crate_tracks.iter().any(|kept| kept.id == track.id) {
+                if !self.holds(track.id) && !self.crate_tracks.iter().any(|kept| kept.id == track.id) {
                     self.crate_tracks.push(track);
                     let over = self.crate_tracks.len().saturating_sub(CRATE_KEPT);
                     self.crate_tracks.drain(..over);
@@ -1226,11 +1228,12 @@ impl Session {
 
     /// Whether a row at or after the current one, still to come or playing,
     /// holds the track.
-    fn to_come(&self, track_id: i64) -> bool {
+    pub fn to_come(&self, track_id: i64) -> bool {
         self.queue.iter().skip(self.index).any(|track| track.id == track_id)
     }
 
-    fn holds(&self, track_id: i64) -> bool {
+    /// Whether any row, played, playing or to come, holds the track.
+    pub fn holds(&self, track_id: i64) -> bool {
         self.queue.iter().any(|track| track.id == track_id)
     }
 
@@ -3666,12 +3669,13 @@ mod tests {
         }
         assert_eq!(session.crate_tracks.len(), CRATE_KEPT);
         assert_eq!((session.crate_tracks[0].id, session.crate_tracks[CRATE_KEPT - 1].id), (110, 159));
-        // A track still to come is not added; one already played may be.
+        // A track the queue holds, still to come or played, is not added:
+        // the queue holds each track once, so it could never be put back.
         apply(&mut session, Op::Crate { track: track(2) });
         assert!(!session.crate_tracks.iter().any(|kept| kept.id == 2));
         let mut session = loaded(&[1, 2], 1);
         apply(&mut session, Op::Crate { track: track(1) });
-        assert_eq!(session.crate_tracks.len(), 1);
+        assert!(session.crate_tracks.is_empty());
         // Both are edits; an undo puts a track it takes out of the queue
         // back in the crate, see `Op::undo_could_make`.
         assert!(Op::Crate { track: track(1) }.undo_could_make() && !Op::Uncrate { track_id: 1 }.undo_could_make());
@@ -3695,10 +3699,10 @@ mod tests {
 
     #[test]
     fn a_crate_track_leaves_when_a_jump_or_the_end_of_a_track_reaches_it() {
-        // A played track may be crated again, and leaves on a jump onto it.
+        // A crate that holds a played track (as one a new queue leaves may)
+        // loses it on a jump onto it.
         let mut session = loaded(&[1, 2, 3, 4], 2);
-        apply(&mut session, Op::Crate { track: track(1) });
-        assert_eq!(session.crate_tracks.len(), 1);
+        session.crate_tracks = tracks(&[1]);
         apply(&mut session, Op::Jump { index: 0 });
         assert!(session.crate_tracks.is_empty());
         // The end of a track starts the next: a crate that holds it (as one

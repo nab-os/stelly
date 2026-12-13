@@ -18,7 +18,7 @@ use super::player::{
     clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, to_crate, toggle_pin,
     uncrate, Player,
 };
-use crate::session::GroupKind;
+use crate::session::{GroupKind, Session};
 use super::{glimpse, open_remote_track, space_track, Blocklist, LocalIds, MapView, Selection};
 use crate::api::Target;
 use crate::backend::backend;
@@ -689,26 +689,27 @@ fn QueueItems(index: usize) -> Element {
     }
 }
 
-/// What the crate item offers for track `id`: `Some(true)` to take it out
-/// when it is kept, `Some(false)` to put it in, `None` when it is queued to
-/// come, the track playing or one after it, which the crate refuses, see
+/// What the crate item offers for track `id` in `session`: `Some(true)` to
+/// take it out when it is kept, `Some(false)` to put it in, `None` when the
+/// queue holds it, played, playing or to come, which the crate refuses, see
 /// `Session::crate_tracks`.
-fn crate_offer(queue: &[RemoteTrack], index: usize, kept: &[RemoteTrack], id: i64) -> Option<bool> {
-    if kept.iter().any(|kept| kept.id == id) {
+fn crate_offer(session: &Session, id: i64) -> Option<bool> {
+    if session.crate_tracks.iter().any(|kept| kept.id == id) {
         return Some(true);
     }
-    let to_come = queue.iter().skip(index).any(|track| track.id == id);
-    (!to_come).then_some(false)
+    (!session.holds(id)).then_some(false)
 }
 
 /// Put a track in the crate, to play at some point, or take it out when it
-/// is in it, see `Session::crate_tracks`. Nothing for a track queued to come.
+/// is in it, see `Session::crate_tracks`. Nothing for a track the queue
+/// holds.
 #[component]
 fn CrateItem(track: RemoteTrack) -> Element {
     let player = use_context::<Player>();
     let mut menu = use_context::<ContextMenu>().0;
     let id = track.id;
-    let Some(kept) = crate_offer(&player.queue.read(), *player.index.read(), &player.crate_tracks.read(), id) else {
+    let session = Session { queue: player.queue.read().clone(), crate_tracks: player.crate_tracks.read().clone(), ..Session::default() };
+    let Some(kept) = crate_offer(&session, id) else {
         return rsx! {};
     };
     rsx! {
@@ -941,21 +942,21 @@ fn SpaceTrackItems(track_id: i64) -> Element {
 mod tests {
     use super::{crate_offer, MenuTarget};
     use crate::catalogue::RemoteTrack;
+    use crate::session::Session;
 
     #[test]
-    fn the_crate_is_offered_for_a_track_not_to_come() {
+    fn the_crate_is_offered_for_a_track_the_queue_does_not_hold() {
         let track = |id| RemoteTrack { id, ..RemoteTrack::default() };
-        let queue = vec![track(1), track(2), track(3), track(1)];
-        let kept = vec![track(5)];
-        // Played and not coming again: to the crate.
-        assert_eq!(crate_offer(&queue, 2, &kept, 2), Some(false));
-        // Played but coming again, playing, or to come: nothing.
-        assert_eq!(crate_offer(&queue, 2, &kept, 1), None);
-        assert_eq!(crate_offer(&queue, 2, &kept, 3), None);
+        let session = Session { queue: vec![track(1), track(2), track(3)], index: 1, crate_tracks: vec![track(5)], ..Session::default() };
+        // Played, playing or to come: nothing, as the queue holds each track
+        // once and a crated one could never be placed.
+        for id in [1, 2, 3] {
+            assert_eq!(crate_offer(&session, id), None, "{id}");
+        }
         // Kept already: out of it.
-        assert_eq!(crate_offer(&queue, 2, &kept, 5), Some(true));
+        assert_eq!(crate_offer(&session, 5), Some(true));
         // Not in the queue at all: to the crate.
-        assert_eq!(crate_offer(&queue, 2, &kept, 9), Some(false));
+        assert_eq!(crate_offer(&session, 9), Some(false));
     }
 
     /// Every variant, because the pair is only useful if it is total: a

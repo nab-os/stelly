@@ -980,7 +980,7 @@ fn Timeline() -> Element {
     let folded = FOLD();
     let end = timeline_end(index, session.queue.len(), folded);
     let seen = player.render.read().clone();
-    let aimed = AIM().filter(|id| session.queue[index..].iter().any(|track| track.id == *id)).unwrap_or(session.queue[index].id);
+    let aimed = AIM().filter(|&id| session.to_come(id)).unwrap_or(session.queue[index].id);
     let stops: Vec<Stop> = (index..end)
         .map(|row| {
             let track = session.queue[row].clone();

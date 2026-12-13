@@ -597,8 +597,9 @@ after `queue`, each with a serde default and left out when empty).
   playing, since that would change what is heard.
 - **Crate.** A shared list of tracks to play at some point, in the session,
   at most 50 (`CRATE_KEPT`, the oldest dropped). A track is not added
-  twice, and leaves once it is queued to come or playing; one that has
-  played can be crated again. Each shows the gap among those the timeline
+  twice, nor while the queue holds it on any row, played or to come: the
+  queue holds each track once, so it could never be placed. It leaves once
+  it is queued to come or playing, and undoing that puts it back. Each shows the gap among those the timeline
   shows it fits best, by `/api/mix/fits`, and its score there, to put in
   that gap or drag onto any.
 - **Render ahead.** `Session::plan_until`, a track id, has the mixer lay
