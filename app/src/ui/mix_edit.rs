@@ -25,6 +25,8 @@
 //! the two do not mix. A track picked for a spot, see `mix_pick`, goes in
 //! by the ways the server weighed it there with, the rest as it was.
 
+use super::dj::{mix_now_from, soonest, MixNowFrom, MIX_NOW_LEAD};
+use super::dj_ways::{choose_way, ranked, session_now, tempo_track};
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
 use super::player::{edit_section, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
@@ -657,10 +659,10 @@ fn reway_plan(session: &Session, group: u64, at: usize, way: MixWay) -> Result<(
 
 /// Mix `group`'s track at `at` into the next by `way` from now on, rendered
 /// and landed as every edit of a mix is, see `land`, and say so when it
-/// fails. A blend changed is the same way with another `blend`.
-pub async fn reway(player: Player, group: u64, at: usize, way: MixWay) -> Result<(), String> {
+/// fails. A blend changed is the same way with another `blend`. It can be
+/// undone as `label`.
+pub async fn reway(player: Player, group: u64, at: usize, way: MixWay, label: String) -> Result<(), String> {
     let session = snapshot(player);
-    let label = way_label(&session, way.to);
     let (old, plan) = reway_plan(&session, group, at, way)?;
     land(player, group, &old, plan, Some(label)).await
 }
@@ -672,9 +674,8 @@ pub fn way_label(session: &Session, to: i64) -> String {
 
 /// `reway` as the other edits of a mix are run, the pending card saying
 /// what it is doing meanwhile and the mix's card any failure, see `edit`.
-pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way: MixWay) {
+pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way: MixWay, label: String) {
     let session = snapshot(player);
-    let label = way_label(&session, way.to);
     match reway_plan(&session, group, at, way) {
         Ok((old, plan)) => {
             let doing = format!("mixing {} by the way chosen…", name(&session, old.cues[at].track_id));
@@ -682,6 +683,42 @@ pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way
         }
         Err(message) => say(generator, group, message),
     }
+}
+
+/// How many of the best ways into the next Mix now looks through for the
+/// soonest: as many as the server answers with.
+const MIX_NOW_WAYS: usize = 20;
+
+/// The ways Mix now chooses among from `from` in `session`: the best into
+/// the next track at the tempo of the run the one playing is in, out of it
+/// `MIX_NOW_LEAD` ahead of where it has got to or more.
+pub async fn mix_now_ways(session: &Session, from: &MixNowFrom) -> Result<Vec<MixWay>, String> {
+    let tempo = tempo_track(session, from.row);
+    let (ways, _) = ranked(from.from, from.to, tempo, Some(from.position + MIX_NOW_LEAD), MIX_NOW_WAYS).await?;
+    Ok(ways)
+}
+
+/// Bring the track after the one playing in at the soonest way out of it
+/// that can still be rendered in time, see `dj::soonest`: of the ways into
+/// it at the tempo of the run it plays in, out of it `MIX_NOW_LEAD` ahead
+/// or more. The way goes in as a way chosen does, see `dj_ways::choose_way`,
+/// and is undone as "mix now". Refused, saying why, when nothing follows the
+/// track playing, it is already mixing out, nothing goes out soon enough or
+/// sooner than it does by now, or the queue is not mixed.
+pub async fn mix_now(player: Player) -> Result<(), String> {
+    let at = |session: &Session| mix_now_from(session).map_err(|not| not.to_string())?.ok_or_else(|| "the queue is not mixed: turn it mixed to mix the next track in".to_string());
+    let session = session_now(player);
+    let asked = at(&session)?;
+    let ways = mix_now_ways(&session, &asked).await?;
+    // The track playing has gone on while the ways were weighed: the
+    // soonest from where it has got to.
+    let now = at(&session_now(player))?;
+    if (now.row, now.from, now.to) != (asked.row, asked.from, asked.to) {
+        return Err("the queue changed meanwhile: try again".into());
+    }
+    let way = soonest(&ways, now.position, MIX_NOW_LEAD, now.current.as_ref()).map_err(|not| not.to_string())?;
+    choose_way(player, now.row, way, Some("mix now".into()));
+    Ok(())
 }
 
 /// Run an edit of mix `group` whose plan is already made, see `edit`, which

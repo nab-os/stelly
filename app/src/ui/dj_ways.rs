@@ -162,7 +162,7 @@ pub fn played_to(session: &Session, row: usize) -> Option<f64> {
 
 /// The session as this device has it, with the playing track's position,
 /// not followed: the chooser need not redraw as it moves.
-fn session_now(player: Player) -> Session {
+pub(super) fn session_now(player: Player) -> Session {
     Session { position: player.position.peek().0, ..session_of(player) }
 }
 
@@ -185,20 +185,22 @@ fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Ge
 }
 
 /// Play the gap after the row at `row` by `way` from now on, see the
-/// module's comment. Refused, saying why, when the queue has changed around
-/// the gap or its way out is already being heard.
-pub fn choose_way(player: Player, row: usize, way: MixWay) {
+/// module's comment, undone as `label`, else as the way into the next.
+/// Refused, saying why, when the queue has changed around the gap or its
+/// way out is already being heard.
+pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>) {
     let session = session_now(player);
     let generator = try_consume_context::<Generator>();
     let Some((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return };
+    let label = label.unwrap_or_else(|| way_label(&session, to));
     match (how_to_choose(&session, row), generator) {
-        (Choose::Reway { group, at }, Some(generator)) => reway_in(player, generator, group, at, way),
+        (Choose::Reway { group, at }, Some(generator)) => reway_in(player, generator, group, at, way, label),
         (Choose::Reway { group, at }, None) => {
             spawn_forever(async move {
-                let _ = reway(player, group, at, way).await;
+                let _ = reway(player, group, at, way, label).await;
             });
         }
-        (Choose::Pick, _) => pick_way(player, Pick { from, to, way: Some(way) }, way_label(&session, to)),
+        (Choose::Pick, _) => pick_way(player, Pick { from, to, way: Some(way) }, label),
     }
 }
 
@@ -220,7 +222,7 @@ pub fn give_back(player: Player, row: usize) {
 }
 
 /// Say on the DJ view, by segment `group`'s card, why a choice was refused.
-fn tell(generator: Option<Generator>, group: u64, message: String) {
+pub(super) fn tell(generator: Option<Generator>, group: u64, message: String) {
     let Some(mut generator) = generator else { return };
     generator.about.set(Some(group));
     generator.failed.set(true);
@@ -251,20 +253,21 @@ pub fn DjWays() -> Element {
 
 /// The keys of the gap's two tracks, for the key moves.
 #[derive(Clone, Debug, Default, PartialEq)]
-struct Keys {
+pub(super) struct Keys {
     from: Option<String>,
     to: Option<String>,
 }
 
 /// The best ways from `from` into `to` at the tempo of `tempo_of`, or
-/// `from`'s own, out of `from` after its second `after`, with the two keys.
-async fn ranked(from: i64, to: i64, tempo_of: Option<i64>, after: Option<f64>) -> Result<(Vec<MixWay>, Keys), String> {
+/// `from`'s own, out of `from` after its second `after`, at most `count` of
+/// them, with the two keys.
+pub(super) async fn ranked(from: i64, to: i64, tempo_of: Option<i64>, after: Option<f64>, count: usize) -> Result<(Vec<MixWay>, Keys), String> {
     let ids: Vec<i64> = [from, to].into_iter().chain(tempo_of).collect();
     let briefs = backend().mix_briefs(ids).await.unwrap_or_default();
     let brief = |id: i64| briefs.iter().find(|brief| brief.track_id == id);
     let tempo = tempo_of.and_then(|id| brief(id)?.bpm);
     let keys = Keys { from: brief(from).and_then(|brief| brief.camelot.clone()), to: brief(to).and_then(|brief| brief.camelot.clone()) };
-    let ways = backend().mix_ways(from, to, tempo, after, SHOWN).await.map_err(|err| format!("{err:#}"))?;
+    let ways = backend().mix_ways(from, to, tempo, after, count).await.map_err(|err| format!("{err:#}"))?;
     let ways = ways.ok_or_else(|| format!("{} or {} is not analysed for mixing", title_for(from), title_for(to)))?;
     Ok((ways, keys))
 }
@@ -278,7 +281,7 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
     let generator = use_context::<Generator>();
     let session = session_now(player);
     let asked = use_hook(|| (tempo_track(&session, row), played_to(&session, row)));
-    let ways = use_resource(move || async move { ranked(from, to, asked.0, asked.1).await });
+    let ways = use_resource(move || async move { ranked(from, to, asked.0, asked.1, SHOWN).await });
     // The way the blend switch is for, by its phrases out and in: the
     // current one until another is clicked.
     let mut selected = use_signal(|| current.as_ref().map(|way| (way.out, way.into)));
@@ -419,7 +422,7 @@ fn WayRow(row: usize, from: i64, way: MixWay, keys: Keys, current: bool, selecte
                             move |event: Event<MouseData>| {
                                 event.stop_propagation();
                                 onselect.call(phrases);
-                                choose_way(player, row, way.clone());
+                                choose_way(player, row, way.clone(), None);
                             }
                         },
                         "choose"
@@ -454,7 +457,7 @@ fn BlendSwitch(row: usize, way: MixWay, current: bool, fixed: bool) -> Element {
                         let way = way.clone();
                         move |event: Event<MouseData>| {
                             event.stop_propagation();
-                            choose_way(player, row, MixWay { blend: Some(blend), ..way.clone() });
+                            choose_way(player, row, MixWay { blend: Some(blend), ..way.clone() }, None);
                         }
                     },
                     "{word}"

@@ -2239,6 +2239,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-now .mix-wave { height: 120px; }
 .dj-countdown { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 40%; text-align: right; }
 .dj-countdown-time { font-size: 18px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.dj-mix-now { flex: none; }
 
 /* The timeline: a track, the gap into the next, a track, across the page,
    scrolled sideways when it does not fit. A gap's line says how the two

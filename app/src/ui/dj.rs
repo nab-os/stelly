@@ -9,6 +9,8 @@
 //!   it mixes out. That is so whether it plays from a mix segment's stream or
 //!   a mixed queue's run's, see `Session::streamed`; played plainly, it is
 //!   how long until it ends, and the controls offer turning the queue mixed.
+//!   Beside the countdown, *mix now* brings the next track in at the soonest
+//!   way out that can still be rendered in time, see `soonest`.
 //! - **Timeline**: the track playing and the next six in queue order, and
 //!   between each two how the one goes into the next: mixed, with the tempo
 //!   change, the key steps and the score, and the way to hear; cut; or
@@ -30,11 +32,11 @@
 //!   undid or why it could not.
 
 use super::dj_shelf::Shelf;
-use super::dj_ways::{DjWays, WAYS_OPEN};
+use super::dj_ways::{heard, played_to, session_now, tell, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_drag::DropGap;
-use super::mix_edit::{remove_row, Spot};
+use super::mix_edit::{mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{use_previews, Hear, HearLine};
@@ -179,6 +181,86 @@ pub fn countdown(out: &Outgoing, position: f64, length: Option<f64>, last: bool)
     let end = out.ends_at.or(length).filter(|end| position < *end)?;
     let what = if last { "the queue ends" } else { "ends" };
     Some(format!("{what} in {}", clock(end - position)))
+}
+
+/// How far ahead of the playing track's position, in its own seconds, a way
+/// out must start for Mix now: time to render the edit and land it before
+/// the stream gets there.
+pub const MIX_NOW_LEAD: f64 = 20.0;
+
+/// Why Mix now cannot bring the next track in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NotNow {
+    /// The track playing has started mixing out.
+    Mixing,
+    /// No way out starts far enough ahead to be rendered in time.
+    NothingSoon,
+    /// Nothing follows the track playing.
+    NoNext,
+    /// The way it mixes by now goes out sooner than any Mix now could.
+    Earlier,
+}
+
+impl std::fmt::Display for NotNow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            NotNow::Mixing => "already mixing",
+            NotNow::NothingSoon => "nothing to mix into soon enough",
+            NotNow::NoNext => "nothing after this track",
+            NotNow::Earlier => "it mixes out sooner already",
+        })
+    }
+}
+
+/// The way Mix now takes out of the track playing, at `position` of its
+/// own seconds: the one whose way out starts soonest at least `lead` ahead,
+/// the better scored of two starting together. Refused while `current`, the
+/// way it mixes by now, has started, and when that goes out no later.
+pub fn soonest(ways: &[MixWay], position: f64, lead: f64, current: Option<&MixWay>) -> Result<MixWay, NotNow> {
+    if current.is_some_and(|current| current.out_at.0 <= position) {
+        return Err(NotNow::Mixing);
+    }
+    let found = ways
+        .iter()
+        .filter(|way| way.out_at.0 >= position + lead)
+        .min_by(|a, b| a.out_at.0.total_cmp(&b.out_at.0).then(b.score.total_cmp(&a.score)));
+    match (found, current) {
+        (Some(way), Some(current)) if way.out_at.0 >= current.out_at.0 => Err(NotNow::Earlier),
+        (Some(way), _) => Ok(way.clone()),
+        (None, Some(current)) if current.out_at.0 < position + lead => Err(NotNow::Earlier),
+        (None, _) => Err(NotNow::NothingSoon),
+    }
+}
+
+/// Where Mix now goes from: the row playing and its track, the next track,
+/// how far the one playing has got in its own seconds, and the way it mixes
+/// into the next by now, when it does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MixNowFrom {
+    pub row: usize,
+    pub from: i64,
+    pub to: i64,
+    pub position: f64,
+    pub current: Option<MixWay>,
+}
+
+/// Where Mix now goes from in `session`, its position that of the row
+/// playing. Refused when nothing follows the track playing or its way out
+/// is being heard; `None` when it plays whole into the next, the queue not
+/// mixed, where there is no way to choose.
+pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
+    let row = session.index;
+    let current = match link(session, row) {
+        None => return Err(NotNow::NoNext),
+        Some(Link::Whole) => return Ok(None),
+        Some(Link::Mixed(way)) => way,
+        Some(Link::Cut | Link::Waiting) => None,
+    };
+    if heard(session, row) {
+        return Err(NotNow::Mixing);
+    }
+    let position = played_to(session, row).unwrap_or(session.position);
+    Ok(Some(MixNowFrom { row, from: session.queue[row].id, to: session.queue[row + 1].id, position, current }))
 }
 
 /// How a link between two tracks reads in the timeline's gap.
@@ -356,7 +438,8 @@ fn NowDeck(track: RemoteTrack) -> Element {
                     span { class: "title ellipsis", "{track.title}" }
                     span { class: "muted ellipsis", "{track.artist} · {how}" }
                 }
-                Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.map(|next| next.title) }
+                Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.clone().map(|next| next.title) }
+                MixNow { key: "{next.as_ref().map_or(0, |next| next.id)}", from: track.id }
             }
             match &*state.read() {
                 Some(Ok(MixState::Analysed { summary })) => rsx! {
@@ -391,6 +474,58 @@ fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Elemen
             if let Some(next) = next {
                 span { class: "muted ellipsis", "then {next}" }
             }
+        }
+    }
+}
+
+/// Mix now, beside the countdown: the next track brought in at the soonest
+/// way out of the track playing that can still be rendered in time, see
+/// `mix_edit::mix_now`. Greyed out, saying why, when it cannot, reckoned as
+/// the position moves against the ways out weighed when it was drawn; not
+/// shown when the track plays whole into the next. Keyed by the next track.
+#[component]
+fn MixNow(from: i64) -> Element {
+    let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
+    let mut pressing = use_signal(|| false);
+    let ways = use_resource(move || async move {
+        let session = session_now(player);
+        let Ok(Some(at)) = mix_now_from(&session) else { return None };
+        Some(mix_now_ways(&session, &at).await)
+    });
+    let session = Session { position: player.position.read().0, ..session_of(player) };
+    let at = match mix_now_from(&session) {
+        Ok(None) => return rsx! {},
+        Ok(Some(at)) => Ok(at),
+        Err(not) => Err(not.to_string()),
+    };
+    let verdict = at.and_then(|at| match &*ways.read() {
+        Some(Some(Ok(ways))) => soonest(ways, at.position, MIX_NOW_LEAD, at.current.as_ref()).map(|_| ()).map_err(|not| not.to_string()),
+        Some(Some(Err(err))) => Err(err.clone()),
+        _ => Ok(()),
+    });
+    let busy = *generator.busy.read() || pressing();
+    let title = match &verdict {
+        Err(why) => why.clone(),
+        Ok(()) if busy => "an edit is under way".into(),
+        Ok(()) => "bring the next track in at the soonest way out that can still be rendered in time".into(),
+    };
+    let near = session.group_of(from).map_or(0, |group| group.id);
+    rsx! {
+        button {
+            class: "chip dj-mix-now",
+            title: "{title}",
+            disabled: verdict.is_err() || busy,
+            onclick: move |_| {
+                pressing.set(true);
+                spawn(async move {
+                    if let Err(message) = mix_now(player).await {
+                        tell(Some(generator), near, message);
+                    }
+                    pressing.set(false);
+                });
+            },
+            "mix now"
         }
     }
 }
@@ -660,5 +795,77 @@ mod tests {
         assert_eq!(link_words(&Link::Mixed(Some(way))), ("-2.9% tempo · same key".to_string(), "mixed"));
         assert_eq!(link_words(&Link::Cut).1, "cut");
         assert_eq!(link_words(&Link::Whole).1, "whole");
+    }
+
+    /// A way out at `out` seconds of the playing track's own, scored `score`.
+    fn out_at(out: f64, score: f64) -> MixWay {
+        MixWay { to: 2, score, out: out as usize, out_at: (out, out + 32.0), ..MixWay::default() }
+    }
+
+    #[test]
+    fn soonest_takes_the_first_way_out_after_the_lead() {
+        let ways = [out_at(200.0, 0.9), out_at(120.0, 0.5), out_at(90.0, 0.95), out_at(120.0, 0.7), out_at(160.0, 0.8)];
+        // At 80 with a 20 s lead, 90 is too close: the first at 100 or after,
+        // the better of the two at 120.
+        assert_eq!(soonest(&ways, 80.0, 20.0, None), Ok(out_at(120.0, 0.7)));
+        assert_eq!(soonest(&ways, 70.0, 20.0, None), Ok(out_at(90.0, 0.95)), "exactly the lead away");
+        // Sooner than the way the gap mixes by now.
+        assert_eq!(soonest(&ways, 80.0, 20.0, Some(&out_at(200.0, 0.9))), Ok(out_at(120.0, 0.7)));
+    }
+
+    #[test]
+    fn soonest_refuses_when_nothing_is_far_enough() {
+        let ways = [out_at(90.0, 0.9), out_at(110.0, 0.8)];
+        assert_eq!(soonest(&ways, 100.0, 20.0, None), Err(NotNow::NothingSoon));
+        assert_eq!(soonest(&[], 0.0, 20.0, None), Err(NotNow::NothingSoon));
+        // The way it mixes by now comes before anything that could render.
+        assert_eq!(soonest(&ways, 100.0, 20.0, Some(&out_at(115.0, 0.5))), Err(NotNow::Earlier));
+    }
+
+    #[test]
+    fn soonest_refuses_while_mixing() {
+        let ways = [out_at(200.0, 0.9)];
+        assert_eq!(soonest(&ways, 130.0, 20.0, Some(&out_at(120.0, 0.5))), Err(NotNow::Mixing));
+        assert_eq!(soonest(&ways, 120.0, 20.0, Some(&out_at(120.0, 0.5))), Err(NotNow::Mixing), "just started");
+    }
+
+    #[test]
+    fn soonest_refuses_a_way_later_than_the_current() {
+        let ways = [out_at(150.0, 0.9), out_at(200.0, 0.8)];
+        assert_eq!(soonest(&ways, 100.0, 20.0, Some(&out_at(140.0, 0.5))), Err(NotNow::Earlier));
+        assert_eq!(soonest(&ways, 100.0, 20.0, Some(&out_at(150.0, 0.5))), Err(NotNow::Earlier), "no sooner than it");
+    }
+
+    #[test]
+    fn each_refusal_says_why() {
+        assert_eq!(NotNow::Mixing.to_string(), "already mixing");
+        assert_eq!(NotNow::NothingSoon.to_string(), "nothing to mix into soon enough");
+        assert_eq!(NotNow::NoNext.to_string(), "nothing after this track");
+        assert_eq!(NotNow::Earlier.to_string(), "it mixes out sooner already");
+    }
+
+    #[test]
+    fn mix_now_goes_from_where_the_track_playing_has_got_to() {
+        let mut session = session();
+        session.position = 50.0;
+        let from = mix_now_from(&session).unwrap().unwrap();
+        assert_eq!((from.row, from.from, from.to), (1, 11, 12));
+        assert_eq!(from.position, 70.0, "in 11's own seconds, not the stream's");
+        assert_eq!(from.current.map(|way| way.to), Some(12));
+
+        session.position = 105.0;
+        assert_eq!(mix_now_from(&session), Err(NotNow::Mixing), "its way out is being heard");
+
+        session.index = 4;
+        session.position = 10.0;
+        assert_eq!(mix_now_from(&session), Err(NotNow::NoNext));
+
+        // Played plainly, it goes from where it is; played whole, the queue
+        // not mixed, there is nothing to choose.
+        session.index = 0;
+        assert_eq!(mix_now_from(&session), Ok(None));
+        session.mixed = true;
+        let from = mix_now_from(&session).unwrap().unwrap();
+        assert_eq!((from.to, from.position, from.current), (11, 10.0, None));
     }
 }
