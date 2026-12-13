@@ -856,6 +856,14 @@ fn NowDeck(track: RemoteTrack) -> Element {
     let session = player.session();
     let out = outgoing(&session);
     let next = session.queue.get(session.index + 1).cloned();
+    // The next track's waveform is made ready now, to show at once when it
+    // starts; again whenever the track after this one changes.
+    let next_id = next.as_ref().map(|next| next.id);
+    use_effect(use_reactive!(|next_id| {
+        if let Some(id) = next_id {
+            spawn(super::waveform::prefetch(id));
+        }
+    }));
     let incoming = incoming_of(&session);
     let how = match session.streamed(session.index) {
         Some(_) if session.mixed(session.index).is_some() => {

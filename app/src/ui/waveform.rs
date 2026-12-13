@@ -11,7 +11,9 @@ use super::player::Player;
 use crate::api::MixSummary;
 use crate::backend::backend;
 use dioxus::prelude::*;
+use std::collections::VecDeque;
 use std::rc::Rc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 /// How often a waveform still being made is asked for again.
@@ -80,19 +82,63 @@ pub fn incoming_start(out_at: (f64, f64), into_at: (f64, f64), ratio: f64) -> f6
     out_at.0 - into_at.0 * ratio
 }
 
-/// Asks for a track's peaks until the server has them.
-fn use_peaks(track_id: i64) -> Signal<Option<Result<Rc<Vec<u8>>, String>>> {
-    let mut peaks = use_signal(|| None::<Result<Rc<Vec<u8>>, String>>);
-    // The server makes the peaks of a track analysed before it kept them on
-    // the first ask, and says so with nothing: asked again until they come.
-    use_future(move || async move {
-        loop {
-            match backend().mix_peaks(track_id).await {
-                Ok(Some(found)) => return peaks.set(Some(Ok(Rc::new(found)))),
-                Ok(None) => tokio::time::sleep(POLL).await,
-                Err(err) => return peaks.set(Some(Err(format!("{err:#}")))),
+/// How many tracks' peaks are kept: the track playing, the next and the few
+/// before, with room for the shelf's and the picker's.
+const PEAKS_KEPT: usize = 32;
+
+/// The peaks of the last tracks asked for, newest last, so the waveform of
+/// the track coming next is drawn at once when it starts.
+static PEAKS: Mutex<VecDeque<(i64, Arc<Vec<u8>>)>> = Mutex::new(VecDeque::new());
+
+fn known_peaks(track_id: i64) -> Option<Arc<Vec<u8>>> {
+    PEAKS.lock().ok()?.iter().find(|(id, _)| *id == track_id).map(|(_, peaks)| peaks.clone())
+}
+
+fn keep_peaks(track_id: i64, peaks: Arc<Vec<u8>>) {
+    let Ok(mut kept) = PEAKS.lock() else { return };
+    kept.retain(|(id, _)| *id != track_id);
+    kept.push_back((track_id, peaks));
+    while kept.len() > PEAKS_KEPT {
+        kept.pop_front();
+    }
+}
+
+/// A track's peaks, kept or asked for until the server has them: it makes
+/// the peaks of a track analysed before it kept them on the first ask, and
+/// says so with nothing.
+async fn peaks_of(track_id: i64) -> Result<Arc<Vec<u8>>, String> {
+    if let Some(known) = known_peaks(track_id) {
+        return Ok(known);
+    }
+    loop {
+        match backend().mix_peaks(track_id).await {
+            Ok(Some(found)) => {
+                let found = Arc::new(found);
+                keep_peaks(track_id, found.clone());
+                return Ok(found);
             }
+            Ok(None) => tokio::time::sleep(POLL).await,
+            Err(err) => return Err(format!("{err:#}")),
         }
+    }
+}
+
+/// Have the waveform of `track_id` ready before it is shown: its analysis
+/// and its peaks, kept for when it starts.
+pub async fn prefetch(track_id: i64) {
+    super::screens::prefetch_mix_state(track_id).await;
+    let _ = peaks_of(track_id).await;
+}
+
+/// A track's peaks: at once when they are kept, else once they come.
+fn use_peaks(track_id: i64) -> Signal<Option<Result<Rc<Vec<u8>>, String>>> {
+    let mut peaks = use_signal(|| known_peaks(track_id).map(|known| Ok(Rc::new((*known).clone()))));
+    use_future(move || async move {
+        if peaks.peek().is_some() {
+            return;
+        }
+        let found = peaks_of(track_id).await.map(|found| Rc::new((*found).clone()));
+        peaks.set(Some(found));
     });
     peaks
 }
@@ -301,6 +347,20 @@ fn stroke(d: &mut String, i: usize, level: u8) {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn kept_peaks_are_found_and_the_oldest_go() {
+        let base = 9_100_000;
+        keep_peaks(base, Arc::new(vec![1, 2, 3]));
+        assert_eq!(known_peaks(base).as_deref(), Some(&vec![1, 2, 3]));
+        keep_peaks(base, Arc::new(vec![4]));
+        assert_eq!(known_peaks(base).as_deref(), Some(&vec![4]), "asked again, the newer kept");
+        for k in 1..=PEAKS_KEPT as i64 {
+            keep_peaks(base + k, Arc::new(vec![]));
+        }
+        assert_eq!(known_peaks(base), None, "the oldest went past the limit");
+        assert!(known_peaks(base + PEAKS_KEPT as i64).is_some());
+    }
     use super::*;
 
     #[test]
