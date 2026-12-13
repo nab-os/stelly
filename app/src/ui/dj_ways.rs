@@ -108,7 +108,12 @@ pub struct Offers {
 /// mixed queue cuts both have their ways; a mixed queue's mixed gap, not a
 /// mix's own, can be cut; a gap the listener picked for can be given back.
 /// A gap whose way out is being heard shows its ways and changes nothing.
+/// The track playing on its own offers nothing: the mixed queue's mixer
+/// lays out from the next track, so nothing chosen there would be heard.
 pub fn offers(session: &Session, row: usize) -> Offers {
+    if row == session.index && session.streamed(row).is_none() {
+        return Offers::default();
+    }
     let ways = matches!(link(session, row), Some(Link::Mixed(_) | Link::Cut));
     if !ways || heard(session, row) {
         return Offers { ways, ..Offers::default() };
@@ -627,6 +632,14 @@ mod tests {
         session.mixing.clear();
         session.cuts = vec![13];
         assert_eq!(offers(&session, 3), all(false, true), "cut by the listener: given back");
+
+        // The track playing plays on its own, the mixer laying out from the
+        // next: its gap offers nothing, as nothing chosen there is heard.
+        session.cuts = vec![1, 13];
+        session.picks.push(Pick { from: 1, to: 11, way: None });
+        session.index = 0;
+        assert_eq!(offers(&session, 0), Offers::default());
+        session.index = 1;
 
         // Already mixing out: shown, not changed.
         session.picks = vec![Pick { from: 11, to: 12, way: None }];

@@ -287,6 +287,9 @@ pub enum NotNow {
     Earlier,
     /// The stream it plays from does not say where in it it has got to.
     Unplaced,
+    /// It plays on its own in a mixed queue, which lays out its runs from
+    /// the next track: no way out of it would be heard.
+    Plain,
 }
 
 impl std::fmt::Display for NotNow {
@@ -297,6 +300,7 @@ impl std::fmt::Display for NotNow {
             NotNow::NoNext => "nothing after this track",
             NotNow::Earlier => "it mixes out sooner already",
             NotNow::Unplaced => "the stream does not say where in this track it is",
+            NotNow::Plain => "playing on its own: mixing starts from the next track",
         })
     }
 }
@@ -334,10 +338,11 @@ pub struct MixNowFrom {
 }
 
 /// Where Mix now goes from in `session`, its position that of the row
-/// playing. Refused when nothing follows the track playing, its way out is
-/// being heard, or the stream it plays from does not place it in its own
-/// seconds; `None` when it plays whole into the next, the queue not mixed,
-/// where there is no way to choose.
+/// playing. Refused when nothing follows the track playing, it plays on its
+/// own in the mixed queue, whose mixer lays out from the next track, its way
+/// out is being heard, or the stream it plays from does not place it in its
+/// own seconds; `None` when it plays whole into the next, the queue not
+/// mixed, where there is no way to choose.
 pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
     let row = session.index;
     let current = match link(session, row) {
@@ -346,6 +351,9 @@ pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
         Some(Link::Mixed(way)) => way,
         Some(Link::Cut | Link::Waiting) => None,
     };
+    if session.streamed(row).is_none() {
+        return Err(NotNow::Plain);
+    }
     if heard(session, row) {
         return Err(NotNow::Mixing);
     }
@@ -1075,6 +1083,7 @@ mod tests {
         assert_eq!(NotNow::NoNext.to_string(), "nothing after this track");
         assert_eq!(NotNow::Earlier.to_string(), "it mixes out sooner already");
         assert_eq!(NotNow::Unplaced.to_string(), "the stream does not say where in this track it is");
+        assert_eq!(NotNow::Plain.to_string(), "playing on its own: mixing starts from the next track");
     }
 
     #[test]
@@ -1101,13 +1110,15 @@ mod tests {
         session.position = 10.0;
         assert_eq!(mix_now_from(&session), Err(NotNow::NoNext));
 
-        // Played plainly, it goes from where it is; played whole, the queue
-        // not mixed, there is nothing to choose.
+        // Played whole, the queue not mixed, there is nothing to choose;
+        // played plainly in a mixed queue, mixing starts from the next track,
+        // which the mixer lays out from, so nothing is chosen here either.
         session.index = 0;
         assert_eq!(mix_now_from(&session), Ok(None));
         session.mixed = true;
-        let from = mix_now_from(&session).unwrap().unwrap();
-        assert_eq!((from.to, from.position, from.current), (11, 10.0, None));
+        assert_eq!(mix_now_from(&session), Err(NotNow::Plain));
+        session.cuts = vec![1];
+        assert_eq!(mix_now_from(&session), Err(NotNow::Plain), "cut into the next");
     }
 
     #[test]
