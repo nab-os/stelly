@@ -736,6 +736,18 @@ pub fn ahead(queue: &[RemoteTrack], target: Option<i64>, until: Option<i64>) -> 
     }
 }
 
+/// How far rendering ahead to track `to` reaches: the track, and how long
+/// from now until it has played out, "five (1 h 40 min)", when every length
+/// on the way is known. `None` for a track the queue does not hold.
+pub fn reach_words(session: &Session, position: f64, to: i64) -> Option<String> {
+    let row = session.queue.iter().position(|track| track.id == to)?;
+    let title = &session.queue[row].title;
+    Some(match plan_ends(session, position, row + 1) {
+        Some(seconds) => format!("{title} ({})", span_words(seconds)),
+        None => title.clone(),
+    })
+}
+
 /// Have the server render the mixed queue as far as the listener has planned
 /// it, so those transitions are ready to hear: the control, and while it is
 /// set, where it renders to, a way to stop and one to go further when the
@@ -749,13 +761,17 @@ fn RenderAhead() -> Element {
     let offer = ahead(&player.queue.read(), target(), *player.plan_until.read());
     let title_of = move |id: i64| player.queue.read().iter().find(|track| track.id == id).map(|track| track.title.clone()).unwrap_or_default();
     let until = (*player.plan_until.read()).map(title_of);
+    let reach = |to: i64| {
+        let session = player.peek_session();
+        reach_words(&session, session.position, to).unwrap_or_default()
+    };
     rsx! {
         if let Some(said) = until {
             span { class: "muted", "rendering ahead to {said}" }
             if let Ahead::Extend(to) = offer {
                 button {
                     class: "chip",
-                    title: "the plan goes further now: have the server render as far as that",
+                    title: "the plan goes further now: have the server render ahead to {reach(to)}",
                     onclick: move |_| plan_until(player, Some(to)),
                     "extend to {title_of(to)}"
                 }
@@ -770,10 +786,9 @@ fn RenderAhead() -> Element {
             button {
                 class: "chip",
                 disabled: offer == Ahead::Nothing,
-                title: if offer == Ahead::Nothing {
-                    "nothing is planned ahead to render: pick or mix a way first"
-                } else {
-                    "have the server render the mixed queue as far as you have planned it"
+                title: match offer {
+                    Ahead::Render(to) => format!("have the server render the mixed queue as far as you have planned it: render ahead to {}", reach(to)),
+                    _ => "nothing is planned ahead to render: pick or mix a way first".to_string(),
                 },
                 onclick: move |_| {
                     if let Ahead::Render(to) = offer {
@@ -1379,6 +1394,21 @@ mod tests {
         assert_eq!(ahead(&queue, Some(3), Some(3)), Ahead::UpToDate);
         assert_eq!(ahead(&queue, Some(2), Some(3)), Ahead::UpToDate);
         assert_eq!(ahead(&queue, None, Some(3)), Ahead::UpToDate);
+    }
+
+    #[test]
+    fn render_ahead_says_how_far_it_reaches_in_time() {
+        let mut session = session();
+        session.queue[4].title = "five".into();
+        // The plan to 5 plays out 620 seconds from now, and 13's in 320.
+        assert_eq!(reach_words(&session, 10.0, 5).as_deref(), Some("five (10 min)"));
+        session.queue[4].duration = Some(3600 * 2);
+        assert_eq!(reach_words(&session, 10.0, 5).as_deref(), Some("five (2 h 05 min)"));
+        // A length not known on the way: only the track.
+        session.queue[0].duration = None;
+        session.index = 0;
+        assert_eq!(reach_words(&session, 10.0, 5).as_deref(), Some("five"));
+        assert_eq!(reach_words(&session, 10.0, 99), None);
     }
 
     fn session() -> Session {

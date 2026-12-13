@@ -381,7 +381,7 @@ pub fn check_onward(ask: &MixOnwardRequest) -> Result<(), String> {
 
 /// How many tracks each of `ids` mixes into well: the tracks reachable by a
 /// way scoring at least `set::MIN_TRANSITION` within the stretch limit, at
-/// `tempo` or the track's own, one count per recording. `None` for a track
+/// `tempo` or the track's own, one count per track. `None` for a track
 /// with no mix analysis. In the order of `ids`.
 pub fn onward(mix: &Mix, scale: SoundScale, ids: &[i64], tempo: Option<f64>) -> Vec<MixOnward> {
     let options = transitions::Options { max_stretch: SET_STRETCH / 100.0, tempo, sound: scale };

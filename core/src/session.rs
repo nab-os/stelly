@@ -3602,6 +3602,17 @@ mod tests {
         assert!(session.picks.is_empty() && session.pins.is_empty() && session.cut_why.is_empty() && session.unfit.is_empty());
         assert!(session.undo.is_empty() && session.undo_top.is_none() && session.undo_len == 0);
         assert_eq!((session.undone, session.undone_at), (None, 0));
+        assert!(session.crate_tracks.is_empty() && session.plan_until.is_none());
+    }
+
+    #[test]
+    fn a_session_from_before_planning_ahead_reads() {
+        let json = r#"{"version":9,"queue_version":4,"queue":[{"id":1,"title":"one","artist":"","artist_id":null,"album":"","album_id":null,"duration":200,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null},{"id":2,"title":"two","artist":"","artist_id":null,"album":"","album_id":null,"duration":180,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null}],"index":0,"playing":true,"position":3.0,"cue":2,"output":7,"devices":[{"device_id":7,"name":"phone"}],"volume":0.8,"endless":false,"groups":[{"id":1,"kind":{"kind":"added"},"tracks":[1,2],"continued":false}],"mixed":true,"cut":"dj","cuts":[],"picks":[{"from":1,"to":2,"way":null}],"pins":[2],"undo_top":"pin two","undo_len":1}"#;
+        let session: Session = serde_json::from_str(json).unwrap();
+        assert_eq!((ids(&session), session.index, session.mixed), (vec![1, 2], 0, true));
+        assert_eq!((session.picks.clone(), session.pins.clone()), (vec![Pick { from: 1, to: 2, way: None }], vec![2]));
+        assert_eq!((session.undo_top.as_deref(), session.undo_len), (Some("pin two"), 1));
+        assert!(session.crate_tracks.is_empty() && session.plan_until.is_none());
     }
 
     #[test]

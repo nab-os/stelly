@@ -139,13 +139,11 @@ fn fit_words(fit: &Fit, session: &Session) -> (String, Option<(i64, f64)>) {
         Fit::Failed(err) => (err.clone(), None),
         Fit::Unanalysed => ("no mix analysis: it goes in cut, not mixed".to_string(), None),
         Fit::Nowhere => ("mixes into none of the gaps shown".to_string(), None),
+        // Weighed at the gaps `session` shows, so `from` is a row of it.
         Fit::Best { from, score } => {
-            let row = session.queue.iter().position(|queued| queued.id == *from);
-            let words = match row {
-                Some(row) if row == session.index => "best next".to_string(),
-                Some(row) => format!("best after {}", session.queue[row].title),
-                None => "best in a gap that has moved".to_string(),
-            };
+            let playing = session.queue.get(session.index).is_some_and(|track| track.id == *from);
+            let title = session.queue.iter().find(|queued| queued.id == *from).map_or("", |track| track.title.as_str());
+            let words = if playing { "best next".to_string() } else { format!("best after {title}") };
             (words, Some((*from, *score)))
         }
     }
@@ -293,7 +291,6 @@ mod tests {
         let words = |from| fit_words(&Fit::Best { from, score: 0.6 }, &session);
         assert_eq!(words(2), ("best next".to_string(), Some((2, 0.6))));
         assert_eq!(words(3), ("best after t3".to_string(), Some((3, 0.6))));
-        assert_eq!(words(9).0, "best in a gap that has moved");
         assert_eq!(fit_words(&Fit::Nowhere, &session).1, None);
     }
 

@@ -261,13 +261,19 @@ fn fill_picks(plan: &MixPlan) -> Vec<Pick> {
     picks
 }
 
-/// Whether a fill across segments asked as `ask` may still land in
-/// `session`: asked again it asks the same, the queue unchanged around it
-/// and the track playing not mixing out into what it replaces.
-pub fn fill_still(session: &Session, ask: &FillAsk) -> Result<(), String> {
+/// Whether a fill across segments asked as `ask`, the run between planned
+/// as `planned`, may still land in `session`: the rows it replaces and the
+/// pin it arrives at as they were, the track playing not mixing out into
+/// them, and none of `planned` queued outside them since. What the queue
+/// gained otherwise, a track the endless queue topped up with after the
+/// pin, leaves it to land.
+pub fn fill_still(session: &Session, ask: &FillAsk, planned: &[i64]) -> Result<(), String> {
     let FillInto::Rows { from, to, .. } = ask.lands else { return Ok(()) };
     let now = fill_ask(session, from, to)?;
-    (now == *ask).then_some(()).ok_or_else(|| "the queue changed meanwhile: try again".into())
+    let same = now.lands == ask.lands && (now.run.from, now.run.to, now.run.between, now.run.pin) == (ask.run.from, ask.run.to, ask.run.between, ask.run.pin);
+    let outside = outside(session, from, to);
+    let clear = !planned.iter().any(|track| outside.contains(track));
+    (same && clear).then_some(()).ok_or_else(|| "the queue changed meanwhile: try again".into())
 }
 
 /// The next pin after the row at `row`, when filling from it there may be
@@ -306,7 +312,7 @@ pub async fn fill_between(player: Player, from_row: usize, to_row: usize) -> Res
         FillInto::Rows { from, to, .. } => {
             let picks = fill_picks(&plan);
             let (tracks, mix) = rendered(player, inside(plan), None, ask.like.clone()).await?;
-            fill_still(&player.peek_session(), &ask)?;
+            fill_still(&player.peek_session(), &ask, &tracks.iter().map(|track| track.id).collect::<Vec<_>>())?;
             fill_rows(player, *from, *to, tracks, GroupKind::Mix(mix), ask.label.clone());
             if player.peek_session().mixed {
                 pick_with_fill(player, picks);
@@ -2020,14 +2026,22 @@ mod tests {
         assert_eq!(fill_plan(&ask, Fill::Plan(empty)), Err("the new plan does not arrive at 5".into()));
         // Still as asked: the fill goes. A row dropped between meanwhile, or
         // the track playing mixing out: refused.
-        assert_eq!(fill_still(&session, &ask), Ok(()));
+        let planned = [21, 22, 23, 24];
+        assert_eq!(fill_still(&session, &ask, &planned), Ok(()));
         let mut changed = session.clone();
         changed.queue.remove(3);
         changed.pins = vec![5];
-        assert_eq!(fill_still(&changed, &ask), Err("the queue changed meanwhile: try again".into()));
+        assert_eq!(fill_still(&changed, &ask, &planned), Err("the queue changed meanwhile: try again".into()));
+        // A track the endless queue tops up with after the pin keeps it,
+        // unless the run planned it too.
+        let mut topped = session.clone();
+        topped.queue.push(RemoteTrack { id: 31, ..RemoteTrack::default() });
+        assert_eq!(fill_still(&topped, &ask, &planned), Ok(()));
+        topped.queue.push(RemoteTrack { id: 22, ..RemoteTrack::default() });
+        assert_eq!(fill_still(&topped, &ask, &planned), Err("the queue changed meanwhile: try again".into()));
         session.position = 105.0;
         assert_eq!(fill_ask(&session, 1, 6).map(|ask| ask.run), Err("11 is already mixing out".into()));
-        assert_eq!(fill_still(&session, &ask), Err("11 is already mixing out".into()));
+        assert_eq!(fill_still(&session, &ask, &planned), Err("11 is already mixing out".into()));
     }
 
     #[test]
