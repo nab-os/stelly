@@ -482,6 +482,66 @@ drawer; beside it on a wide screen, the queue stays.
   track playing goes on, and the cut style, *like a DJ* or *mostly whole*,
   which Settings keeps too.
 
+## DJ controls
+
+The DJ view first showed a set; these controls let the listener steer it.
+Every choice lives in the session (`picks`, `pins`, `undo`, after `queue`,
+each with a serde default), so every device hears the same set and an older
+build reads the session as before.
+
+- **Ways per gap, and blends.** A mixed gap's score, or a cut gap's *mix…*,
+  opens the best five ways between its two tracks (`/api/mix/ways`, every
+  phrase pair within the stretch limit), each with where it mixes out and
+  in, its length, the tempo and key move, the score and the way to hear.
+  A way is blended as a *bass swap*, an equal-power *crossfade* or a *cut*,
+  the next track coming in hard with a ramp of a few milliseconds; the blend
+  belongs to the way (stelly-mix's `Blend`), and is part of the render's
+  key, so a re-blended plan is a new render that takes over from the old.
+  A cut gap also offers *cut here*, and a chosen way *back to the server's
+  choice*. In a mix segment a choice is a mix edit, a new plan with that
+  way; in a mixed queue it is a pick for (from, to) that `lay_out` uses
+  before asking the server's ranking. A pick is honoured where the two
+  tracks' phrases still mix at the run's tempo, which `/api/mix/ways` ranks
+  at (`tempo=`); where they do not it is set aside, kept but not used, and
+  the gap says "your pick does not fit here". It is never a render failure.
+- **Mix now.** On the track playing, it brings the next track in at the
+  soonest of the ways out of it that is still `MIX_NOW_LEAD` away, 20
+  seconds, ahead of the playhead so there is time to render. That lead is
+  a guess, not yet measured against how fast the server renders. It is
+  refused, with the reason and nothing changed, when the track is already
+  mixing out or no way is soon enough.
+- **The incoming lane.** Under the waveform of the track playing, the next
+  track's waveform, lined up over the transition at the run's tempo.
+- **The shape strip and drift.** Under the timeline, each track's tempo as
+  it plays, key and energy, and how far the run has pulled the track
+  playing off its own tempo. *Back to native* cannot glide, since one
+  render plays at one tempo: in a mixed queue it ends the run at the next
+  gap with a cut, and the next track starts a run at its own tempo; in a
+  mix it splits the mix there. The readout says what it costs ("cuts into
+  X").
+- **Gap status.** Each gap says whether its transition is rendered,
+  rendering, or not known from here (the status is held by whoever is
+  playing), or a cut with its reason: not analysed, with a way to analyse
+  the track, tempo out of reach, no phrases go, run too long, or the pick
+  not fitting.
+- **Twelve ahead.** The timeline looks twelve tracks ahead and folds to
+  three.
+- **Undo.** An edit and its undo travel together as `Op::Edit`, and the
+  server keeps the entry only when it made the edit, so a refused edit
+  leaves nothing to undo. An entry holds the rows (and the mix segment, or
+  the pick) it replaced and the ones that replaced them. Undoing is
+  refused, and the entry dropped with a line saying why, when those rows
+  have changed since (another device, the endless keeper) or when undoing
+  would change what is heard. The last ten are kept, last first; entries
+  below a refused one stay.
+- **Pins and fill between.** A pinned track is kept from drop and replace,
+  and a replan from before it fills up to it. Plain moves, a group's drop,
+  clearing and endless top-ups ignore pins. *Fill between*, from a pinned
+  track or the one playing to the next pin, plans the tracks between anew so
+  the set arrives at the second, as a mix segment. For now both pins have
+  to lie within one mix segment; across a mixed queue, or two segments, it
+  does not plan.
+
 ## Steps
 
 | # | Step | Cost | PR |

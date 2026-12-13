@@ -10,7 +10,9 @@
 //!   a mixed queue's run's, see `Session::streamed`; played plainly, it is
 //!   how long until it ends, and the controls offer turning the queue mixed.
 //!   Beside the countdown, *mix now* brings the next track in at the soonest
-//!   way out that can still be rendered in time, see `soonest`.
+//!   way out that can still be rendered in time, see `soonest`, and says why
+//!   when it cannot. Under the waveform, the next track's, lined up over the
+//!   transition.
 //! - **Timeline**: the track playing and the next twelve in queue order,
 //!   folded to three, and between each two how the one goes into the next:
 //!   mixed, with the tempo change, the key steps and the score, and the way
@@ -26,7 +28,8 @@
 //!   between its two tracks, to choose one and how it is blended, see
 //!   `dj_ways`. Under it, each track's tempo as it plays, key and energy,
 //!   and how far the run has pulled the track playing off its own tempo,
-//!   with a way back to it, see `dj_shape`.
+//!   with a way back to it, see `dj_shape`. Filling between two pins is
+//!   offered only within one mix segment for now.
 //!   Across the page on a wide screen, down it on a phone.
 //! - **Candidates**: the shelf of what mixes best out of the track before
 //!   the gap chosen in the timeline, the gap after the track playing unless
