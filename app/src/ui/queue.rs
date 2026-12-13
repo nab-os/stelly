@@ -286,10 +286,13 @@ pub fn QueueView() -> Element {
 /// them, so it is nothing queue-drag.js counts or drags past.
 #[component]
 fn PendingCard(pending: Pending) -> Element {
+    let generator = use_context::<Generator>();
+    let class = if pending.failed { "queue-card pending-card failed" } else { "queue-card pending-card" };
     rsx! {
         // A card's head as the others have it, so it sits where they do,
-        // and becomes one in place when the list lands.
-        div { class: "queue-card pending-card",
+        // and becomes one in place when the list lands; or, when it could
+        // not be made, stays saying why until dismissed.
+        div { class: "{class}",
             div { class: "card-head",
                 div { class: "card-top",
                     match pending.image.clone() {
@@ -298,10 +301,27 @@ fn PendingCard(pending: Pending) -> Element {
                     }
                     div { class: "section-text",
                         span { class: "title ellipsis", "{pending.what}" }
-                        span { class: "muted ellipsis", "{pending.doing}" }
+                        if pending.failed {
+                            span { class: "section-status error", title: "{pending.doing}", "{pending.doing}" }
+                        } else {
+                            span { class: "muted ellipsis", "{pending.doing}" }
+                        }
+                    }
+                    if pending.failed {
+                        button {
+                            class: "link",
+                            title: "put this away",
+                            onclick: move |_| {
+                                let mut pending = generator.pending;
+                                pending.set(None);
+                            },
+                            "dismiss"
+                        }
                     }
                 }
-                div { class: "bar waiting", div {} }
+                if !pending.failed {
+                    div { class: "bar waiting", div {} }
+                }
             }
         }
     }

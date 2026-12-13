@@ -1336,6 +1336,9 @@ span.path-end {
 .save-mix input { width: 14em; min-width: 0; padding: 2px 6px; font-size: 12px; }
 .section-actions .error, .section-actions > .muted { font-size: 11px; }
 .section-status { margin: 0; padding: 4px 10px; background: var(--bg); font-size: 11px; }
+/* A mix that could not be made keeps its card, saying why in full. */
+.pending-card.failed .section-status { padding: 0; background: none; white-space: normal; }
+.pending-card.failed .card-top > .link { flex: none; align-self: flex-start; font-size: 11px; }
 .section-cover { flex: none; width: 36px; height: 36px; border-radius: 4px; }
 .card-top .section-icon { width: 36px; height: 36px; border-radius: 4px; background: var(--row); }
 

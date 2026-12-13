@@ -335,7 +335,7 @@ fn mix_after(player: Player, generator: Generator, group: u64, from: i64, like: 
         None => format!("Mix · after {after}"),
     };
     let image = super::side::cover_for(from);
-    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image }));
+    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image, failed: false }));
     player.queue_open.set(true);
     spawn_forever(async move {
         let done = async {
@@ -389,7 +389,7 @@ fn edit(
         None => format!("Mix · {}", old.from),
     };
     let image = old.cues.first().and_then(|cue| super::side::cover_for(cue.track_id));
-    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image }));
+    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image, failed: false }));
     player.queue_open.set(true);
     spawn_forever(async move {
         let done = async {
