@@ -19,7 +19,7 @@
 //! It opens from a mixed gap's score, or a cut gap's *mix…*, and stays with the gap's first track while
 //! rows move, one at a time, under the timeline as the picker does.
 
-use super::dj::{link, session_of, Link};
+use super::dj::{link, session_of, Link, MIX_NOW_LEAD};
 use super::generate::Generator;
 use super::mix_edit::{already_mixing_out, reway, reway_in, way_label};
 use super::mix_next::{key_move, score_class, tempo_change};
@@ -165,6 +165,14 @@ pub fn played_to(session: &Session, row: usize) -> Option<f64> {
     }
 }
 
+/// The second of its own after which a way out of the row at `row` is
+/// offered: none for a row still to come; for the one playing, `MIX_NOW_LEAD`
+/// past where it has got to, as Mix now asks, so a way chosen can be
+/// rendered before it is heard.
+pub fn ways_after(session: &Session, row: usize) -> Option<f64> {
+    played_to(session, row).map(|played| played + MIX_NOW_LEAD)
+}
+
 /// The session as this device has it, with the playing track's position,
 /// not followed: the chooser need not redraw as it moves.
 pub(super) fn session_now(player: Player) -> Session {
@@ -289,7 +297,7 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let session = session_now(player);
-    let asked = use_hook(|| (tempo_track(&session, row), played_to(&session, row)));
+    let asked = use_hook(|| (tempo_track(&session, row), ways_after(&session, row)));
     let ways = use_resource(move || async move { ranked(from, to, asked.0, asked.1, false, SHOWN).await });
     // The way the blend switch is for, by its phrases out and in: the
     // current one until another is clicked.
@@ -600,6 +608,14 @@ mod tests {
         assert_eq!(played_to(&session, 2), None, "not playing");
         session.index = 0;
         assert_eq!(played_to(&session, 0), Some(50.0));
+    }
+
+    #[test]
+    fn the_ways_out_of_the_track_playing_start_far_enough_ahead_to_render() {
+        let mut session = playing();
+        session.position = 50.0;
+        assert_eq!(ways_after(&session, 1), Some(70.0 + MIX_NOW_LEAD), "as Mix now asks");
+        assert_eq!(ways_after(&session, 2), None, "not playing: any of its ways");
     }
 
     #[test]
