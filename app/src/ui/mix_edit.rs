@@ -24,6 +24,10 @@
 //! straight into the one after it, or plans anew from the one before when
 //! the two do not mix. A track picked for a spot, see `mix_pick`, goes in
 //! by the ways the server weighed it there with, the rest as it was.
+//!
+//! A pinned track stays where it is, see `Session::pins`: it is neither
+//! dropped nor replaced, and a replan from before it plans a run that
+//! arrives at it, see `keep_to`, it and what follows kept as they were.
 
 use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
 use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, session_now, tempo_track, Choose};
@@ -32,6 +36,7 @@ use super::player::{edit_section, place_at, put_next_undoable, queue_after, queu
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay};
 use crate::backend::backend;
+use crate::backend::remote::Fill;
 use crate::catalogue::RemoteTrack;
 use crate::session::{Carry, GroupKind, MixSegment, Onward, Op, Session, Undo};
 use dioxus::core::spawn_forever;
@@ -48,6 +53,10 @@ const WAYS: usize = 400;
 /// of the queue is cut off.
 const SPARE: usize = 3;
 
+/// How far a run planned up to a pin may move the tempo, in percent: as far
+/// as a set is planned with, see `MixSetRequest::from`.
+const STRETCH: f64 = 6.0;
+
 /// The session as this device has it, with the playing track's position.
 fn snapshot(player: Player) -> Session {
     Session {
@@ -55,7 +64,84 @@ fn snapshot(player: Player) -> Session {
         groups: player.groups.peek().clone(),
         index: *player.index.peek(),
         position: player.position.peek().0,
+        pins: player.pins.peek().clone(),
         ..Session::default()
+    }
+}
+
+/// Whether the row at `row` holds a pinned track, see `Session::pins`.
+pub fn pinned(session: &Session, row: usize) -> bool {
+    session.queue.get(row).is_some_and(|track| session.pins.contains(&track.id))
+}
+
+/// The first row after `after_row` that holds a pinned track.
+pub fn next_pin(session: &Session, after_row: usize) -> Option<usize> {
+    (after_row + 1..session.queue.len()).find(|row| pinned(session, *row))
+}
+
+/// Why the row at `row` may not be dropped, when it may not: it is pinned.
+pub fn drop_refused(session: &Session, row: usize) -> Option<String> {
+    pinned(session, row).then(|| format!("{} is pinned: unpin it to drop it", name(session, session.queue[row].id)))
+}
+
+/// `sorted`, the rows still to come `upcoming` in a new order, with every
+/// pinned row of `upcoming` back where it was and the others filling the
+/// rest of the places in their sorted order.
+pub fn pins_kept(upcoming: &[RemoteTrack], sorted: Vec<RemoteTrack>, pins: &[i64]) -> Vec<RemoteTrack> {
+    let mut loose = sorted.into_iter().filter(|track| !pins.contains(&track.id));
+    upcoming
+        .iter()
+        .filter_map(|track| if pins.contains(&track.id) { Some(track.clone()) } else { loose.next() })
+        .collect()
+}
+
+/// What a replan of a mix asks the server for when a pinned track follows
+/// the one it is kept to in the queue, and is a track of the mix after it:
+/// a run from that track, `from`, to the pin, `to`, through as many tracks
+/// as now lie between the two, none of them a track the queue holds up to
+/// `from` or after the pin. `pin` is the pin's place in the mix.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ToPin {
+    pub from: i64,
+    pub to: i64,
+    pub between: usize,
+    pub avoid: Vec<i64>,
+    pub pin: usize,
+}
+
+/// What a replan of `mix` kept to its track at `keep` asks for, when a pin
+/// of the mix follows that track, see `ToPin`.
+fn to_pin(session: &Session, mix: &MixSegment, keep: usize) -> Option<ToPin> {
+    let from = mix.cues.get(keep)?.track_id;
+    let row = session.queue.iter().position(|track| track.id == from)?;
+    let at = next_pin(session, row)?;
+    let to = session.queue[at].id;
+    let (pin, _) = mix.span_of(to).filter(|(pin, _)| *pin > keep)?;
+    let mut avoid: Vec<i64> = session.queue[..row].iter().chain(&session.queue[at + 1..]).map(|track| track.id).collect();
+    avoid.sort_unstable();
+    avoid.dedup();
+    Some(ToPin { from, to, between: at - row - 1, avoid, pin })
+}
+
+/// `kept`, then `run`, from kept's last track to `plan`'s track at `pin`,
+/// then the rest of `plan` from the pin on as it was. `None` when `run` does
+/// not run from the one to the other.
+fn filled_to(kept: MixPlan, run: MixPlan, plan: &MixPlan, pin: usize) -> Option<MixPlan> {
+    if pin >= plan.tracks.len() || run.tracks.last() != plan.tracks.get(pin) {
+        return None;
+    }
+    let tail = MixPlan { tracks: plan.tracks[pin..].to_vec(), ways: plan.ways.get(pin..)?.to_vec(), ..MixPlan::default() };
+    joined(joined(kept, run)?, tail)
+}
+
+/// The run `ask` wants, sounding like `like`, as the server plans it, or why
+/// there is none.
+async fn run_to(ask: ToPin, like: Option<String>) -> Result<MixPlan, String> {
+    let (from, to) = (title_for(ask.from), title_for(ask.to));
+    match backend().mix_fill(ask.from, ask.to, ask.between, like, ask.avoid, STRETCH).await.map_err(|err| mix_failure(ask.from, &err))? {
+        Fill::Plan(run) => Ok(run),
+        Fill::NoWay => Err("no way there from here".into()),
+        Fill::Unknown => Err(format!("{from} or {to} has no mix analysis yet")),
     }
 }
 
@@ -287,7 +373,11 @@ async fn rendered(player: Player, plan: MixPlan, from: Option<String>, like: Opt
 
 /// Keep mix `group` as it is up to `track_id` and plan the rest anew from
 /// it, as many tracks as followed it. Kept to the track the stream is on,
-/// or the one after when that is already mixing out into it.
+/// or the one after when that is already mixing out into it. When a track
+/// of the mix after it is pinned, the first such is arrived at instead, by a
+/// run through as many tracks as now lie between the two, the pin and what
+/// follows it kept as they were; refused when the server finds no run there
+/// within the stretch allowed.
 pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) {
     let session = snapshot(player);
     let Some(mix) = segment(&session, group) else { return };
@@ -301,10 +391,25 @@ pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) 
         return;
     };
     let from = mix.cues[keep].track_id;
+    let label = format!("replan from {}", name(&session, from));
+    if let Some(ask) = to_pin(&session, &mix, keep) {
+        let (from_title, pin_title) = (name(&session, from), name(&session, ask.to));
+        if ask.between == 0 {
+            say(generator, group, format!("nothing between {from_title} and {pin_title}, pinned, to plan anew"));
+            return;
+        }
+        let doing = format!("planning from {from_title} up to {pin_title}…");
+        let plan = async move {
+            let pin = ask.pin;
+            let run = run_to(ask, mix.like.clone()).await?;
+            filled_to(mix.plan().first(keep + 1), run, &mix.plan(), pin).ok_or_else(|| format!("the new plan does not arrive at {pin_title}"))
+        };
+        edit(player, generator, group, doing, plan, None, Some(label));
+        return;
+    }
     let mut taken = played(&session);
     taken.extend(mix.tracks()[..=keep].iter().copied());
     let doing = format!("planning on from {}…", name(&session, from));
-    let label = format!("replan from {}", name(&session, from));
     let plan = async move {
         let rest = planned_on(&mix, from, after, &taken).await?;
         joined(mix.plan().first(keep + 1), rest).ok_or_else(|| "the new plan does not start where the mix was kept to".to_string())
@@ -340,6 +445,13 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
     let mut taken = played(&session);
     taken.extend(mix.tracks()[..=anchor].iter().copied());
     let (title, from_title) = (track.title.clone(), name(&session, from));
+    // When the rest is planned anew from it, a pin of the mix after the
+    // track it goes in after is arrived at, the tracks between as many.
+    let to_pin = to_pin(&session, &mix, anchor).map(|ask| {
+        let mut avoid = ask.avoid.clone();
+        avoid.push(from);
+        ToPin { from: track.id, avoid, ..ask }
+    });
     generator.status.set(None);
     let doing = format!("mixing {title} in after {from_title}…");
     let label = format!("mix in {title}");
@@ -358,9 +470,15 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
             .ok_or_else(|| format!("{title} has no mix analysis yet: analyse it under “For mixing” on its page first"))?;
         match way_to(&out, next) {
             Some(out) => inserted(mix.plan(), anchor, into, Some(out)).ok_or_else(|| format!("{title} could not be put in")),
-            // It goes nowhere the mix went: the rest goes on from it.
+            // It goes nowhere the mix went: the rest goes on from it, up to
+            // a pin when there is one.
             None => {
                 let with = inserted(kept, anchor, into, None).ok_or_else(|| format!("{title} could not be put in"))?;
+                if let Some(ask) = to_pin {
+                    let pin = ask.pin;
+                    let run = run_to(ask, mix.like.clone()).await?;
+                    return filled_to(with, run, &mix.plan(), pin).ok_or_else(|| "the new plan does not arrive at the pinned track".to_string());
+                }
                 taken.insert(id);
                 let rest = planned_on(&mix, id, mix.cues.len() - anchor - 1, &taken).await?;
                 joined(with, rest).ok_or_else(|| "the new plan does not start from the added track".to_string())
@@ -384,9 +502,15 @@ fn droppable(session: &Session, row: usize) -> Option<(u64, MixSegment, usize)> 
 }
 
 /// Take the row at `row` out of the queue: out of its mix, mixed across,
-/// when it is a track of one still to come, else as any row is.
+/// when it is a track of one still to come, else as any row is. Refused,
+/// saying so, when it is pinned.
 pub fn remove_row(player: Player, generator: Generator, row: usize) {
     let session = snapshot(player);
+    if let Some(refused) = drop_refused(&session, row) {
+        let segment = session.queue.get(row).and_then(|track| session.group_of(track.id)).map_or(0, |group| group.id);
+        say(generator, segment, refused);
+        return;
+    }
     let Some((group, mix, cue)) = droppable(&session, row) else {
         if let Some(track) = session.queue.get(row) {
             remove_at(player, row, format!("drop {}", track.title));
@@ -412,6 +536,13 @@ pub fn remove_row(player: Player, generator: Generator, row: usize) {
     let mut taken = played(&session);
     taken.extend(mix.tracks()[..cue].iter().copied());
     taken.insert(dropping);
+    // When the two either side do not mix, a pin of the mix after it is
+    // arrived at from the one before, the tracks between one fewer.
+    let to_pin = cue.checked_sub(1).and_then(|before| to_pin(&session, &mix, before)).map(|ask| {
+        let mut avoid = ask.avoid.clone();
+        avoid.push(dropping);
+        ToPin { between: ask.between.saturating_sub(1), avoid, ..ask }
+    });
     let plan = async move {
         let (Some(before), Some(after)) = (cue.checked_sub(1).map(|k| mix.cues[k].track_id), mix.cues.get(cue + 1)) else {
             // The first or the last: cut off, with nothing to mix across.
@@ -420,8 +551,14 @@ pub fn remove_row(player: Player, generator: Generator, row: usize) {
         let across = ways_out(before).await?.and_then(|ways| way_to(&ways, after.track_id));
         match across {
             Some(across) => dropped(mix.plan(), cue, Some(across)).ok_or_else(|| "it could not be dropped".to_string()),
-            // The two either side do not mix: on anew from the one before.
+            // The two either side do not mix: on anew from the one before,
+            // up to a pin when there is one.
             None => {
+                if let Some(ask) = to_pin {
+                    let pin = ask.pin;
+                    let run = run_to(ask, mix.like.clone()).await?;
+                    return filled_to(mix.plan().first(cue), run, &mix.plan(), pin).ok_or_else(|| "the new plan does not arrive at the pinned track".to_string());
+                }
                 let rest = planned_on(&mix, before, mix.cues.len() - cue - 1, &taken).await?;
                 joined(mix.plan().first(cue), rest).ok_or_else(|| "the new plan does not start where the mix was kept to".to_string())
             }
@@ -462,10 +599,13 @@ pub struct Opening {
 
 /// The gap `spot` is in mix `group`, when it can still be changed: a track
 /// still to come, following the plan, whose way in is not being heard yet,
-/// for a replacement; a track not played, following the plan, not mixing
+/// and not pinned, for a replacement; a track not played, following the plan, not mixing
 /// out yet, for one put in after it.
 fn gap_of(session: &Session, group: u64, mix: &MixSegment, spot: Spot) -> Option<Gap> {
     let row = session.queue.iter().position(|track| track.id == spot.track())?;
+    if matches!(spot, Spot::Replace(_)) && pinned(session, row) {
+        return None;
+    }
     let here = session.mixed(row).filter(|here| here.group == group)?;
     let gap = match spot {
         Spot::Replace(_) if row > session.index => Gap::Replace(here.cue),
@@ -505,13 +645,16 @@ fn mix_opening(session: &Session, group: u64, spot: Spot) -> Option<Opening> {
     Some(Opening { gap: Some(gap), from, to, except })
 }
 
-/// A spot among the queue's plain rows: in place of a row still to come,
-/// between the row before it and the one after; or after the track playing
+/// A spot among the queue's plain rows: in place of a row still to come
+/// and not pinned, between the row before it and the one after; or after the track playing
 /// or one to come, between it and the next row. The tracks either side are
 /// what is weighed, whatever their segments, and a pick may be no track the
 /// queue holds, since a queue never holds one twice.
 pub fn plain_opening(session: &Session, spot: Spot) -> Option<Opening> {
     let row = session.queue.iter().position(|track| track.id == spot.track())?;
+    if matches!(spot, Spot::Replace(_)) && pinned(session, row) {
+        return None;
+    }
     let id = |at: usize| session.queue.get(at).map(|track| track.id);
     let (from, to) = match spot {
         Spot::Replace(_) if row > session.index => (id(row - 1), id(row + 1)),
@@ -868,6 +1011,7 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         Op::Remove { at } => inverse_of_remove(session, *at, label)?,
         Op::Pick { pick } => inverse_of_pick(session, pick.from, pick.to, label),
         Op::Unpick { from, to } => inverse_of_pick(session, *from, *to, label),
+        Op::Pin { track, on } => Undo { label, ops: vec![Op::Pin { track: *track, on: !on }], expect: Vec::new() },
         _ => return None,
     };
     let mut back = applied(&after, &undo.ops)?;
@@ -1413,6 +1557,85 @@ mod tests {
         apply(&mut session, Op::Remove { at: 2 });
         apply(&mut session, Op::Undo);
         assert!(session.undone.as_deref().is_some_and(|said| said.starts_with("can't undo drop 12")));
+    }
+
+    #[test]
+    fn a_pinned_row_cannot_be_dropped_or_replaced() {
+        let mut session = mixing();
+        session.pins = vec![12, 5];
+        let picks = picks_under(&session, 0..5).into_iter().map(|pick| pick.map(|(_, replace, _)| replace)).collect::<Vec<_>>();
+        assert_eq!(picks, vec![None, Some(false), Some(false), Some(true), None], "12 pinned, 13 not");
+        let mix = segment(&session, 2).unwrap();
+        assert_eq!(gap_of(&session, 2, &mix, Spot::Replace(12)), None);
+        assert_eq!(gap_of(&session, 2, &mix, Spot::After(12)), Some(Gap::After(1)), "a track still goes in after it");
+        assert_eq!(plain_opening(&session, Spot::Replace(5)), None);
+        assert!(plain_opening(&session, Spot::After(5)).is_some());
+        for track in &mut session.queue {
+            track.title = track.id.to_string();
+        }
+        assert_eq!(drop_refused(&session, 2), Some("12 is pinned: unpin it to drop it".into()));
+        assert_eq!(drop_refused(&session, 4), Some("5 is pinned: unpin it to drop it".into()));
+        assert_eq!(drop_refused(&session, 3), None);
+    }
+
+    #[test]
+    fn undoing_a_pin_unpins_it() {
+        let mut session = mixing();
+        let undo = edit_and_undo(&mut session, Op::Pin { track: 12, on: true }, "pin 12");
+        assert_eq!(undo.ops, vec![Op::Pin { track: 12, on: false }]);
+        assert!(session.pins.is_empty());
+        apply(&mut session, Op::Pin { track: 12, on: true });
+        edit_and_undo(&mut session, Op::Pin { track: 12, on: false }, "unpin 12");
+        assert_eq!(session.pins, vec![12]);
+    }
+
+    /// `mixing` with its mix two tracks longer, 14 and 15, before 5.
+    fn longer() -> Session {
+        let mut session = mixing();
+        let GroupKind::Mix(mix) = &mut session.groups[1].kind else { unreachable!() };
+        for (track_id, enters) in [(14, 300.0), (15, 400.0)] {
+            mix.cues.push(MixCue { own: None, track_id, enters, leaves: enters + 130.0, transition: None, swap: None });
+        }
+        mix.ways.extend([MixWay { to: 14, ..MixWay::default() }, MixWay { to: 15, ..MixWay::default() }]);
+        session.groups[1].tracks.extend([14, 15]);
+        session.queue.splice(4..4, rows(&[14, 15]));
+        session
+    }
+
+    #[test]
+    fn replan_before_a_pin_fills_up_to_it_and_keeps_it() {
+        let mut session = longer();
+        assert_eq!(next_pin(&session, 1), None);
+        session.pins = vec![14];
+        // 1, 11 playing, 12, 13, 14 pinned, 15, 5.
+        assert_eq!(next_pin(&session, 1), Some(4));
+        assert_eq!(next_pin(&session, 4), None);
+        let mix = segment(&session, 2).unwrap();
+        let ask = to_pin(&session, &mix, 0).expect("a pin after 11");
+        assert_eq!(ask, ToPin { from: 11, to: 14, between: 2, avoid: vec![1, 5, 15], pin: 3 });
+        // Kept to 13, the pin follows it with nothing between.
+        assert_eq!(to_pin(&session, &mix, 2).map(|ask| ask.between), Some(0));
+        // Kept to the pin itself, or past it: nothing to arrive at.
+        assert_eq!(to_pin(&session, &mix, 3), None);
+
+        let way = |to| MixWay { to, score: 0.5, ..MixWay::default() };
+        let fill = MixPlan { tracks: vec![11, 21, 22, 14], ways: vec![way(21), way(22), way(14)], ..MixPlan::default() };
+        let plan = filled_to(mix.plan().first(1), fill, &mix.plan(), 3).expect("joined");
+        assert_eq!(plan.tracks, vec![11, 21, 22, 14, 15], "the pin and what follows it kept");
+        assert_eq!(plan.ways.iter().map(|way| (way.to, way.score)).collect::<Vec<_>>(), vec![(21, 0.5), (22, 0.5), (14, 0.5), (15, 0.0)]);
+        // A run that does not arrive at the pin is not joined.
+        let astray = MixPlan { tracks: vec![11, 21, 15], ways: vec![way(21), way(15)], ..MixPlan::default() };
+        assert_eq!(filled_to(mix.plan().first(1), astray, &mix.plan(), 3), None);
+    }
+
+    #[test]
+    fn the_sort_keeps_pinned_rows_in_place() {
+        let upcoming = rows(&[2, 3, 4, 5, 6]);
+        let sorted = rows(&[6, 5, 4, 3, 2]);
+        let ids = |tracks: Vec<RemoteTrack>| tracks.into_iter().map(|track| track.id).collect::<Vec<_>>();
+        assert_eq!(ids(pins_kept(&upcoming, sorted.clone(), &[3, 6])), vec![5, 3, 4, 2, 6]);
+        assert_eq!(ids(pins_kept(&upcoming, sorted.clone(), &[])), vec![6, 5, 4, 3, 2]);
+        assert_eq!(ids(pins_kept(&upcoming, sorted, &[9])), vec![6, 5, 4, 3, 2], "a pin the rows do not hold");
     }
 
     #[test]

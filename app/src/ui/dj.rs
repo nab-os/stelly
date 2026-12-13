@@ -16,7 +16,8 @@
 //!   mixed, with the tempo change, the key steps and the score, and the way
 //!   to hear, and a dot for whether its transition is rendered yet; cut, and
 //!   why, with a way to analyse a track that is not; or played whole. Each
-//!   track still to come can be replaced or dropped, and
+//!   track still to come can be replaced or dropped, or pinned, which keeps
+//!   it from both, see `Session::pins`, and
 //!   a track put into any gap, with the picker, see `mix_pick`: in a mix
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
 //!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
@@ -45,7 +46,7 @@ use super::mix_edit::{mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{use_previews, Hear, HearLine};
-use super::player::{set_cut, set_mixed, undo_edit, Player};
+use super::player::{set_cut, set_mixed, toggle_pin, undo_edit, Player};
 use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
@@ -83,6 +84,7 @@ pub(super) fn session_of(player: Player) -> Session {
         mixing: player.mixing.read().clone(),
         cuts: player.cuts.read().clone(),
         picks: player.picks.read().clone(),
+        pins: player.pins.read().clone(),
         cut_why: player.cut_why.read().clone(),
         unfit: player.unfit.read().clone(),
         mixed: *player.mixed.read(),
@@ -705,7 +707,7 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
             div { class: "dj-timeline-scroll",
                 ol { class: "dj-timeline",
                     for Stop { row, track, to, link, ready, unfit, group, in_mix } in stops {
-                        TimelineTrack { key: "{track.id}", row, track: track.clone(), playing: row == index, group }
+                        TimelineTrack { key: "{track.id}", row, pinned: session.pins.contains(&track.id), track: track.clone(), playing: row == index, group }
                         TimelineGap { row, from: track.id, to, link, ready, unfit, group, in_mix, aimed: aimed == track.id, aim }
                     }
                     if more > 0 {
@@ -719,13 +721,19 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
 }
 
 /// One track of the timeline, with its replace and drop while it is still
-/// to come.
+/// to come, and its pin, on hover, filled when pinned, which takes the
+/// replace and the drop away.
 #[component]
-fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, group: u64) -> Element {
+fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, pinned: bool, group: u64) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
+    let class = match (playing, pinned) {
+        (true, _) => "dj-track playing",
+        (_, true) => "dj-track pinned",
+        _ => "dj-track",
+    };
     rsx! {
-        li { class: if playing { "dj-track playing" } else { "dj-track" },
+        li { class,
             Cover { url: track.image.clone(), class: "dj-track-cover" }
             div { class: "dj-track-text",
                 span { class: "title ellipsis", "{track.title}" }
@@ -735,15 +743,38 @@ fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, group: u64) -> E
                 span { class: "card-label", "now" }
             } else {
                 div { class: "dj-track-actions",
-                    PickLink { group, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to put here in its place" }
-                    button {
-                        class: "icon-btn",
-                        title: "drop it, the track before going on into the one after",
-                        onclick: move |_| remove_row(player, generator, row),
-                        {icons::close()}
+                    if !pinned {
+                        PickLink { group, spot: Spot::Replace(track.id), label: "replace…", hint: "pick a track to put here in its place" }
+                    }
+                    PinButton { track: track.clone(), pinned }
+                    if !pinned {
+                        button {
+                            class: "icon-btn",
+                            title: "drop it, the track before going on into the one after",
+                            onclick: move |_| remove_row(player, generator, row),
+                            {icons::close()}
+                        }
                     }
                 }
             }
+        }
+    }
+}
+
+/// A track's pin, filled when it is pinned: pins it where it is, or unpins
+/// it. A click on it is not a click on what it is on.
+#[component]
+pub fn PinButton(track: RemoteTrack, pinned: bool) -> Element {
+    let player = use_context::<Player>();
+    rsx! {
+        button {
+            class: if pinned { "icon-btn pin-btn pinned" } else { "icon-btn pin-btn" },
+            title: if pinned { "pinned: an edit never drops or replaces it, and a replan before it arrives at it; click to unpin" } else { "pin it where it is: an edit never drops or replaces it, and a replan before it arrives at it" },
+            onclick: move |event: Event<MouseData>| {
+                event.stop_propagation();
+                toggle_pin(player, &track);
+            },
+            {icons::pin()}
         }
     }
 }

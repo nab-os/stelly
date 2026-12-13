@@ -262,7 +262,8 @@ if (!window.stellyQueueGesturesInstalled) {
     if (touch.mode === "pending") {
       if (Math.abs(dx) < SLOP_PX && Math.abs(dy) < SLOP_PX) return;
       clearTimeout(touch.timer);
-      if (Math.abs(dx) > Math.abs(dy) && touch.row.tagName === "LI") {
+      // A pinned row is not swiped out: it is kept from being dropped.
+      if (Math.abs(dx) > Math.abs(dy) && touch.row.tagName === "LI" && !touch.row.dataset.pinned) {
         touch.mode = "swipe";
         touch.row.style.transition = "none";
       } else {

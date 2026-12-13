@@ -15,7 +15,7 @@ use super::generate::{Generator, Mode, PathEnd};
 use super::mix_edit::{add_to_mix, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list,
+    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, toggle_pin,
     Player,
 };
 use crate::session::GroupKind;
@@ -495,6 +495,8 @@ fn QueueItems(index: usize) -> Element {
     let segment = player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).map_or(0, |group| group.id);
     let can_add = mix.is_none() && index > current && has_mix(player);
     let replaceable = mix.and_then(|_| replaceable(player, index));
+    // A pinned row is neither dropped nor replaced, see `Session::pins`.
+    let pinned = player.pins.read().contains(&track.id);
     let insertable = mix.and_then(|_| insertable(player, index));
 
     rsx! {
@@ -543,6 +545,20 @@ fn QueueItems(index: usize) -> Element {
             },
             "Move down"
         }
+        if index > current || pinned {
+            button {
+                class: "menu-item",
+                title: if pinned { "let edits drop or replace it again" } else { "keep it where it is: an edit never drops or replaces it, and a replan before it arrives at it" },
+                onclick: {
+                    let track = track.clone();
+                    move |_| {
+                        toggle_pin(player, &track);
+                        menu.set(None);
+                    }
+                },
+                if pinned { "Unpin" } else { "Pin" }
+            }
+        }
 
         if let Some(group) = mix.filter(|_| index >= current) {
             div { class: "menu-rule" }
@@ -586,7 +602,7 @@ fn QueueItems(index: usize) -> Element {
         // pointer.
         if mix.is_none() && index >= current {
             div { class: "menu-rule" }
-            if index > current {
+            if index > current && !pinned {
                 button {
                     class: "menu-item",
                     title: "pick a track to put here in its place, the best to mix there first",
@@ -630,14 +646,16 @@ fn QueueItems(index: usize) -> Element {
         }
 
         div { class: "menu-rule" }
-        button {
-            class: "menu-item danger",
-            onclick: move |_| {
-                // Out of its mix, mixed across, when it is one's.
-                remove_row(player, generator, index);
-                menu.set(None);
-            },
-            if mix.is_some() && index > current { "Drop from the mix" } else { "Remove from queue" }
+        if !pinned {
+            button {
+                class: "menu-item danger",
+                onclick: move |_| {
+                    // Out of its mix, mixed across, when it is one's.
+                    remove_row(player, generator, index);
+                    menu.set(None);
+                },
+                if mix.is_some() && index > current { "Drop from the mix" } else { "Remove from queue" }
+            }
         }
         button {
             class: "menu-item danger",

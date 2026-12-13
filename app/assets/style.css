@@ -1385,6 +1385,16 @@ span.path-end {
 .queue-remove:hover:not(:disabled) { background: rgba(247, 118, 142, 0.15); }
 .queue-remove .icon { width: 16px; height: 16px; }
 
+/* A track's pin: shown on hover, and always, filled, once pinned. */
+.pin-btn { color: var(--muted); flex: none; visibility: hidden; }
+.pin-btn.pinned { color: var(--accent); visibility: visible; }
+.pin-btn.pinned .icon { fill: currentColor; }
+.queue-row .pin-btn { width: 28px; height: 28px; }
+.queue-row .pin-btn .icon { width: 14px; height: 14px; }
+/* Without a pointer to hover with, the timeline's pins always show; the
+   queue's rows have theirs in the row's menu. */
+@media (hover: none) { .dj-track .pin-btn { visibility: visible; } }
+
 /* Under a row of a mix, how it goes on into the next: a short faint line
    under the row's text, which the row wraps onto. The DJ view has the
    rest. */
@@ -1442,7 +1452,7 @@ span.path-end {
 
 @media (hover: hover) and (pointer: fine) {
   .queue-row:hover { background: var(--row-hover); }
-  .queue-row:hover .queue-remove { visibility: visible; }
+  .queue-row:hover .queue-remove, .queue-row:hover .pin-btn, .dj-track:hover .pin-btn { visibility: visible; }
 }
 
 @media (hover: hover) and (pointer: fine) {

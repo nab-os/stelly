@@ -39,6 +39,8 @@ pub struct Player {
     /// The ways the listener picked between two tracks of the mixed queue,
     /// see `Session::picks`.
     pub picks: Signal<Vec<Pick>>,
+    /// The tracks the listener pinned where they are, see `Session::pins`.
+    pub pins: Signal<Vec<i64>>,
     /// Why the server cuts each track of `cuts`, and which picks it set
     /// aside, see `Session::cut_why` and `Session::unfit`.
     pub cut_why: Signal<Vec<(i64, CutWhy)>>,
@@ -469,6 +471,7 @@ fn show(mut player: Player) {
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
+    set_if_changed(player.pins, session.pins.clone());
     set_if_changed(player.cut_why, session.cut_why.clone());
     set_if_changed(player.unfit, session.unfit.clone());
     set_if_changed(player.undo, session.undo.last().map(|entry| entry.label.clone()));
@@ -1504,6 +1507,15 @@ pub fn pick_way(player: Player, pick: Pick, label: String) {
 /// own choice, see `Session::picks`. The listener can undo it as `label`.
 pub fn unpick_way(player: Player, from: i64, to: i64, label: String) {
     commit_undoable(player, Op::Unpick { from, to }, label);
+}
+
+/// Pin `track` where it is, or unpin it when it is pinned, see
+/// `Session::pins`. The listener can undo it as "pin" or "unpin" and its
+/// title.
+pub fn toggle_pin(player: Player, track: &RemoteTrack) {
+    let on = !player.pins.peek().contains(&track.id);
+    let label = format!("{} {}", if on { "pin" } else { "unpin" }, track.title);
+    commit_undoable(player, Op::Pin { track: track.id, on }, label);
 }
 
 /// Take the row at `at` out of the queue. The listener can undo it as

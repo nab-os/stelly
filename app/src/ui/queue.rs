@@ -26,7 +26,8 @@
 use super::dj::open_dj;
 use super::generate::{describe, Generator, Pending, Recipe};
 use super::mix_drag::{use_mix_drag, DropGap};
-use super::mix_edit::{picks_under, remove_row, ways_under, WayLine};
+use super::dj::PinButton;
+use super::mix_edit::{picks_under, pins_kept, remove_row, ways_under, WayLine};
 use super::mix_pick::PickUnder;
 use super::menu::{open_menu, ContextMenu, MenuTarget};
 use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
@@ -47,7 +48,8 @@ use dioxus::prelude::*;
 /// What has played and what is playing stay put: this reshapes the future of
 /// the queue, not its past. Tracks the space has never analysed keep their
 /// order among themselves and follow the sorted ones, since there is no
-/// distance by which to place them.
+/// distance by which to place them. Pinned rows stay where they are, the
+/// others sorted around them.
 fn sort_queue(player: Player) {
     let weights = try_consume_context::<super::Weights>()
         .map(|weights| weights.0.peek().clone())
@@ -106,6 +108,7 @@ async fn sort_upcoming(mut player: Player, weights: std::collections::HashMap<St
     }
     let unplaced = remaining.len();
     sorted.extend(remaining);
+    let sorted = pins_kept(upcoming, sorted, &player.pins.peek());
 
     set_upcoming(player, sorted);
 
@@ -513,6 +516,12 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
     // The row after each, for the gap below it that a dragged track is
     // dropped in, see `mix_drag`; and whether the row is a track of a mix
     // still following its plan, where only a track that mixes goes in.
+    // Which rows are pinned: a pinned row shows its pin and has no cross,
+    // nor a swipe, see queue-drag.js.
+    let pinned: Vec<bool> = {
+        let pins = player.pins.read();
+        tracks.iter().map(|track| pins.contains(&track.id)).collect()
+    };
     let (after, in_mix): (Vec<Option<i64>>, Vec<bool>) = {
         let queue = player.queue.peek();
         let groups = player.groups.peek();
@@ -536,6 +545,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
             groups: player.groups.peek().clone(),
             index,
             position: player.position.peek().0,
+            pins: player.pins.peek().clone(),
             ..Session::default()
         };
         (ways_under(&session, rows.clone()), picks_under(&session, rows.clone()))
@@ -566,12 +576,18 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
             }
             if opened {
                 ol { class: "card-rows",
-                    for ((((((((row, track), key), length), way), pick), join), after), in_mix) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins).zip(after).zip(in_mix) {
+                    for (((((((((row, track), key), length), way), pick), join), after), in_mix), pinned) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins).zip(after).zip(in_mix).zip(pinned) {
                         li {
                             key: "{key}",
-                            class: if row == index { "queue-row playing" } else { "queue-row" },
+                            class: match (row == index, pinned) {
+                                (true, true) => "queue-row playing pinned",
+                                (true, false) => "queue-row playing",
+                                (false, true) => "queue-row pinned",
+                                (false, false) => "queue-row",
+                            },
                             "data-track": "{track.id}",
                             "data-row": "{row}",
+                            "data-pinned": pinned.then_some("true"),
                             onclick: move |_| play_at(player, row),
                             // Right-click only: a long press here starts a
                             // drag, see queue-drag.js.
@@ -591,14 +607,19 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                                 }
                             }
                             span { class: "muted duration", "{length}" }
-                            button {
-                                class: "queue-remove",
-                                title: if mixing && row > index { "drop from the mix, mixing across where it was" } else { "remove from the queue" },
-                                onclick: move |event: Event<MouseData>| {
-                                    event.stop_propagation();
-                                    remove_row(player, generator, row);
-                                },
-                                {icons::close()}
+                            if row > index || pinned {
+                                PinButton { track: track.clone(), pinned }
+                            }
+                            if !pinned {
+                                button {
+                                    class: "queue-remove",
+                                    title: if mixing && row > index { "drop from the mix, mixing across where it was" } else { "remove from the queue" },
+                                    onclick: move |event: Event<MouseData>| {
+                                        event.stop_propagation();
+                                        remove_row(player, generator, row);
+                                    },
+                                    {icons::close()}
+                                }
                             }
                             // A mixed queue's join into the next row, unless
                             // the mix's own line says it already.
