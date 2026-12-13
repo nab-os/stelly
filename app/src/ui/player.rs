@@ -41,8 +41,9 @@ pub struct Player {
     /// The label of the edit an undo would undo, the top of the session's
     /// undo stack, see `Session::undo`.
     pub undo: Signal<Option<String>>,
-    /// What the last undo came to, see `Session::undone`.
-    pub undone: Signal<Option<String>>,
+    /// What the last undo came to, see `Session::undone`, with when it was
+    /// asked for, `Session::undone_at`.
+    pub undone: Signal<Option<(u64, String)>>,
     pub index: Signal<usize>,
     pub playing: Signal<bool>,
     /// (position, duration) in seconds. From the audio element on the output,
@@ -307,21 +308,13 @@ fn commit(player: Player, op: Op) {
 
 /// Commit `op` as an edit the listener can undo, called `label` on the undo
 /// button: how to undo it is worked out from the session as it is just
-/// before, see `mix_edit::undo_of`, and kept on the session's undo stack
-/// once this copy has taken the op, with the rows it left as it left them.
+/// before, see `mix_edit::undo_of`, and sent with it as one `Op::Edit`, so
+/// that it is kept only where the edit is made.
 fn commit_undoable(player: Player, op: Op, label: String) {
     let before = mirror().session().clone();
-    let undo = super::mix_edit::undo_of(&before, &op, label);
-    commit(player, op);
-    let Some(undo) = undo else { return };
-    let taken = {
-        let mirror = mirror();
-        let after = mirror.session();
-        let changed = after.queue_version != before.queue_version || after.picks != before.picks;
-        changed && undo.expect.iter().all(|&(row, id)| after.queue.get(row).is_some_and(|track| track.id == id))
-    };
-    if taken {
-        commit(player, Op::Remember { undo });
+    match super::mix_edit::undo_of(&before, &op, label) {
+        Some(undo) => commit(player, Op::Edit { edit: Box::new(op), undo }),
+        None => commit(player, op),
     }
 }
 
@@ -470,7 +463,7 @@ fn show(mut player: Player) {
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
     set_if_changed(player.undo, session.undo.last().map(|entry| entry.label.clone()));
-    set_if_changed(player.undone, session.undone.clone());
+    set_if_changed(player.undone, session.undone.clone().map(|said| (session.undone_at, said)));
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);
     set_if_changed(player.output, session.output);

@@ -118,6 +118,14 @@ pub struct Session {
     /// or why it could not. Cleared by the next op applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub undone: Option<String>,
+    /// The session's `version` when the last undo was asked for, so that the
+    /// same word twice in a row still reads as two undos.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub undone_at: u64,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
 }
 
 /// How many edits the session keeps to undo.
@@ -678,6 +686,11 @@ pub enum Op {
     Pin { track: i64, on: bool },
     /// Keep how to undo an edit just made, on top of the undo stack.
     Remember { undo: Undo },
+    /// Make the edit `edit` as it would be made alone, and keep `undo` on
+    /// top of the undo stack only when it was made and changed the queue,
+    /// its groups, picks or pins, leaving the rows `undo` expects: an edit
+    /// skipped as stale or refused leaves nothing to undo.
+    Edit { edit: Box<Op>, undo: Undo },
     /// Undo the edit on top of the undo stack, which leaves it either way:
     /// only when the rows it left are still as it left them and none of its
     /// ops is refused, else nothing changes. `Session::undone` says which.
@@ -726,6 +739,7 @@ impl Op {
                 | Op::Unpick { .. }
                 | Op::Pin { .. }
                 | Op::Remember { .. }
+                | Op::Edit { .. }
                 | Op::Undo
         )
     }
@@ -859,6 +873,9 @@ impl Session {
     /// Apply `op` from device `from`, made against the queue at
     /// `queue_version`.
     pub fn apply(&mut self, op: Op, queue_version: u64, from: i64) -> Result<(), Stale> {
+        if let Op::Edit { edit, undo } = op {
+            return self.edit(*edit, undo, queue_version, from);
+        }
         if op.addresses_rows() && queue_version != self.queue_version {
             return Err(Stale);
         }
@@ -1070,12 +1087,13 @@ impl Session {
                     self.pins.push(track);
                 }
             }
-            Op::Remember { undo } => {
-                self.undo.push(undo);
-                let over = self.undo.len().saturating_sub(UNDO_KEPT);
-                self.undo.drain(..over);
+            Op::Remember { undo } => self.remember(undo),
+            // Taken by `edit`, above.
+            Op::Edit { .. } => {}
+            Op::Undo => {
+                self.undo_last(from);
+                self.undone_at = self.version;
             }
-            Op::Undo => self.undo_last(from),
         }
 
         if self.queue_version != queue_version {
@@ -1084,6 +1102,26 @@ impl Session {
         }
         self.version += 1;
         Ok(())
+    }
+
+    /// See `Op::Edit`. Only an edit an undo could make is kept to undo.
+    fn edit(&mut self, op: Op, undo: Undo, queue_version: u64, from: i64) -> Result<(), Stale> {
+        let undoable = !matches!(op, Op::Edit { .. } | Op::Remember { .. } | Op::Undo | Op::Mixing { .. } | Op::Carry { .. });
+        let before = (self.queue.clone(), self.groups.clone(), self.picks.clone(), self.pins.clone());
+        self.apply(op, queue_version, from)?;
+        let changed = (&self.queue, &self.groups, &self.picks, &self.pins) != (&before.0, &before.1, &before.2, &before.3);
+        let left = undo.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
+        if undoable && changed && left {
+            self.remember(undo);
+        }
+        Ok(())
+    }
+
+    /// Put `undo` on top of the undo stack, keeping the last `UNDO_KEPT`.
+    fn remember(&mut self, undo: Undo) {
+        self.undo.push(undo);
+        let over = self.undo.len().saturating_sub(UNDO_KEPT);
+        self.undo.drain(..over);
     }
 
     fn queue_changed(&mut self) {
@@ -1142,7 +1180,7 @@ impl Session {
             _ => None,
         };
         match op {
-            Op::Undo | Op::Remember { .. } | Op::Mixing { .. } | Op::Carry { .. } => Some(NOT_AN_UNDO),
+            Op::Undo | Op::Remember { .. } | Op::Edit { .. } | Op::Mixing { .. } | Op::Carry { .. } => Some(NOT_AN_UNDO),
             Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => Some(WOULD_CHANGE_PLAYING),
             Op::Remove { at } => row(*at),
             // Put in at the end, after the track playing.
@@ -3015,6 +3053,50 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_kept_to_undo_only_when_it_was_made() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        let edit = |op: Op, label: &str, expect| Op::Edit { edit: Box::new(op), undo: undo(label, vec![Op::Remove { at: 2 }], expect) };
+        apply(&mut session, edit(Op::Place { track: track(9), at: 2, replace: false }, "put in 9", vec![(2, 9)]));
+        assert_eq!(ids(&session), vec![1, 2, 9, 3, 4]);
+        assert_eq!(session.undo.len(), 1);
+
+        // Stale: refused as it would be alone, and nothing kept.
+        let seen = session.queue_version;
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        let stale = edit(Op::Remove { at: 3 }, "drop 3", vec![]);
+        assert_eq!(session.apply(stale, seen, ME), Err(Stale));
+        assert_eq!(session.undo.len(), 1);
+        // Made, but changing nothing: a track the queue holds already.
+        apply(&mut session, edit(Op::Place { track: track(3), at: 2, replace: false }, "put in 3", vec![]));
+        assert_eq!(session.undo.len(), 1);
+        // Made, but not leaving the rows its undo expects.
+        apply(&mut session, edit(Op::Place { track: track(8), at: 2, replace: false }, "put in 8", vec![(3, 8)]));
+        assert_eq!(ids(&session), vec![1, 2, 8, 9, 3, 4, 5]);
+        assert_eq!(session.undo.len(), 1);
+        // Not an edit an undo makes: nothing kept.
+        apply(&mut session, edit(Op::Undo, "undo", vec![]));
+        assert!(session.undo.is_empty());
+
+        // An edit clears what the last undo said, and is no undo's op.
+        apply(&mut session, Op::Remember { undo: undo("nested", vec![edit(Op::Remove { at: 2 }, "drop", vec![])], vec![]) });
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("can't undo nested: it is not an edit an undo makes"));
+        apply(&mut session, edit(Op::Pin { track: 4, on: true }, "pin 4", vec![]));
+        assert_eq!(session.undone, None);
+        assert_eq!(session.undo.len(), 1);
+    }
+
+    #[test]
+    fn each_undo_says_when_it_was_asked_for() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Undo);
+        let first = session.undone_at;
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("nothing to undo"));
+        assert!(session.undone_at > first, "the same word, a second undo");
+    }
+
+    #[test]
     fn undo_refuses_when_the_rows_changed_and_drops_the_entry() {
         let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
         apply(&mut session, Op::Remember { undo: undo("an older edit", vec![], vec![]) });
@@ -3120,7 +3202,7 @@ mod tests {
         assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
         // The server cuts the JSON at the queue: nothing with text before it.
         let queue = json.find(r#""queue":"#).unwrap();
-        for field in ["picks", "pins", "undo", "undone"] {
+        for field in ["picks", "pins", "undo", "undone", "undone_at"] {
             assert!(json[queue..].contains(&format!(r#""{field}""#)) && !json[..queue].contains(&format!(r#""{field}""#)));
         }
     }
