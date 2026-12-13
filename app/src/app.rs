@@ -354,6 +354,8 @@ fn Shell() -> Element {
         mixing: Signal::new(Vec::new()),
         cuts: Signal::new(Vec::new()),
         picks: Signal::new(Vec::new()),
+        cut_why: Signal::new(Vec::new()),
+        unfit: Signal::new(Vec::new()),
         undo: Signal::new(None),
         undone: Signal::new(None),
         index: Signal::new(0),

@@ -11,10 +11,11 @@
 //!   how long until it ends, and the controls offer turning the queue mixed.
 //!   Beside the countdown, *mix now* brings the next track in at the soonest
 //!   way out that can still be rendered in time, see `soonest`.
-//! - **Timeline**: the track playing and the next six in queue order, and
-//!   between each two how the one goes into the next: mixed, with the tempo
-//!   change, the key steps and the score, and the way to hear; cut; or
-//!   played whole. Each track still to come can be replaced or dropped, and
+//! - **Timeline**: the track playing and the next twelve in queue order,
+//!   folded to three, and between each two how the one goes into the next:
+//!   mixed, with the tempo change, the key steps and the score, and the way
+//!   to hear, and a dot for whether its transition is rendered yet; cut, and
+//!   why, with a way to analyse a track that is not; or played whole. Each track still to come can be replaced or dropped, and
 //!   a track put into any gap, with the picker, see `mix_pick`: in a mix
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
 //!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
@@ -49,10 +50,13 @@ use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{Cut, GroupKind, Session};
+use stelly_core::mixing::CutWhy;
 use dioxus::prelude::*;
 
-/// How many tracks after the one playing the timeline shows.
-const AHEAD: usize = 6;
+/// How many tracks after the one playing the timeline shows, and how many
+/// when it is folded.
+const AHEAD: usize = 12;
+const FOLDED: usize = 3;
 
 /// How long what an undo came to stays in the controls.
 const UNDONE_SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
@@ -78,6 +82,8 @@ pub(super) fn session_of(player: Player) -> Session {
         mixing: player.mixing.read().clone(),
         cuts: player.cuts.read().clone(),
         picks: player.picks.read().clone(),
+        cut_why: player.cut_why.read().clone(),
+        unfit: player.unfit.read().clone(),
         mixed: *player.mixed.read(),
         index: *player.index.read(),
         ..Session::default()
@@ -116,6 +122,64 @@ pub fn link(session: &Session, row: usize) -> Option<Link> {
     } else {
         Link::Waiting
     })
+}
+
+/// Whether the transition out of a row is ready to be heard.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ready {
+    /// Mixed, and the stream is rendered past the end of its way.
+    Rendered,
+    /// Mixed, and the stream has not been rendered that far yet.
+    Rendering,
+    /// Cut into the next row, for this reason.
+    Cut(CutWhy),
+    /// Neither: played whole, waiting on the server, or the queue's end.
+    Plain,
+}
+
+/// Whether the row at `row` goes into the next ready to be heard. `rendered`
+/// is how many seconds of the stream it plays from are rendered, when that
+/// is the one being watched: a mixed gap is rendered once that reaches the
+/// end of its way, the next cue's `transition.1`.
+pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
+    match link(session, row) {
+        Some(Link::Mixed(_)) => {
+            let end = session
+                .streamed(row)
+                .and_then(|streamed| streamed.render.cues.get(streamed.cue)?.transition)
+                .map(|(_, end)| end);
+            match (rendered, end) {
+                (Some(rendered), Some(end)) if rendered >= end => Ready::Rendered,
+                _ => Ready::Rendering,
+            }
+        }
+        Some(Link::Cut) => {
+            let from = session.queue[row].id;
+            let why = session.cut_why.iter().find(|(id, _)| *id == from).map_or(CutWhy::Unknown, |(_, why)| *why);
+            Ready::Cut(why)
+        }
+        _ => Ready::Plain,
+    }
+}
+
+/// Why a track is cut into the next, in words.
+pub fn cut_words(why: CutWhy) -> &'static str {
+    match why {
+        CutWhy::NotAnalysed(_) => "not analysed for mixing",
+        CutWhy::Tempo => "tempo too far",
+        CutWhy::NoPhrases => "no phrases go together",
+        CutWhy::RunFull => "run too long",
+        CutWhy::Picked => "cut here by you",
+        CutWhy::PickDoesNotFit => "your pick does not fit here",
+        CutWhy::Playing => "playing whole, mixed from the next",
+        CutWhy::RenderFailed => "the mix would not render",
+        CutWhy::Unknown => "no way to mix",
+    }
+}
+
+/// The row after the last the timeline shows, from the one playing.
+fn timeline_end(index: usize, len: usize, folded: bool) -> usize {
+    (index + if folded { FOLDED } else { AHEAD } + 1).min(len)
 }
 
 /// The transition out of the track playing, as the Now deck draws it.
@@ -561,6 +625,9 @@ struct Stop {
     /// The track after the gap, none at the queue's end.
     to: Option<i64>,
     link: Option<Link>,
+    ready: Ready,
+    /// Its pick was set aside, not fitting the run.
+    unfit: bool,
     /// What a pick for it is made under: its mix, where a pick goes in by
     /// the mix's ways; elsewhere its segment, or none.
     group: u64,
@@ -575,7 +642,9 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
     let player = use_context::<Player>();
     let session = session_of(player);
     let index = session.index;
-    let end = (index + AHEAD + 1).min(session.queue.len());
+    let mut folded = use_signal(|| false);
+    let end = timeline_end(index, session.queue.len(), folded());
+    let seen = player.render.read().clone();
     let aimed = aim().filter(|id| session.queue[index..].iter().any(|track| track.id == *id)).unwrap_or(session.queue[index].id);
     let stops: Vec<Stop> = (index..end)
         .map(|row| {
@@ -589,6 +658,14 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
                 row,
                 to: session.queue.get(row + 1).map(|next| next.id),
                 link: link(&session, row),
+                ready: ready(
+                    &session,
+                    row,
+                    seen.as_ref()
+                        .filter(|seen| session.streamed(row).is_some_and(|streamed| streamed.render.key == seen.key))
+                        .map(|seen| seen.rendered),
+                ),
+                unfit: session.unfit.contains(&track.id),
                 group,
                 in_mix: mixed.is_some(),
                 track,
@@ -602,14 +679,22 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
             div { class: "dj-section-head",
                 h3 { "Coming up" }
                 span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
+                if session.queue.len() > index + FOLDED + 1 {
+                    button {
+                        class: "link",
+                        title: if folded() { "show the next twelve tracks" } else { "show only the next three" },
+                        onclick: move |_| folded.set(!folded()),
+                        if folded() { "show more" } else { "fold" }
+                    }
+                }
             }
             // One scroller for the timeline and the strip under it, so that
             // each cell stays under its track.
             div { class: "dj-timeline-scroll",
                 ol { class: "dj-timeline",
-                    for Stop { row, track, to, link, group, in_mix } in stops {
+                    for Stop { row, track, to, link, ready, unfit, group, in_mix } in stops {
                         TimelineTrack { key: "{track.id}", row, track: track.clone(), playing: row == index, group }
-                        TimelineGap { row, from: track.id, to, link, group, in_mix, aimed: aimed == track.id, aim }
+                        TimelineGap { row, from: track.id, to, link, ready, unfit, group, in_mix, aimed: aimed == track.id, aim }
                     }
                     if more > 0 {
                         li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
@@ -655,7 +740,7 @@ fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, group: u64) -> E
 /// way to hear it, a track to pick for it, and, while a track is dragged,
 /// how well that one would go in there. Clicked, the shelf works for it.
 #[component]
-fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group: u64, in_mix: bool, aimed: bool, aim: Signal<Option<i64>>) -> Element {
+fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready: Ready, unfit: bool, group: u64, in_mix: bool, aimed: bool, aim: Signal<Option<i64>>) -> Element {
     let mut aim = aim;
     let (words, kind) = match &link {
         Some(link) => link_words(link),
@@ -664,6 +749,16 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
     let way = match &link {
         Some(Link::Mixed(Some(way))) => Some(way.clone()),
         _ => None,
+    };
+    let analyse = match ready {
+        Ready::Cut(CutWhy::NotAnalysed(id)) => Some(id),
+        _ => None,
+    };
+    let (dot, dot_title) = match ready {
+        Ready::Rendered => (Some("rendered"), "rendered: ready to hear".to_string()),
+        Ready::Rendering => (Some("rendering"), "rendering: not ready to hear yet".to_string()),
+        Ready::Cut(why) => (Some("cut"), cut_words(why).to_string()),
+        Ready::Plain => (None, String::new()),
     };
     let class = if aimed { format!("dj-gap {kind} aimed") } else { format!("dj-gap {kind}") };
     let choosing = *WAYS_OPEN.read() == Some(from);
@@ -674,7 +769,18 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
             onclick: move |_| aim.set(Some(from)),
             span { class: "dj-gap-line" }
             div { class: "dj-gap-body",
-                span { class: "dj-gap-words ellipsis", "{words}" }
+                span { class: "dj-gap-words ellipsis",
+                    if let Some(dot) = dot {
+                        span { class: "dj-gap-dot {dot}", title: "{dot_title}" }
+                    }
+                    "{words}"
+                }
+                if let Ready::Cut(why) = ready {
+                    span { class: "dj-gap-why muted", "{cut_words(why)}" }
+                }
+                if unfit && ready != Ready::Cut(CutWhy::PickDoesNotFit) {
+                    span { class: "dj-gap-why muted", "{cut_words(CutWhy::PickDoesNotFit)}" }
+                }
                 if let Some(way) = way.clone() {
                     button {
                         class: if choosing { "mix-next-score {score_class(way.score)} dj-gap-score open" } else { "mix-next-score {score_class(way.score)} dj-gap-score" },
@@ -693,6 +799,9 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
                             HearLine { to: way.to }
                         }
                     }
+                    if let Some(id) = analyse {
+                        AnalyseNow { id }
+                    }
                     if kind == "cut" {
                         button {
                             class: if choosing { "link picking" } else { "link" },
@@ -708,6 +817,33 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
                 }
             }
             DropGap { at: row + 1, from, to, in_mix }
+        }
+    }
+}
+
+/// Have a track a gap is cut for want of analysed for mixing now. The
+/// server lays the queue out again once it is.
+#[component]
+fn AnalyseNow(id: i64) -> Element {
+    let mut busy = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
+    rsx! {
+        button {
+            class: "link",
+            disabled: busy(),
+            title: failed().unwrap_or_else(|| "analyse the track for mixing now, ahead of everything queued".into()),
+            onclick: move |event| {
+                event.stop_propagation();
+                busy.set(true);
+                failed.set(None);
+                spawn(async move {
+                    if let Err(err) = crate::backend::backend().mix_analyse(id).await {
+                        failed.set(Some(format!("{err:#}")));
+                    }
+                    busy.set(false);
+                });
+            },
+            if busy() { "analysing…" } else if failed().is_some() { "analyse failed, retry" } else { "analyse" }
         }
     }
 }
@@ -905,5 +1041,50 @@ mod tests {
         session.mixed = true;
         let from = mix_now_from(&session).unwrap().unwrap();
         assert_eq!((from.to, from.position, from.current), (11, 10.0, None));
+    }
+
+    #[test]
+    fn a_gap_is_rendered_once_the_stream_passes_its_way() {
+        let session = session();
+        // 11's way into 12 ends at 130 of the stream.
+        assert_eq!(ready(&session, 1, Some(130.0)), Ready::Rendered);
+        assert_eq!(ready(&session, 1, Some(500.0)), Ready::Rendered);
+    }
+
+    #[test]
+    fn a_gap_short_of_it_is_rendering() {
+        let session = session();
+        assert_eq!(ready(&session, 1, Some(129.0)), Ready::Rendering);
+        assert_eq!(ready(&session, 1, None), Ready::Rendering, "the stream is not being watched");
+        assert_eq!(ready(&session, 0, Some(500.0)), Ready::Plain, "played whole");
+        assert_eq!(ready(&session, 4, None), Ready::Plain, "the end of the queue");
+    }
+
+    #[test]
+    fn a_cut_gap_says_why() {
+        let mut session = session();
+        session.mixed = true;
+        session.cuts = vec![13];
+        assert_eq!(ready(&session, 3, None), Ready::Cut(CutWhy::Unknown), "the server did not say");
+        session.cut_why = vec![(13, CutWhy::NotAnalysed(5))];
+        assert_eq!(ready(&session, 3, None), Ready::Cut(CutWhy::NotAnalysed(5)));
+        for (why, words) in [
+            (CutWhy::NotAnalysed(5), "not analysed for mixing"),
+            (CutWhy::Tempo, "tempo too far"),
+            (CutWhy::NoPhrases, "no phrases go together"),
+            (CutWhy::RunFull, "run too long"),
+            (CutWhy::Picked, "cut here by you"),
+            (CutWhy::PickDoesNotFit, "your pick does not fit here"),
+        ] {
+            assert_eq!(cut_words(why), words);
+        }
+    }
+
+    #[test]
+    fn the_timeline_shows_twelve_or_three_folded() {
+        assert_eq!(timeline_end(2, 40, false), 15, "the playing one and twelve after");
+        assert_eq!(timeline_end(2, 40, true), 6, "the playing one and three after");
+        assert_eq!(timeline_end(2, 5, false), 5, "the queue ends first");
+        assert_eq!(timeline_end(0, 3, true), 3);
     }
 }

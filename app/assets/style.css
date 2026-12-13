@@ -2294,6 +2294,11 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-gap.end .dj-gap-line { border-top-color: transparent; }
 .dj-gap-body { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; }
 .dj-gap-words { max-width: 100%; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.dj-gap-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; vertical-align: middle; }
+.dj-gap-dot.rendered { background: var(--accent); }
+.dj-gap-dot.rendering { border: 1px solid var(--accent); }
+.dj-gap-dot.cut { background: var(--muted); }
+.dj-gap-why { max-width: 100%; font-size: 11px; }
 .dj-gap-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
 .dj-gap-actions .link { font-size: 11px; }
 .dj-gap-actions .icon-btn { width: 26px; height: 26px; }

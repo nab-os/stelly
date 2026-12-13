@@ -12,6 +12,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::MixRender;
 use crate::catalogue::{Quality, RemoteTrack};
+use stelly_core::mixing::CutWhy;
 use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Session, Update};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -38,6 +39,10 @@ pub struct Player {
     /// The ways the listener picked between two tracks of the mixed queue,
     /// see `Session::picks`.
     pub picks: Signal<Vec<Pick>>,
+    /// Why the server cuts each track of `cuts`, and which picks it set
+    /// aside, see `Session::cut_why` and `Session::unfit`.
+    pub cut_why: Signal<Vec<(i64, CutWhy)>>,
+    pub unfit: Signal<Vec<i64>>,
     /// The label of the edit an undo would undo, the top of the session's
     /// undo stack, see `Session::undo`.
     pub undo: Signal<Option<String>>,
@@ -83,6 +88,8 @@ pub struct RenderSeen {
     pub behind: bool,
     /// Why the render stopped, if it did.
     pub failed: Option<String>,
+    /// Seconds of the stream rendered and ready to play.
+    pub rendered: f64,
 }
 
 impl Player {
@@ -462,6 +469,8 @@ fn show(mut player: Player) {
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
+    set_if_changed(player.cut_why, session.cut_why.clone());
+    set_if_changed(player.unfit, session.unfit.clone());
     set_if_changed(player.undo, session.undo.last().map(|entry| entry.label.clone()));
     set_if_changed(player.undone, session.undone.clone().map(|said| (session.undone_at, said)));
     set_if_changed(player.index, session.index);
@@ -2392,7 +2401,7 @@ fn seen_render(mut player: Player, render: &MixRender, at: Option<(f64, bool)>) 
     let behind = at.is_some_and(|(at, _)| waits_for(render, at));
     set_if_changed(
         player.render,
-        Some(RenderSeen { key: render.key.clone(), behind, failed: render.failed.clone() }),
+        Some(RenderSeen { key: render.key.clone(), behind, failed: render.failed.clone(), rendered: render.rendered }),
     );
     let listening = at.is_some_and(|(_, listening)| listening);
     if behind && listening {
