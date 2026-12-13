@@ -219,13 +219,21 @@ impl Playback {
         self.inner.lock().unwrap().mixed = false;
     }
 
-    /// Lay a mixed queue's runs and cuts over it, see `Op::Mixing`, as laid
-    /// out from the queue at `queue_version` playing row `index`. Refused
+    /// Lay a mixed queue's runs, its cuts and why, and the tracks whose pick
+    /// is set aside over it, see `Op::Mixing`, as laid out from the queue at
+    /// `queue_version` playing row `index`. Refused
     /// when the queue or the row playing has moved since, or when a run
     /// would change the way out of a track the stream it carries on is
     /// already at or past, which the player could not hand over from without
     /// a cut, see `MixSegment::open_from`. Whether it holds now.
-    pub fn mix(&self, queue_version: u64, index: usize, runs: Vec<stelly_core::session::MixRun>, cuts: Vec<i64>) -> bool {
+    pub fn mix(
+        &self,
+        queue_version: u64,
+        index: usize,
+        runs: Vec<stelly_core::session::MixRun>,
+        why: Vec<(i64, stelly_core::mixing::CutWhy)>,
+        unfit: Vec<i64>,
+    ) -> bool {
         use stelly_core::session::anchor_of;
         let mut inner = self.inner.lock().unwrap();
         let session = inner.clocked.snapshot();
@@ -241,10 +249,11 @@ impl Playback {
                 return false;
             }
         }
-        if session.mixing == runs && session.cuts == cuts {
+        let cuts: Vec<i64> = why.iter().map(|(track, _)| *track).collect();
+        if session.mixing == runs && session.cuts == cuts && session.cut_why == why && session.unfit == unfit {
             return true;
         }
-        if self.apply(&mut inner, Op::Mixing { runs, cuts }, queue_version, 0).is_err() {
+        if self.apply(&mut inner, Op::Mixing { runs, cuts, why, unfit }, queue_version, 0).is_err() {
             return false;
         }
         self.publish(&mut inner);

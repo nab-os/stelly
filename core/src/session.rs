@@ -13,6 +13,7 @@
 use crate::api::{MixCue, MixWay, Recipe};
 use crate::catalogue::{RemoteAlbum, RemoteTrack, TrackIdentity};
 use crate::mix_edit::first_change;
+use crate::mixing::CutWhy;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -90,6 +91,15 @@ pub struct Session {
     /// instead. With `mixing`, what the queue marks between its rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<i64>,
+    /// The server's own, while `mixed` is on: why each track of `cuts` is
+    /// cut, where it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut_why: Vec<(i64, CutWhy)>,
+    /// The server's own, while `mixed` is on: the tracks whose way picked
+    /// into the row after them does not fit the run they are in, so is set
+    /// aside, see `Session::picks`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfit: Vec<i64>,
     /// The ways the listener picked between two tracks of a mixed queue, at
     /// most one for each two, kept while both are queued however far apart
     /// they are moved.
@@ -612,9 +622,17 @@ pub enum Op {
     Mixed { on: bool },
     /// How a mixed queue cuts its tracks into each other, see `Cut`.
     Cut { cut: Cut },
-    /// The server's own: the runs it has mixed and the tracks it cuts out
-    /// of, see `Session::mixing`. Taken only while the queue is mixed.
-    Mixing { runs: Vec<MixRun>, cuts: Vec<i64> },
+    /// The server's own: the runs it has mixed, the tracks it cuts out of
+    /// and why, and those whose pick it set aside, see `Session::mixing`.
+    /// Taken only while the queue is mixed.
+    Mixing {
+        runs: Vec<MixRun>,
+        cuts: Vec<i64>,
+        #[serde(default)]
+        why: Vec<(i64, CutWhy)>,
+        #[serde(default)]
+        unfit: Vec<i64>,
+    },
     /// The server's own: an endless queue's next segment, at the end, marked
     /// as continued. A mix takes the rows of its tracks still to come into
     /// itself, as with `Section`.
@@ -923,13 +941,17 @@ impl Session {
                 if !on {
                     self.mixing.clear();
                     self.cuts.clear();
+                    self.cut_why.clear();
+                    self.unfit.clear();
                 }
             }
             Op::Cut { cut } => self.cut = cut,
-            Op::Mixing { runs, cuts } => {
+            Op::Mixing { runs, cuts, why, unfit } => {
                 if self.mixed {
                     self.mixing = runs;
                     self.cuts = cuts;
+                    self.cut_why = why;
+                    self.unfit = unfit;
                 }
             }
             Op::Carry { tracks, kind } => {
@@ -2649,10 +2671,10 @@ mod tests {
         let mut session = loaded(&[1, 2, 3, 4], 0);
         session.queue[3].duration = Some(200);
         // Taken only while the queue is mixed.
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
         assert!(session.mixing.is_empty());
         apply(&mut session, Op::Mixed { on: true });
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
         assert_eq!(streamed_rows(&session), vec![Some((1, 0)), Some((1, 1)), Some((1, 2)), None]);
         assert_eq!((0..4).map(|row| session.length(row)).collect::<Vec<_>>(), vec![Some(100.0), Some(100.0), Some(100.0), Some(200.0)]);
         assert_eq!((0..4).map(|row| session.join(row)).collect::<Vec<_>>(), vec![Some(Join::Mixed), Some(Join::Mixed), Some(Join::Cut), None]);
@@ -2666,8 +2688,10 @@ mod tests {
         assert_eq!(moved.join(0), None);
 
         // Off, the runs go with it.
+        session.cut_why = vec![(3, CutWhy::Tempo)];
+        session.unfit = vec![1];
         apply(&mut session, Op::Mixed { on: false });
-        assert!(session.mixing.is_empty() && session.cuts.is_empty());
+        assert!(session.mixing.is_empty() && session.cuts.is_empty() && session.cut_why.is_empty() && session.unfit.is_empty());
         assert_eq!(streamed_rows(&session), vec![None; 4]);
     }
 
@@ -2680,7 +2704,7 @@ mod tests {
         // before it here; what matters is the order of its own rows.
         let mut carried = segment.clone();
         carried.key = "carried".into();
-        apply(&mut session, Op::Mixing { runs: vec![carried], cuts: Vec::new() });
+        apply(&mut session, Op::Mixing { runs: vec![carried], cuts: Vec::new(), why: Vec::new(), unfit: Vec::new() });
         let streamed = session.streamed(3).unwrap();
         assert_eq!((streamed.anchor(), streamed.cue, streamed.render.key.as_str()), (11, 1, "carried"));
         assert_eq!(session.mixed(3).map(|mixed| mixed.cue), Some(1), "the segment's own mapping stays");
@@ -2696,17 +2720,28 @@ mod tests {
         let mut session = loaded(&[1, 2, 3], 0);
         apply(&mut session, Op::Mixed { on: true });
         apply(&mut session, Op::Cut { cut: Cut::Whole });
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        let why = vec![(3, CutWhy::NotAnalysed(4))];
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: why.clone(), unfit: vec![1] });
+        assert_eq!((&session.cut_why, &session.unfit), (&why, &vec![1]));
         let json = serde_json::to_string(&session).unwrap();
         let read: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(read, session);
         // The server cuts the JSON at the queue: nothing with text before it.
         let queue = json.find(r#""queue":"#).unwrap();
-        assert!(!json[..queue].contains(r#""cut""#) && !json[..queue].contains(r#""mixing""#));
+        for field in ["cut", "mixing", "cut_why", "unfit"] {
+            assert!(!json[..queue].contains(&format!(r#""{field}""#)), "{field}");
+        }
+        // A reason a newer build gives reads as unknown.
+        let mut newer: serde_json::Value = serde_json::to_value(&session).unwrap();
+        newer["cut_why"] = serde_json::json!([[3, { "too-far": 2 }]]);
+        assert_eq!(serde_json::from_value::<Session>(newer).unwrap().cut_why, vec![(3, CutWhy::Unknown)]);
+        // An op from a build before the reasons.
+        let op: Op = serde_json::from_str(r#"{"op":"mixing","runs":[],"cuts":[3]}"#).unwrap();
+        assert_eq!(op, Op::Mixing { runs: Vec::new(), cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
 
         // From a build before it, and one with a style this one does not know.
         let mut old: serde_json::Value = serde_json::to_value(&session).unwrap();
-        for field in ["mixed", "cut", "mixing", "cuts"] {
+        for field in ["mixed", "cut", "mixing", "cuts", "cut_why", "unfit"] {
             old.as_object_mut().unwrap().remove(field);
         }
         let read: Session = serde_json::from_value(old.clone()).unwrap();
@@ -3015,7 +3050,7 @@ mod tests {
             assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: the queue has changed since"));
         }
         // The server's own ops are no undo's.
-        apply(&mut session, Op::Remember { undo: undo("mixed", vec![Op::Mixing { runs: vec![], cuts: vec![] }], vec![]) });
+        apply(&mut session, Op::Remember { undo: undo("mixed", vec![Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] }], vec![]) });
         apply(&mut session, Op::Undo);
         assert_eq!(session.undone.as_deref(), Some("can't undo mixed: it is not an edit an undo makes"));
 
