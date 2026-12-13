@@ -789,9 +789,9 @@ impl Remote {
     /// A run from `from` to `to` through `between` tracks the server
     /// chooses, sounding like `like` if anything, leaving out `avoid`, a
     /// tempo moving at most `stretch` percent. `Unknown` when either end has
-    /// no mix analysis, `NoWay` when the server refuses the ask as it stands:
-    /// no way there from here (the only 422 an ask within 0 to 20 tracks
-    /// between and a stretch of zero or more can meet).
+    /// no mix analysis, `NoWay` when there is no way there from here (the
+    /// only 422 the fill route answers with). An ask the server finds badly
+    /// made (400) is an error with its message.
     pub async fn mix_fill(&self, from: i64, to: i64, between: usize, like: Option<String>, avoid: Vec<i64>, stretch: f64) -> Result<Fill> {
         let request = MixFillRequest { from, to, between, like, avoid, stretch };
         match self.post("/api/mix/fill", &request).await {

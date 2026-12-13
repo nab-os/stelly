@@ -1303,7 +1303,7 @@ async fn mix_fill(
     _: PlayAuth,
     Json(request): Json<stelly_core::api::MixFillRequest>,
 ) -> Reply<stelly_core::api::MixPlan> {
-    crate::bridges::check_fill(&request).map_err(Failure::unprocessable)?;
+    crate::bridges::check_fill(&request).map_err(Failure::bad_request)?;
     let service = state.hub.mix().clone();
     let mix = service.mix().await?;
     let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
