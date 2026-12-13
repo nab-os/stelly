@@ -2353,3 +2353,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .dj-countdown-time { font-size: 15px; }
   .dj-shelf-list { grid-template-columns: 1fr; }
 }
+
+/* A gap's way chooser, under the timeline as the picker is: its ways, the
+   one mixed by now marked, the one clicked lit, and how it is blended. */
+.dj-gap-score { min-width: 0; padding: 1px 6px; border: none; border-radius: 6px; background: none; text-align: center; cursor: pointer; }
+.dj-gap-score.open { box-shadow: 0 0 0 1px var(--accent); }
+.dj .dj-ways { margin: -8px 0 0; }
+.dj-way { cursor: pointer; }
+.dj-way.current { box-shadow: inset 2px 0 0 var(--accent); }
+.dj-way.selected { background: var(--panel); }
+.dj-ways-blend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }

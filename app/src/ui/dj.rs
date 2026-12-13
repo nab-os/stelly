@@ -14,7 +14,9 @@
 //!   change, the key steps and the score, and the way to hear; cut; or
 //!   played whole. Each track still to come can be replaced or dropped, and
 //!   a track put into any gap, with the picker, see `mix_pick`: in a mix
-//!   segment through the mix's own edits, elsewhere with `Op::Place`.
+//!   segment through the mix's own edits, elsewhere with `Op::Place`. A
+//!   mixed gap's score opens the best few ways between its two tracks, to
+//!   choose another and how it is blended, see `dj_ways`.
 //!   Across the page on a wide screen, down it on a phone.
 //! - **Candidates**: the shelf of what mixes best out of the track before
 //!   the gap chosen in the timeline, the gap after the track playing unless
@@ -25,6 +27,7 @@
 //!   Settings has too.
 
 use super::dj_shelf::Shelf;
+use super::dj_ways::{DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_drag::DropGap;
@@ -57,7 +60,7 @@ pub fn open_dj(library: Library, player: Player) {
 }
 
 /// The session as this device has it, for the view's own reckoning.
-fn session_of(player: Player) -> Session {
+pub(super) fn session_of(player: Player) -> Session {
     Session {
         queue: player.queue.read().clone(),
         groups: player.groups.read().clone(),
@@ -223,6 +226,7 @@ pub fn DjScreen() -> Element {
             NowDeck { key: "{playing.id}", track: playing.clone() }
             Timeline { aim }
             DjPick {}
+            DjWays {}
             if let Some(message) = status {
                 p { class: if failed { "section-status error" } else { "section-status muted" }, "{message}" }
             }
@@ -455,6 +459,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
         _ => None,
     };
     let class = if aimed { format!("dj-gap {kind} aimed") } else { format!("dj-gap {kind}") };
+    let choosing = *WAYS_OPEN.read() == Some(from);
     rsx! {
         li {
             class: "{class}",
@@ -464,12 +469,22 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
             div { class: "dj-gap-body",
                 span { class: "dj-gap-words ellipsis", "{words}" }
                 if let Some(way) = way.clone() {
-                    span { class: "mix-next-score {score_class(way.score)}", title: "how well the two mix, from 0 to 1", "{way.score:.2}" }
+                    button {
+                        class: if choosing { "mix-next-score {score_class(way.score)} dj-gap-score open" } else { "mix-next-score {score_class(way.score)} dj-gap-score" },
+                        title: "how well the two mix, from 0 to 1: click for the other ways to mix them, and how",
+                        onclick: move |_| {
+                            let open = if choosing { None } else { Some(from) };
+                            *WAYS_OPEN.write() = open;
+                        },
+                        "{way.score:.2}"
+                    }
                 }
                 div { class: "dj-gap-actions",
                     if let Some(way) = way {
                         Hear { from, way: way.clone() }
-                        HearLine { to: way.to }
+                        if !choosing {
+                            HearLine { to: way.to }
+                        }
                     }
                     PickLink { group, spot: Spot::After(from), label: "insert…", hint: "pick a track to put in this gap" }
                 }

@@ -12,7 +12,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::MixRender;
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Session, Update};
+use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Session, Update};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -1441,6 +1441,12 @@ pub fn clear_queue(player: Player) {
 /// see `Op::Place`.
 pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool) {
     commit(player, Op::Place { track, at, replace });
+}
+
+/// Mix two tracks of a mixed queue into each other by the way picked, or
+/// cut between them when it has none, see `Session::picks`.
+pub fn pick_way(player: Player, pick: Pick) {
+    commit(player, Op::Pick { pick });
 }
 
 pub fn remove_at(player: Player, at: usize) {

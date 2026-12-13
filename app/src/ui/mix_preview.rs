@@ -41,6 +41,9 @@ pub struct Previewing(Signal<Option<Preview>>);
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preview {
     to: i64,
+    /// Where the way heard mixes out, which tells it from another way into
+    /// the same track.
+    out_at: (f64, f64),
     id: u64,
     hearing: Hearing,
 }
@@ -97,8 +100,12 @@ pub fn use_previews() {
 #[component]
 pub fn Hear(from: i64, way: MixWay) -> Element {
     let previewing = use_context::<Previewing>();
-    let to = way.to;
-    let busy = previewing.0.read().as_ref().is_some_and(|p| p.to == to && !matches!(p.hearing, Hearing::Failed(_)));
+    let (to, out_at) = (way.to, way.out_at);
+    let busy = previewing
+        .0
+        .read()
+        .as_ref()
+        .is_some_and(|p| p.to == to && p.out_at == out_at && !matches!(p.hearing, Hearing::Failed(_)));
 
     rsx! {
         button {
@@ -172,7 +179,7 @@ fn start(previewing: Previewing, from: i64, way: MixWay) {
     stop(previewing);
     let id = IDS.fetch_add(1, Ordering::Relaxed) + 1;
     let Previewing(mut signal) = previewing;
-    signal.set(Some(Preview { to: way.to, id, hearing: Hearing::Asking }));
+    signal.set(Some(Preview { to: way.to, out_at: way.out_at, id, hearing: Hearing::Asking }));
     spawn(hear(previewing, id, from, way));
 }
 
@@ -188,8 +195,8 @@ fn show(previewing: Previewing, id: u64, hearing: Option<Hearing>) {
         return;
     }
     let Previewing(mut signal) = previewing;
-    let to = signal.peek().as_ref().map(|p| p.to).unwrap_or_default();
-    signal.set(hearing.map(|hearing| Preview { to, id, hearing }));
+    let (to, out_at) = signal.peek().as_ref().map(|p| (p.to, p.out_at)).unwrap_or_default();
+    signal.set(hearing.map(|hearing| Preview { to, out_at, id, hearing }));
 }
 
 /// Render the two tracks, wait for the render to get past the transition,

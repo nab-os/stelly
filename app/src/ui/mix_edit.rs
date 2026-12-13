@@ -36,7 +36,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use std::future::Future;
-use stelly_core::mix_edit::{bridged, dropped, extended, first_change, inserted, joined, started_after, unrepeated, way_to, Gap};
+use stelly_core::mix_edit::{bridged, dropped, extended, first_change, inserted, joined, rewayed, started_after, unrepeated, way_to, Gap};
 
 /// How many of a track's best ways out are asked for when looking for the
 /// way into one track: enough to reach most of those within its tempo.
@@ -613,6 +613,24 @@ pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened
         Spot::After(after) => format!("putting {title} in after {}…", name(&session, after)),
     };
     edit(player, generator, group, doing, async move { Ok(plan) }, None);
+}
+
+/// Mix `group`'s track at `at` into the next by `way` from now on, its
+/// tracks as they were, rendered and landed as every edit of a mix is, see
+/// `land`. A blend changed is the same way with another `blend`. Refused
+/// when the way out of that track is already being heard, or when `way`
+/// does not go into the track after it.
+pub async fn reway(player: Player, group: u64, at: usize, way: MixWay) -> Result<(), String> {
+    let session = snapshot(player);
+    let old = segment(&session, group).ok_or_else(|| "the mix is no longer queued".to_string())?;
+    let Some(cue) = old.cues.get(at) else {
+        return Err("the mix was changed meanwhile: choose again".into());
+    };
+    if open_from(&session, group, &old).is_none_or(|open| open > at) {
+        return Err(format!("{} is already mixing out", name(&session, cue.track_id)));
+    }
+    let plan = rewayed(old.plan(), at, way).ok_or_else(|| "the mix was changed meanwhile: choose again".to_string())?;
+    land(player, group, &old, plan).await
 }
 
 /// Put `track` next, as a track's *Play next* and the DJ view's shelf do:
