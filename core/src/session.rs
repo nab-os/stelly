@@ -1188,12 +1188,14 @@ impl Session {
     }
 
     /// Why an undo's `op` is refused, if it is: it would change the track
-    /// playing or where it is, it names a row played or not there, or it is
-    /// not an edit, an undo or the server's own say.
+    /// playing or where it is, or the next one while the stream is mixing
+    /// into it, it names a row played or not there, or it is not an edit, an
+    /// undo or the server's own say.
     fn refuses(&self, op: &Op) -> Option<&'static str> {
         let length = self.queue.len();
+        let heard = |row: usize| row == self.index || (row == self.index + 1 && self.mixing_out());
         let row = |row: usize| match row {
-            row if row == self.index => Some(WOULD_CHANGE_PLAYING),
+            row if heard(row) => Some(WOULD_CHANGE_PLAYING),
             row if row < self.index || row >= length => Some(QUEUE_CHANGED),
             _ => None,
         };
@@ -1207,6 +1209,15 @@ impl Session {
             Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace).then_some(WOULD_CHANGE_PLAYING),
             _ => None,
         }
+    }
+
+    /// Whether the stream the track playing plays from is mixing it out
+    /// into the next row, whose way in is then being heard.
+    fn mixing_out(&self) -> bool {
+        self.streamed(self.index).is_some_and(|streamed| {
+            let at = streamed.start + self.position.clamp(0.0, streamed.length());
+            streamed.render.open_from(at) > streamed.cue
+        })
     }
 
     /// Whether a mix planned anew in place of mix `replace` changes the way
@@ -3225,6 +3236,33 @@ mod tests {
         // Sent as an edit, the same plan is refused too.
         apply(&mut session, Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old), replace: Some(group) });
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+    }
+
+    #[test]
+    fn undo_never_pulls_out_the_track_a_run_is_mixing_into() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
+        // Each undo, kept with a pin, takes 2 out from under 1 or puts a
+        // track in before it.
+        let backs = [Op::Remove { at: 1 }, Op::Place { track: track(8), at: 1, replace: false }];
+        let edit = |back: &Op| Op::Edit { edit: Box::new(Op::Pin { track: 4, on: true }), undo: undo("pin 4", vec![back.clone(), Op::Pin { track: 4, on: false }], vec![]) };
+        // 1 mixing out into 2 from 90: 2 is being heard.
+        session.position = 95.0;
+        for back in &backs {
+            apply(&mut session, edit(back));
+            let before = session.clone();
+            apply(&mut session, Op::Undo);
+            assert_eq!((&session.queue, &session.pins), (&before.queue, &before.pins));
+            assert_eq!(session.undone.as_deref(), Some("can't undo pin 4: it would change what is playing"));
+            apply(&mut session, Op::Pin { track: 4, on: false });
+        }
+        // Before it mixes out, 2 is still to come and may change.
+        session.position = 50.0;
+        apply(&mut session, edit(&backs[0]));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("undone: pin 4"));
+        assert_eq!(ids(&session), vec![1, 3, 4]);
     }
 
     #[test]
