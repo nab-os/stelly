@@ -1498,6 +1498,13 @@ pub fn fill_rows(player: Player, from: usize, to: usize, tracks: Vec<RemoteTrack
     commit_undoable(player, Op::Fill { from, to, tracks, kind: Some(kind) }, label);
 }
 
+/// Pick the ways a fill across segments planned into and out of its tracks,
+/// see `mix_edit::fill_between`: part of that fill, not an edit of its own
+/// to undo. Undoing the fill takes its tracks out, and their picks with them.
+pub fn pick_with_fill(player: Player, picks: Vec<Pick>) {
+    commit(player, Op::Picks { picks });
+}
+
 /// Insert one track directly after whatever is playing, see `play_next`, an
 /// edit the listener can undo as `label`.
 pub fn put_next_undoable(player: Player, track: RemoteTrack, label: String) {

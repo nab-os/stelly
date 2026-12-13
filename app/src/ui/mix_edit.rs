@@ -34,13 +34,13 @@
 use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
 use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, tempo_track, Choose};
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
-use super::player::{edit_section, fill_rows, give_back_kept, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
+use super::player::{edit_section, fill_rows, give_back_kept, pick_with_fill, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay, SET_STRETCH};
 use crate::backend::backend;
 use crate::backend::remote::Fill;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Carry, GroupKind, MixSegment, Onward, Op, Session, Undo};
+use crate::session::{Carry, GroupKind, MixSegment, Onward, Op, Pick, Session, Undo};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
@@ -110,10 +110,16 @@ fn run_between(session: &Session, mix: &MixSegment, keep: usize, row: usize, at:
     let from = mix.cues.get(keep)?.track_id;
     let to = session.queue.get(at)?.id;
     let (pin, _) = mix.span_of(to).filter(|(pin, _)| *pin > keep)?;
+    Some(ToPin { from, to, between: at.saturating_sub(row + 1), avoid: outside(session, row, at), pin })
+}
+
+/// The tracks the queue holds before the row at `row` or after the row at
+/// `at`, each once: what a run between the two may not hold.
+fn outside(session: &Session, row: usize, at: usize) -> Vec<i64> {
     let mut avoid: Vec<i64> = session.queue[..row].iter().chain(&session.queue[at + 1..]).map(|track| track.id).collect();
     avoid.sort_unstable();
     avoid.dedup();
-    Some(ToPin { from, to, between: at.saturating_sub(row + 1), avoid, pin })
+    avoid
 }
 
 /// `kept`, then `run`, from kept's last track to `plan`'s track at `pin`,
@@ -195,11 +201,8 @@ pub fn fill_ask(session: &Session, from_row: usize, to_row: usize) -> Result<Fil
         if from_row == session.index && heard(session, from_row) {
             return Err(already_mixing_out(&from_title));
         }
-        let mut avoid: Vec<i64> = session.queue[..from_row].iter().chain(&session.queue[to_row + 1..]).map(|track| track.id).collect();
-        avoid.sort_unstable();
-        avoid.dedup();
         let between = (to_row - from_row - 1).max(1);
-        let run = ToPin { from: first.id, to: last.id, between, avoid, pin: between + 1 };
+        let run = ToPin { from: first.id, to: last.id, between, avoid: outside(session, from_row, to_row), pin: between + 1 };
         let rows = session.queue[from_row..=to_row].iter().map(|track| track.id).collect();
         let label = format!("fill to {to_title} — the old rows come back ungrouped");
         return Ok(FillAsk { lands: FillInto::Rows { from: from_row, to: to_row, rows }, like, run, names: (from_title, to_title), label });
@@ -222,7 +225,8 @@ pub fn fill_ask(session: &Session, from_row: usize, to_row: usize) -> Result<Fil
 /// What the run the server `answer`ed for `ask` lands as, or why not: within
 /// a mix, the mix with the run in place of its tracks between the two, the
 /// pin and what follows it kept as they were; across segments, the run
-/// itself, from the first to the pin, with at least one track between.
+/// itself, from the first to the pin, through as many tracks as were asked
+/// for, the pin at its place in the run.
 pub fn fill_plan(ask: &FillAsk, answer: Fill) -> Result<MixPlan, String> {
     let (from, to) = &ask.names;
     let run = run_of(answer, from, to)?;
@@ -230,7 +234,7 @@ pub fn fill_plan(ask: &FillAsk, answer: Fill) -> Result<MixPlan, String> {
     match &ask.lands {
         FillInto::Mix { mix, keep, .. } => filled_to(mix.plan().first(keep + 1), run, &mix.plan(), ask.run.pin).ok_or_else(astray),
         FillInto::Rows { .. } => {
-            let arrives = run.tracks.len() > 2 && run.tracks.first() == Some(&ask.run.from) && run.tracks.last() == Some(&ask.run.to);
+            let arrives = run.tracks.len() == ask.run.pin + 1 && run.tracks.first() == Some(&ask.run.from) && run.tracks.last() == Some(&ask.run.to);
             arrives.then_some(run).ok_or_else(astray)
         }
     }
@@ -244,6 +248,17 @@ fn inside(plan: MixPlan) -> MixPlan {
     let tracks = plan.tracks.get(1..end).unwrap_or_default().to_vec();
     let ways = plan.ways.get(1..end.saturating_sub(1)).unwrap_or_default().to_vec();
     MixPlan { tracks, ways, ..MixPlan::default() }
+}
+
+/// The ways a fill across segments planned into its first track, out of
+/// the row before it, and out of its last, into the pin, picked so that a
+/// mixed queue mixes those two joins as planned, see `Session::picks`.
+fn fill_picks(plan: &MixPlan) -> Vec<Pick> {
+    let pick = |at: usize| Some(Pick { from: *plan.tracks.get(at)?, to: *plan.tracks.get(at + 1)?, way: Some(plan.ways.get(at)?.clone()) });
+    let last = plan.ways.len().saturating_sub(1);
+    let mut picks: Vec<Pick> = [0, last].into_iter().filter_map(pick).collect();
+    picks.dedup();
+    picks
 }
 
 /// Whether a fill across segments asked as `ask` may still land in
@@ -289,9 +304,13 @@ pub async fn fill_between(player: Player, from_row: usize, to_row: usize) -> Res
     match &ask.lands {
         FillInto::Mix { group, mix, .. } => land(player, *group, mix, plan, Some(ask.label.clone())).await,
         FillInto::Rows { from, to, .. } => {
+            let picks = fill_picks(&plan);
             let (tracks, mix) = rendered(player, inside(plan), None, ask.like.clone()).await?;
             fill_still(&player.peek_session(), &ask)?;
             fill_rows(player, *from, *to, tracks, GroupKind::Mix(mix), ask.label.clone());
+            if player.peek_session().mixed {
+                pick_with_fill(player, picks);
+            }
             Ok(())
         }
     }
@@ -1927,11 +1946,13 @@ mod tests {
         assert!(matches!(within.lands, FillInto::Mix { group: 2, keep: 0, .. }));
         // The planned run is filled in between, the two kept out of it.
         let way = |to| MixWay { to, ..MixWay::default() };
-        let run = MixPlan { tracks: vec![11, 21, 22, 5], ways: vec![way(21), way(22), way(5)], ..MixPlan::default() };
+        let run = MixPlan { tracks: vec![11, 21, 22, 23, 24, 5], ways: vec![way(21), way(22), way(23), way(24), way(5)], ..MixPlan::default() };
         let plan = fill_plan(&ask, Fill::Plan(run)).expect("filled");
-        assert_eq!((plan.tracks.clone(), plan.ways.iter().map(|way| way.to).collect::<Vec<_>>()), (vec![11, 21, 22, 5], vec![21, 22, 5]));
+        assert_eq!(plan.tracks, vec![11, 21, 22, 23, 24, 5]);
         let inner = inside(plan);
-        assert_eq!((inner.tracks, inner.ways.iter().map(|way| way.to).collect::<Vec<_>>()), (vec![21, 22], vec![22]));
+        assert_eq!((inner.tracks, inner.ways.iter().map(|way| way.to).collect::<Vec<_>>()), (vec![21, 22, 23, 24], vec![22, 23, 24]));
+        let short = MixPlan { tracks: vec![11, 21, 22, 5], ways: vec![way(21), way(22), way(5)], ..MixPlan::default() };
+        assert_eq!(fill_plan(&ask, Fill::Plan(short)), Err("the new plan does not arrive at 5".into()), "not through as many as asked");
         let astray = MixPlan { tracks: vec![11, 21, 15], ways: vec![way(21), way(15)], ..MixPlan::default() };
         assert_eq!(fill_plan(&ask, Fill::Plan(astray)), Err("the new plan does not arrive at 5".into()));
         let empty = MixPlan { tracks: vec![11, 5], ways: vec![way(5)], ..MixPlan::default() };
@@ -1946,6 +1967,21 @@ mod tests {
         session.position = 105.0;
         assert_eq!(fill_ask(&session, 1, 6).map(|ask| ask.run), Err("11 is already mixing out".into()));
         assert_eq!(fill_still(&session, &ask), Err("11 is already mixing out".into()));
+    }
+
+    #[test]
+    fn a_fill_across_segments_picks_its_planned_ways_in_and_out() {
+        let way = |to, score| MixWay { to, score, ..MixWay::default() };
+        let plan = MixPlan { tracks: vec![11, 21, 22, 5], ways: vec![way(21, 0.6), way(22, 0.7), way(5, 0.8)], ..MixPlan::default() };
+        let picks = fill_picks(&plan);
+        assert_eq!(
+            picks,
+            vec![Pick { from: 11, to: 21, way: Some(way(21, 0.6)) }, Pick { from: 22, to: 5, way: Some(way(5, 0.8)) }],
+            "into the first new track and out of the last into the pin"
+        );
+        // One track between: both ways are its own, in and out.
+        let one = MixPlan { tracks: vec![11, 21, 5], ways: vec![way(21, 0.6), way(5, 0.8)], ..MixPlan::default() };
+        assert_eq!(fill_picks(&one).iter().map(|pick| (pick.from, pick.to)).collect::<Vec<_>>(), vec![(11, 21), (21, 5)]);
     }
 
     #[test]
