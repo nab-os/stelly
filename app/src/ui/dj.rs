@@ -368,7 +368,7 @@ fn row_times(session: &Session, position: f64, end: usize) -> Vec<(f64, f64)> {
                 .cues
                 .get(streamed.cue)
                 .and_then(|cue| cue.transition)
-                .map_or(length, |(from, _)| from - streamed.start),
+                .map_or(length, |(from, _)| (from - streamed.start).max(0.0)),
             _ => length,
         };
         times.push((start + mixes, start + length));
@@ -377,16 +377,17 @@ fn row_times(session: &Session, position: f64, end: usize) -> Vec<(f64, f64)> {
     times
 }
 
-/// Seconds from now at which each gap after a row in `rows` mixes, as far
-/// as the lengths are known; a row with nothing after it has no gap. One
+/// Seconds from now at which the gap after each row in `rows` mixes, one
+/// entry a row: `None` for a row with nothing after it, one not still to
+/// come or playing, or whose length, or one before it, is not known. One
 /// already mixing, or past its time, is now.
-pub fn mix_times(session: &Session, position: f64, rows: Range<usize>) -> Vec<f64> {
-    row_times(session, position, rows.end)
-        .into_iter()
-        .enumerate()
-        .filter(|(at, _)| session.index + at >= rows.start && session.index + at + 1 < session.queue.len())
-        .map(|(_, (mixes, _))| mixes.max(0.0))
-        .collect()
+pub fn mix_times(session: &Session, position: f64, rows: Range<usize>) -> Vec<Option<f64>> {
+    let times = row_times(session, position, rows.end);
+    rows.map(|row| {
+        let (mixes, _) = *times.get(row.checked_sub(session.index)?)?;
+        (row + 1 < session.queue.len()).then(|| mixes.max(0.0))
+    })
+    .collect()
 }
 
 /// Seconds from now until the plan ends: the last of the rows up to `end`
@@ -414,12 +415,15 @@ pub fn parse_clock(text: &str) -> Option<f64> {
 }
 
 /// How the plan, ending `seconds` from `now`, stands against the time `end_at`
-/// ("HH:MM", the next one coming, so tomorrow's when it has gone): how long
+/// ("HH:MM", the nearest one, so one just gone is today's): how long
 /// over it runs or short it falls. `None` when no time is set or it does not
 /// read.
 pub fn against_end_at(now: f64, seconds: f64, end_at: Option<&str>) -> Option<String> {
     let target = parse_clock(end_at?)?;
-    let until = (target - now).rem_euclid(DAY);
+    let mut until = (target - now).rem_euclid(DAY);
+    if until > DAY / 2.0 {
+        until -= DAY;
+    }
     let minutes = ((seconds - until) / 60.0).round() as i64;
     Some(match minutes {
         0 => "on time".to_string(),
@@ -905,7 +909,7 @@ fn Timeline() -> Element {
                 h3 { "Coming up" }
                 span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
                 if let Some(ends) = ends {
-                    span { class: "dj-ends", title: "when the plan shown ends, if it plays out as planned", "{ends}" }
+                    span { class: "dj-ends", title: "when the shown stretch of the plan ends, if it plays out as planned", "{ends}" }
                 }
                 label { class: "dj-end-at muted", title: "when you want it to end: the timeline says how far over or short it is",
                     "end at "
@@ -954,7 +958,7 @@ fn Timeline() -> Element {
                             in_mix,
                             planned: planned(&session, row),
                             aimed: aimed == track.id,
-                            at: now.zip(times.get(row - index).copied()).map(|(now, seconds)| clock_at(now, seconds)),
+                            at: now.zip(times[row - index]).map(|(now, seconds)| clock_at(now, seconds)),
                         }
                     }
                     if more > 0 {
@@ -1283,11 +1287,12 @@ mod tests {
         // from 100, in 90. 12 plays 115 to 215, from 105 seconds on, and
         // mixes out from 200, which is 85 into it.
         let session = session();
-        assert_eq!(mix_times(&session, 10.0, 1..3), vec![90.0, 190.0]);
+        assert_eq!(mix_times(&session, 10.0, 1..3), vec![Some(90.0), Some(190.0)]);
         // Only the gaps of the rows asked for.
-        assert_eq!(mix_times(&session, 10.0, 2..3), vec![190.0]);
+        assert_eq!(mix_times(&session, 10.0, 2..3), vec![Some(190.0)]);
+        assert_eq!(mix_times(&session, 10.0, 0..2), vec![None, Some(90.0)], "a row before the one playing has none");
         // Already mixing out is now.
-        assert_eq!(mix_times(&session, 110.0, 1..2), vec![0.0]);
+        assert_eq!(mix_times(&session, 110.0, 1..2), vec![Some(0.0)]);
     }
 
     #[test]
@@ -1297,13 +1302,13 @@ mod tests {
         session.cuts = vec![13];
         // 13 plays 215 to 330 of the stream, 115 seconds, starting 205 from
         // now; the last track has no gap after it.
-        assert_eq!(mix_times(&session, 10.0, 3..5), vec![320.0]);
+        assert_eq!(mix_times(&session, 10.0, 3..5), vec![Some(320.0), None]);
         // A plain track played whole.
         session.index = 0;
-        assert_eq!(mix_times(&session, 50.0, 0..1), vec![250.0]);
+        assert_eq!(mix_times(&session, 50.0, 0..1), vec![Some(250.0)]);
         // A length not known ends the times.
         session.queue[0].duration = None;
-        assert!(mix_times(&session, 50.0, 0..2).is_empty());
+        assert_eq!(mix_times(&session, 50.0, 0..2), vec![None, None]);
     }
 
     #[test]
@@ -1323,8 +1328,8 @@ mod tests {
         assert_eq!(against_end_at(now, 2880.0, Some("00:18")).as_deref(), Some("on time"));
         assert_eq!(against_end_at(now, 2880.0, Some("later")), None);
         assert_eq!(against_end_at(now, 2880.0, None), None);
-        // An end time already gone today is tomorrow's.
-        assert_eq!(against_end_at(now, 60.0, Some("23:00")).as_deref(), Some("1409 min short"));
+        // An end time just gone is today's, and the plan over it.
+        assert_eq!(against_end_at(now, 60.0, Some("23:00")).as_deref(), Some("+31 min over"));
     }
 
     #[test]
