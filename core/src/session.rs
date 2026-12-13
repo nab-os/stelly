@@ -38,7 +38,7 @@ pub struct Session {
     pub queue: Vec<RemoteTrack>,
     /// Tracks the listener set aside to play at some point, at most
     /// `CRATE_KEPT`, the latest last. A track leaves once it is queued or
-    /// played. After the queue, as it holds text. Absent from servers older
+    /// playing. After the queue, as it holds text. Absent from servers older
     /// than it.
     #[serde(default, rename = "crate", skip_serializing_if = "Vec::is_empty")]
     pub crate_tracks: Vec<RemoteTrack>,
@@ -944,6 +944,7 @@ impl Session {
             self.undone = None;
         }
         let queue_version = self.queue_version;
+        let index = self.index;
         match op {
             Op::Load { tracks, index, group } => {
                 let wanted = tracks.get(index).map(|track| track.identity());
@@ -1143,8 +1144,7 @@ impl Session {
             }
             Op::Unpicks { pairs } => self.picks.retain(|pick| !pairs.contains(&(pick.from, pick.to))),
             Op::Crate { track } => {
-                let coming = self.queue.iter().skip(self.index).any(|queued| queued.id == track.id);
-                if !coming && !self.crate_tracks.iter().any(|kept| kept.id == track.id) {
+                if !self.to_come(track.id) && !self.crate_tracks.iter().any(|kept| kept.id == track.id) {
                     self.crate_tracks.push(track);
                     let over = self.crate_tracks.len().saturating_sub(CRATE_KEPT);
                     self.crate_tracks.drain(..over);
@@ -1169,6 +1169,10 @@ impl Session {
         if self.queue_version != queue_version {
             self.tidy_groups();
             self.forget_unqueued();
+        }
+        if self.queue_version != queue_version || self.index != index {
+            let kept = std::mem::take(&mut self.crate_tracks);
+            self.crate_tracks = kept.into_iter().filter(|track| !self.to_come(track.id)).collect();
         }
         self.version += 1;
         Ok(())
@@ -1205,6 +1209,12 @@ impl Session {
         self.queue_version += 1;
     }
 
+    /// Whether a row at or after the current one, still to come or playing,
+    /// holds the track.
+    fn to_come(&self, track_id: i64) -> bool {
+        self.queue.iter().skip(self.index).any(|track| track.id == track_id)
+    }
+
     fn holds(&self, track_id: i64) -> bool {
         self.queue.iter().any(|track| track.id == track_id)
     }
@@ -1219,10 +1229,9 @@ impl Session {
     }
 
     /// Forget the picks and pins of tracks that left the queue, replaced or
-    /// taken out, and the crate's tracks that have been queued or played.
+    /// taken out.
     fn forget_unqueued(&mut self) {
         let queued: HashSet<i64> = self.queue.iter().map(|track| track.id).collect();
-        self.crate_tracks.retain(|track| !queued.contains(&track.id));
         self.picks.retain(|pick| queued.contains(&pick.from) && queued.contains(&pick.to));
         self.pins.retain(|track| queued.contains(track));
     }
@@ -3663,9 +3672,26 @@ mod tests {
         assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 7, 8]);
         apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
         assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
-        // A new queue holding one that was played counts too.
-        apply(&mut session, Op::Load { tracks: tracks(&[8, 9]), index: 1, group: None });
-        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6]);
+        // A track on an earlier, played row stays through a queue change.
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 9]), index: 1, group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
+    }
+
+    #[test]
+    fn a_crate_track_leaves_when_a_jump_or_the_end_of_a_track_reaches_it() {
+        // A played track may be crated again, and leaves on a jump onto it.
+        let mut session = loaded(&[1, 2, 3, 4], 2);
+        apply(&mut session, Op::Crate { track: track(1) });
+        assert_eq!(session.crate_tracks.len(), 1);
+        apply(&mut session, Op::Jump { index: 0 });
+        assert!(session.crate_tracks.is_empty());
+        // The end of a track starts the next: a crate that holds it (as one
+        // from before this rule may) loses it.
+        let mut session = loaded(&[1, 2, 3], 0);
+        session.crate_tracks = tracks(&[2, 5]);
+        apply(&mut session, Op::Ended { index: 0 });
+        assert_eq!(session.index, 1);
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![5]);
     }
 
     #[test]
