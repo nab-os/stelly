@@ -768,11 +768,15 @@ pub struct MixSetRequest {
     pub min_transition: f64,
 }
 
+/// How far a set, or a run planned from one track to another, may move the
+/// tempo from its first track's, in percent.
+pub const SET_STRETCH: f64 = 6.0;
+
 impl MixSetRequest {
     /// A set from `first`, sounding like `like` if anything, of about
     /// `minutes`, with stelly-mix's own defaults for the rest.
     pub fn from(first: i64, like: Option<String>, minutes: f64) -> Self {
-        Self { first: Some(first), like, minutes, stretch: 6.0, beam: 8, min_transition: 0.35 }
+        Self { first: Some(first), like, minutes, stretch: SET_STRETCH, beam: 8, min_transition: 0.35 }
     }
 }
 

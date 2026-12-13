@@ -12,7 +12,7 @@
 //! since gone.
 
 use super::generate::{Generator, Mode, PathEnd};
-use super::mix_edit::{add_to_mix, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
+use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
     clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, toggle_pin,
@@ -498,6 +498,8 @@ fn QueueItems(index: usize) -> Element {
     // A pinned row is neither dropped nor replaced, see `Session::pins`.
     let pinned = player.pins.read().contains(&track.id);
     let insertable = mix.and_then(|_| insertable(player, index));
+    // From a pinned row, or the track playing, to the next pin.
+    let fill_to = fillable(player, index);
 
     rsx! {
         div { class: "menu-head",
@@ -595,6 +597,21 @@ fn QueueItems(index: usize) -> Element {
                     }
                 },
                 "Replan the rest from here"
+            }
+            if let Some(to) = fill_to {
+                button {
+                    class: "menu-item",
+                    title: "plan the tracks between this one and the next pin anew, to arrive at the pin",
+                    onclick: move |_| {
+                        menu.set(None);
+                        spawn(async move {
+                            if let Err(message) = fill_between(player, index, to).await {
+                                super::dj_ways::tell(Some(generator), group, message);
+                            }
+                        });
+                    },
+                    "Fill from here to the next pin"
+                }
             }
         }
         // Outside a mix, a track picked for this row's place or the gap

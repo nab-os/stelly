@@ -17,7 +17,9 @@
 //!   to hear, and a dot for whether its transition is rendered yet; cut, and
 //!   why, with a way to analyse a track that is not; or played whole. Each
 //!   track still to come can be replaced or dropped, or pinned, which keeps
-//!   it from both, see `Session::pins`, and
+//!   it from both, see `Session::pins`; from a pinned track, or the one
+//!   playing, the tracks up to the next pin can be planned anew to arrive at
+//!   it, see `mix_edit::fill_between`; and
 //!   a track put into any gap, with the picker, see `mix_pick`: in a mix
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
 //!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
@@ -42,7 +44,7 @@ use super::dj_ways::{heard, played_to, session_now, tell, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_drag::DropGap;
-use super::mix_edit::{mix_now, mix_now_ways, remove_row, Spot};
+use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{use_previews, Hear, HearLine};
@@ -722,7 +724,9 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
 
 /// One track of the timeline, with its replace and drop while it is still
 /// to come, and its pin, on hover, filled when pinned, which takes the
-/// replace and the drop away.
+/// replace and the drop away. A pinned track, or the one playing, with a pin
+/// after it offers to plan the tracks between the two anew, see
+/// `mix_edit::fill_between`.
 #[component]
 fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, pinned: bool, group: u64) -> Element {
     let player = use_context::<Player>();
@@ -732,12 +736,28 @@ fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, pinned: bool, gr
         (_, true) => "dj-track pinned",
         _ => "dj-track",
     };
+    // From a pinned track, or the one playing, to the next pin.
+    let fill_to = fill_offer(&Session { position: player.position.peek().0, ..session_of(player) }, row);
     rsx! {
         li { class,
             Cover { url: track.image.clone(), class: "dj-track-cover" }
             div { class: "dj-track-text",
                 span { class: "title ellipsis", "{track.title}" }
                 span { class: "muted ellipsis", "{track.artist}" }
+            }
+            if let Some(to) = fill_to {
+                button {
+                    class: "link dj-fill",
+                    title: "plan the tracks between this one and the next pin anew, to arrive at the pin",
+                    onclick: move |_| {
+                        spawn(async move {
+                            if let Err(message) = fill_between(player, row, to).await {
+                                tell(Some(generator), group, message);
+                            }
+                        });
+                    },
+                    "fill to the next pin"
+                }
             }
             if playing {
                 span { class: "card-label", "now" }

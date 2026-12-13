@@ -2283,6 +2283,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-track-actions .icon-btn { width: 26px; height: 26px; }
 .dj-track-actions .icon-btn .icon { width: 14px; height: 14px; }
 .dj-track > .card-label { margin-top: auto; }
+.dj-track > .dj-fill { font-size: 11px; align-self: flex-start; }
 .dj-gap {
   position: relative;
   flex: none;
