@@ -36,6 +36,13 @@ use dioxus::prelude::*;
 /// The gap whose ways are open, by the track before it.
 pub static WAYS_OPEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
+/// Where the chooser is once the gap after `clicked` is selected: it follows
+/// the selection while it is open, so the ways further ahead can be planned
+/// gap by gap, and stays shut while it is shut.
+pub fn follow(open: Option<i64>, clicked: i64) -> Option<i64> {
+    open.map(|_| clicked)
+}
+
 /// How many ways are listed.
 const SHOWN: usize = 5;
 
@@ -480,6 +487,12 @@ fn BlendSwitch(row: usize, way: MixWay, current: bool, fixed: bool) -> Element {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn the_chooser_follows_the_gap_selected_while_open() {
+        assert_eq!(follow(Some(11), 13), Some(13), "moves to the gap selected further on");
+        assert_eq!(follow(None, 13), None, "a shut chooser stays shut");
+    }
     use super::*;
     use crate::api::MixCue;
     use crate::catalogue::RemoteTrack;

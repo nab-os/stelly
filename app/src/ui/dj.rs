@@ -43,7 +43,7 @@
 
 use super::dj_shape::ShapeStrip;
 use super::dj_shelf::Shelf;
-use super::dj_ways::{heard, played_to, tell, DjWays, WAYS_OPEN};
+use super::dj_ways::{follow, heard, played_to, tell, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_drag::DropGap;
@@ -825,7 +825,11 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
         li {
             class: "{class}",
             title: "click for what mixes best out of the track before this gap",
-            onclick: move |_| aim.set(Some(from)),
+            onclick: move |_| {
+                aim.set(Some(from));
+                let open = follow(*WAYS_OPEN.peek(), from);
+                *WAYS_OPEN.write() = open;
+            },
             span { class: "dj-gap-line" }
             div { class: "dj-gap-body",
                 span { class: "dj-gap-words ellipsis",
@@ -844,7 +848,9 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                     button {
                         class: if choosing { "mix-next-score {score_class(way.score)} dj-gap-score open" } else { "mix-next-score {score_class(way.score)} dj-gap-score" },
                         title: "how well the two mix, from 0 to 1: click for the other ways to mix them, and how",
-                        onclick: move |_| {
+                        onclick: move |event: Event<MouseData>| {
+                            event.stop_propagation();
+                            aim.set(Some(from));
                             let open = if choosing { None } else { Some(from) };
                             *WAYS_OPEN.write() = open;
                         },
@@ -865,7 +871,9 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                         button {
                             class: if choosing { "link picking" } else { "link" },
                             title: "the ways the two could mix by, to pick one",
-                            onclick: move |_| {
+                            onclick: move |event: Event<MouseData>| {
+                                event.stop_propagation();
+                                aim.set(Some(from));
                                 let open = if choosing { None } else { Some(from) };
                                 *WAYS_OPEN.write() = open;
                             },
