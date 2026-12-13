@@ -19,7 +19,9 @@
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
 //!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
 //!   between its two tracks, to choose one and how it is blended, see
-//!   `dj_ways`.
+//!   `dj_ways`. Under it, each track's tempo as it plays, key and energy,
+//!   and how far the run has pulled the track playing off its own tempo,
+//!   with a way back to it, see `dj_shape`.
 //!   Across the page on a wide screen, down it on a phone.
 //! - **Candidates**: the shelf of what mixes best out of the track before
 //!   the gap chosen in the timeline, the gap after the track playing unless
@@ -31,6 +33,7 @@
 //!   here or the queue, last first, and says for a few seconds what it
 //!   undid or why it could not.
 
+use super::dj_shape::ShapeStrip;
 use super::dj_shelf::Shelf;
 use super::dj_ways::{heard, played_to, session_now, tell, DjWays, WAYS_OPEN};
 use super::generate::Generator;
@@ -609,6 +612,7 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
                     li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
                 }
             }
+            ShapeStrip { from: index, to: end }
         }
     }
 }

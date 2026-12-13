@@ -205,11 +205,13 @@ pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>
 }
 
 /// Cut the mixed queue at the gap after the row at `row`, as the listener's
-/// pick, see `Session::picks`.
-pub fn cut_here(player: Player, row: usize) {
+/// pick, see `Session::picks`, undone as `label`, else as the way into the
+/// next.
+pub fn cut_here(player: Player, row: usize, label: Option<String>) {
     let session = session_now(player);
     if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
-        pick_way(player, Pick { from, to, way: None }, way_label(&session, to));
+        let label = label.unwrap_or_else(|| way_label(&session, to));
+        pick_way(player, Pick { from, to, way: None }, label);
     }
 }
 
@@ -359,7 +361,7 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
                             disabled: busy,
                             onclick: move |event: Event<MouseData>| {
                                 event.stop_propagation();
-                                cut_here(player, row);
+                                cut_here(player, row, None);
                             },
                             "cut here"
                         }

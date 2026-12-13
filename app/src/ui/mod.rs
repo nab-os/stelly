@@ -15,6 +15,7 @@ pub mod mix_edit;
 mod mix_drag;
 mod mix_pick;
 mod dj;
+mod dj_shape;
 mod dj_shelf;
 mod dj_ways;
 mod mix_next;

@@ -25,8 +25,8 @@
 //! the two do not mix. A track picked for a spot, see `mix_pick`, goes in
 //! by the ways the server weighed it there with, the rest as it was.
 
-use super::dj::{mix_now_from, soonest, MixNowFrom, MIX_NOW_LEAD};
-use super::dj_ways::{choose_way, ranked, session_now, tempo_track};
+use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
+use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, session_now, tempo_track, Choose};
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
 use super::player::{edit_section, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
@@ -38,7 +38,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use std::future::Future;
-use stelly_core::mix_edit::{bridged, dropped, extended, first_change, inserted, joined, rewayed, started_after, unrepeated, way_to, Gap};
+use stelly_core::mix_edit::{bridged, dropped, extended, first_change, inserted, joined, rewayed, split, started_after, unrepeated, way_to, Gap};
 
 /// How many of a track's best ways out are asked for when looking for the
 /// way into one track: enough to reach most of those within its tempo.
@@ -723,6 +723,74 @@ pub async fn mix_now(player: Player) -> Result<(), String> {
     Ok(())
 }
 
+/// What back to native is undone as.
+const NATIVE: &str = "back to native";
+
+/// Where back to native ends the run the row at `row` plays in: the gap
+/// after it, or after the next when its way out is already being heard.
+/// Refused when nothing follows, or when that gap is not mixed, the run
+/// ending there already.
+pub fn native_gap(session: &Session, row: usize) -> Result<usize, String> {
+    let gap = if heard(session, row) { row + 1 } else { row };
+    match link(session, gap) {
+        Some(Link::Mixed(_)) => Ok(gap),
+        Some(_) => Err(format!("the run ends after {} already", name(session, session.queue[gap].id))),
+        None => Err(format!("nothing follows {}", session.queue.get(gap).map_or_else(String::new, |track| name(session, track.id)))),
+    }
+}
+
+/// Bring the run the row at `row` plays in back to its tracks' own tempos:
+/// end it at the gap `native_gap` finds, cutting into the next track, which
+/// starts a run of its own at its own tempo, as a render plays at its first
+/// track's. In a mixed queue that is a cut picked there, see
+/// `dj_ways::cut_here`. In a mix segment the mix is split there: the tracks
+/// up to the gap stay the mix, rendered and landed as every edit is, see
+/// `land`, and the rest are rendered as a mix of their own queued right
+/// after it. Undone as "back to native", the head's edit only: undone, the
+/// mix takes its tracks back from the one queued after it.
+pub async fn back_to_native(player: Player, row: usize) -> Result<(), String> {
+    let session = session_now(player);
+    let gap = native_gap(&session, row)?;
+    match how_to_choose(&session, gap) {
+        Choose::Pick => {
+            cut_here(player, gap, Some(NATIVE.into()));
+            Ok(())
+        }
+        Choose::Reway { group, at } => split_off(player, group, at).await,
+    }
+}
+
+/// Mix `group` cut in two after its track at `at`, the rest queued after it
+/// as a mix of its own, see `back_to_native`. Refused when the way out of
+/// that track is already being heard.
+async fn split_off(player: Player, group: u64, at: usize) -> Result<(), String> {
+    let session = snapshot(player);
+    let old = segment(&session, group).ok_or_else(|| "the mix is no longer queued".to_string())?;
+    let Some(cue) = old.cues.get(at) else {
+        return Err("the mix was changed meanwhile: try again".into());
+    };
+    if open_from(&session, group, &old).is_none_or(|open| open > at) {
+        return Err(already_mixing_out(&name(&session, cue.track_id)));
+    }
+    let (head, tail) = split(old.plan(), at).ok_or_else(|| "the mix was changed meanwhile: try again".to_string())?;
+    let first = tail.tracks.first().copied().unwrap_or_default();
+    let render = backend().mix_render(&tail).await.map_err(|err| mix_failure(first, &err))?;
+    let known = player.queue.peek().clone();
+    let tracks = mix_rows(&tail.tracks, &known).await;
+    land(player, group, &old, head, Some(NATIVE.into())).await?;
+    let kind = GroupKind::Mix(MixSegment {
+        from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
+        like: old.like.clone(),
+        key: render.key,
+        stream: render.stream,
+        seconds: render.seconds,
+        cues: render.tracks,
+        ways: tail.ways,
+    });
+    queue_after(player, group, tracks, kind);
+    Ok(())
+}
+
 /// Run an edit of mix `group` whose plan is already made, see `edit`, which
 /// can be undone as `label`.
 pub fn edit_plan(player: Player, generator: Generator, group: u64, doing: String, plan: MixPlan, label: String) {
@@ -1350,5 +1418,25 @@ mod tests {
         apply(&mut session, Op::Remove { at: 2 });
         apply(&mut session, Op::Undo);
         assert!(session.undone.as_deref().is_some_and(|said| said.starts_with("can't undo drop 12")));
+    }
+
+    #[test]
+    fn back_to_native_cuts_at_the_first_gap_not_yet_heard() {
+        let mut session = mixing();
+        for track in &mut session.queue {
+            track.title = track.id.to_string();
+        }
+        session.position = 50.0;
+        assert_eq!(native_gap(&session, 1), Ok(1), "after the track playing");
+        // 11 mixing out into 12: 12 plays at the run's tempo still, and the
+        // run ends after it.
+        session.position = 105.0;
+        assert_eq!(native_gap(&session, 1), Ok(2));
+        // 13 is the mix's last: the run ends after it already.
+        session.index = 3;
+        session.position = 10.0;
+        assert_eq!(native_gap(&session, 3), Err("the run ends after 13 already".into()));
+        session.index = 4;
+        assert_eq!(native_gap(&session, 4), Err("nothing follows 5".into()));
     }
 }
