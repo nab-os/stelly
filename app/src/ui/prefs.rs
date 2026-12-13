@@ -36,6 +36,9 @@ pub struct Prefs {
     /// The map draws every point, rather than thinning crowded patches into
     /// glowing groups.
     pub every_dot: bool,
+    /// When the listener wants the plan in the DJ view to end, "HH:MM" local
+    /// time, which the timeline measures it against. `None` when not set.
+    pub end_at: Option<String>,
 }
 
 impl Prefs {

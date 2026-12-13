@@ -48,6 +48,7 @@ use super::dj_shelf::Shelf;
 use super::dj_ways::{follow, heard, how_to_choose, offers, played_to, tell, Choose, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
+use super::prefs::{self, Prefs};
 use super::mix_drag::DropGap;
 use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
@@ -60,6 +61,7 @@ use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{Cut, GroupKind, Op, Pick, Session};
 use dioxus::prelude::*;
+use std::ops::Range;
 use stelly_core::mixing::CutWhy;
 
 /// How many tracks after the one playing the timeline shows, and how many
@@ -346,6 +348,109 @@ pub fn countdown(out: &Outgoing, position: f64, length: Option<f64>, last: bool)
     let end = out.ends_at.or(length).filter(|end| position < *end)?;
     let what = if last { "the queue ends" } else { "ends" };
     Some(format!("{what} in {}", clock(end - position)))
+}
+
+/// For each row from the one playing up to the row `end`: seconds from now
+/// until its gap mixes and until it ends, where its part ends and the next
+/// row's begins. A row mixed into the next starts to mix out where its way's
+/// transition starts in the stream; a row cut or played whole into it mixes
+/// at its end. Rows follow one another by their lengths, the one playing
+/// having `position` seconds of its own behind it. Ends at the first row
+/// whose length is not known.
+fn row_times(session: &Session, position: f64, end: usize) -> Vec<(f64, f64)> {
+    let mut start = -position;
+    let mut times = Vec::new();
+    for row in session.index..end.min(session.queue.len()) {
+        let Some(length) = session.length(row) else { break };
+        let mixes = match (link(session, row), session.streamed(row)) {
+            (Some(Link::Mixed(_)), Some(streamed)) => streamed
+                .render
+                .cues
+                .get(streamed.cue)
+                .and_then(|cue| cue.transition)
+                .map_or(length, |(from, _)| from - streamed.start),
+            _ => length,
+        };
+        times.push((start + mixes, start + length));
+        start += length;
+    }
+    times
+}
+
+/// Seconds from now at which each gap after a row in `rows` mixes, as far
+/// as the lengths are known; a row with nothing after it has no gap. One
+/// already mixing, or past its time, is now.
+pub fn mix_times(session: &Session, position: f64, rows: Range<usize>) -> Vec<f64> {
+    row_times(session, position, rows.end)
+        .into_iter()
+        .enumerate()
+        .filter(|(at, _)| session.index + at >= rows.start && session.index + at + 1 < session.queue.len())
+        .map(|(_, (mixes, _))| mixes.max(0.0))
+        .collect()
+}
+
+/// Seconds from now until the plan ends: the last of the rows up to `end`
+/// has played out. `None` when a length on the way is not known.
+pub fn plan_ends(session: &Session, position: f64, end: usize) -> Option<f64> {
+    let times = row_times(session, position, end);
+    let wanted = end.min(session.queue.len()).saturating_sub(session.index);
+    (wanted > 0 && times.len() == wanted).then(|| times[wanted - 1].1.max(0.0))
+}
+
+const DAY: f64 = 86400.0;
+
+/// The clock at `seconds` from `now`, given in seconds since local midnight:
+/// "23:41", on to the next day past midnight.
+pub fn clock_at(now: f64, seconds: f64) -> String {
+    let minutes = (((now + seconds) % DAY) / 60.0).round() as u64 % 1440;
+    format!("{:02}:{:02}", minutes / 60, minutes % 60)
+}
+
+/// "HH:MM" as seconds since midnight.
+pub fn parse_clock(text: &str) -> Option<f64> {
+    let (hours, minutes) = text.split_once(':')?;
+    let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then(|| f64::from(hours * 3600 + minutes * 60))
+}
+
+/// How the plan, ending `seconds` from `now`, stands against the time `end_at`
+/// ("HH:MM", the next one coming, so tomorrow's when it has gone): how long
+/// over it runs or short it falls. `None` when no time is set or it does not
+/// read.
+pub fn against_end_at(now: f64, seconds: f64, end_at: Option<&str>) -> Option<String> {
+    let target = parse_clock(end_at?)?;
+    let until = (target - now).rem_euclid(DAY);
+    let minutes = ((seconds - until) / 60.0).round() as i64;
+    Some(match minutes {
+        0 => "on time".to_string(),
+        over if over > 0 => format!("+{over} min over"),
+        short => format!("{} min short", -short),
+    })
+}
+
+/// How long, in words: "48 min", "1 h 05 min".
+fn span_words(seconds: f64) -> String {
+    let minutes = (seconds / 60.0).round() as u64;
+    if minutes < 60 { format!("{minutes} min") } else { format!("{} h {:02} min", minutes / 60, minutes % 60) }
+}
+
+/// The head's line on when the plan ends: "ends 23:41 · 48 min", and how it
+/// stands against `end_at` when one is set.
+pub fn ends_words(now: f64, seconds: f64, end_at: Option<&str>) -> String {
+    let mut words = format!("ends {} · {}", clock_at(now, seconds), span_words(seconds));
+    if let Some(against) = against_end_at(now, seconds, end_at) {
+        words.push_str(" · ");
+        words.push_str(&against);
+    }
+    words
+}
+
+/// Seconds since local midnight, from the browser.
+async fn local_seconds() -> Option<f64> {
+    document::eval("const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();")
+        .join::<f64>()
+        .await
+        .ok()
 }
 
 /// How far ahead of the playing track's position, in its own seconds, a way
@@ -775,6 +880,19 @@ fn Timeline() -> Element {
         })
         .collect();
     let more = session.queue.len() - end;
+    // The clock is read now and every half minute after, with the position
+    // it counts from, so that the times shown do not drift from it.
+    let mut now = use_signal(|| None::<f64>);
+    use_future(move || async move {
+        loop {
+            now.set(local_seconds().await);
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
+    let mut end_at = use_signal(|| Prefs::load().end_at);
+    let now = now();
+    let times = mix_times(&session, session.position, index..end);
+    let ends = now.zip(plan_ends(&session, session.position, end)).map(|(now, seconds)| ends_words(now, seconds, end_at().as_deref()));
     let keep = match keep_op(&session, end) {
         Some(Op::Picks { picks }) => picks,
         _ => Vec::new(),
@@ -786,6 +904,21 @@ fn Timeline() -> Element {
             div { class: "dj-section-head",
                 h3 { "Coming up" }
                 span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
+                if let Some(ends) = ends {
+                    span { class: "dj-ends", title: "when the plan shown ends, if it plays out as planned", "{ends}" }
+                }
+                label { class: "dj-end-at muted", title: "when you want it to end: the timeline says how far over or short it is",
+                    "end at "
+                    input {
+                        r#type: "time",
+                        value: end_at().unwrap_or_default(),
+                        onchange: move |event| {
+                            let value = Some(event.value()).filter(|value| parse_clock(value).is_some());
+                            end_at.set(value.clone());
+                            prefs::update(|prefs| prefs.end_at = value);
+                        },
+                    }
+                }
                 if end > index + 1 {
                     button {
                         class: "link dj-keep",
@@ -810,7 +943,19 @@ fn Timeline() -> Element {
                 ol { class: "dj-timeline",
                     for Stop { row, track, to, link, ready, unfit, group, in_mix } in stops {
                         TimelineTrack { key: "{track.id}", row, pinned: session.pins.contains(&track.id), track: track.clone(), playing: row == index, group }
-                        TimelineGap { row, from: track.id, to, link, ready, unfit, group, in_mix, planned: planned(&session, row), aimed: aimed == track.id }
+                        TimelineGap {
+                            row,
+                            from: track.id,
+                            to,
+                            link,
+                            ready,
+                            unfit,
+                            group,
+                            in_mix,
+                            planned: planned(&session, row),
+                            aimed: aimed == track.id,
+                            at: now.zip(times.get(row - index).copied()).map(|(now, seconds)| clock_at(now, seconds)),
+                        }
                     }
                     if more > 0 {
                         li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
@@ -903,7 +1048,7 @@ pub fn PinButton(track: RemoteTrack, pinned: bool) -> Element {
 /// way to hear it, a track to pick for it, and, while a track is dragged,
 /// how well that one would go in there. Clicked, the shelf works for it.
 #[component]
-fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready: Ready, unfit: bool, group: u64, in_mix: bool, planned: Planned, aimed: bool) -> Element {
+fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready: Ready, unfit: bool, group: u64, in_mix: bool, planned: Planned, aimed: bool, at: Option<String>) -> Element {
     let (words, kind) = match &link {
         Some(link) => link_words(link),
         None => ("the end of the queue".to_string(), "end"),
@@ -944,6 +1089,9 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                 }
                 if let Ready::Cut(why) = ready {
                     span { class: "dj-gap-why muted", "{cut_words(why)}" }
+                }
+                if let Some(at) = at {
+                    span { class: "dj-gap-at muted", title: "when this gap mixes, if the plan plays out", "{at}" }
                 }
                 if let Some((mark, meaning)) = planned_words(planned) {
                     span { class: "dj-gap-plan plan-{mark}", title: "{meaning}", "{mark}" }
@@ -1127,6 +1275,56 @@ mod tests {
         assert_eq!(out.coming.window, Some((120.0, 150.0)), "the way's own out_at");
         assert_eq!(out.coming.swap, None);
         assert_eq!(out.along.and_then(|along| along.own_at(10.0)), None, "no line");
+    }
+
+    #[test]
+    fn gaps_mix_at_their_ways_out() {
+        // 11 plays 0 to 115 of the stream and is 10 seconds in: it mixes out
+        // from 100, in 90. 12 plays 115 to 215, from 105 seconds on, and
+        // mixes out from 200, which is 85 into it.
+        let session = session();
+        assert_eq!(mix_times(&session, 10.0, 1..3), vec![90.0, 190.0]);
+        // Only the gaps of the rows asked for.
+        assert_eq!(mix_times(&session, 10.0, 2..3), vec![190.0]);
+        // Already mixing out is now.
+        assert_eq!(mix_times(&session, 110.0, 1..2), vec![0.0]);
+    }
+
+    #[test]
+    fn a_cut_gap_mixes_at_the_tracks_end() {
+        let mut session = session();
+        session.mixed = true;
+        session.cuts = vec![13];
+        // 13 plays 215 to 330 of the stream, 115 seconds, starting 205 from
+        // now; the last track has no gap after it.
+        assert_eq!(mix_times(&session, 10.0, 3..5), vec![320.0]);
+        // A plain track played whole.
+        session.index = 0;
+        assert_eq!(mix_times(&session, 50.0, 0..1), vec![250.0]);
+        // A length not known ends the times.
+        session.queue[0].duration = None;
+        assert!(mix_times(&session, 50.0, 0..2).is_empty());
+    }
+
+    #[test]
+    fn the_plan_is_over_or_short_of_the_end_at_time() {
+        let session = session();
+        // The plan ends with the last track, 300 seconds long, 320 from now.
+        let ends = plan_ends(&session, 10.0, 5).unwrap();
+        assert_eq!(ends, 620.0);
+        assert_eq!(plan_ends(&session, 10.0, 2), Some(105.0));
+        // Local time 23:30:00.
+        let now = 23.0 * 3600.0 + 30.0 * 60.0;
+        assert_eq!(clock_at(now, 620.0), "23:40");
+        assert_eq!(clock_at(now, 3600.0), "00:30", "on past midnight");
+        assert_eq!(ends_words(now, 2880.0, None), "ends 00:18 · 48 min");
+        assert_eq!(ends_words(now, 2880.0, Some("00:12")), "ends 00:18 · 48 min · +6 min over");
+        assert_eq!(ends_words(now, 2880.0, Some("00:22")), "ends 00:18 · 48 min · 4 min short");
+        assert_eq!(against_end_at(now, 2880.0, Some("00:18")).as_deref(), Some("on time"));
+        assert_eq!(against_end_at(now, 2880.0, Some("later")), None);
+        assert_eq!(against_end_at(now, 2880.0, None), None);
+        // An end time already gone today is tomorrow's.
+        assert_eq!(against_end_at(now, 60.0, Some("23:00")).as_deref(), Some("1409 min short"));
     }
 
     #[test]

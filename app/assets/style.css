@@ -2417,3 +2417,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-way.selected { background: var(--panel); }
 .dj-ways-blend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
 .dj-ways-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+
+/* When the plan ends, and when each gap mixes. */
+.dj-section-head .dj-ends { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
+.dj-section-head .dj-end-at { flex: none; font-size: 12px; }
+.dj-end-at input { font: inherit; color: inherit; background: transparent; border: 1px solid var(--row-hover); border-radius: 4px; padding: 0 2px; }
+.dj-gap-at { font-size: 11px; font-variant-numeric: tabular-nums; }
