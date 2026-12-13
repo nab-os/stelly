@@ -89,6 +89,55 @@ pub struct Session {
     /// instead. With `mixing`, what the queue marks between its rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<i64>,
+    /// The ways the listener picked between two tracks of a mixed queue, at
+    /// most one for each two, kept while both are queued however far apart
+    /// they are moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<Pick>,
+    /// The tracks the listener pinned where they are, which the app's edits
+    /// leave in place. Only tracks the queue holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<i64>,
+    /// The last edits that can be undone, the latest last, at most
+    /// `UNDO_KEPT` of them. An entry a build does not understand is dropped
+    /// on reading rather than failing the session.
+    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "understood")]
+    pub undo: Vec<Undo>,
+    /// What the last op, when it was an `Op::Undo`, came to: what it undid,
+    /// or why it could not. Cleared by the next op applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<String>,
+}
+
+/// How many edits the session keeps to undo.
+pub const UNDO_KEPT: usize = 10;
+
+/// The way the listener picked from track `from` into track `to` in a
+/// mixed queue, or a cut between them when there is none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pick {
+    pub from: i64,
+    pub to: i64,
+    #[serde(default)]
+    pub way: Option<MixWay>,
+}
+
+/// How to undo one edit: the ops that put back what it changed, applied in
+/// order, and the track each row the edit left must still hold for them to
+/// mean what they meant, by row and track id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Undo {
+    pub label: String,
+    pub ops: Vec<Op>,
+    #[serde(default)]
+    pub expect: Vec<(usize, i64)>,
+}
+
+/// The undo entries of a session as written, but those this build cannot
+/// read, an op from a newer build in one say.
+fn understood<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Undo>, D::Error> {
+    let entries: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
+    Ok(entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
 }
 
 /// How a mixed queue cuts its tracks into each other, see `Session::mixed`.
@@ -601,6 +650,19 @@ pub enum Op {
     /// Set the output's volume. From the output, what its system says it is;
     /// from any other device, a request the output follows.
     Volume { level: f64 },
+    /// Pick a way between two tracks of a mixed queue, in place of any
+    /// picked for them before, see `Session::picks`.
+    Pick { pick: Pick },
+    /// Forget the way picked from `from` into `to`.
+    Unpick { from: i64, to: i64 },
+    /// Pin a track the queue holds, or unpin it, see `Session::pins`.
+    Pin { track: i64, on: bool },
+    /// Keep how to undo an edit just made, on top of the undo stack.
+    Remember { undo: Undo },
+    /// Undo the edit on top of the undo stack, which leaves it either way:
+    /// only when the rows it left are still as it left them and none of its
+    /// ops is refused, else nothing changes. `Session::undone` says which.
+    Undo,
 }
 
 impl Op {
@@ -745,6 +807,7 @@ impl Session {
             return Err(Stale);
         }
 
+        self.undone = None;
         let queue_version = self.queue_version;
         match op {
             Op::Load { tracks, index, group } => {
@@ -931,10 +994,31 @@ impl Session {
                     self.volume = Some(level.clamp(0.0, 1.0));
                 }
             }
+            Op::Pick { pick } => {
+                if self.holds(pick.from) && self.holds(pick.to) {
+                    self.picks.retain(|old| (old.from, old.to) != (pick.from, pick.to));
+                    self.picks.push(pick);
+                }
+            }
+            Op::Unpick { from, to } => self.picks.retain(|pick| (pick.from, pick.to) != (from, to)),
+            Op::Pin { track, on } => {
+                if !on {
+                    self.pins.retain(|pinned| *pinned != track);
+                } else if self.holds(track) && !self.pins.contains(&track) {
+                    self.pins.push(track);
+                }
+            }
+            Op::Remember { undo } => {
+                self.undo.push(undo);
+                let over = self.undo.len().saturating_sub(UNDO_KEPT);
+                self.undo.drain(..over);
+            }
+            Op::Undo => self.undo_last(from),
         }
 
         if self.queue_version != queue_version {
             self.tidy_groups();
+            self.forget_unqueued();
         }
         self.version += 1;
         Ok(())
@@ -942,6 +1026,78 @@ impl Session {
 
     fn queue_changed(&mut self) {
         self.queue_version += 1;
+    }
+
+    fn holds(&self, track_id: i64) -> bool {
+        self.queue.iter().any(|track| track.id == track_id)
+    }
+
+    /// Forget the picks and pins of tracks that left the queue, replaced or
+    /// taken out.
+    fn forget_unqueued(&mut self) {
+        let queued: HashSet<i64> = self.queue.iter().map(|track| track.id).collect();
+        self.picks.retain(|pick| queued.contains(&pick.from) && queued.contains(&pick.to));
+        self.pins.retain(|track| queued.contains(track));
+    }
+
+    /// See `Op::Undo`. The entry's ops are tried on a copy, each against the
+    /// queue as the ones before it left it, and the copy kept only when
+    /// every one of them was taken.
+    fn undo_last(&mut self, from: i64) {
+        let Some(entry) = self.undo.pop() else {
+            self.undone = Some("nothing to undo".into());
+            return;
+        };
+        let held = entry.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
+        if !held {
+            self.undone = Some(format!("can't undo {}: the queue has changed since", entry.label));
+            return;
+        }
+        let mut undone = self.clone();
+        for op in entry.ops {
+            let queue_version = undone.queue_version;
+            if undone.refuses(&op) || undone.apply(op, queue_version, from).is_err() {
+                self.undone = Some(format!("can't undo {}: it would change what is playing", entry.label));
+                return;
+            }
+        }
+        undone.undone = Some(format!("undone: {}", entry.label));
+        *self = undone;
+    }
+
+    /// Whether an undo's `op` would change what is heard, or would not be
+    /// taken at all: the track playing or its place in it, a row played or
+    /// playing, or a row that is not there. An undo never undoes an undo.
+    fn refuses(&self, op: &Op) -> bool {
+        let length = self.queue.len();
+        let to_come = |row: usize| row > self.index && row < length;
+        match op {
+            Op::Undo | Op::Remember { .. } => true,
+            Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => true,
+            Op::Remove { at } => !to_come(*at),
+            Op::Place { at, replace, .. } => !(to_come(*at) || (!replace && *at == length && *at > self.index)),
+            Op::Move { from, to } => !to_come(*from) || !to_come(*to),
+            Op::Shift { at, delta } => {
+                let target = *at as i64 + delta;
+                !to_come(*at) || target < 0 || !to_come(target as usize)
+            }
+            Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace),
+            _ => false,
+        }
+    }
+
+    /// Whether a mix planned anew in place of mix `replace`, playing, would
+    /// sound otherwise than the old one where its stream has already got to.
+    /// An edit to a mix playing keeps what it plays up to the way out of the
+    /// track playing, see `MixSegment::open_from`.
+    fn changes_heard(&self, kind: &GroupKind, replace: Option<u64>) -> bool {
+        let (GroupKind::Mix(new), Some(group)) = (kind, replace) else {
+            return false;
+        };
+        let Some(GroupKind::Mix(old)) = self.groups.iter().find(|candidate| candidate.id == group).map(|group| &group.kind) else {
+            return false;
+        };
+        self.stream_at(group).is_some_and(|at| old.agrees_with(new) <= at)
     }
 
     /// The group the track with this id is in.
@@ -1142,6 +1298,9 @@ impl Session {
 
     /// See `Op::Section`.
     fn section(&mut self, tracks: Vec<RemoteTrack>, kind: GroupKind, replace: Option<u64>, from: i64) {
+        if self.changes_heard(&kind, replace) {
+            return;
+        }
         if self.queue.is_empty() {
             let tracks = unduplicated(tracks, &mut HashSet::new());
             if !tracks.is_empty() {
@@ -2651,5 +2810,209 @@ mod tests {
         assert_eq!(ids(&session), vec![1, 2, 3, 4, 5, 7]);
         assert!(!session.group_of(7).unwrap().continued);
         assert_eq!(session.group_of(5).unwrap().id, session.group_of(7).unwrap().id);
+    }
+
+    fn pick(from: i64, to: i64, way: Option<MixWay>) -> Pick {
+        Pick { from, to, way }
+    }
+
+    fn way_to(to: i64, out: usize) -> MixWay {
+        MixWay { to, out, ..MixWay::default() }
+    }
+
+    fn undo(label: &str, ops: Vec<Op>, expect: Vec<(usize, i64)>) -> Undo {
+        Undo { label: label.into(), ops, expect }
+    }
+
+    #[test]
+    fn a_pick_replaces_the_one_for_the_same_pair() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 1))) });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 4))) });
+        assert_eq!(session.picks, vec![pick(2, 3, None), pick(1, 2, Some(way_to(2, 4)))]);
+    }
+
+    #[test]
+    fn unpick_removes_it() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, None) });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, Op::Unpick { from: 1, to: 2 });
+        assert_eq!(session.picks, vec![pick(2, 3, None)]);
+        apply(&mut session, Op::Unpick { from: 7, to: 8 });
+        assert_eq!(session.picks, vec![pick(2, 3, None)]);
+    }
+
+    #[test]
+    fn a_replaced_track_forgets_its_picks_and_pin() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, None) });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        apply(&mut session, Op::Pin { track: 4, on: true });
+        // Moved apart and back, a pair keeps its pick.
+        apply(&mut session, Op::Move { from: 3, to: 1 });
+        apply(&mut session, Op::Move { from: 1, to: 3 });
+        assert_eq!(session.picks.len(), 3);
+
+        apply(&mut session, Op::Place { track: track(9), at: 1, replace: true });
+        assert_eq!(session.picks, vec![pick(3, 4, None)]);
+        assert_eq!(session.pins, vec![4]);
+
+        apply(&mut session, Op::Remove { at: 3 });
+        assert!(session.picks.is_empty() && session.pins.is_empty());
+
+        // A section taking the rows of the group it replaces forgets them too.
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Append { tracks: tracks(&[5, 6]), group: Some(radio(1)) });
+        apply(&mut session, Op::Pin { track: 6, on: true });
+        apply(&mut session, Op::Pick { pick: pick(5, 6, None) });
+        let group = session.group_of(5).unwrap().id;
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 7, 8]);
+        assert!(session.picks.is_empty() && session.pins.is_empty());
+    }
+
+    #[test]
+    fn pins_toggle() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        assert_eq!(session.pins, vec![2, 3]);
+        apply(&mut session, Op::Pin { track: 2, on: false });
+        assert_eq!(session.pins, vec![3]);
+        // Only what the queue holds is pinned.
+        apply(&mut session, Op::Pin { track: 9, on: true });
+        assert_eq!(session.pins, vec![3]);
+    }
+
+    #[test]
+    fn the_undo_stack_keeps_ten() {
+        let mut session = loaded(&[1, 2], 0);
+        for k in 0..12 {
+            apply(&mut session, Op::Remember { undo: undo(&format!("edit {k}"), vec![], vec![]) });
+        }
+        let labels: Vec<&str> = session.undo.iter().map(|entry| entry.label.as_str()).collect();
+        assert_eq!(labels, (2..12).map(|k| format!("edit {k}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn undo_applies_the_top_entry_and_pops_it() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Remember { undo: undo("an older edit", vec![], vec![]) });
+        // Row 2's 3 replaced by 9, with the way into it picked.
+        apply(&mut session, Op::Place { track: track(9), at: 2, replace: true });
+        apply(&mut session, Op::Pick { pick: pick(2, 9, None) });
+        let back = vec![
+            Op::Unpick { from: 2, to: 9 },
+            Op::Place { track: track(3), at: 2, replace: true },
+            Op::Pin { track: 3, on: true },
+        ];
+        apply(&mut session, Op::Remember { undo: undo("replace 3", back, vec![(2, 9)]) });
+        apply(&mut session, Op::Undo);
+        assert_eq!(ids(&session), vec![1, 2, 3, 4]);
+        assert!(session.picks.is_empty());
+        assert_eq!(session.pins, vec![3]);
+        assert_eq!(session.undone.as_deref(), Some("undone: replace 3"));
+        assert_eq!(session.undo.len(), 1, "the one below stays");
+        // The next op applied clears what undo said.
+        apply(&mut session, Op::Pause);
+        assert_eq!(session.undone, None);
+    }
+
+    #[test]
+    fn undo_refuses_when_the_rows_changed_and_drops_the_entry() {
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        apply(&mut session, Op::Remember { undo: undo("an older edit", vec![], vec![]) });
+        apply(&mut session, Op::Place { track: track(9), at: 5, replace: true });
+        let back = vec![Op::Place { track: track(6), at: 5, replace: true }];
+        apply(&mut session, Op::Remember { undo: undo("replace 6", back, vec![(5, 9)]) });
+        // Another device puts a track in before row 5 since.
+        apply(&mut session, Op::Place { track: track(8), at: 2, replace: false });
+        let before = session.queue.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.queue, before, "rows untouched");
+        assert_eq!(session.undone.as_deref(), Some("can't undo replace 6: the queue has changed since"));
+        assert_eq!(session.undo.len(), 1, "the entry dropped, the one below kept");
+    }
+
+    #[test]
+    fn undo_that_would_fail_midway_changes_nothing() {
+        let mut session = loaded(&[1, 2, 3, 4], 1);
+        apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
+        // Its first op would apply, its second takes out the track playing.
+        let back = vec![Op::Unpick { from: 3, to: 4 }, Op::Place { track: track(8), at: 3, replace: false }, Op::Remove { at: 1 }];
+        apply(&mut session, Op::Remember { undo: undo("drop 8", back, vec![(1, 2)]) });
+        let before = session.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!((&session.queue, &session.picks, session.index), (&before.queue, &before.picks, before.index));
+        assert!(session.undo.is_empty());
+        assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: it would change what is playing"));
+
+        // Nothing to undo says so.
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("nothing to undo"));
+    }
+
+    #[test]
+    fn undo_never_changes_a_mix_already_heard() {
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        session.position = 30.0;
+        let group = session.group_of(12).unwrap().id;
+        // Back to a plan where 11 went straight into 13: 12, playing, gone.
+        let mut old = mix();
+        old.key = "without 12".into();
+        old.cues.remove(1);
+        old.ways.remove(1);
+        let back = vec![Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old.clone()), replace: Some(group) }];
+        apply(&mut session, Op::Remember { undo: undo("put 12 in", back, vec![(3, 12)]) });
+        let before = session.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+        assert_eq!(session.undone.as_deref(), Some("can't undo put 12 in: it would change what is playing"));
+
+        // Sent as an edit, the same plan is refused too.
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old), replace: Some(group) });
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+    }
+
+    #[test]
+    fn a_session_without_the_new_fields_reads() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        for field in ["picks", "pins", "undo", "undone"] {
+            assert!(!json.contains(&format!(r#""{field}""#)), "{field} left out when empty");
+        }
+        let read: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, session);
+
+        apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 3))) });
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        apply(&mut session, Op::Remember { undo: undo("pin 3", vec![Op::Pin { track: 3, on: false }], vec![(2, 3)]) });
+        apply(&mut session, Op::Remember { undo: undo("again", vec![], vec![]) });
+        apply(&mut session, Op::Undo);
+        let json = serde_json::to_string(&session).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+        // The server cuts the JSON at the queue: nothing with text before it.
+        let queue = json.find(r#""queue":"#).unwrap();
+        for field in ["picks", "pins", "undo", "undone"] {
+            assert!(json[queue..].contains(&format!(r#""{field}""#)) && !json[..queue].contains(&format!(r#""{field}""#)));
+        }
+    }
+
+    #[test]
+    fn a_session_with_an_unknown_op_in_undo_still_reads() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Remember { undo: undo("first", vec![Op::Pin { track: 2, on: true }], vec![]) });
+        apply(&mut session, Op::Remember { undo: undo("second", vec![], vec![(1, 2)]) });
+        let mut json: serde_json::Value = serde_json::to_value(&session).unwrap();
+        let unknown = serde_json::json!({ "label": "newer", "ops": [{ "op": "warp", "speed": 9 }], "expect": [] });
+        json["undo"].as_array_mut().unwrap().insert(1, unknown);
+        let read: Session = serde_json::from_value(json).unwrap();
+        assert_eq!(read.undo, session.undo);
     }
 }
