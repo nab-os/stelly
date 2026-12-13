@@ -27,6 +27,7 @@ use super::dj::open_dj;
 use super::generate::{describe, Generator, Pending, Recipe};
 use super::mix_drag::{use_mix_drag, DropGap};
 use super::dj::PinButton;
+use super::dj::cut_words;
 use super::mix_edit::{picks_under, pins_kept, remove_row, ways_under, WayLine};
 use super::mix_pick::PickUnder;
 use super::menu::{open_menu, ContextMenu, MenuTarget};
@@ -38,9 +39,24 @@ use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
 use crate::session::{join_at, length_at, Group, GroupKind, Join, Segment, Session};
 use std::collections::{HashMap, HashSet};
+use stelly_core::mixing::CutWhy;
 use std::ops::Range;
 use dioxus::core::Task;
 use dioxus::prelude::*;
+
+/// What a mixed queue's join mark under a row says: mixed into the next, or
+/// cut into it and why, see `dj::cut_words`, and when the way the listener
+/// picked there was set aside, that it does not fit.
+fn join_title(join: Join, why: Option<CutWhy>, unfit: bool) -> String {
+    let mut title = match join {
+        Join::Mixed => "mixed into the next".to_string(),
+        Join::Cut => format!("cut into the next without a gap: {}", cut_words(why.unwrap_or(CutWhy::Unknown))),
+    };
+    if unfit && why != Some(CutWhy::PickDoesNotFit) {
+        title.push_str(" · your pick does not fit here");
+    }
+    title
+}
 
 /// Reorder what follows the current track so each step through the space is as
 /// short as possible, the most gradual way through what is already queued.
@@ -393,6 +409,8 @@ fn QueueRows() -> Element {
     let groups = player.groups.read().clone();
     let mixing = player.mixing.read().clone();
     let cuts = player.cuts.read().clone();
+    let cut_why = player.cut_why.read().clone();
+    let unfit = player.unfit.read().clone();
     let mixed = *player.mixed.read();
     let index = *player.index.read();
     // The session's own account of its segments, from this device's copy of
@@ -408,11 +426,19 @@ fn QueueRows() -> Element {
             Some((group, _)) => format!("{}:{}", group.id, run.nth),
             None => format!("loose:{}", run.rows.start),
         };
-        // How each row goes on into the next while the queue is mixed, for
-        // the mark under it. A prop, so a new layout from the server draws
-        // the card again.
-        let joins: Vec<Option<Join>> =
-            run.rows.clone().map(|row| if mixed { join_at(&queue, &mixing, &cuts, row) } else { None }).collect();
+        // How each row goes on into the next while the queue is mixed, and
+        // what its mark says of it. A prop, so a new layout from the server
+        // draws the card again.
+        let joins: Vec<Option<(Join, String)>> = run
+            .rows
+            .clone()
+            .map(|row| {
+                let join = join_at(&queue, &mixing, &cuts, row).filter(|_| mixed)?;
+                let id = queue[row].id;
+                let why = cut_why.iter().find(|(track, _)| *track == id).map(|(_, why)| *why);
+                Some((join, join_title(join, why, unfit.contains(&id))))
+            })
+            .collect();
         rsx! { SegmentCard { key: "{key}", run, tracks, index, joins } }
     };
 
@@ -463,7 +489,7 @@ fn QueueRows() -> Element {
 /// queue index. Dragged by its head, a card moves its whole group, any other
 /// run of it included, as `Op::MoveGroup` does.
 #[component]
-fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Option<Join>>) -> Element {
+fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Option<(Join, String)>>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let library = use_context::<Library>();
@@ -624,8 +650,8 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                             // A mixed queue's join into the next row, unless
                             // the mix's own line says it already.
                             match join.filter(|_| way.is_none()) {
-                                Some(Join::Mixed) => rsx! { span { class: "join-mark mixed", title: "mixed into the next" } },
-                                Some(Join::Cut) => rsx! { span { class: "join-mark cut", title: "these two do not mix: cut into the next without a gap" } },
+                                Some((Join::Mixed, title)) => rsx! { span { class: "join-mark mixed", title: "{title}" } },
+                                Some((Join::Cut, title)) => rsx! { span { class: "join-mark cut", title: "{title}" } },
                                 None => rsx! {},
                             }
                             if let Some((_, way, _)) = way {
@@ -941,6 +967,19 @@ fn label(id: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_mark_says_why_two_tracks_are_cut() {
+        assert_eq!(join_title(Join::Mixed, None, false), "mixed into the next");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::Tempo), false), "cut into the next without a gap: tempo too far");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::Picked), false), "cut into the next without a gap: cut here by you");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::RunFull), false), "cut into the next without a gap: run too long");
+        assert_eq!(join_title(Join::Cut, None, false), "cut into the next without a gap: no way to mix");
+        // A pick set aside says so, once.
+        assert_eq!(join_title(Join::Mixed, None, true), "mixed into the next · your pick does not fit here");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::Tempo), true), "cut into the next without a gap: tempo too far · your pick does not fit here");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::PickDoesNotFit), true), "cut into the next without a gap: your pick does not fit here");
+    }
 
     fn track(id: i64) -> RemoteTrack {
         RemoteTrack { id, duration: Some(120), ..Default::default() }
