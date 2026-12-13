@@ -179,6 +179,9 @@ struct Mirror {
     /// The server could not read a volume op, being older than it, so there
     /// is no sending another.
     volume_refused: bool,
+    /// The server could not read an edit sent with its undo, being older
+    /// than undo, so edits go to it bare from then on.
+    edit_refused: bool,
     /// The volume slider is held. This device's level follows it, but is
     /// only told to the others, or overruled by them, once it is let go.
     turning: bool,
@@ -208,6 +211,7 @@ impl Default for Mirror {
             reported: None,
             local: None,
             volume_refused: false,
+            edit_refused: false,
             turning: false,
         }
     }
@@ -320,10 +324,23 @@ fn commit(player: Player, op: Op) {
 /// before, see `mix_edit::undo_of`, and sent with it as one `Op::Edit`, so
 /// that it is kept only where the edit is made.
 fn commit_undoable(player: Player, op: Op, label: String) {
-    let before = mirror().session().clone();
-    match super::mix_edit::undo_of(&before, &op, label) {
+    let (before, refused) = {
+        let mirror = mirror();
+        (mirror.session().clone(), mirror.edit_refused)
+    };
+    match super::mix_edit::undo_of(&before, &op, label).filter(|_| !refused) {
         Some(undo) => commit(player, Op::Edit { edit: Box::new(op), undo }),
         None => commit(player, op),
+    }
+}
+
+/// The edit of `command` sent bare, when it went with its undo and the
+/// server could not read it, being older than undo: the edit still made,
+/// only not undoable. `None` for any other command or answer.
+fn bare_edit(command: &Command, sent: &anyhow::Result<Sent>) -> Option<Command> {
+    match (&command.op, sent) {
+        (Op::Edit { edit, .. }, Ok(Sent::Unknown)) => Some(Command { queue_version: command.queue_version, op: (**edit).clone() }),
+        _ => None,
     }
 }
 
@@ -2173,7 +2190,11 @@ pub fn use_session(player: Player) {
         spawn(async move {
             let mut status = player.status;
             while let Some(command) = commands.recv().await {
-                let sent = backend().session_command(&command).await;
+                let mut sent = backend().session_command(&command).await;
+                if let Some(bare) = bare_edit(&command, &sent) {
+                    mirror().edit_refused = true;
+                    sent = backend().session_command(&bare).await;
+                }
                 let mut mirror = mirror();
                 mirror.pending = mirror.pending.saturating_sub(1);
                 let volume = matches!(command.op, Op::Volume { .. });
@@ -2573,6 +2594,18 @@ mod tests {
         assert!((stream_time(&mirror, 50.0) - 151.0).abs() < 1e-9);
         assert!((element_time(&mirror, 151.0) - 50.0).abs() < 1e-9);
         assert_eq!(element_time(&mirror, 0.0), 0.0, "not before the track's start");
+    }
+
+    #[test]
+    fn an_edit_an_older_server_cannot_read_goes_again_bare() {
+        let undo = crate::session::Undo { label: "drop 3".into(), ops: vec![], expect: vec![] };
+        let edit = Command { queue_version: 4, op: Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo } };
+        let bare = bare_edit(&edit, &Ok(Sent::Unknown)).expect("sent again");
+        assert_eq!((bare.queue_version, bare.op), (4, Op::Remove { at: 3 }));
+        // Read, or refused for another reason: nothing to send again.
+        assert!(bare_edit(&edit, &Ok(Sent::Applied)).is_none());
+        assert!(bare_edit(&edit, &Ok(Sent::Stale)).is_none());
+        assert!(bare_edit(&Command { queue_version: 4, op: Op::Volume { level: 0.5 } }, &Ok(Sent::Unknown)).is_none());
     }
 
     #[test]
