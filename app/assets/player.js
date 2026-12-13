@@ -40,7 +40,20 @@
     // in some webviews.
     audio.currentTime = start || 0;
     const loaded = () => dioxus.send({ type: "loaded" });
-    if (!autoplay) {
+    if (!autoplay && start > 0) {
+      // Loaded paused, a position set before the metadata is dropped by
+      // some webviews (WebKitGTK), and play would then start from 0: it is
+      // set again once the element knows the stream.
+      audio.addEventListener(
+        "loadedmetadata",
+        () => {
+          if (swap !== swaps) return;
+          audio.currentTime = start;
+        },
+        { once: true },
+      );
+      setTimeout(loaded, 0);
+    } else if (!autoplay) {
       setTimeout(loaded, 0);
     } else if (start > 0) {
       audio.addEventListener(
