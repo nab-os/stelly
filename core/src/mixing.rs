@@ -65,8 +65,11 @@ pub enum CutWhy {
     Picked,
     /// The way the listener picked does not fit the run.
     PickDoesNotFit,
-    /// Any other: the track playing plainly, a run that would not render,
-    /// or a reason this build does not know.
+    /// The track is already playing plainly, so it is cut out of.
+    Playing,
+    /// The run the track was in would not render.
+    RenderFailed,
+    /// A reason this build does not know.
     Unknown,
 }
 
@@ -83,6 +86,8 @@ impl<'de> Deserialize<'de> for CutWhy {
             RunFull,
             Picked,
             PickDoesNotFit,
+            Playing,
+            RenderFailed,
             Unknown,
         }
         let value = serde_json::Value::deserialize(deserializer)?;
@@ -93,6 +98,8 @@ impl<'de> Deserialize<'de> for CutWhy {
             Ok(Known::RunFull) => CutWhy::RunFull,
             Ok(Known::Picked) => CutWhy::Picked,
             Ok(Known::PickDoesNotFit) => CutWhy::PickDoesNotFit,
+            Ok(Known::Playing) => CutWhy::Playing,
+            Ok(Known::RenderFailed) => CutWhy::RenderFailed,
             Ok(Known::Unknown) | Err(_) => CutWhy::Unknown,
         })
     }
@@ -134,9 +141,9 @@ fn own_way(session: &Session, row: usize) -> Option<&MixWay> {
 
 /// Lay the queue out from the current row on, see the module's comment.
 /// `way` says how the last track of a run so far goes on into the next one,
-/// given the way picked there, or else the one a mix segment planned there,
-/// if any, or why it does not.
-pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&MixWay>) -> Result<MixWay, CutWhy>) -> Layout {
+/// given the way picked there, said to be the listener's pick, or else the
+/// one a mix segment planned there, if any, or why it does not.
+pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&MixWay>, bool) -> Result<MixWay, CutWhy>) -> Layout {
     let queue = &session.queue;
     let index = session.index;
     let mut layout = Layout::default();
@@ -166,7 +173,7 @@ pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&Mix
             if index + 1 >= queue.len() {
                 return layout;
             }
-            layout.cuts.push((queue[index].id, CutWhy::Unknown));
+            layout.cuts.push((queue[index].id, CutWhy::Playing));
             (single(queue[index + 1].id), index + 1, None)
         }
     };
@@ -194,13 +201,19 @@ pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&Mix
         let joined = match pick {
             Some(pick) if pick.way.is_none() => Err(CutWhy::Picked),
             _ => {
-                let picked = pick.and_then(|pick| pick.way.as_ref()).map(|picked| way(&run, next, Some(picked)));
+                // A run has room for a pick, as for any way, but inside a
+                // mix segment's own stretch.
+                let room = own.is_some() || run.tracks.len() < RUN_UP_TO;
+                let picked = pick.and_then(|pick| pick.way.as_ref()).map(|picked| match room {
+                    true => way(&run, next, Some(picked), true),
+                    false => Err(CutWhy::RunFull),
+                });
                 if picked.as_ref().is_some_and(Result::is_err) {
                     layout.unfit.push(from);
                 }
                 match picked {
                     Some(Ok(found)) => Ok(found),
-                    _ if own.is_some() || run.tracks.len() < RUN_UP_TO => way(&run, next, own),
+                    _ if room => way(&run, next, own, false),
                     _ => Err(CutWhy::RunFull),
                 }
             }
@@ -254,15 +267,15 @@ mod tests {
 
     /// Ways only between the pairs listed, a mix segment's own taken as
     /// they are; every ask written down.
-    /// A way given that scores below nothing stands for a pick that no
+    /// A way picked that scores below nothing stands for one that no
     /// longer fits; two not listed are out of each other's tempo.
-    fn ways<'a>(pairs: &[(i64, i64)], asked: &'a mut Vec<(i64, i64, bool)>) -> impl FnMut(&MixPlan, i64, Option<&MixWay>) -> Result<MixWay, CutWhy> + 'a {
+    fn ways<'a>(pairs: &[(i64, i64)], asked: &'a mut Vec<(i64, i64, bool)>) -> impl FnMut(&MixPlan, i64, Option<&MixWay>, bool) -> Result<MixWay, CutWhy> + 'a {
         let pairs = pairs.to_vec();
-        move |run, next, own| {
+        move |run, next, own, picked| {
             let last = *run.tracks.last().unwrap();
             asked.push((last, next, own.is_some()));
             match own {
-                Some(own) if own.score < 0.0 => Err(CutWhy::PickDoesNotFit),
+                Some(own) if picked && own.score < 0.0 => Err(CutWhy::PickDoesNotFit),
                 Some(own) => Ok(own.clone()),
                 None if pairs.contains(&(last, next)) => Ok(way(next, 0.5)),
                 None => Err(CutWhy::Tempo),
@@ -291,7 +304,7 @@ mod tests {
         let mut asked = Vec::new();
         let layout = lay_out(&session, ways(&[(1, 2), (2, 3), (3, 4), (5, 6), (6, 7)], &mut asked));
         assert_eq!(tracks(&layout), vec![vec![2, 3, 4], vec![5, 6, 7]]);
-        assert_eq!(layout.cuts, vec![(1, CutWhy::Unknown), (4, CutWhy::Tempo)]);
+        assert_eq!(layout.cuts, vec![(1, CutWhy::Playing), (4, CutWhy::Tempo)]);
         assert_eq!(layout.runs[0].ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![3, 4]);
         assert_eq!(layout.heard, None);
         assert!(!asked.iter().any(|ask| ask.0 == 1), "what is playing plainly is not asked about");
@@ -414,7 +427,7 @@ mod tests {
         let mut asked = Vec::new();
         let layout = lay_out(&session, ways(&[(2, 3), (3, 4), (4, 5)], &mut asked));
         assert_eq!(tracks(&layout), vec![vec![2, 3], vec![4, 5]]);
-        assert_eq!(layout.cuts, vec![(1, CutWhy::Unknown), (3, CutWhy::Picked)]);
+        assert_eq!(layout.cuts, vec![(1, CutWhy::Playing), (3, CutWhy::Picked)]);
         assert!(!asked.iter().any(|ask| (ask.0, ask.1) == (3, 4)), "a cut picked is not asked about");
     }
 
@@ -433,7 +446,7 @@ mod tests {
         // reason.
         let layout = lay_out(&session, ways(&[(2, 3)], &mut Vec::new()));
         assert_eq!(tracks(&layout), vec![vec![2, 3]]);
-        assert_eq!(layout.cuts, vec![(1, CutWhy::Unknown), (3, CutWhy::Tempo), (4, CutWhy::Tempo)]);
+        assert_eq!(layout.cuts, vec![(1, CutWhy::Playing), (3, CutWhy::Tempo), (4, CutWhy::Tempo)]);
         assert_eq!(layout.unfit, vec![3]);
     }
 
@@ -471,13 +484,13 @@ mod tests {
         let cut = picked(session, &[(3, 4, None)]);
         let layout = lay_out(&cut, ways(&[(4, 5)], &mut Vec::new()));
         assert_eq!(tracks(&layout), vec![vec![2, 3], vec![4, 5]]);
-        assert_eq!(layout.cuts, vec![(1, CutWhy::Unknown), (3, CutWhy::Picked)]);
+        assert_eq!(layout.cuts, vec![(1, CutWhy::Playing), (3, CutWhy::Picked)]);
     }
 
     #[test]
     fn cuts_say_why() {
         let session = queued(&[1, 2, 3, 4, 5, 6], 0);
-        let layout = lay_out(&session, |run, next, _| {
+        let layout = lay_out(&session, |run, next, _, _| {
             let last = *run.tracks.last().unwrap();
             match (last, next) {
                 (2, 3) | (5, 6) => Ok(way(next, 0.5)),
@@ -486,16 +499,77 @@ mod tests {
             }
         });
         assert_eq!(tracks(&layout), vec![vec![2, 3], vec![5, 6]]);
-        assert_eq!(layout.cuts, vec![(1, CutWhy::Unknown), (3, CutWhy::NotAnalysed(4)), (4, CutWhy::Tempo)]);
+        assert_eq!(layout.cuts, vec![(1, CutWhy::Playing), (3, CutWhy::NotAnalysed(4)), (4, CutWhy::Tempo)]);
     }
 
     #[test]
     fn why_reads_as_a_word_and_one_unknown_reads_as_unknown() {
-        let why = vec![(1, CutWhy::NotAnalysed(12)), (2, CutWhy::Tempo), (3, CutWhy::PickDoesNotFit), (4, CutWhy::RunFull)];
+        let why = vec![
+            (1, CutWhy::NotAnalysed(12)),
+            (2, CutWhy::Tempo),
+            (3, CutWhy::PickDoesNotFit),
+            (4, CutWhy::RunFull),
+            (5, CutWhy::Playing),
+            (6, CutWhy::RenderFailed),
+        ];
         let json = serde_json::to_string(&why).unwrap();
-        assert_eq!(json, r#"[[1,{"not-analysed":12}],[2,"tempo"],[3,"pick-does-not-fit"],[4,"run-full"]]"#);
+        assert_eq!(json, r#"[[1,{"not-analysed":12}],[2,"tempo"],[3,"pick-does-not-fit"],[4,"run-full"],[5,"playing"],[6,"render-failed"]]"#);
         assert_eq!(serde_json::from_str::<Vec<(i64, CutWhy)>>(&json).unwrap(), why);
         let newer: Vec<(i64, CutWhy)> = serde_json::from_str(r#"[[1,"by-ear"],[2,{"too-far":3}],[3,"no-phrases"]]"#).unwrap();
         assert_eq!(newer, vec![(1, CutWhy::Unknown), (2, CutWhy::Unknown), (3, CutWhy::NoPhrases)]);
+    }
+
+    #[test]
+    fn a_pick_alike_a_segments_own_way_that_does_not_fit_falls_back_on_it() {
+        // The listener picked the very way the segment has, and it does not
+        // fit as a pick: the segment's own is still taken, as its own.
+        let mut session = queued(&[1], 0);
+        let mut mix = rendered("mix");
+        mix.ways[0].score = -1.0;
+        let op = Op::Append { tracks: [2, 3, 4].map(track).to_vec(), group: Some(GroupKind::Mix(mix.clone())) };
+        session.apply(op, session.queue_version, 1).unwrap();
+        let session = picked(session, &[(2, 3, Some(mix.ways[0].clone()))]);
+        let layout = lay_out(&session, ways(&[], &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![vec![2, 3, 4]]);
+        assert_eq!(layout.runs[0].ways, mix.ways);
+        assert_eq!(layout.unfit, vec![2]);
+    }
+
+    #[test]
+    fn a_pick_inside_a_segments_own_stretch_is_taken_past_the_runs_cap() {
+        let count = RUN_UP_TO + 2;
+        let ids: Vec<i64> = (2..2 + count as i64).collect();
+        let mix = MixSegment {
+            key: "long".into(),
+            seconds: count as f64,
+            cues: ids.iter().enumerate().map(|(k, &id)| cue(id, k as f64, (k + 1 < count).then_some((k as f64 + 0.5, k as f64 + 1.0)))).collect(),
+            ways: ids[1..].iter().map(|&id| way(id, 0.9)).collect(),
+            ..MixSegment::default()
+        };
+        let mut session = queued(&[1], 0);
+        session.apply(Op::Append { tracks: ids.iter().copied().map(track).collect(), group: Some(GroupKind::Mix(mix)) }, session.queue_version, 1).unwrap();
+        for track in &mut session.queue {
+            track.duration = Some(1);
+        }
+        let (from, to) = (ids[count - 2], ids[count - 1]);
+        let session = picked(session, &[(from, to, Some(way(to, 0.2)))]);
+        let layout = lay_out(&session, ways(&[], &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![ids.clone()]);
+        assert_eq!(layout.runs[0].ways.last(), Some(&way(to, 0.2)));
+        assert!(layout.unfit.is_empty());
+
+        // Outside a segment, a run full has no room for a pick.
+        let mut plain = queued(&(1..=count as i64 + 1).collect::<Vec<_>>(), 0);
+        for track in &mut plain.queue {
+            track.duration = Some(1);
+        }
+        let every: Vec<(i64, i64)> = (1..=count as i64).map(|k| (k, k + 1)).collect();
+        let full = 1 + RUN_UP_TO as i64;
+        let plain = picked(plain, &[(full, full + 1, Some(way(full + 1, 0.2)))]);
+        let mut asked = Vec::new();
+        let layout = lay_out(&plain, ways(&every, &mut asked));
+        assert!(layout.cuts.contains(&(full, CutWhy::RunFull)));
+        assert_eq!(layout.unfit, vec![full]);
+        assert!(!asked.contains(&(full, full + 1, true)), "not asked about");
     }
 }

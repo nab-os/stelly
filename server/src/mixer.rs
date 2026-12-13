@@ -20,14 +20,14 @@
 //! is to the track before it. Like a DJ, the best way out of the one into
 //! the other, wherever it is in either; mostly whole, the best way from one
 //! of the first track's last phrases into one of the next one's first. A
-//! way the listener picked is taken instead where it was ranked at the
-//! run's tempo and the run has room for it, see `lay_out`.
+//! way the listener picked is taken instead wherever its two phrases still
+//! mix at the run's tempo, see `lay_out`.
 
 use crate::playback::Playback;
 use crate::AppState;
 use std::future::Future;
 use stelly_core::api::{MixPlan, MixRender, MixWay};
-use stelly_core::mixing::{lay_out, CutWhy, Layout, RUN_UP_TO};
+use stelly_core::mixing::{lay_out, CutWhy, Layout};
 use stelly_core::session::{Cut, Group, MixRun, MixSegment, Pick, Session};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
@@ -38,10 +38,9 @@ use stelly_mix::transitions::{self, fold, SoundScale};
 /// planner allows from its own first: past it the keylock is heard.
 const STRETCH: f64 = 0.06;
 
-/// How near a way's tempo ratio is to the run's for a way picked to be
-/// taken as ranked at the run's tempo: a tenth of a percent, a tempo
-/// rounded on its way through the app.
-const RATIO_ALIKE: f64 = 1e-3;
+/// How near, in seconds, a phrase picked is to where the analysis has it
+/// for the pick to be taken as that phrase still.
+const SAME_PHRASE: f64 = 1e-3;
 
 /// How many phrases at the end of a track, and at the start of the next, a
 /// mostly whole cut chooses among.
@@ -72,19 +71,12 @@ impl Hands for Server {
         let service = self.state.hub.mix().clone();
         let Ok(mix) = service.mix().await else {
             // Nothing is analysed for mixing: everything is cut.
-            return lay_out(&session, |_, next, _| Err(CutWhy::NotAnalysed(next)));
+            return lay_out(&session, |_, next, _, _| Err(CutWhy::NotAnalysed(next)));
         };
         let laid = tokio::task::spawn_blocking(move || {
             let scale = service.scale(&mix);
             let cut = session.cut;
-            lay_out(&session, |run, next, own| {
-                // The way given is a pick, rather than a mix segment's own,
-                // when the listener picked it there.
-                let last = run.tracks.last().copied();
-                let picked = own.is_some()
-                    && session.picks.iter().any(|pick| Some(pick.from) == last && pick.to == next && pick.way.as_ref() == own);
-                way_on(&mix, scale, cut, run, next, own, picked)
-            })
+            lay_out(&session, |run, next, own, picked| way_on(&mix, scale, cut, run, next, own, picked))
         });
         laid.await.unwrap_or_default()
     }
@@ -181,7 +173,7 @@ async fn rendered(hands: &impl Hands, session: &Session, layout: Layout) -> (Vec
             }),
             Err(why) => {
                 eprintln!("mixer: a run from track {} could not be rendered, cut instead: {why}", plan.tracks[0]);
-                cuts.extend(plan.tracks[..plan.tracks.len() - 1].iter().map(|&track| (track, CutWhy::Unknown)));
+                cuts.extend(plan.tracks[..plan.tracks.len() - 1].iter().map(|&track| (track, CutWhy::RenderFailed)));
             }
         }
     }
@@ -214,9 +206,10 @@ fn opening(track: &Track) -> Track {
 /// the way a mix segment planned there or, when `picked`, the listener
 /// picked: why not when the two do not mix, the run's tempo being out of
 /// `next`'s reach, no pair of phrases going, or the run with it not
-/// rendering, or when one has no mix analysis. A way picked is taken only
-/// when it was ranked at the run's tempo and the run has room for it, else
-/// it does not fit.
+/// rendering, or when one has no mix analysis. A way picked is its two
+/// phrases ranked again at the run's tempo, whatever tempo it was ranked at,
+/// with the blend picked: it does not fit when they no longer mix there or
+/// the run with it does not render.
 pub(crate) fn way_on(
     mix: &Mix,
     scale: SoundScale,
@@ -235,13 +228,18 @@ pub(crate) fn way_on(
     if (ratio - 1.0).abs() > STRETCH {
         return Err(CutWhy::Tempo);
     }
-    if picked && run.tracks.len() >= RUN_UP_TO {
-        return Err(CutWhy::RunFull);
-    }
-    if picked && own.is_some_and(|own| (own.ratio - ratio).abs() > RATIO_ALIKE) {
-        return Err(CutWhy::PickDoesNotFit);
-    }
     let way = match own {
+        Some(own) if picked => {
+            let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo), sound: scale };
+            let near = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < SAME_PHRASE && (b - d).abs() < SAME_PHRASE;
+            let same = transitions::pairs(last, into, 0, &options, Some(0.0))
+                .iter()
+                .filter(|found| (found.out, found.into) == (own.out, own.into))
+                .map(|found| crate::bridges::wire(Way::of(found, last, into, next)))
+                .find(|found| near(found.out_at, own.out_at) && near(found.into_at, own.into_at))
+                .ok_or(CutWhy::PickDoesNotFit)?;
+            MixWay { blend: own.blend, ..same }
+        }
         Some(own) => own.clone(),
         None => {
             let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo), sound: scale };
@@ -265,7 +263,10 @@ pub(crate) fn way_on(
     let tracks = run.tracks.iter().copied().chain([next]).collect();
     match crate::render::renders(mix, &crate::render::RenderRequest { tracks, ways }) {
         Ok(()) => Ok(way),
-        Err(_) if picked => Err(CutWhy::PickDoesNotFit),
+        Err(err) if picked => {
+            eprintln!("mixer: the way picked from track {} into {next} does not render, set aside: {err:#}", run.tracks.last().unwrap_or(&next));
+            Err(CutWhy::PickDoesNotFit)
+        }
         Err(_) => Err(CutWhy::NoPhrases),
     }
 }
@@ -329,7 +330,7 @@ mod tests {
     /// The server's hands as the tests have them: two tracks mix when the
     /// pair is listed, by a way scored as listed; renders laid out by
     /// `rendered_as`, refused for a run from `refused`.
-    /// A way given that scores below nothing stands for a pick that does
+    /// A way picked that scores below nothing stands for one that does
     /// not fit; two not listed are out of each other's tempo, but into a
     /// track of `unanalysed`.
     #[derive(Default)]
@@ -349,10 +350,10 @@ mod tests {
     impl Hands for Fake {
         async fn lay_out(&self, session: Session) -> Layout {
             let pairs = self.pairs.lock().unwrap().clone();
-            lay_out(&session, |run, next, own| {
+            lay_out(&session, |run, next, own, picked| {
                 let last = *run.tracks.last().unwrap();
                 match own {
-                    Some(own) if own.score < 0.0 => Err(CutWhy::PickDoesNotFit),
+                    Some(own) if picked && own.score < 0.0 => Err(CutWhy::PickDoesNotFit),
                     Some(own) => Ok(own.clone()),
                     None if self.unanalysed.contains(&next) => Err(CutWhy::NotAnalysed(next)),
                     None => pairs.get(&(last, next)).map(|&score| MixWay { to: next, score, ..MixWay::default() }).ok_or(CutWhy::Tempo),
@@ -462,7 +463,7 @@ mod tests {
         let session = playback.snapshot();
         assert!(session.mixing.is_empty());
         assert_eq!(session.cuts, vec![1, 2, 3]);
-        assert_eq!(session.cut_why, vec![(1, CutWhy::Unknown), (2, CutWhy::Unknown), (3, CutWhy::Unknown)]);
+        assert_eq!(session.cut_why, vec![(1, CutWhy::Playing), (2, CutWhy::RenderFailed), (3, CutWhy::RenderFailed)]);
     }
 
     #[tokio::test]
@@ -475,7 +476,7 @@ mod tests {
         let session = playback.snapshot();
         assert_eq!(runs(&playback), vec![vec![2, 3], vec![4, 5]]);
         assert_eq!(session.cuts, vec![1, 3, 5]);
-        assert_eq!(session.cut_why, vec![(1, CutWhy::Unknown), (3, CutWhy::Tempo), (5, CutWhy::NotAnalysed(6))]);
+        assert_eq!(session.cut_why, vec![(1, CutWhy::Playing), (3, CutWhy::Tempo), (5, CutWhy::NotAnalysed(6))]);
         assert_eq!(session.unfit, vec![2], "the pick set aside, the server's own way taken");
         assert_eq!(session.mixing[0].ways[0].score, 0.5);
 
@@ -483,7 +484,7 @@ mod tests {
         send(&playback, Op::Pick { pick: Pick { from: 2, to: 3, way: None } });
         settle().await;
         let session = playback.snapshot();
-        assert_eq!(session.cut_why[..2], [(1, CutWhy::Unknown), (2, CutWhy::Picked)]);
+        assert_eq!(session.cut_why[..2], [(1, CutWhy::Playing), (2, CutWhy::Picked)]);
         assert!(session.unfit.is_empty());
     }
 
@@ -541,13 +542,42 @@ mod tests {
         assert_eq!(way_on(&mix, scale, Cut::Dj, &run, 99_999, None, false), Err(CutWhy::NotAnalysed(99_999)));
         assert_eq!(way_on(&mix, scale, Cut::Dj, &single(99_999), to, None, false), Err(CutWhy::NotAnalysed(99_999)));
 
-        // A way picked is taken when it was ranked at the run's tempo and
-        // the run has room for it.
-        assert_eq!(way_on(&mix, scale, Cut::Whole, &run, to, Some(&dj), true), Ok(dj.clone()));
+        // A way picked is its phrases, ranked again at the run's tempo,
+        // whatever tempo it was ranked at; one whose phrases do not mix
+        // there does not fit.
+        let picked = way_on(&mix, scale, Cut::Whole, &run, to, Some(&dj), true).unwrap();
+        assert_eq!((picked.out, picked.into, picked.ratio), (dj.out, dj.into, dj.ratio));
         let elsewhere_tempo = MixWay { ratio: dj.ratio * 1.02, ..dj.clone() };
-        assert_eq!(way_on(&mix, scale, Cut::Dj, &run, to, Some(&elsewhere_tempo), true), Err(CutWhy::PickDoesNotFit));
+        assert_eq!(way_on(&mix, scale, Cut::Dj, &run, to, Some(&elsewhere_tempo), true).map(|way| way.ratio), Ok(dj.ratio));
         assert_eq!(way_on(&mix, scale, Cut::Dj, &run, to, Some(&elsewhere), true), Err(CutWhy::PickDoesNotFit));
-        let full = MixPlan { tracks: vec![from; RUN_UP_TO], ..MixPlan::default() };
-        assert_eq!(way_on(&mix, scale, Cut::Dj, &full, to, Some(&dj), true), Err(CutWhy::RunFull));
+    }
+
+    /// A way picked out of one track into the next is kept when the run
+    /// they are in starts from another track, at another tempo.
+    #[test]
+    fn a_picked_way_is_kept_when_the_runs_first_track_changes() {
+        let library = crate::bridges::tests::synthetic(400, 7);
+        let mix = Mix::new(library);
+        let scale = crate::bridges::Scales::default().of(&mix);
+        let tempo = |id: i64| mix.track(id).unwrap().bpm().unwrap();
+        let single = |id: i64| MixPlan { tracks: vec![id], ..MixPlan::default() };
+        // A run of a track into another and on into a third, picked out of
+        // the second as it was ranked on its own, a cut chosen.
+        let found = (1..400)
+            .flat_map(|a| mix.next(a, 6.0, 10).unwrap().into_iter().map(move |way| (a, way.to)))
+            .filter(|&(a, b)| (tempo(a) - tempo(b)).abs() > 0.5)
+            .find_map(|(head, from)| {
+                let into = way_on(&mix, scale, Cut::Dj, &single(head), from, None, false).ok()?;
+                let run = MixPlan { tracks: vec![head, from], ways: vec![into], ..MixPlan::default() };
+                mix.next(from, 6.0, 10).unwrap().into_iter().filter(|way| way.to != head).find_map(|onward| {
+                    let pick = MixWay { blend: Some(stelly_core::api::Blend::Cut), ..way_on(&mix, scale, Cut::Dj, &single(from), onward.to, None, false).ok()? };
+                    let kept = way_on(&mix, scale, Cut::Dj, &run, onward.to, Some(&pick), true).ok()?;
+                    Some((head, onward.to, pick, kept))
+                })
+            });
+        let (head, to, pick, kept) = found.expect("a pick kept in a run from another track");
+        assert_eq!((kept.out, kept.into, kept.blend), (pick.out, pick.into, pick.blend), "its phrases and blend");
+        assert!((kept.ratio - fold(tempo(to) / tempo(head))).abs() < 1e-9, "at the run's tempo");
+        assert!((kept.ratio - pick.ratio).abs() > 1e-6, "not the tempo it was ranked at");
     }
 }
