@@ -11,18 +11,20 @@
 //! Choosing a way, or another blend for it, plays it from then on. In a mix
 //! segment still following its plan it is an edit of the mix, rendered and
 //! landed as every edit is, see `mix_edit::reway`; anywhere else it is a
-//! pick the mixed queue's mixer honours, see `Session::picks`. A gap whose
-//! way out is already being heard is shown, not changed.
+//! pick the mixed queue's mixer honours, see `Session::picks`. A gap of the
+//! mixed queue can also be cut, a gap the mixed queue cuts mixed by picking
+//! a way, and a gap picked for given back to the mixer's own choice. A gap
+//! whose way out is already being heard is shown, not changed.
 //!
-//! It opens from a gap's score and stays with the gap's first track while
+//! It opens from a mixed gap's score, or a cut gap's *mix…*, and stays with the gap's first track while
 //! rows move, one at a time, under the timeline as the picker does.
 
 use super::dj::{link, session_of, Link};
 use super::generate::Generator;
-use super::mix_edit::reway;
+use super::mix_edit::{already_mixing_out, reway, reway_in};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_preview::{Hear, HearLine};
-use super::player::{pick_way, Player};
+use super::player::{pick_way, unpick_way, Player};
 use super::waveform::Along;
 use super::{icons, side::title_for};
 use crate::api::{Blend, MixWay};
@@ -93,6 +95,36 @@ pub fn how_to_choose(session: &Session, row: usize) -> Choose {
     }
 }
 
+/// What a gap offers: its ways to choose from, cutting there, and giving a
+/// pick there back to the mixer's own choice.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Offers {
+    pub ways: bool,
+    pub cut: bool,
+    pub unpick: bool,
+}
+
+/// What the gap after the row at `row` offers. A mixed gap and one the
+/// mixed queue cuts both have their ways; a mixed queue's mixed gap, not a
+/// mix's own, can be cut; a gap the listener picked for can be given back.
+/// A gap whose way out is being heard shows its ways and changes nothing.
+pub fn offers(session: &Session, row: usize) -> Offers {
+    let ways = matches!(link(session, row), Some(Link::Mixed(_) | Link::Cut));
+    if !ways || heard(session, row) {
+        return Offers { ways, ..Offers::default() };
+    }
+    let queue = matches!(how_to_choose(session, row), Choose::Pick);
+    let mixed = matches!(link(session, row), Some(Link::Mixed(_)));
+    Offers { ways, cut: queue && mixed && session.mixed, unpick: queue && picked(session, row).is_some() }
+}
+
+/// The two tracks either side of the gap after the row at `row`, when the
+/// listener has picked how the one goes into the other.
+fn picked(session: &Session, row: usize) -> Option<(i64, i64)> {
+    let (from, to) = (session.queue.get(row)?.id, session.queue.get(row + 1)?.id);
+    session.picks.iter().any(|pick| (pick.from, pick.to) == (from, to)).then_some((from, to))
+}
+
 /// Whether the way out of the row at `row` is already being heard: a row
 /// played, or the one playing once the stream it plays from is mixing it out.
 pub fn heard(session: &Session, row: usize) -> bool {
@@ -134,56 +166,65 @@ fn session_now(player: Player) -> Session {
     Session { position: player.position.peek().0, ..session_of(player) }
 }
 
+/// The two tracks either side of the gap after the row at `row`, when the
+/// gap is still between them and its way out is not being heard; else why
+/// not, said on the DJ view.
+fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Generator>) -> Option<(i64, i64)> {
+    let from = session.queue.get(row)?.id;
+    let near = session.group_of(from).map_or(0, |group| group.id);
+    let next = session.queue.get(row + 1).map(|track| track.id);
+    if next.is_none() || to.is_some_and(|to| Some(to) != next) {
+        tell(generator, near, "the queue changed around there meanwhile: choose again".into());
+        return None;
+    }
+    if heard(session, row) {
+        tell(generator, near, already_mixing_out(&session.queue[row].title));
+        return None;
+    }
+    Some((from, next?))
+}
+
 /// Play the gap after the row at `row` by `way` from now on, see the
 /// module's comment. Refused, saying why, when the queue has changed around
 /// the gap or its way out is already being heard.
 pub fn choose_way(player: Player, row: usize, way: MixWay) {
     let session = session_now(player);
     let generator = try_consume_context::<Generator>();
-    let near = |id: i64| session.group_of(id).map_or(0, |group| group.id);
-    let Some(from) = session.queue.get(row).map(|track| track.id) else { return };
-    if session.queue.get(row + 1).map(|track| track.id) != Some(way.to) {
-        tell(generator, near(from), Err("the queue changed around there meanwhile: choose again".into()));
-        return;
-    }
-    if heard(&session, row) {
-        tell(generator, near(from), Err(format!("{} is already mixing out", session.queue[row].title)));
-        return;
-    }
-    match how_to_choose(&session, row) {
-        Choose::Reway { group, at } => {
-            if let Some(mut generator) = generator {
-                generator.about.set(Some(group));
-                generator.failed.set(false);
-                generator.status.set(Some(format!("mixing {} by the way chosen…", session.queue[row].title)));
-                generator.busy.set(true);
-            }
+    let Some((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return };
+    match (how_to_choose(&session, row), generator) {
+        (Choose::Reway { group, at }, Some(generator)) => reway_in(player, generator, group, at, way),
+        (Choose::Reway { group, at }, None) => {
             spawn_forever(async move {
-                let done = reway(player, group, at, way).await;
-                if let Some(mut generator) = generator {
-                    generator.busy.set(false);
-                }
-                tell(generator, group, done);
+                let _ = reway(player, group, at, way).await;
             });
         }
-        Choose::Pick => pick_way(player, Pick { from, to: way.to, way: Some(way) }),
+        (Choose::Pick, _) => pick_way(player, Pick { from, to, way: Some(way) }),
     }
 }
 
-/// Say on the DJ view how a choice went: nothing once done, else why not.
-fn tell(generator: Option<Generator>, group: u64, done: Result<(), String>) {
+/// Cut the mixed queue at the gap after the row at `row`, as the listener's
+/// pick, see `Session::picks`.
+pub fn cut_here(player: Player, row: usize) {
+    let session = session_now(player);
+    if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
+        pick_way(player, Pick { from, to, way: None });
+    }
+}
+
+/// Give the gap after the row at `row` back to the mixer's own choice.
+pub fn give_back(player: Player, row: usize) {
+    let session = session_now(player);
+    if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
+        unpick_way(player, from, to);
+    }
+}
+
+/// Say on the DJ view, by segment `group`'s card, why a choice was refused.
+fn tell(generator: Option<Generator>, group: u64, message: String) {
     let Some(mut generator) = generator else { return };
     generator.about.set(Some(group));
-    match done {
-        Ok(()) => {
-            generator.failed.set(false);
-            generator.status.set(None);
-        }
-        Err(message) => {
-            generator.failed.set(true);
-            generator.status.set(Some(message));
-        }
-    }
+    generator.failed.set(true);
+    generator.status.set(Some(message));
 }
 
 /// The DJ view's way chooser, for the gap open, when it is still one of the
@@ -198,6 +239,9 @@ pub fn DjWays() -> Element {
         return rsx! {};
     };
     let Some(to) = session.queue.get(row + 1).map(|track| track.id) else { return rsx! {} };
+    if !offers(&session, row).ways {
+        return rsx! {};
+    }
     let current = match link(&session, row) {
         Some(Link::Mixed(way)) => way,
         _ => None,
@@ -239,6 +283,7 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
     // current one until another is clicked.
     let mut selected = use_signal(|| current.as_ref().map(|way| (way.out, way.into)));
     let fixed = heard(&session, row);
+    let offered = offers(&session, row);
     let busy = *generator.busy.read();
     let title = |id: i64| session.queue.iter().find(|track| track.id == id).map_or_else(|| title_for(id), |track| track.title.clone());
     let place = format!("from {} into {}", title(from), title(to));
@@ -270,6 +315,8 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
             }
             if fixed {
                 p { class: "muted mix-pick-note", "already mixing: the way out is being heard, so it can no longer change" }
+            } else if current.is_none() {
+                p { class: "muted mix-pick-note", "cut here now: choose a way to mix the two instead" }
             }
             match list {
                 Err(None) => rsx! { p { class: "muted mix-pick-note", "weighing the ways…" } },
@@ -298,6 +345,34 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
             }
             if let Some((way, mark)) = chosen {
                 BlendSwitch { row, way, current: mark, fixed: fixed || busy }
+            }
+            if offered.cut || offered.unpick {
+                div { class: "dj-ways-actions",
+                    if offered.cut {
+                        button {
+                            class: "chip",
+                            title: "cut from the one into the other here rather than mix them",
+                            disabled: busy,
+                            onclick: move |event: Event<MouseData>| {
+                                event.stop_propagation();
+                                cut_here(player, row);
+                            },
+                            "cut here"
+                        }
+                    }
+                    if offered.unpick {
+                        button {
+                            class: "chip",
+                            title: "forget what was picked here, and mix or cut as the server finds best",
+                            disabled: busy,
+                            onclick: move |event: Event<MouseData>| {
+                                event.stop_propagation();
+                                give_back(player, row);
+                            },
+                            "back to the server's choice"
+                        }
+                    }
+                }
             }
         }
     }
@@ -513,5 +588,42 @@ mod tests {
         assert_eq!(played_to(&session, 2), None, "not playing");
         session.index = 0;
         assert_eq!(played_to(&session, 0), Some(50.0));
+    }
+
+    #[test]
+    fn a_cut_gap_offers_mixing_a_mixed_one_a_cut_and_a_pick_giving_back() {
+        let mut session = playing();
+        session.position = 50.0;
+        let all = |cut, unpick| Offers { ways: true, cut, unpick };
+        // Not mixed: the mix's own gaps are edits of it, the rest plays whole.
+        assert_eq!(offers(&session, 1), all(false, false), "a mix's gap: its ways, as an edit");
+        assert_eq!(offers(&session, 3), Offers::default(), "played whole");
+
+        // Mixed, the server cutting out of 13 into 5.
+        session.mixed = true;
+        session.cuts = vec![13];
+        assert_eq!(offers(&session, 3), all(false, false), "a cut: mixed by picking a way");
+        assert_eq!(offers(&session, 0), Offers::default(), "the server has not said");
+
+        // A run of the mixed queue from 13 into 5: a pick there, or a cut.
+        let run = MixSegment {
+            key: "run".into(),
+            seconds: 330.0,
+            cues: [13, 5].iter().zip([0.0, 100.0]).map(|(&track_id, enters)| MixCue { track_id, enters, leaves: enters + 130.0, transition: None, swap: None, own: None }).collect(),
+            ways: vec![MixWay { to: 5, ..MixWay::default() }],
+            ..MixSegment::default()
+        };
+        session.cuts.clear();
+        session.mixing = vec![run];
+        assert_eq!(offers(&session, 3), all(true, false));
+        session.picks = vec![Pick { from: 13, to: 5, way: None }];
+        session.mixing.clear();
+        session.cuts = vec![13];
+        assert_eq!(offers(&session, 3), all(false, true), "cut by the listener: given back");
+
+        // Already mixing out: shown, not changed.
+        session.picks = vec![Pick { from: 11, to: 12, way: None }];
+        session.position = 105.0;
+        assert_eq!(offers(&session, 1), all(false, false));
     }
 }

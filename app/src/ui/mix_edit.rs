@@ -612,25 +612,54 @@ pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened
         Spot::Replace(old) => format!("putting {title} in place of {}…", name(&session, old)),
         Spot::After(after) => format!("putting {title} in after {}…", name(&session, after)),
     };
-    edit(player, generator, group, doing, async move { Ok(plan) }, None);
+    edit_plan(player, generator, group, doing, plan);
 }
 
-/// Mix `group`'s track at `at` into the next by `way` from now on, its
-/// tracks as they were, rendered and landed as every edit of a mix is, see
-/// `land`. A blend changed is the same way with another `blend`. Refused
-/// when the way out of that track is already being heard, or when `way`
-/// does not go into the track after it.
-pub async fn reway(player: Player, group: u64, at: usize, way: MixWay) -> Result<(), String> {
-    let session = snapshot(player);
-    let old = segment(&session, group).ok_or_else(|| "the mix is no longer queued".to_string())?;
+/// What is said of a track whose way out is already being heard, which
+/// nothing may change.
+pub fn already_mixing_out(title: &str) -> String {
+    format!("{title} is already mixing out")
+}
+
+/// Mix `group` as it is now with its track at `at` mixing into the next by
+/// `way`, its tracks as they were. Refused when the way out of that track is
+/// already being heard, or when `way` does not go into the track after it.
+fn reway_plan(session: &Session, group: u64, at: usize, way: MixWay) -> Result<(MixSegment, MixPlan), String> {
+    let old = segment(session, group).ok_or_else(|| "the mix is no longer queued".to_string())?;
     let Some(cue) = old.cues.get(at) else {
         return Err("the mix was changed meanwhile: choose again".into());
     };
-    if open_from(&session, group, &old).is_none_or(|open| open > at) {
-        return Err(format!("{} is already mixing out", name(&session, cue.track_id)));
+    if open_from(session, group, &old).is_none_or(|open| open > at) {
+        return Err(already_mixing_out(&name(session, cue.track_id)));
     }
     let plan = rewayed(old.plan(), at, way).ok_or_else(|| "the mix was changed meanwhile: choose again".to_string())?;
+    Ok((old, plan))
+}
+
+/// Mix `group`'s track at `at` into the next by `way` from now on, rendered
+/// and landed as every edit of a mix is, see `land`, and say so when it
+/// fails. A blend changed is the same way with another `blend`.
+pub async fn reway(player: Player, group: u64, at: usize, way: MixWay) -> Result<(), String> {
+    let (old, plan) = reway_plan(&snapshot(player), group, at, way)?;
     land(player, group, &old, plan).await
+}
+
+/// `reway` as the other edits of a mix are run, the pending card saying
+/// what it is doing meanwhile and the mix's card any failure, see `edit`.
+pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way: MixWay) {
+    let session = snapshot(player);
+    match reway_plan(&session, group, at, way) {
+        Ok((old, plan)) => {
+            let doing = format!("mixing {} by the way chosen…", name(&session, old.cues[at].track_id));
+            edit_plan(player, generator, group, doing, plan);
+        }
+        Err(message) => say(generator, group, message),
+    }
+}
+
+/// Run an edit of mix `group` whose plan is already made, see `edit`.
+pub fn edit_plan(player: Player, generator: Generator, group: u64, doing: String, plan: MixPlan) {
+    edit(player, generator, group, doing, async move { Ok(plan) }, None);
 }
 
 /// Put `track` next, as a track's *Play next* and the DJ view's shelf do:

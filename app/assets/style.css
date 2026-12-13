@@ -2363,3 +2363,4 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-way.current { box-shadow: inset 2px 0 0 var(--accent); }
 .dj-way.selected { background: var(--panel); }
 .dj-ways-blend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
+.dj-ways-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

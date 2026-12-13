@@ -353,6 +353,7 @@ fn Shell() -> Element {
         cut: Signal::new(Default::default()),
         mixing: Signal::new(Vec::new()),
         cuts: Signal::new(Vec::new()),
+        picks: Signal::new(Vec::new()),
         index: Signal::new(0),
         playing: Signal::new(false),
         position: Signal::new((0.0, 0.0)),

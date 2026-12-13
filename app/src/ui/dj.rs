@@ -15,8 +15,9 @@
 //!   played whole. Each track still to come can be replaced or dropped, and
 //!   a track put into any gap, with the picker, see `mix_pick`: in a mix
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
-//!   mixed gap's score opens the best few ways between its two tracks, to
-//!   choose another and how it is blended, see `dj_ways`.
+//!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
+//!   between its two tracks, to choose one and how it is blended, see
+//!   `dj_ways`.
 //!   Across the page on a wide screen, down it on a phone.
 //! - **Candidates**: the shelf of what mixes best out of the track before
 //!   the gap chosen in the timeline, the gap after the track playing unless
@@ -66,6 +67,7 @@ pub(super) fn session_of(player: Player) -> Session {
         groups: player.groups.read().clone(),
         mixing: player.mixing.read().clone(),
         cuts: player.cuts.read().clone(),
+        picks: player.picks.read().clone(),
         mixed: *player.mixed.read(),
         index: *player.index.read(),
         ..Session::default()
@@ -484,6 +486,17 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, group
                         Hear { from, way: way.clone() }
                         if !choosing {
                             HearLine { to: way.to }
+                        }
+                    }
+                    if kind == "cut" {
+                        button {
+                            class: if choosing { "link picking" } else { "link" },
+                            title: "the ways the two could mix by, to pick one",
+                            onclick: move |_| {
+                                let open = if choosing { None } else { Some(from) };
+                                *WAYS_OPEN.write() = open;
+                            },
+                            "mix…"
                         }
                     }
                     PickLink { group, spot: Spot::After(from), label: "insert…", hint: "pick a track to put in this gap" }

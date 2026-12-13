@@ -35,6 +35,9 @@ pub struct Player {
     /// `Session::mixing`.
     pub mixing: Signal<Vec<MixRun>>,
     pub cuts: Signal<Vec<i64>>,
+    /// The ways the listener picked between two tracks of the mixed queue,
+    /// see `Session::picks`.
+    pub picks: Signal<Vec<Pick>>,
     pub index: Signal<usize>,
     pub playing: Signal<bool>,
     /// (position, duration) in seconds. From the audio element on the output,
@@ -435,6 +438,7 @@ fn show(mut player: Player) {
     set_if_changed(player.cut, session.cut);
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
+    set_if_changed(player.picks, session.picks.clone());
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);
     set_if_changed(player.output, session.output);
@@ -1447,6 +1451,12 @@ pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool) {
 /// cut between them when it has none, see `Session::picks`.
 pub fn pick_way(player: Player, pick: Pick) {
     commit(player, Op::Pick { pick });
+}
+
+/// Give the way between two tracks of a mixed queue back to the mixer's
+/// own choice, see `Session::picks`.
+pub fn unpick_way(player: Player, from: i64, to: i64) {
+    commit(player, Op::Unpick { from, to });
 }
 
 pub fn remove_at(player: Player, at: usize) {
