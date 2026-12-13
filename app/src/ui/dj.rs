@@ -636,14 +636,20 @@ pub fn DjScreen() -> Element {
     rsx! {
         div { class: "dj",
             DjControls {}
-            NowDeck { key: "{playing.id}", track: playing.clone() }
+            // In a list of one: Dioxus starts a keyed component afresh only
+            // among a list's children, and the deck's hooks are the track's.
+            for track in std::iter::once(playing.clone()) {
+                NowDeck { key: "{track.id}", track }
+            }
             Timeline {}
             DjPick {}
             DjWays {}
             if let Some(message) = status {
                 p { class: if failed { "section-status error" } else { "section-status muted" }, "{message}" }
             }
-            Shelf { key: "{from.id}", from: from.id, title: from.title.clone(), next: from_row == index }
+            for from in std::iter::once(from.clone()) {
+                Shelf { key: "{from.id}", from: from.id, title: from.title.clone(), next: from_row == index }
+            }
             Crate {}
         }
     }
@@ -877,7 +883,9 @@ fn NowDeck(track: RemoteTrack) -> Element {
                     span { class: "muted ellipsis", "{track.artist} · {how}" }
                 }
                 Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.clone().map(|next| next.title) }
-                MixNow { key: "{next.as_ref().map_or(0, |next| next.id)}", from: track.id }
+                for next_id in std::iter::once(next.as_ref().map_or(0, |next| next.id)) {
+                    MixNow { key: "{next_id}", from: track.id }
+                }
             }
             match &*state.read() {
                 Some(Ok(MixState::Analysed { summary })) => rsx! {
@@ -1333,6 +1341,43 @@ fn AnalyseNow(id: i64) -> Element {
 
 #[cfg(test)]
 mod tests {
+
+    /// Dioxus starts a keyed component afresh only among a list's children,
+    /// which is why the deck, the shelf and the others that hold one
+    /// track's hooks are each put in a list of one.
+    #[test]
+    fn a_keyed_component_starts_afresh_only_in_a_list() {
+        use std::sync::atomic::{AtomicI64, Ordering};
+        static SHOWN: AtomicI64 = AtomicI64::new(0);
+        static ID: GlobalSignal<i64> = Signal::global(|| 1);
+        static LISTED: GlobalSignal<bool> = Signal::global(|| false);
+        #[component]
+        fn Held(id: i64) -> Element {
+            let first = use_hook(|| id);
+            SHOWN.store(first, Ordering::SeqCst);
+            rsx! { "{first}" }
+        }
+        fn app() -> Element {
+            let id = ID();
+            if LISTED() {
+                rsx! { for id in std::iter::once(id) { Held { key: "{id}", id } } }
+            } else {
+                rsx! { Held { key: "{id}", id } }
+            }
+        }
+        for listed in [false, true] {
+            let mut dom = VirtualDom::new(app);
+            dom.in_runtime(|| {
+                *ID.write() = 1;
+                *LISTED.write() = listed;
+            });
+            dom.rebuild_in_place();
+            dom.in_runtime(|| *ID.write() = 2);
+            dom.render_immediate(&mut dioxus::dioxus_core::NoOpMutations);
+            let shown = SHOWN.load(Ordering::SeqCst);
+            assert_eq!(shown, if listed { 2 } else { 1 }, "listed: {listed}");
+        }
+    }
     use super::*;
     use crate::api::MixCue;
     use crate::session::{Group, MixSegment};

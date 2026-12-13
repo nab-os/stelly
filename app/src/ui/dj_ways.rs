@@ -283,7 +283,11 @@ pub fn DjWays() -> Element {
         Some(Link::Mixed(way)) => way,
         _ => None,
     };
-    rsx! { WayChooser { key: "{from}-{to}", row, from, to, current } }
+    rsx! {
+        for (from, to) in std::iter::once((from, to)) {
+            WayChooser { key: "{from}-{to}", row, from, to, current: current.clone() }
+        }
+    }
 }
 
 /// The keys of the gap's two tracks, for the key moves.

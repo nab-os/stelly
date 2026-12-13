@@ -98,7 +98,11 @@ pub fn PickLink(group: u64, spot: Spot, label: &'static str, hint: &'static str)
 #[component]
 pub fn DjPick() -> Element {
     match *DJ_PICKING.read() {
-        Some((group, spot)) => rsx! { Picker { key: "dj-{group}-{spot:?}", group, spot } },
+        Some((group, spot)) => rsx! {
+            for (group, spot) in std::iter::once((group, spot)) {
+                Picker { key: "dj-{group}-{spot:?}", group, spot }
+            }
+        },
         None => rsx! {},
     }
 }
@@ -110,7 +114,9 @@ pub fn PickUnder(group: u64, track_id: i64) -> Element {
     let picking = *PICKING.read();
     match picking {
         Some((open, spot)) if open == group && spot.track() == track_id => rsx! {
-            Picker { key: "{group}-{spot:?}", group, spot }
+            for (group, spot) in std::iter::once((group, spot)) {
+                Picker { key: "{group}-{spot:?}", group, spot }
+            }
         },
         _ => rsx! {},
     }

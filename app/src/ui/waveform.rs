@@ -198,7 +198,9 @@ pub fn MixWave(
             }
         }
         if let Some(incoming) = incoming {
-            IncomingLane { key: "{incoming.track_id}", incoming, seconds, window: coming.window }
+            for incoming in std::iter::once(incoming) {
+                IncomingLane { key: "{incoming.track_id}", incoming, seconds, window: coming.window }
+            }
         }
         div { class: "mix-wave-legend muted",
             span { i { class: "bar" } "bars" }
