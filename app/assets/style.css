@@ -2382,6 +2382,11 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .dj-tile:hover { background: var(--row-hover); }
 }
 
+/* The crate: the shelf's tiles, its fold at the end of its head, and a
+   tile's buttons at the end of its foot when it has no score to show. */
+.dj-crate .dj-section-head .link { flex: none; margin-left: auto; font-size: 12px; }
+.dj-crate .dj-tile-foot { justify-content: flex-end; }
+
 /* On a phone the timeline runs down the page: a track a row, the gap into
    the next an indented line under it with the join's line beside it. */
 @media (max-width: 900px) {

@@ -38,11 +38,15 @@
 //!   another is clicked, see `dj_shelf`. Its tracks drag onto any gap of the
 //!   timeline, which shows how well they would go in there as the queue
 //!   does, see `mix_drag`.
+//! - **Crate**: tracks kept to play at some point, each with the gap shown
+//!   it fits best and how well, to put there or drag onto a gap, see
+//!   `dj_crate`.
 //! - **Controls**: the mixed queue on or off, and its cut style, which
 //!   Settings has too, and undo, which takes back the last edit made from
 //!   here or the queue, last first, and says for a few seconds what it
 //!   undid or why it could not.
 
+use super::dj_crate::Crate;
 use super::dj_shape::ShapeStrip;
 use super::dj_shelf::Shelf;
 use super::dj_ways::{follow, heard, how_to_choose, offers, played_to, tell, Choose, DjWays, WAYS_OPEN};
@@ -203,6 +207,12 @@ fn timeline_end(index: usize, len: usize, folded: bool) -> usize {
 /// The row after the last the timeline shows of `session`, folded or not.
 pub fn shown_end(session: &Session) -> usize {
     timeline_end(session.index, session.queue.len(), *FOLD.peek())
+}
+
+/// The rows the timeline shows of `session`, from the one playing: read, so
+/// that what asks is drawn again when the timeline is folded or unfolded.
+pub fn shown_rows(session: &Session) -> Range<usize> {
+    session.index..timeline_end(session.index, session.queue.len(), FOLD())
 }
 
 /// The mixed gaps after the rows in `rows`, in order, as the track each goes
@@ -618,6 +628,7 @@ pub fn DjScreen() -> Element {
                 p { class: if failed { "section-status error" } else { "section-status muted" }, "{message}" }
             }
             Shelf { key: "{from.id}", from: from.id, title: from.title.clone(), next: from_row == index }
+            Crate {}
         }
     }
 }

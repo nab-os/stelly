@@ -41,6 +41,8 @@ pub struct Player {
     pub picks: Signal<Vec<Pick>>,
     /// The tracks the listener pinned where they are, see `Session::pins`.
     pub pins: Signal<Vec<i64>>,
+    /// The tracks kept to play at some point, see `Session::crate_tracks`.
+    pub crate_tracks: Signal<Vec<RemoteTrack>>,
     /// Why the server cuts each track of `cuts`, and which picks it set
     /// aside, see `Session::cut_why` and `Session::unfit`.
     pub cut_why: Signal<Vec<(i64, CutWhy)>>,
@@ -102,7 +104,7 @@ impl Player {
 
     /// The session the app's edits and the DJ view reason about, as this
     /// device has it: the queue, its groups, the mixed queue's runs, cuts
-    /// and why, the picks set aside, the picks and pins, whether it is
+    /// and why, the picks set aside, the picks, pins and crate, whether it is
     /// mixed, the row playing, and its position. Read, so a component that
     /// asks for it is drawn again when any of it changes, but the position,
     /// peeked: it need not redraw as the track plays.
@@ -116,6 +118,7 @@ impl Player {
             unfit: self.unfit.read().clone(),
             picks: self.picks.read().clone(),
             pins: self.pins.read().clone(),
+            crate_tracks: self.crate_tracks.read().clone(),
             mixed: *self.mixed.read(),
             index: *self.index.read(),
             position: self.position.peek().0,
@@ -135,6 +138,7 @@ impl Player {
             unfit: self.unfit.peek().clone(),
             picks: self.picks.peek().clone(),
             pins: self.pins.peek().clone(),
+            crate_tracks: self.crate_tracks.peek().clone(),
             mixed: *self.mixed.peek(),
             index: *self.index.peek(),
             position: self.position.peek().0,
@@ -531,6 +535,7 @@ fn show(mut player: Player) {
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
     set_if_changed(player.pins, session.pins.clone());
+    set_if_changed(player.crate_tracks, session.crate_tracks.clone());
     set_if_changed(player.cut_why, session.cut_why.clone());
     set_if_changed(player.unfit, session.unfit.clone());
     set_if_changed(player.undo, session.undo_top.clone());
@@ -1602,6 +1607,17 @@ pub fn toggle_pin(player: Player, track: &RemoteTrack) {
     let on = !player.pins.peek().contains(&track.id);
     let label = format!("{} {}", if on { "pin" } else { "unpin" }, track.title);
     commit_undoable(player, Op::Pin { track: track.id, on }, label);
+}
+
+/// Put `track` in the crate, see `Session::crate_tracks`: not an edit of
+/// the queue, so not one to undo.
+pub fn to_crate(player: Player, track: RemoteTrack) {
+    commit(player, Op::Crate { track });
+}
+
+/// Take track `track_id` out of the crate.
+pub fn uncrate(player: Player, track_id: i64) {
+    commit(player, Op::Uncrate { track_id });
 }
 
 /// Take the row at `at` out of the queue. The listener can undo it as

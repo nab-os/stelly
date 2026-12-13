@@ -144,7 +144,7 @@ pub fn shown(choices: &[Choice], queue: &[RemoteTrack]) -> Vec<Choice> {
 /// there first so that it goes into a mix by its ways, see `drop_at`. The
 /// row is found again once the server has answered, the queue having maybe
 /// moved meanwhile.
-fn put_after(player: Player, generator: Generator, from: i64, track: RemoteTrack) {
+pub(super) fn put_after(player: Player, generator: Generator, from: i64, track: RemoteTrack) {
     let row = player.queue.peek().iter().position(|queued| queued.id == from);
     let Some(row) = row else { return };
     if row == *player.index.peek() {

@@ -1,6 +1,6 @@
 //! Dragging a track onto the queue, from any list of tracks: search results,
-//! album and playlist pages, favourites, the DJ view's shelf of candidates,
-//! the track page. While it is dragged, every gap still to come in the
+//! album and playlist pages, favourites, the DJ view's shelf of candidates
+//! and crate, the track page. While it is dragged, every gap still to come in the
 //! queue, and in the DJ view's timeline when it is showing, shows whether
 //! the track would mix in there: a marker, green, amber
 //! or red, with the score of the way in from the row before and the way out
@@ -184,6 +184,8 @@ pub fn use_mix_drag() {
                 Some("start") => {
                     let (id, menu) = track_of(&message);
                     let (Some(track_id), track) = known_track(library, &blocklist, id, menu.as_ref()) else { continue };
+                    // A crate's track may be none the space holds.
+                    let track = track.or_else(|| player.crate_tracks.peek().iter().find(|kept| kept.id == track_id).cloned());
                     let next = *count.peek() + 1;
                     count.set(next);
                     let in_dj = *library.view.peek() == super::library::View::Dj;

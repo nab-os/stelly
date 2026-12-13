@@ -355,6 +355,7 @@ fn Shell() -> Element {
         cuts: Signal::new(Vec::new()),
         picks: Signal::new(Vec::new()),
         pins: Signal::new(Vec::new()),
+        crate_tracks: Signal::new(Vec::new()),
         cut_why: Signal::new(Vec::new()),
         unfit: Signal::new(Vec::new()),
         undo: Signal::new(None),

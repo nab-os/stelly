@@ -15,8 +15,8 @@ use super::generate::{Generator, Mode, PathEnd};
 use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, toggle_pin,
-    Player,
+    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, to_crate, toggle_pin,
+    uncrate, Player,
 };
 use crate::session::GroupKind;
 use super::{glimpse, open_remote_track, space_track, Blocklist, LocalIds, MapView, Selection};
@@ -252,6 +252,7 @@ fn ShelfTrackItems(index: usize) -> Element {
             },
             "Add to queue"
         }
+        CrateItem { track: track.clone() }
         // A click on the row plays it, so the page is reached from here.
         button {
             class: "menu-item",
@@ -685,6 +686,31 @@ fn QueueItems(index: usize) -> Element {
     }
 }
 
+/// Put a track in the crate, to play at some point, or take it out when it
+/// is in it, see `Session::crate_tracks`.
+#[component]
+fn CrateItem(track: RemoteTrack) -> Element {
+    let player = use_context::<Player>();
+    let mut menu = use_context::<ContextMenu>().0;
+    let id = track.id;
+    let kept = player.crate_tracks.read().iter().any(|kept| kept.id == id);
+    rsx! {
+        button {
+            class: "menu-item",
+            title: if kept { "take it out of the DJ view's crate" } else { "keep it in the DJ view's crate, to play at some point" },
+            onclick: move |_| {
+                if kept {
+                    uncrate(player, id);
+                } else {
+                    to_crate(player, track.clone());
+                }
+                menu.set(None);
+            },
+            if kept { "Out of the crate" } else { "To the crate" }
+        }
+    }
+}
+
 /// The four ways to walk the space from a track, as things you ask for.
 ///
 /// A component rather than a helper because it reads three contexts, and a
@@ -884,6 +910,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             },
             "Add to queue"
         }
+        CrateItem { track: track.clone() }
 
         // The navigation verbs. These used to fire on their own the moment
         // anything was selected, which is why they are spelled out here:
