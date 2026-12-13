@@ -70,8 +70,14 @@ pub struct Incoming {
 /// `out_at.0`; clipped to the outgoing track, `0` to `length`. It goes on to
 /// the end of the outgoing lane.
 pub fn incoming_span(out_at: (f64, f64), into_at: (f64, f64), ratio: f64, length: f64) -> (f64, f64) {
-    let start = out_at.0 - into_at.0 * ratio;
-    (start.clamp(0.0, length), length)
+    (incoming_start(out_at, into_at, ratio).clamp(0.0, length), length)
+}
+
+/// Where the incoming track's first second lies in the outgoing track's
+/// seconds, before any clipping: negative when the phrase it comes in on is
+/// early enough that its start falls before the outgoing track's.
+pub fn incoming_start(out_at: (f64, f64), into_at: (f64, f64), ratio: f64) -> f64 {
+    out_at.0 - into_at.0 * ratio
 }
 
 /// Asks for a track's peaks until the server has them.
@@ -192,7 +198,7 @@ pub fn MixWave(
             }
         }
         if let Some(incoming) = incoming {
-            IncomingLane { incoming, seconds, window: coming.window }
+            IncomingLane { key: "{incoming.track_id}", incoming, seconds, window: coming.window }
         }
         div { class: "mix-wave-legend muted",
             span { i { class: "bar" } "bars" }
@@ -222,10 +228,9 @@ fn IncomingLane(incoming: Incoming, seconds: f64, window: Option<(f64, f64)>) ->
     let columns = 1000.0;
     let x = |t: f64| t / seconds * columns;
     let (shown_from, _) = incoming_span(incoming.out_at, incoming.into_at, incoming.ratio, seconds);
-    // Its first second, which lies before the outgoing track's start when the
-    // phrase it comes in on is early in it, and how wide each of its columns
-    // is on the outgoing track's axis.
-    let start = x(incoming.out_at.0 - incoming.into_at.0 * incoming.ratio);
+    // Its first second, which may lie before the outgoing track's start; the
+    // svg clips what does.
+    let start = x(incoming_start(incoming.out_at, incoming.into_at, incoming.ratio));
     let window = window.map(|(from, to)| (x(from), (x(to) - x(from)).max(0.0)));
     rsx! {
         div { class: "mix-wave mix-wave-in",
@@ -313,6 +318,11 @@ mod tests {
     fn a_slowed_incoming_track_is_drawn_longer() {
         let (start, _) = incoming_span((180.0, 212.0), (16.0, 48.0), 1.05, 300.0);
         assert!((start - (180.0 - 16.0 * 1.05)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_lane_starts_unclipped_where_the_track_begins() {
+        assert_eq!(incoming_start((10.0, 40.0), (30.0, 60.0), 1.0), -20.0);
     }
 
     #[test]
