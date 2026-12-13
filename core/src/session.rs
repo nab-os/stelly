@@ -1025,7 +1025,7 @@ impl Session {
             }
             Op::Remove { at } => self.remove(at),
             Op::Place { track, at, replace } => self.place(track, at, replace),
-            Op::Fill { from: after, to, tracks, kind } => self.fill(after, to, tracks, kind),
+            Op::Fill { from: row, to, tracks, kind } => self.fill(row, to, tracks, kind),
             Op::Move { from: at, to } => {
                 let length = self.queue.len();
                 if at < length && to < length && at != to {
@@ -1237,7 +1237,7 @@ impl Session {
             Op::Place { at, replace: false, .. } if *at == length && *at > self.index => None,
             Op::Place { at, .. } => row(*at),
             Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace).then_some(WOULD_CHANGE_PLAYING),
-            Op::Fill { from, to, .. } => self.fill_refused(*from, *to),
+            Op::Fill { from, to, tracks, kind } => self.fill_refused(*from, *to, tracks, kind.as_ref()),
             _ => None,
         }
     }
@@ -1245,10 +1245,18 @@ impl Session {
     /// Why a fill between rows `from` and `to` is refused, if it is, see
     /// `Op::Fill`: a row it replaces is being heard, or the way out of the
     /// track playing is when it fills right after it, else it names a row
-    /// played or not there, or rows the wrong way round.
-    fn fill_refused(&self, from: usize, to: usize) -> Option<&'static str> {
+    /// played or not there, or rows the wrong way round, or it is a mix one
+    /// of whose tracks the queue holds outside the rows it replaces: its
+    /// stream would play a track its rows leave out.
+    fn fill_refused(&self, from: usize, to: usize, tracks: &[RemoteTrack], kind: Option<&GroupKind>) -> Option<&'static str> {
         if to <= from || to >= self.queue.len() {
             return Some(QUEUE_CHANGED);
+        }
+        if matches!(kind, Some(GroupKind::Mix(_))) {
+            let kept = self.kept_by_fill(from, to);
+            if tracks.iter().any(|track| kept.contains(&track.identity())) {
+                return Some(QUEUE_CHANGED);
+            }
         }
         let heard = |row: usize| row == self.index || (row == self.index + 1 && self.mixing_out());
         if (from + 1..to).any(heard) || (from == self.index && self.mixing_out()) {
@@ -1776,13 +1784,19 @@ impl Session {
         self.queue_changed();
     }
 
+    /// What a fill between rows `from` and `to` keeps: every row but those
+    /// strictly between.
+    fn kept_by_fill(&self, from: usize, to: usize) -> HashSet<TrackIdentity> {
+        self.queue[..=from].iter().chain(&self.queue[to..]).map(|track| track.identity()).collect()
+    }
+
     /// See `Op::Fill`.
     fn fill(&mut self, from: usize, to: usize, tracks: Vec<RemoteTrack>, kind: Option<GroupKind>) {
-        if self.fill_refused(from, to).is_some() {
+        if self.fill_refused(from, to, &tracks, kind.as_ref()).is_some() {
             return;
         }
         let anchor = self.queue[from].id;
-        let mut kept: HashSet<TrackIdentity> = self.queue[..=from].iter().chain(&self.queue[to..]).map(|track| track.identity()).collect();
+        let mut kept = self.kept_by_fill(from, to);
         let new = unduplicated(tracks, &mut kept);
         self.queue.splice(from + 1..to, new.iter().cloned());
         match kind {
@@ -3433,7 +3447,7 @@ mod tests {
         let mut session = loaded(&[1, 2], 0);
         apply(&mut session, Op::Append { tracks: tracks(&[3, 4]), group: Some(album("A")) });
         apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
-        let back = vec![fill(1, 4, &[2, 3, 4], None)];
+        let back = vec![fill(1, 4, &[3, 4], None)];
         let edit = Op::Edit { edit: Box::new(fill(1, 4, &[7, 8], Some(GroupKind::Mix(mix())))), undo: undo("fill to 5", back, vec![(1, 2), (4, 5)]) };
         apply(&mut session, edit);
         apply(&mut session, Op::Jump { index: 2 });
@@ -3441,6 +3455,26 @@ mod tests {
         apply(&mut session, Op::Undo);
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
         assert_eq!(session.undone.as_deref(), Some("can't undo fill to 5: it would change what is playing"));
+    }
+
+    #[test]
+    fn a_mix_filled_in_with_a_track_queued_elsewhere_is_refused() {
+        // 1 played, 5 to come: either one in the mix is refused.
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 1);
+        let before = session.clone();
+        for queued in [1, 5] {
+            apply(&mut session, fill(2, 4, &[7, queued], Some(GroupKind::Mix(mix()))));
+            assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups), "{queued}");
+            assert_eq!(session.refuses(&fill(2, 4, &[7, queued], Some(GroupKind::Mix(mix())))), Some(QUEUE_CHANGED));
+        }
+        // A track of the rows it replaces may come back in it.
+        apply(&mut session, fill(2, 5, &[7, 4], Some(GroupKind::Mix(mix()))));
+        assert_eq!(ids(&session), vec![1, 2, 3, 7, 4, 6]);
+        // Anything but a mix goes on without the track queued elsewhere.
+        apply(&mut session, fill(3, 5, &[8, 6], Some(radio(1))));
+        assert_eq!(ids(&session), vec![1, 2, 3, 7, 8, 6]);
+        apply(&mut session, fill(4, 5, &[9, 1], None));
+        assert_eq!(ids(&session), vec![1, 2, 3, 7, 8, 9, 6]);
     }
 
     #[test]
