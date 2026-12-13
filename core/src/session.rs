@@ -797,7 +797,8 @@ impl Op {
     }
 
     /// Whether an undo could make the op: one of the edits the app undoes,
-    /// or puts back with, and nothing else. Only such an op goes in an undo
+    /// or puts back with, a crate track queued going back in the crate
+    /// among them, and nothing else. Only such an op goes in an undo
     /// entry, or in an `Op::Edit`.
     fn undo_could_make(&self) -> bool {
         matches!(
@@ -812,6 +813,7 @@ impl Op {
                 | Op::Picks { .. }
                 | Op::Unpicks { .. }
                 | Op::Pin { .. }
+                | Op::Crate { .. }
         )
     }
 }
@@ -3670,8 +3672,9 @@ mod tests {
         let mut session = loaded(&[1, 2], 1);
         apply(&mut session, Op::Crate { track: track(1) });
         assert_eq!(session.crate_tracks.len(), 1);
-        // Neither op is an undoable edit, but both are edits.
-        assert!(!Op::Crate { track: track(1) }.undo_could_make() && !Op::Uncrate { track_id: 1 }.undo_could_make());
+        // Both are edits; an undo puts a track it takes out of the queue
+        // back in the crate, see `Op::undo_could_make`.
+        assert!(Op::Crate { track: track(1) }.undo_could_make() && !Op::Uncrate { track_id: 1 }.undo_could_make());
         assert!(Op::Crate { track: track(1) }.edits() && Op::Uncrate { track_id: 1 }.edits());
     }
 

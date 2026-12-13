@@ -1183,7 +1183,8 @@ pub fn drop_at(player: Player, generator: Generator, at: usize, track: RemoteTra
 /// nothing, or is not an edit that is undone, or what it changed cannot be
 /// put back, the track playing or one played. Undone, the rows still to
 /// come are all back where they were, a track a mix took in from further on
-/// too, with the ways picked into and out of them and their pins.
+/// too, with the ways picked into and out of them and their pins, and a
+/// track the edit took out of the crate back in it.
 pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
     let after = applied(session, std::slice::from_ref(op))?;
     if (&after.queue, &after.groups, &after.picks, &after.pins) == (&session.queue, &session.groups, &session.picks, &session.pins) {
@@ -1223,6 +1224,11 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
     }
     for &track in session.pins.iter().filter(|track| !back.pins.contains(track)) {
         undo.ops.push(Op::Pin { track, on: true });
+    }
+    // A track the edit took out of the crate, by queueing it, goes back in
+    // once its row is out again.
+    for track in session.crate_tracks.iter().filter(|track| !after.crate_tracks.iter().any(|kept| kept.id == track.id)) {
+        undo.ops.push(Op::Crate { track: track.clone() });
     }
     Some(undo)
 }
@@ -1757,6 +1763,26 @@ mod tests {
         assert_eq!(session.queue, before.queue);
         // Nothing that does not change the queue is kept to undo.
         assert_eq!(undo_of(&session, &Op::Place { track: rows(&[12]).remove(0), at: 5, replace: false }, "put in 12".into()), None);
+    }
+
+    #[test]
+    fn undoing_putting_in_a_crate_track_puts_it_back_in_the_crate() {
+        let before = Session { crate_tracks: rows(&[8, 9]), ..mixing() };
+        let length = before.queue.len();
+        // Put in at the end, as the crate's button or a drop does.
+        let mut session = before.clone();
+        let undo = edit_and_undo(&mut session, Op::Place { track: rows(&[9]).remove(0), at: length, replace: false }, "put in 9");
+        assert_eq!(undo.ops.last(), Some(&Op::Crate { track: rows(&[9]).remove(0) }));
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![8, 9]);
+        // Put next, it comes back too.
+        let mut session = before.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[8]), group: None }, "put next 8");
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.crate_tracks.len(), 2);
+        // A track not from the crate leaves it as it was.
+        let undo = undo_of(&before, &Op::PlayNext { tracks: rows(&[7]), group: None }, "put next 7".into()).unwrap();
+        assert!(!undo.ops.iter().any(|op| matches!(op, Op::Crate { .. })));
     }
 
     #[test]
