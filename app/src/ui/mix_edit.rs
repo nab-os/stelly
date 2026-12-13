@@ -1025,10 +1025,16 @@ pub fn put_next(player: Player, generator: Generator, track: RemoteTrack) {
     match session.mixed(session.index) {
         Some(here) => mix_in(player, generator, here.group, track),
         None => {
-            let label = format!("mix in {}", track.title);
+            let label = put_next_label(&track.title);
             put_next_undoable(player, track, label);
         }
     }
+}
+
+/// What a plain put next is undone as: not mixed in, as a track put into
+/// the mix playing is, but put next.
+fn put_next_label(title: &str) -> String {
+    format!("put next {title}")
 }
 
 /// How a track dropped at row `at` goes in, the row before it being `from`:
@@ -1624,7 +1630,8 @@ mod tests {
         assert_eq!(session.picks, picked);
         // A track put next goes back out.
         let mut session = before.clone();
-        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[9]), group: None }, "mix in 9");
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[9]), group: None }, &put_next_label("9"));
+        assert_eq!(put_next_label("9"), "put next 9", "not mixed in outside a mix");
         assert_eq!(session.queue, before.queue);
         // Nothing that does not change the queue is kept to undo.
         assert_eq!(undo_of(&session, &Op::Place { track: rows(&[12]).remove(0), at: 5, replace: false }, "put in 12".into()), None);
