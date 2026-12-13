@@ -1047,7 +1047,16 @@ pub struct PairingGrant {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApiError {
     pub message: String,
+    /// Which refusal it is, for the few a client tells apart from the rest
+    /// of a status's: `NO_WAY`. Absent from the others, and from servers
+    /// older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
 }
+
+/// The code of `/api/mix/fill`'s refusal when there is no run from the one
+/// track to the other, see `ApiError::code`.
+pub const NO_WAY: &str = "no-way";
 
 #[cfg(test)]
 mod tests {

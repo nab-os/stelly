@@ -34,16 +34,27 @@ pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
 
-/// A handler's own 422: the request was understood and asked for something
-/// that cannot be done. Reads as any other refusal, and is kept apart so
-/// that a caller can tell it from one.
+/// A 422: the request was understood and asked for something that cannot be
+/// done, or axum could not read it. Reads as any other refusal, and is kept
+/// apart, with the handler's code for it if it gave one, so that a caller
+/// can tell which it is.
 #[derive(Debug)]
-struct Unprocessable(String);
+struct Unprocessable {
+    message: String,
+    code: Option<String>,
+}
 
 impl std::fmt::Display for Unprocessable {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(&self.0)
+        f.write_str(&self.message)
     }
+}
+
+/// Whether `err` is the fill route's own answer that there is no way there
+/// from here, by its code: not any 422, axum's own refusal of a body it
+/// cannot read included.
+fn no_way(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Unprocessable>().is_some_and(|refused| refused.code.as_deref() == Some(crate::api::NO_WAY))
 }
 
 impl std::error::Error for Unprocessable {}
@@ -147,9 +158,9 @@ impl Remote {
         }
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<ApiError>(&body)
-            .map(|e| e.message)
-            .unwrap_or(body);
+        let (message, code) = serde_json::from_str::<ApiError>(&body)
+            .map(|e| (e.message, e.code))
+            .unwrap_or((body, None));
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorised(format!(
@@ -174,7 +185,7 @@ impl Remote {
             return Err(NotFound(format!("server returned {status}: {message}")).into());
         }
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
-            return Err(Unprocessable(format!("server returned {status}: {message}")).into());
+            return Err(Unprocessable { message: format!("server returned {status}: {message}"), code }.into());
         }
         anyhow::bail!("server returned {status}: {message}")
     }
@@ -795,14 +806,14 @@ impl Remote {
     /// chooses, sounding like `like` if anything, leaving out `avoid`, a
     /// tempo moving at most `stretch` percent. `Unknown` when either end has
     /// no mix analysis, `NoWay` when there is no way there from here (the
-    /// only 422 the fill route answers with). An ask the server finds badly
-    /// made (400) is an error with its message.
+    /// fill route's 422 with that code). An ask the server finds badly made
+    /// (400), or cannot read at all, is an error with its message.
     pub async fn mix_fill(&self, from: i64, to: i64, between: usize, like: Option<String>, avoid: Vec<i64>, stretch: f64) -> Result<Fill> {
         let request = MixFillRequest { from, to, between, like, avoid, stretch };
         match self.post("/api/mix/fill", &request).await {
             Ok(plan) => Ok(Fill::Plan(plan)),
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(Fill::Unknown),
-            Err(err) if err.downcast_ref::<Unprocessable>().is_some() => Ok(Fill::NoWay),
+            Err(err) if no_way(&err) => Ok(Fill::NoWay),
             Err(err) => Err(err),
         }
     }
@@ -1264,6 +1275,17 @@ mod tests {
         .await
         .expect_err("nothing there to answer");
         (tries.into_inner(), err)
+    }
+
+    #[test]
+    fn only_the_fill_routes_own_no_way_reads_as_no_way() {
+        let refused = |code: Option<&str>| anyhow::Error::from(Unprocessable { message: "server returned 422".into(), code: code.map(str::to_string) });
+        assert!(no_way(&refused(Some(crate::api::NO_WAY))));
+        assert!(!no_way(&refused(None)), "axum's own, a body it could not read");
+        assert!(!no_way(&refused(Some("other"))));
+        assert!(!no_way(&anyhow::anyhow!("server returned 500")));
+        let said: ApiError = serde_json::from_str(r#"{"message":"no way there from here","code":"no-way"}"#).unwrap();
+        assert_eq!(said.code.as_deref(), Some(crate::api::NO_WAY));
     }
 
     #[tokio::test]

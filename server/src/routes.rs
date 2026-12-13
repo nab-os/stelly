@@ -1269,7 +1269,7 @@ fn refusal(refused: crate::bridges::Refused) -> Failure {
     match refused {
         Refused::Nowhere => Failure::unprocessable("ask for a track before or after, or both"),
         Refused::Unknown(id) => Failure::not_found(format!("track {id} has no mix analysis")),
-        Refused::NoWay => Failure::unprocessable("no way there from here"),
+        Refused::NoWay => Failure::unprocessable("no way there from here").with_code(stelly_core::api::NO_WAY),
     }
 }
 
@@ -1658,6 +1658,20 @@ mod tests {
         let mut headers = HeaderMap::new();
         headers.insert(name, value.parse().unwrap());
         headers
+    }
+
+    #[tokio::test]
+    async fn no_way_there_is_told_apart_from_other_refusals() {
+        use crate::bridges::Refused;
+        let body = |failure: Failure| async move {
+            let response = failure.into_response();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<stelly_core::api::ApiError>(&bytes).unwrap()
+        };
+        let no_way = body(refusal(Refused::NoWay)).await;
+        assert_eq!((no_way.message.as_str(), no_way.code.as_deref()), ("no way there from here", Some(stelly_core::api::NO_WAY)));
+        assert_eq!(body(refusal(Refused::Nowhere)).await.code, None);
     }
 
     #[test]

@@ -88,6 +88,7 @@ pub struct AppState {
 pub struct Failure {
     status: StatusCode,
     message: String,
+    code: Option<&'static str>,
 }
 
 impl Failure {
@@ -100,6 +101,7 @@ impl Failure {
         Self {
             status: StatusCode::UNAUTHORIZED,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -107,6 +109,7 @@ impl Failure {
         Self {
             status: StatusCode::FORBIDDEN,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -114,6 +117,7 @@ impl Failure {
         Self {
             status: StatusCode::NOT_FOUND,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -121,6 +125,7 @@ impl Failure {
         Self {
             status: StatusCode::BAD_REQUEST,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -128,6 +133,7 @@ impl Failure {
         Self {
             status: StatusCode::CONFLICT,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -135,6 +141,7 @@ impl Failure {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -142,7 +149,14 @@ impl Failure {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: message.into(),
+            code: None,
         }
+    }
+
+    /// The same failure, told apart from others of its status by `code`, see
+    /// `ApiError::code`.
+    pub fn with_code(self, code: &'static str) -> Self {
+        Self { code: Some(code), ..self }
     }
 }
 
@@ -154,6 +168,7 @@ impl From<anyhow::Error> for Failure {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: format!("{err:#}"),
+            code: None,
         }
     }
 }
@@ -164,6 +179,7 @@ impl IntoResponse for Failure {
             self.status,
             axum::Json(stelly_core::api::ApiError {
                 message: self.message,
+                code: self.code.map(str::to_string),
             }),
         )
             .into_response()
