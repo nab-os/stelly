@@ -265,12 +265,12 @@ pub fn planned(session: &Session, row: usize) -> Planned {
 }
 
 /// The track the listener's plan ends at: the one after the furthest gap of
-/// the rows still to come that is theirs or a mix's, among all of them and
+/// the rows still to come that is theirs, a mix's or into a pin they set, among all of them and
 /// not only those shown. `None` when nothing is planned.
 pub fn last_planned(session: &Session) -> Option<i64> {
     (session.index..session.queue.len().saturating_sub(1))
         .rev()
-        .find(|&row| matches!(planned(session, row), Planned::Yours | Planned::Mix))
+        .find(|&row| matches!(planned(session, row), Planned::Yours | Planned::Mix | Planned::Pinned))
         .map(|row| session.queue[row + 1].id)
 }
 
@@ -702,18 +702,58 @@ fn DjControls() -> Element {
     }
 }
 
+/// What the render ahead control offers, given where the plan ends and where
+/// the server renders to now.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Ahead {
+    /// Nothing is planned, so nothing to render ahead.
+    Nothing,
+    /// Rendering to the track set and the plan goes no further.
+    UpToDate,
+    /// Render as far as this track, nothing being set.
+    Render(i64),
+    /// Render further, to this track, past the one set.
+    Extend(i64),
+}
+
+/// The offer for a queue whose plan ends at `target` while `until` is set.
+pub fn ahead(queue: &[RemoteTrack], target: Option<i64>, until: Option<i64>) -> Ahead {
+    let row = |id: i64| queue.iter().position(|track| track.id == id);
+    match (target, until.and_then(row)) {
+        (None, None) => Ahead::Nothing,
+        (None, Some(_)) => Ahead::UpToDate,
+        (Some(target), None) => Ahead::Render(target),
+        (Some(target), Some(set)) => match row(target) {
+            Some(at) if at > set => Ahead::Extend(target),
+            _ => Ahead::UpToDate,
+        },
+    }
+}
+
 /// Have the server render the mixed queue as far as the listener has planned
 /// it, so those transitions are ready to hear: the control, and while it is
-/// set, where it renders to and a way to stop.
+/// set, where it renders to, a way to stop and one to go further when the
+/// plan has grown.
 #[component]
 fn RenderAhead() -> Element {
     let player = use_context::<Player>();
-    let session = player.session();
-    let target = last_planned(&session);
-    let title = session.plan_until.and_then(|id| session.queue.iter().find(|track| track.id == id)).map(|track| track.title.clone());
+    // Drawn again only when the plan's end or what is set changes, not on
+    // every edit of the session.
+    let target = use_memo(move || last_planned(&player.session()));
+    let offer = ahead(&player.queue.read(), target(), *player.plan_until.read());
+    let title_of = move |id: i64| player.queue.read().iter().find(|track| track.id == id).map(|track| track.title.clone()).unwrap_or_default();
+    let until = (*player.plan_until.read()).map(title_of);
     rsx! {
-        if let Some(said) = title {
+        if let Some(said) = until {
             span { class: "muted", "rendering ahead to {said}" }
+            if let Ahead::Extend(to) = offer {
+                button {
+                    class: "chip",
+                    title: "the plan goes further now: have the server render as far as that",
+                    onclick: move |_| plan_until(player, Some(to)),
+                    "extend to {title_of(to)}"
+                }
+            }
             button {
                 class: "chip",
                 title: "go back to rendering only the next ten minutes",
@@ -723,13 +763,17 @@ fn RenderAhead() -> Element {
         } else {
             button {
                 class: "chip",
-                disabled: target.is_none(),
-                title: if target.is_some() {
-                    "have the server render the mixed queue as far as you have planned it"
-                } else {
+                disabled: offer == Ahead::Nothing,
+                title: if offer == Ahead::Nothing {
                     "nothing is planned ahead to render: pick or mix a way first"
+                } else {
+                    "have the server render the mixed queue as far as you have planned it"
                 },
-                onclick: move |_| plan_until(player, target),
+                onclick: move |_| {
+                    if let Ahead::Render(to) = offer {
+                        plan_until(player, Some(to));
+                    }
+                },
                 "render ahead"
             }
         }
@@ -1304,6 +1348,10 @@ mod tests {
         assert_eq!(last_planned(&session), Some(13));
         session.picks = vec![Pick { from: 13, to: 5, way: None }];
         assert_eq!(last_planned(&session), Some(5));
+        // A pin is a target too, so is the way into it.
+        session.picks.clear();
+        session.pins = vec![5];
+        assert_eq!(last_planned(&session), Some(5));
         // Played past, a gap no longer counts.
         session.index = 4;
         assert_eq!(last_planned(&session), None);
@@ -1314,6 +1362,17 @@ mod tests {
         let session = Session { queue: (1..5).map(track).collect(), mixed: true, ..Session::default() };
         assert_eq!(last_planned(&session), None);
         assert_eq!(last_planned(&Session::default()), None);
+    }
+
+    #[test]
+    fn render_ahead_offers_what_the_plan_calls_for() {
+        let queue: Vec<RemoteTrack> = (1..6).map(track).collect();
+        assert_eq!(ahead(&queue, None, None), Ahead::Nothing);
+        assert_eq!(ahead(&queue, Some(3), None), Ahead::Render(3));
+        assert_eq!(ahead(&queue, Some(5), Some(3)), Ahead::Extend(5));
+        assert_eq!(ahead(&queue, Some(3), Some(3)), Ahead::UpToDate);
+        assert_eq!(ahead(&queue, Some(2), Some(3)), Ahead::UpToDate);
+        assert_eq!(ahead(&queue, None, Some(3)), Ahead::UpToDate);
     }
 
     fn session() -> Session {
