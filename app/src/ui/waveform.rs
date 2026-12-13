@@ -50,19 +50,32 @@ impl Along {
     }
 }
 
-#[component]
-pub fn MixWave(
-    track_id: i64,
-    summary: MixSummary,
-    /// The transition out of it, drawn over it.
-    #[props(default)]
-    coming: Option<Coming>,
-    /// How its line follows a stream rather than the track itself; a click
-    /// seeks only when the track plays itself.
-    #[props(default)]
-    along: Option<Along>,
-) -> Element {
-    let player = use_context::<Player>();
+/// The track mixed into, drawn under the one playing: its peaks, where its
+/// phrase mixed into starts (`into_at`, its own seconds) and how much slower
+/// it plays than its own tempo (`ratio`, above 1 it is slowed), where the
+/// outgoing phrase it lines up with starts and ends (`out_at`, the outgoing
+/// track's seconds) and how long it is (`seconds`).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Incoming {
+    pub track_id: i64,
+    pub into_at: (f64, f64),
+    pub ratio: f64,
+    pub out_at: (f64, f64),
+    pub seconds: f64,
+}
+
+/// Where in the outgoing track's seconds the incoming lane's drawn audio
+/// starts and ends: the incoming track's own seconds scaled by `ratio`,
+/// since it plays that much slower, and placed so that `into_at.0` lies under
+/// `out_at.0`; clipped to the outgoing track, `0` to `length`. It goes on to
+/// the end of the outgoing lane.
+pub fn incoming_span(out_at: (f64, f64), into_at: (f64, f64), ratio: f64, length: f64) -> (f64, f64) {
+    let start = out_at.0 - into_at.0 * ratio;
+    (start.clamp(0.0, length), length)
+}
+
+/// Asks for a track's peaks until the server has them.
+fn use_peaks(track_id: i64) -> Signal<Option<Result<Rc<Vec<u8>>, String>>> {
     let mut peaks = use_signal(|| None::<Result<Rc<Vec<u8>>, String>>);
     // The server makes the peaks of a track analysed before it kept them on
     // the first ask, and says so with nothing: asked again until they come.
@@ -75,6 +88,26 @@ pub fn MixWave(
             }
         }
     });
+    peaks
+}
+
+#[component]
+pub fn MixWave(
+    track_id: i64,
+    summary: MixSummary,
+    /// The transition out of it, drawn over it.
+    #[props(default)]
+    coming: Option<Coming>,
+    /// How its line follows a stream rather than the track itself; a click
+    /// seeks only when the track plays itself.
+    #[props(default)]
+    along: Option<Along>,
+    /// The track mixed into, drawn under it.
+    #[props(default)]
+    incoming: Option<Incoming>,
+) -> Element {
+    let player = use_context::<Player>();
+    let peaks = use_peaks(track_id);
     // The strokes, worked out once per waveform rather than on every move of
     // the playhead.
     let drawn = use_memo(move || match &*peaks.read() {
@@ -158,6 +191,9 @@ pub fn MixWave(
                 Playhead { seconds, along }
             }
         }
+        if let Some(incoming) = incoming {
+            IncomingLane { incoming, seconds, window: coming.window }
+        }
         div { class: "mix-wave-legend muted",
             span { i { class: "bar" } "bars" }
             span { i { class: "phrase" } "8-bar phrases" }
@@ -169,6 +205,42 @@ pub fn MixWave(
             if swap.is_some() {
                 span { i { class: "swap" } "bass swap" }
             }
+        }
+    }
+}
+
+/// The incoming track's lane under the outgoing waveform, thinner, on the
+/// outgoing track's time axis: `seconds` long, with the transition `window`
+/// shaded across it as across the lane above.
+#[component]
+fn IncomingLane(incoming: Incoming, seconds: f64, window: Option<(f64, f64)>) -> Element {
+    let peaks = use_peaks(incoming.track_id);
+    let drawn = use_memo(move || match &*peaks.read() {
+        Some(Ok(peaks)) => Some(strokes(peaks)),
+        _ => None,
+    });
+    let columns = 1000.0;
+    let x = |t: f64| t / seconds * columns;
+    let (shown_from, _) = incoming_span(incoming.out_at, incoming.into_at, incoming.ratio, seconds);
+    // Its first second, which lies before the outgoing track's start when the
+    // phrase it comes in on is early in it, and how wide each of its columns
+    // is on the outgoing track's axis.
+    let start = x(incoming.out_at.0 - incoming.into_at.0 * incoming.ratio);
+    let window = window.map(|(from, to)| (x(from), (x(to) - x(from)).max(0.0)));
+    rsx! {
+        div { class: "mix-wave mix-wave-in",
+            svg { view_box: "0 0 {columns} 100", preserve_aspect_ratio: "none",
+                if let Some((from, width)) = window {
+                    rect { class: "mix-out", x: "{from}", y: "0", width: "{width}", height: "100" }
+                }
+                if let Some(drawn) = &*drawn.read() {
+                    g { transform: "translate({start} 0) scale({x(incoming.seconds * incoming.ratio) / drawn.columns.max(1) as f64} 1)",
+                        path { class: "peak", d: "{drawn.peaks}" }
+                        path { class: "rms", d: "{drawn.rms}" }
+                    }
+                }
+            }
+            span { class: "mix-wave-tag", style: "left: {x(shown_from) / columns * 100.0:.3}%", "coming in" }
         }
     }
 }
@@ -230,5 +302,23 @@ mod tests {
         assert_eq!(drawn.columns, 2);
         assert_eq!(drawn.peaks, "M0.5 2.0V98.0M1.5 49.6V50.4");
         assert_eq!(drawn.rms, "M0.5 49.6V50.4M1.5 2.0V98.0");
+    }
+
+    #[test]
+    fn the_incoming_lane_starts_under_the_way_out() {
+        assert_eq!(incoming_span((180.0, 212.0), (16.0, 48.0), 1.0, 300.0), (164.0, 300.0));
+    }
+
+    #[test]
+    fn a_slowed_incoming_track_is_drawn_longer() {
+        let (start, _) = incoming_span((180.0, 212.0), (16.0, 48.0), 1.05, 300.0);
+        assert!((start - (180.0 - 16.0 * 1.05)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn the_lane_is_clipped_to_the_track() {
+        assert_eq!(incoming_span((10.0, 40.0), (30.0, 60.0), 1.0, 300.0), (0.0, 300.0));
+        assert_eq!(incoming_span((290.0, 300.0), (0.0, 8.0), 1.0, 295.0), (290.0, 295.0));
+        assert_eq!(incoming_span((400.0, 410.0), (0.0, 8.0), 1.0, 300.0), (300.0, 300.0));
     }
 }

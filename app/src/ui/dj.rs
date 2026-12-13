@@ -41,7 +41,7 @@ use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{use_previews, Hear, HearLine};
 use super::player::{set_cut, set_mixed, undo_edit, Player};
-use super::waveform::{Along, Coming, MixWave};
+use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
@@ -408,6 +408,22 @@ fn use_undone(player: Player) -> Signal<Option<(u64, String)>> {
     shown
 }
 
+/// The track the playing one mixes into, for its lane under the waveform:
+/// when the way out is known and the track's length is.
+fn incoming_of(session: &Session) -> Option<Incoming> {
+    let Some(Link::Mixed(Some(way))) = link(session, session.index) else {
+        return None;
+    };
+    let next = session.queue.get(session.index + 1).filter(|next| next.id == way.to)?;
+    Some(Incoming {
+        track_id: way.to,
+        into_at: way.into_at,
+        ratio: way.ratio,
+        out_at: way.out_at,
+        seconds: next.duration? as f64,
+    })
+}
+
 /// The track playing: its waveform with the transition out of it, its line,
 /// and the countdown. Keyed by the track where it is drawn.
 #[component]
@@ -417,6 +433,7 @@ fn NowDeck(track: RemoteTrack) -> Element {
     let session = session_of(player);
     let out = outgoing(&session);
     let next = session.queue.get(session.index + 1).cloned();
+    let incoming = incoming_of(&session);
     let how = match session.streamed(session.index) {
         Some(_) if session.mixed(session.index).is_some() => {
             let group = session.mixed(session.index).map(|mixed| mixed.group);
@@ -447,7 +464,7 @@ fn NowDeck(track: RemoteTrack) -> Element {
             }
             match &*state.read() {
                 Some(Ok(MixState::Analysed { summary })) => rsx! {
-                    MixWave { track_id: track.id, summary: (**summary).clone(), coming: out.coming, along: out.along }
+                    MixWave { track_id: track.id, summary: (**summary).clone(), coming: out.coming, along: out.along, incoming }
                 },
                 Some(Ok(MixState::Queued { .. } | MixState::Analysing)) => rsx! {
                     p { class: "muted dj-now-note", "being analysed for mixing: its waveform comes once it is" }

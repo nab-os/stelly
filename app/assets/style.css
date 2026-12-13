@@ -2237,6 +2237,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-now-text .title { font-size: 16px; font-weight: 600; }
 .dj-now-note { margin: 0; }
 .dj-now .mix-wave { height: 120px; }
+.dj-now .mix-wave.mix-wave-in { height: 56px; margin-top: -4px; }
 .dj-countdown { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 40%; text-align: right; }
 .dj-countdown-time { font-size: 18px; color: var(--accent); font-variant-numeric: tabular-nums; }
 .dj-mix-now { flex: none; }
