@@ -43,6 +43,9 @@ pub struct Player {
     pub pins: Signal<Vec<i64>>,
     /// The tracks kept to play at some point, see `Session::crate_tracks`.
     pub crate_tracks: Signal<Vec<RemoteTrack>>,
+    /// The track the server is to render the mixed queue as far as, see
+    /// `Session::plan_until`.
+    pub plan_until: Signal<Option<i64>>,
     /// Why the server cuts each track of `cuts`, and which picks it set
     /// aside, see `Session::cut_why` and `Session::unfit`.
     pub cut_why: Signal<Vec<(i64, CutWhy)>>,
@@ -119,6 +122,7 @@ impl Player {
             picks: self.picks.read().clone(),
             pins: self.pins.read().clone(),
             crate_tracks: self.crate_tracks.read().clone(),
+            plan_until: *self.plan_until.read(),
             mixed: *self.mixed.read(),
             index: *self.index.read(),
             position: self.position.peek().0,
@@ -139,6 +143,7 @@ impl Player {
             picks: self.picks.peek().clone(),
             pins: self.pins.peek().clone(),
             crate_tracks: self.crate_tracks.peek().clone(),
+            plan_until: *self.plan_until.peek(),
             mixed: *self.mixed.peek(),
             index: *self.index.peek(),
             position: self.position.peek().0,
@@ -536,6 +541,7 @@ fn show(mut player: Player) {
     set_if_changed(player.picks, session.picks.clone());
     set_if_changed(player.pins, session.pins.clone());
     set_if_changed(player.crate_tracks, session.crate_tracks.clone());
+    set_if_changed(player.plan_until, session.plan_until);
     set_if_changed(player.cut_why, session.cut_why.clone());
     set_if_changed(player.unfit, session.unfit.clone());
     set_if_changed(player.undo, session.undo_top.clone());
@@ -1618,6 +1624,13 @@ pub fn to_crate(player: Player, track: RemoteTrack) {
 /// Take track `track_id` out of the crate.
 pub fn uncrate(player: Player, track_id: i64) {
     commit(player, Op::Uncrate { track_id });
+}
+
+/// Have the server render the mixed queue as far as track `track`, or only
+/// the usual ten minutes for `None`, see `Session::plan_until`: not an edit
+/// of the queue, so not one to undo.
+pub fn plan_until(player: Player, track: Option<i64>) {
+    commit(player, Op::PlanUntil { track });
 }
 
 /// Take the row at `at` out of the queue. The listener can undo it as

@@ -58,7 +58,7 @@ use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_ro
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{is_heard, is_rehearsing, use_previews, use_rehearse, use_shared, Hear, HearLine};
-use super::player::{pick_ways, set_cut, set_mixed, toggle_pin, undo_edit, Player};
+use super::player::{pick_ways, plan_until, set_cut, set_mixed, toggle_pin, undo_edit, Player};
 use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
@@ -262,6 +262,16 @@ pub fn planned(session: &Session, row: usize) -> Planned {
     } else {
         Planned::None
     }
+}
+
+/// The track the listener's plan ends at: the one after the furthest gap of
+/// the rows still to come that is theirs or a mix's, among all of them and
+/// not only those shown. `None` when nothing is planned.
+pub fn last_planned(session: &Session) -> Option<i64> {
+    (session.index..session.queue.len().saturating_sub(1))
+        .rev()
+        .find(|&row| matches!(planned(session, row), Planned::Yours | Planned::Mix))
+        .map(|row| session.queue[row + 1].id)
 }
 
 /// Whether a gap is the server's to plan still, into a pin or not.
@@ -684,6 +694,43 @@ fn DjControls() -> Element {
             }
             if let Some((_, said)) = undone.read().clone() {
                 span { class: "muted", "{said}" }
+            }
+            if mixed {
+                RenderAhead {}
+            }
+        }
+    }
+}
+
+/// Have the server render the mixed queue as far as the listener has planned
+/// it, so those transitions are ready to hear: the control, and while it is
+/// set, where it renders to and a way to stop.
+#[component]
+fn RenderAhead() -> Element {
+    let player = use_context::<Player>();
+    let session = player.session();
+    let target = last_planned(&session);
+    let title = session.plan_until.and_then(|id| session.queue.iter().find(|track| track.id == id)).map(|track| track.title.clone());
+    rsx! {
+        if let Some(said) = title {
+            span { class: "muted", "rendering ahead to {said}" }
+            button {
+                class: "chip",
+                title: "go back to rendering only the next ten minutes",
+                onclick: move |_| plan_until(player, None),
+                "stop"
+            }
+        } else {
+            button {
+                class: "chip",
+                disabled: target.is_none(),
+                title: if target.is_some() {
+                    "have the server render the mixed queue as far as you have planned it"
+                } else {
+                    "nothing is planned ahead to render: pick or mix a way first"
+                },
+                onclick: move |_| plan_until(player, target),
+                "render ahead"
             }
         }
     }
@@ -1246,6 +1293,27 @@ mod tests {
         cues[2].swap = None;
         let way = |to| MixWay { to, score: 0.7, ratio: 1.0, key_steps: Some(1), out_at: (120.0, 150.0), ..MixWay::default() };
         MixSegment { key: "k".into(), seconds: 330.0, cues, ways: vec![way(12), way(13)], ..MixSegment::default() }
+    }
+
+    #[test]
+    fn the_last_planned_track_is_after_the_furthest_planned_gap() {
+        // The mix's own ways 11 to 12 and 12 to 13 are planned; a pick of 13
+        // to 5 is the furthest.
+        let mut session = session();
+        session.mixed = true;
+        assert_eq!(last_planned(&session), Some(13));
+        session.picks = vec![Pick { from: 13, to: 5, way: None }];
+        assert_eq!(last_planned(&session), Some(5));
+        // Played past, a gap no longer counts.
+        session.index = 4;
+        assert_eq!(last_planned(&session), None);
+    }
+
+    #[test]
+    fn with_nothing_planned_there_is_nothing_to_render_ahead() {
+        let session = Session { queue: (1..5).map(track).collect(), mixed: true, ..Session::default() };
+        assert_eq!(last_planned(&session), None);
+        assert_eq!(last_planned(&Session::default()), None);
     }
 
     fn session() -> Session {
