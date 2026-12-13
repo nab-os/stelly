@@ -350,8 +350,14 @@ pub fn outgoing(session: &Session) -> Outgoing {
     };
     let along = Along { start: streamed.start, own: cue.own };
     let ends_at = Some(streamed.length());
+    // The track before it in the stream mixed into it there: where it came in.
+    let came = streamed
+        .cue
+        .checked_sub(1)
+        .and_then(|before| streamed.render.cues.get(before)?.transition)
+        .and_then(|(from, to)| Some((along.own_of(from)?, along.own_of(to)?)));
     if !matches!(link(session, session.index), Some(Link::Mixed(_))) {
-        return Outgoing { along: Some(along), ends_at, ..Outgoing::default() };
+        return Outgoing { coming: Coming { came, ..Coming::default() }, along: Some(along), ends_at, ..Outgoing::default() };
     }
     let window = cue
         .transition
@@ -359,7 +365,7 @@ pub fn outgoing(session: &Session) -> Outgoing {
         .or_else(|| streamed.render.ways.get(streamed.cue).map(|way| way.out_at));
     let swap = cue.swap.and_then(|at| along.own_of(at));
     Outgoing {
-        coming: Coming { window, swap },
+        coming: Coming { window, swap, came },
         along: Some(along),
         mixes_at: cue.transition.map(|(from, _)| from - streamed.start),
         swaps_at: ends_at,
@@ -1510,6 +1516,20 @@ mod tests {
     }
 
     #[test]
+    fn the_transition_in_is_placed_in_the_tracks_own_seconds() {
+        let mut session = session();
+        // 11 is the stream's first: nothing mixed into it there.
+        assert_eq!(outgoing(&session).coming.came, None);
+        // 11 mixes into 12 from 100 to 130 of the stream; 12's own second x
+        // is the stream's 80 + x, so it came in over its own 20 to 50.
+        session.index = 2;
+        assert_eq!(outgoing(&session).coming.came, Some((20.0, 50.0)));
+        // And 12 into 13 over 13's own 20 to 50 likewise.
+        session.index = 3;
+        assert_eq!(outgoing(&session).coming.came, Some((20.0, 50.0)));
+    }
+
+    #[test]
     fn the_transition_out_is_placed_in_the_tracks_own_seconds() {
         let mut session = session();
         // 11 plays its part from 0 to its swap at 115; it mixes out from
@@ -1531,7 +1551,7 @@ mod tests {
         // runs from the swap into it, 215, to the stream's end, 330.
         session.index = 3;
         let out = outgoing(&session);
-        assert_eq!(out.coming, Coming::default());
+        assert_eq!((out.coming.window, out.coming.swap), (None, None));
         assert!(out.along.is_some(), "still on the stream");
         assert_eq!(countdown(&out, 10.0, length, false).as_deref(), Some("ends in 1:45"));
 

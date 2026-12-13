@@ -26,6 +26,9 @@ const POLL: Duration = Duration::from_secs(3);
 pub struct Coming {
     pub window: Option<(f64, f64)>,
     pub swap: Option<f64>,
+    /// Where the track before mixed into this one, in this one's own
+    /// seconds: where it was entered.
+    pub came: Option<(f64, f64)>,
 }
 
 /// Where the track playing is in its own seconds while it plays from a
@@ -181,6 +184,7 @@ pub fn MixWave(
     let seekable = playing && along.is_none();
     let coming = coming.unwrap_or_default();
     let window = coming.window.map(|(from, to)| (x(from), (x(to) - x(from)).max(0.0)));
+    let came = coming.came.map(|(from, to)| (x(from), (x(to) - x(from)).max(0.0)));
     let swap = coming.swap.map(x);
     let seek = move |evt: MouseEvent| {
         if !seekable {
@@ -205,6 +209,9 @@ pub fn MixWave(
             svg {
                 view_box: "0 0 {columns} 100",
                 preserve_aspect_ratio: "none",
+                if let Some((left, width)) = came {
+                    rect { class: "mix-in", x: "{left}", y: "0", width: "{width}", height: "100" }
+                }
                 if let Some((left, width)) = window {
                     rect { class: "mix-out", x: "{left}", y: "0", width: "{width}", height: "100" }
                 }
@@ -227,6 +234,9 @@ pub fn MixWave(
                 if let Some(at) = swap {
                     line { class: "swap", x1: "{at}", x2: "{at}", y1: "0", y2: "100" }
                 }
+            }
+            if let Some((left, _)) = came {
+                span { class: "mix-wave-tag came", style: "left: {left / columns as f64 * 100.0:.3}%", "came in" }
             }
             if let Some((left, _)) = window {
                 span { class: "mix-wave-tag", style: "left: {left / columns as f64 * 100.0:.3}%", "next in" }
@@ -253,6 +263,9 @@ pub fn MixWave(
             span { i { class: "phrase" } "8-bar phrases" }
             span { i { class: "section" } "sections" }
             span { i { class: "drop" } "drops" }
+            if came.is_some() {
+                span { i { class: "mix-in" } "mixed in" }
+            }
             if window.is_some() {
                 span { i { class: "mix-out" } "mixing out" }
             }

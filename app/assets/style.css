@@ -2217,6 +2217,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    view: the stretch where it mixes out shaded in the accent, which is where
    the next track comes in, and the bass swap a dashed green line. */
 .mix-wave .mix-out { fill: rgba(122, 162, 247, 0.16); stroke: none; }
+/* Where the track before mixed into this one: its way in, in green. */
+.mix-wave .mix-in { fill: rgba(158, 206, 106, 0.16); stroke: none; }
 .mix-wave .swap { stroke: var(--path-a); stroke-width: 2; stroke-dasharray: 4 3; }
 .mix-wave-tag {
   position: absolute;
@@ -2228,6 +2230,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   pointer-events: none;
 }
 .mix-wave-tag.swap { top: auto; bottom: 3px; color: var(--path-a); }
+.mix-wave-tag.came { color: #9ece6a; }
+.mix-wave-legend i.mix-in { height: 8px; background: rgba(158, 206, 106, 0.5); }
 .mix-wave-legend i.mix-out { height: 8px; background: rgba(122, 162, 247, 0.5); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
