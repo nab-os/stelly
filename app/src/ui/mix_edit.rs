@@ -1683,8 +1683,7 @@ mod tests {
         // When the rows a drop left have changed since, it is not undone.
         let drop = Op::Section { tracks: rows(&[11, 13]), kind: GroupKind::Mix(replanned(&[11, 13], "again")), replace: Some(2) };
         let undo = undo_of(&session, &drop, "drop 12".into()).unwrap();
-        apply(&mut session, drop);
-        apply(&mut session, Op::Remember { undo });
+        apply(&mut session, Op::Edit { edit: Box::new(drop), undo });
         apply(&mut session, Op::Remove { at: 2 });
         apply(&mut session, Op::Undo);
         assert!(session.undone.as_deref().is_some_and(|said| said.starts_with("can't undo drop 12")));

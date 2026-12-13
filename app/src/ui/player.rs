@@ -46,7 +46,7 @@ pub struct Player {
     pub cut_why: Signal<Vec<(i64, CutWhy)>>,
     pub unfit: Signal<Vec<i64>>,
     /// The label of the edit an undo would undo, the top of the session's
-    /// undo stack, see `Session::undo`.
+    /// undo stack, see `Session::undo_top`.
     pub undo: Signal<Option<String>>,
     /// What the last undo came to, see `Session::undone`, with when it was
     /// asked for, `Session::undone_at`.
@@ -491,7 +491,7 @@ fn show(mut player: Player) {
     set_if_changed(player.pins, session.pins.clone());
     set_if_changed(player.cut_why, session.cut_why.clone());
     set_if_changed(player.unfit, session.unfit.clone());
-    set_if_changed(player.undo, session.undo.last().map(|entry| entry.label.clone()));
+    set_if_changed(player.undo, session.undo_top.clone());
     set_if_changed(player.undone, session.undone.clone().map(|said| (session.undone_at, said)));
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);

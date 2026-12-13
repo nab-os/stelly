@@ -110,10 +110,17 @@ pub struct Session {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<i64>,
     /// The last edits that can be undone, the latest last, at most
-    /// `UNDO_KEPT` of them. An entry a build does not understand is dropped
-    /// on reading rather than failing the session.
-    #[serde(default, skip_serializing_if = "Vec::is_empty", deserialize_with = "understood")]
+    /// `UNDO_KEPT` of them. The server's own: never sent, as every device
+    /// needs only `undo_top` and `undo_len`, and never read, so a device's
+    /// copy holds only the edits it made since the server's last word.
+    #[serde(skip)]
     pub undo: Vec<Undo>,
+    /// The label of the edit on top of `undo`, what an undo would undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_top: Option<String>,
+    /// How many edits `undo` holds.
+    #[serde(default, skip_serializing_if = "is_zero_len")]
+    pub undo_len: usize,
     /// What the last op, when it was an `Op::Undo`, came to: what it undid,
     /// or why it could not. Cleared by the next op applied.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -125,6 +132,10 @@ pub struct Session {
 }
 
 fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_zero_len(value: &usize) -> bool {
     *value == 0
 }
 
@@ -150,13 +161,6 @@ pub struct Undo {
     pub ops: Vec<Op>,
     #[serde(default)]
     pub expect: Vec<(usize, i64)>,
-}
-
-/// The undo entries of a session as written, but those this build cannot
-/// read, an op from a newer build in one say.
-fn understood<'de, D: serde::Deserializer<'de>>(deserializer: D) -> Result<Vec<Undo>, D::Error> {
-    let entries: Vec<serde_json::Value> = Deserialize::deserialize(deserializer)?;
-    Ok(entries.into_iter().filter_map(|entry| serde_json::from_value(entry).ok()).collect())
 }
 
 /// How a mixed queue cuts its tracks into each other, see `Session::mixed`.
@@ -684,8 +688,6 @@ pub enum Op {
     Unpick { from: i64, to: i64 },
     /// Pin a track the queue holds, or unpin it, see `Session::pins`.
     Pin { track: i64, on: bool },
-    /// Keep how to undo an edit just made, on top of the undo stack.
-    Remember { undo: Undo },
     /// Make the edit `edit` as it would be made alone, and keep `undo` on
     /// top of the undo stack only when it was made and changed the queue,
     /// its groups, picks or pins, leaving the rows `undo` expects: an edit
@@ -738,7 +740,6 @@ impl Op {
                 | Op::Pick { .. }
                 | Op::Unpick { .. }
                 | Op::Pin { .. }
-                | Op::Remember { .. }
                 | Op::Undo
         )
     }
@@ -1102,7 +1103,6 @@ impl Session {
                     self.pins.push(track);
                 }
             }
-            Op::Remember { undo } => self.remember(undo),
             // Taken by `edit`, above.
             Op::Edit { .. } => {}
             Op::Undo => {
@@ -1136,7 +1136,11 @@ impl Session {
     }
 
     /// Put `undo` on top of the undo stack, keeping the last `UNDO_KEPT`.
+    /// A device's copy, holding only the edits it made itself, counts on
+    /// from what the server said.
     fn remember(&mut self, undo: Undo) {
+        self.undo_top = Some(undo.label.clone());
+        self.undo_len = (self.undo_len + 1).min(UNDO_KEPT);
         self.undo.push(undo);
         let over = self.undo.len().saturating_sub(UNDO_KEPT);
         self.undo.drain(..over);
@@ -1162,10 +1166,17 @@ impl Session {
     /// queue as the ones before it left it, and the copy kept only when
     /// every one of them was taken.
     fn undo_last(&mut self, from: i64) {
+        // A device's copy without the whole stack leaves it to the server,
+        // whose answer says what it came to.
+        if self.undo.len() < self.undo_len {
+            return;
+        }
         let Some(entry) = self.undo.pop() else {
             self.undone = Some("nothing to undo".into());
             return;
         };
+        self.undo_len = self.undo.len();
+        self.undo_top = self.undo.last().map(|entry| entry.label.clone());
         let held = entry.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
         if !held {
             self.undone = Some(format!("can't undo {}: the queue has changed since", entry.label));
@@ -3006,6 +3017,18 @@ mod tests {
         Undo { label: label.into(), ops, expect }
     }
 
+    /// Keep `undo` on top of the undo stack as an edit does, by an edit
+    /// that in the end changes nothing: a pin of the queue's last track,
+    /// taken back by a plain unpin.
+    fn remember(session: &mut Session, undo: Undo) {
+        let track = session.queue.last().unwrap().id;
+        let on = !session.pins.contains(&track);
+        let kept = session.undo.len();
+        apply(session, Op::Edit { edit: Box::new(Op::Pin { track, on }), undo });
+        assert_eq!(session.undo.len(), (kept + 1).min(UNDO_KEPT), "kept");
+        apply(session, Op::Pin { track, on: !on });
+    }
+
     #[test]
     fn a_pick_replaces_the_one_for_the_same_pair() {
         let mut session = loaded(&[1, 2, 3], 0);
@@ -3075,7 +3098,7 @@ mod tests {
     fn the_undo_stack_keeps_ten() {
         let mut session = loaded(&[1, 2], 0);
         for k in 0..12 {
-            apply(&mut session, Op::Remember { undo: undo(&format!("edit {k}"), vec![], vec![]) });
+            remember(&mut session, undo(&format!("edit {k}"), vec![], vec![]));
         }
         let labels: Vec<&str> = session.undo.iter().map(|entry| entry.label.as_str()).collect();
         assert_eq!(labels, (2..12).map(|k| format!("edit {k}")).collect::<Vec<_>>());
@@ -3084,7 +3107,7 @@ mod tests {
     #[test]
     fn undo_applies_the_top_entry_and_pops_it() {
         let mut session = loaded(&[1, 2, 3, 4], 0);
-        apply(&mut session, Op::Remember { undo: undo("an older edit", vec![], vec![]) });
+        remember(&mut session, undo("an older edit", vec![], vec![]));
         // Row 2's 3 replaced by 9, with the way into it picked.
         apply(&mut session, Op::Place { track: track(9), at: 2, replace: true });
         apply(&mut session, Op::Pick { pick: pick(2, 9, None) });
@@ -3093,7 +3116,7 @@ mod tests {
             Op::Place { track: track(3), at: 2, replace: true },
             Op::Pin { track: 3, on: true },
         ];
-        apply(&mut session, Op::Remember { undo: undo("replace 3", back, vec![(2, 9)]) });
+        remember(&mut session, undo("replace 3", back, vec![(2, 9)]));
         apply(&mut session, Op::Undo);
         assert_eq!(ids(&session), vec![1, 2, 3, 4]);
         assert!(session.picks.is_empty());
@@ -3146,13 +3169,13 @@ mod tests {
         apply(&mut session, edit(Op::Jump { index: 3 }, "jump", vec![]));
         assert_eq!((&session.queue, &session.undo, &session.cuts), (&before.queue, &before.undo, &before.cuts));
         assert_eq!((session.index, session.output), (before.index, before.output));
-        apply(&mut session, Op::Remember { undo: undo("older", vec![], vec![]) });
+        remember(&mut session, undo("older", vec![], vec![]));
         apply(&mut session, Op::Undo);
         apply(&mut session, Op::Undo);
         assert!(session.undo.is_empty());
 
         // An edit clears what the last undo said, and is no undo's op.
-        apply(&mut session, Op::Remember { undo: undo("nested", vec![edit(Op::Remove { at: 2 }, "drop", vec![])], vec![]) });
+        remember(&mut session, undo("nested", vec![edit(Op::Remove { at: 2 }, "drop", vec![])], vec![]));
         apply(&mut session, Op::Undo);
         assert_eq!(session.undone.as_deref(), Some("can't undo nested: it is not an edit an undo makes"));
         apply(&mut session, edit(Op::Pin { track: 4, on: true }, "pin 4", vec![]));
@@ -3173,10 +3196,10 @@ mod tests {
     #[test]
     fn undo_refuses_when_the_rows_changed_and_drops_the_entry() {
         let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
-        apply(&mut session, Op::Remember { undo: undo("an older edit", vec![], vec![]) });
+        remember(&mut session, undo("an older edit", vec![], vec![]));
         apply(&mut session, Op::Place { track: track(9), at: 5, replace: true });
         let back = vec![Op::Place { track: track(6), at: 5, replace: true }];
-        apply(&mut session, Op::Remember { undo: undo("replace 6", back, vec![(5, 9)]) });
+        remember(&mut session, undo("replace 6", back, vec![(5, 9)]));
         // Another device puts a track in before row 5 since.
         apply(&mut session, Op::Place { track: track(8), at: 2, replace: false });
         let before = session.queue.clone();
@@ -3192,7 +3215,7 @@ mod tests {
         apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
         // Its first op would apply, its second takes out the track playing.
         let back = vec![Op::Unpick { from: 3, to: 4 }, Op::Place { track: track(8), at: 3, replace: false }, Op::Remove { at: 1 }];
-        apply(&mut session, Op::Remember { undo: undo("drop 8", back, vec![(1, 2)]) });
+        remember(&mut session, undo("drop 8", back, vec![(1, 2)]));
         let before = session.clone();
         apply(&mut session, Op::Undo);
         assert_eq!((&session.queue, &session.picks, session.index), (&before.queue, &before.picks, before.index));
@@ -3201,12 +3224,12 @@ mod tests {
 
         // A row played or not there is a queue changed since.
         for back in [Op::Remove { at: 9 }, Op::Place { track: track(8), at: 0, replace: false }] {
-            apply(&mut session, Op::Remember { undo: undo("drop 8", vec![back], vec![]) });
+            remember(&mut session, undo("drop 8", vec![back], vec![]));
             apply(&mut session, Op::Undo);
             assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: the queue has changed since"));
         }
         // The server's own ops are no undo's.
-        apply(&mut session, Op::Remember { undo: undo("mixed", vec![Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] }], vec![]) });
+        remember(&mut session, undo("mixed", vec![Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] }], vec![]));
         apply(&mut session, Op::Undo);
         assert_eq!(session.undone.as_deref(), Some("can't undo mixed: it is not an edit an undo makes"));
 
@@ -3227,7 +3250,7 @@ mod tests {
         old.cues.remove(1);
         old.ways.remove(1);
         let back = vec![Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old.clone()), replace: Some(group) }];
-        apply(&mut session, Op::Remember { undo: undo("put 12 in", back, vec![(3, 12)]) });
+        remember(&mut session, undo("put 12 in", back, vec![(3, 12)]));
         let before = session.clone();
         apply(&mut session, Op::Undo);
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
@@ -3288,7 +3311,7 @@ mod tests {
     fn a_session_without_the_new_fields_reads() {
         let mut session = loaded(&[1, 2, 3], 0);
         let json = serde_json::to_string(&session).unwrap();
-        for field in ["picks", "pins", "undo", "undone"] {
+        for field in ["picks", "pins", "undo", "undo_top", "undo_len", "undone"] {
             assert!(!json.contains(&format!(r#""{field}""#)), "{field} left out when empty");
         }
         let read: Session = serde_json::from_str(&json).unwrap();
@@ -3296,27 +3319,61 @@ mod tests {
 
         apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 3))) });
         apply(&mut session, Op::Pin { track: 3, on: true });
-        apply(&mut session, Op::Remember { undo: undo("pin 3", vec![Op::Pin { track: 3, on: false }], vec![(2, 3)]) });
-        apply(&mut session, Op::Remember { undo: undo("again", vec![], vec![]) });
+        remember(&mut session, undo("pin 3", vec![Op::Pin { track: 3, on: false }], vec![(2, 3)]));
+        remember(&mut session, undo("again", vec![], vec![]));
         apply(&mut session, Op::Undo);
         let json = serde_json::to_string(&session).unwrap();
-        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), Session { undo: Vec::new(), ..session.clone() });
         // The server cuts the JSON at the queue: nothing with text before it.
         let queue = json.find(r#""queue":"#).unwrap();
-        for field in ["picks", "pins", "undo", "undone", "undone_at"] {
+        for field in ["picks", "pins", "undo_top", "undo_len", "undone", "undone_at"] {
             assert!(json[queue..].contains(&format!(r#""{field}""#)) && !json[..queue].contains(&format!(r#""{field}""#)));
         }
     }
 
     #[test]
-    fn a_session_with_an_unknown_op_in_undo_still_reads() {
+    fn a_session_from_before_dj_controls_reads() {
+        let json = r#"{"version":8,"queue_version":3,"queue":[{"id":1,"title":"one","artist":"","artist_id":null,"album":"","album_id":null,"duration":200,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null},{"id":2,"title":"two","artist":"","artist_id":null,"album":"","album_id":null,"duration":180,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null}],"index":1,"playing":true,"position":12.5,"cue":2,"output":7,"devices":[{"device_id":7,"name":"phone"}],"volume":0.8,"endless":true,"groups":[{"id":1,"kind":{"kind":"added"},"tracks":[1,2],"continued":false}],"mixed":true,"cut":"dj","cuts":[1]}"#;
+        let session: Session = serde_json::from_str(json).unwrap();
+        assert_eq!((session.version, session.index, session.position, session.output), (8, 1, 12.5, Some(7)));
+        assert_eq!((ids(&session), session.cuts.clone(), session.mixed), (vec![1, 2], vec![1], true));
+        assert!(session.picks.is_empty() && session.pins.is_empty() && session.cut_why.is_empty() && session.unfit.is_empty());
+        assert!(session.undo.is_empty() && session.undo_top.is_none() && session.undo_len == 0);
+        assert_eq!((session.undone, session.undone_at), (None, 0));
+    }
+
+    #[test]
+    fn the_undo_stack_is_never_sent_nor_read() {
         let mut session = loaded(&[1, 2, 3], 0);
-        apply(&mut session, Op::Remember { undo: undo("first", vec![Op::Pin { track: 2, on: true }], vec![]) });
-        apply(&mut session, Op::Remember { undo: undo("second", vec![], vec![(1, 2)]) });
+        remember(&mut session, undo("first", vec![Op::Pin { track: 2, on: true }], vec![]));
+        remember(&mut session, undo("second", vec![], vec![(1, 2)]));
         let mut json: serde_json::Value = serde_json::to_value(&session).unwrap();
-        let unknown = serde_json::json!({ "label": "newer", "ops": [{ "op": "warp", "speed": 9 }], "expect": [] });
-        json["undo"].as_array_mut().unwrap().insert(1, unknown);
-        let read: Session = serde_json::from_value(json).unwrap();
-        assert_eq!(read.undo, session.undo);
+        assert!(json.get("undo").is_none(), "the entries stay where they are kept");
+        assert_eq!((json["undo_top"].as_str(), json["undo_len"].as_u64()), (Some("second"), Some(2)));
+        // Whatever an older or a newer build wrote there is left unread.
+        for written in [serde_json::json!([{ "label": "newer", "ops": [{ "op": "warp", "speed": 9 }], "expect": [] }]), serde_json::json!("not a list")] {
+            json["undo"] = written;
+            let read: Session = serde_json::from_value(json.clone()).unwrap();
+            assert!(read.undo.is_empty());
+            assert_eq!((read.undo_top.as_deref(), read.undo_len), (Some("second"), 2));
+        }
+    }
+
+    #[test]
+    fn a_copy_without_the_stack_counts_on_and_leaves_undoing_to_the_server() {
+        let mut server = loaded(&[1, 2, 3], 0);
+        remember(&mut server, undo("first", vec![], vec![]));
+        let mut device: Session = serde_json::from_str(&serde_json::to_string(&server).unwrap()).unwrap();
+        remember(&mut device, undo("second", vec![], vec![]));
+        assert_eq!((device.undo_top.as_deref(), device.undo_len), (Some("second"), 2));
+        let before = device.clone();
+        apply(&mut device, Op::Undo);
+        assert_eq!((device.undo_top.clone(), device.undo_len, device.undone.clone()), (before.undo_top, 2, None), "the server says");
+        // Undone on the server, the top is the one below.
+        remember(&mut server, undo("second", vec![], vec![]));
+        apply(&mut server, Op::Undo);
+        assert_eq!((server.undo_top.as_deref(), server.undo_len), (Some("first"), 1));
+        apply(&mut server, Op::Undo);
+        assert_eq!((server.undo_top, server.undo_len), (None, 0));
     }
 }

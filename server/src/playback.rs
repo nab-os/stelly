@@ -521,6 +521,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_devices_hear_what_an_undo_would_undo_not_how() {
+        use stelly_core::session::Undo;
+        let playback = Playback::new();
+        let (mut receiver, _listening) = playback.connect(&device(1));
+        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let back = vec![Op::Place { track: tracks(3..4).remove(0), at: 3, replace: false }];
+        let undo = Undo { label: "drop three".into(), ops: back, expect: vec![(3, 4)] };
+        command(&playback, Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo });
+        let published = receiver.borrow_and_update().clone();
+        let json: serde_json::Value = serde_json::from_str(&published.update(1, None, true)).unwrap();
+        let session = &json["session"];
+        assert!(session.get("undo").is_none(), "the entries stay on the server");
+        assert_eq!((session["undo_top"].as_str(), session["undo_len"].as_u64()), (Some("drop three"), Some(1)));
+        // Asked whole, the same.
+        let whole = serde_json::to_value(playback.snapshot()).unwrap();
+        assert!(whole.get("undo").is_none() && whole["undo_top"] == "drop three");
+        // The server undoes it from the entries it kept.
+        command(&playback, Op::Undo);
+        let snapshot = playback.snapshot();
+        assert_eq!(snapshot.queue.len(), 5);
+        assert_eq!((snapshot.undo_top, snapshot.undo_len), (None, 0));
+    }
+
+    #[tokio::test]
     async fn a_stream_that_missed_a_queue_gets_it_whole() {
         let playback = Playback::new();
         let (mut receiver, _listening) = playback.connect(&device(1));
