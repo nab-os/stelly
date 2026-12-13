@@ -400,6 +400,11 @@ pub fn plan_ends(session: &Session, position: f64, end: usize) -> Option<f64> {
 
 const DAY: f64 = 86400.0;
 
+/// How long after an end time has passed it still counts as the one the plan
+/// is measured against, as over it: a set that has just run past it. Later
+/// than that it is tomorrow's.
+const PASSED: f64 = 6.0 * 3600.0;
+
 /// The clock at `seconds` from `now`, given in seconds since local midnight:
 /// "23:41", on to the next day past midnight.
 pub fn clock_at(now: f64, seconds: f64) -> String {
@@ -415,13 +420,13 @@ pub fn parse_clock(text: &str) -> Option<f64> {
 }
 
 /// How the plan, ending `seconds` from `now`, stands against the time `end_at`
-/// ("HH:MM", the nearest one, so one just gone is today's): how long
+/// ("HH:MM", the next one coming, unless it went a few hours ago): how long
 /// over it runs or short it falls. `None` when no time is set or it does not
 /// read.
 pub fn against_end_at(now: f64, seconds: f64, end_at: Option<&str>) -> Option<String> {
     let target = parse_clock(end_at?)?;
     let mut until = (target - now).rem_euclid(DAY);
-    if until > DAY / 2.0 {
+    if until > DAY - PASSED {
         until -= DAY;
     }
     let minutes = ((seconds - until) / 60.0).round() as i64;
@@ -1330,6 +1335,11 @@ mod tests {
         assert_eq!(against_end_at(now, 2880.0, None), None);
         // An end time just gone is today's, and the plan over it.
         assert_eq!(against_end_at(now, 60.0, Some("23:00")).as_deref(), Some("+31 min over"));
+        // Ten in the morning, an end time of eleven at night is tonight's; so is
+        // one that went seven hours ago.
+        let morning = 10.0 * 3600.0;
+        assert_eq!(against_end_at(morning, 2880.0, Some("23:00")).as_deref(), Some("732 min short"));
+        assert_eq!(against_end_at(6.0 * 3600.0, 2880.0, Some("23:00")).as_deref(), Some("972 min short"));
     }
 
     #[test]
