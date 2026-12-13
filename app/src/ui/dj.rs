@@ -15,7 +15,8 @@
 //!   folded to three, and between each two how the one goes into the next:
 //!   mixed, with the tempo change, the key steps and the score, and the way
 //!   to hear, and a dot for whether its transition is rendered yet; cut, and
-//!   why, with a way to analyse a track that is not; or played whole. Each track still to come can be replaced or dropped, and
+//!   why, with a way to analyse a track that is not; or played whole. Each
+//!   track still to come can be replaced or dropped, and
 //!   a track put into any gap, with the picker, see `mix_pick`: in a mix
 //!   segment through the mix's own edits, elsewhere with `Op::Place`. A
 //!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
@@ -50,8 +51,8 @@ use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{Cut, GroupKind, Session};
-use stelly_core::mixing::CutWhy;
 use dioxus::prelude::*;
+use stelly_core::mixing::CutWhy;
 
 /// How many tracks after the one playing the timeline shows, and how many
 /// when it is folded.
@@ -129,8 +130,12 @@ pub fn link(session: &Session, row: usize) -> Option<Link> {
 pub enum Ready {
     /// Mixed, and the stream is rendered past the end of its way.
     Rendered,
-    /// Mixed, and the stream has not been rendered that far yet.
+    /// Mixed, the stream is being followed, and it has not been rendered
+    /// that far yet.
     Rendering,
+    /// Mixed, but this device does not know how far the stream is rendered:
+    /// it is not the one being followed, or nothing is playing from it here.
+    Unknown,
     /// Cut into the next row, for this reason.
     Cut(CutWhy),
     /// Neither: played whole, waiting on the server, or the queue's end.
@@ -139,7 +144,7 @@ pub enum Ready {
 
 /// Whether the row at `row` goes into the next ready to be heard. `rendered`
 /// is how many seconds of the stream it plays from are rendered, when that
-/// is the one being watched: a mixed gap is rendered once that reaches the
+/// is the one being followed, else `None`, and a mixed gap is `Unknown`: a mixed gap is rendered once that reaches the
 /// end of its way, the next cue's `transition.1`.
 pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
     match link(session, row) {
@@ -150,7 +155,8 @@ pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
                 .map(|(_, end)| end);
             match (rendered, end) {
                 (Some(rendered), Some(end)) if rendered >= end => Ready::Rendered,
-                _ => Ready::Rendering,
+                (Some(_), Some(_)) => Ready::Rendering,
+                _ => Ready::Unknown,
             }
         }
         Some(Link::Cut) => {
@@ -175,6 +181,12 @@ pub fn cut_words(why: CutWhy) -> &'static str {
         CutWhy::RenderFailed => "the mix would not render",
         CutWhy::Unknown => "no way to mix",
     }
+}
+
+/// Whether a gap says its pick does not fit apart from its cut reason: the
+/// pick was set aside, and the reason shown is not already that.
+fn says_unfit(ready: Ready, unfit: bool) -> bool {
+    unfit && ready != Ready::Cut(CutWhy::PickDoesNotFit)
 }
 
 /// The row after the last the timeline shows, from the one playing.
@@ -757,6 +769,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
     let (dot, dot_title) = match ready {
         Ready::Rendered => (Some("rendered"), "rendered: ready to hear".to_string()),
         Ready::Rendering => (Some("rendering"), "rendering: not ready to hear yet".to_string()),
+        Ready::Unknown => (Some("unknown"), "not known from here".to_string()),
         Ready::Cut(why) => (Some("cut"), cut_words(why).to_string()),
         Ready::Plain => (None, String::new()),
     };
@@ -778,7 +791,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                 if let Ready::Cut(why) = ready {
                     span { class: "dj-gap-why muted", "{cut_words(why)}" }
                 }
-                if unfit && ready != Ready::Cut(CutWhy::PickDoesNotFit) {
+                if says_unfit(ready, unfit) {
                     span { class: "dj-gap-why muted", "{cut_words(CutWhy::PickDoesNotFit)}" }
                 }
                 if let Some(way) = way.clone() {
@@ -1055,9 +1068,28 @@ mod tests {
     fn a_gap_short_of_it_is_rendering() {
         let session = session();
         assert_eq!(ready(&session, 1, Some(129.0)), Ready::Rendering);
-        assert_eq!(ready(&session, 1, None), Ready::Rendering, "the stream is not being watched");
         assert_eq!(ready(&session, 0, Some(500.0)), Ready::Plain, "played whole");
         assert_eq!(ready(&session, 4, None), Ready::Plain, "the end of the queue");
+    }
+
+    #[test]
+    fn a_gap_on_a_stream_not_followed_is_not_known() {
+        // Paused, or viewed from a device that is not the output: no render
+        // status is held, so neither rendered nor rendering is claimed.
+        let session = session();
+        assert_eq!(ready(&session, 1, None), Ready::Unknown);
+        assert_eq!(ready(&session, 2, None), Ready::Unknown);
+    }
+
+    #[test]
+    fn a_waiting_gap_is_plain_and_an_unfit_pick_is_said_once() {
+        let mut session = session();
+        session.mixed = true;
+        assert_eq!(ready(&session, 0, None), Ready::Plain, "the server has not said yet");
+        assert!(says_unfit(Ready::Rendered, true));
+        assert!(says_unfit(Ready::Cut(CutWhy::Tempo), true));
+        assert!(!says_unfit(Ready::Cut(CutWhy::PickDoesNotFit), true), "already the reason");
+        assert!(!says_unfit(Ready::Rendered, false));
     }
 
     #[test]
