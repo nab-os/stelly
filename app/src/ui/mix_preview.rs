@@ -15,7 +15,8 @@
 //! transition could not be judged, and turned down under it, the session's
 //! clock would run on through music nobody hears. Pausing goes through the
 //! session as a media key's pause does, so every device sees it held. One
-//! preview plays at a time.
+//! preview plays at a time. A rehearsal keeps the session held from one
+//! transition to the next, and plays it again only once it is over.
 
 use super::icons;
 use crate::api::{MixPlan, MixRender, MixWay};
@@ -100,6 +101,7 @@ pub fn use_previews() {
         let mut rehearsing = rehearsing;
         rehearsing.set(None);
         document::eval("window.stellyPreview && window.stellyPreview.stop('left');");
+        document::eval(RELEASE);
     });
 }
 
@@ -207,9 +209,22 @@ fn waiting_label(hearing: &Hearing) -> &'static str {
 
 /// Stop the preview, whichever way it is of and however far it has got.
 fn stop(previewing: Previewing) {
-    let mut rehearsing = previewing.1;
-    rehearsing.set(None);
+    end_rehearsal(previewing);
     stop_preview(previewing);
+}
+
+/// Lets the session go when a rehearsal's step kept it held for the next,
+/// see `assets/preview.js`, playing it again unless it was taken up since.
+const RELEASE: &str = "window.stellyHeld && window.stellyHeld.resume();";
+
+/// The rehearsal going is over: no more steps, and the session held between
+/// them let go.
+fn end_rehearsal(previewing: Previewing) {
+    let mut rehearsing = previewing.1;
+    if rehearsing.peek().is_some() {
+        rehearsing.set(None);
+    }
+    document::eval(RELEASE);
 }
 
 /// Stop the preview heard, leaving a rehearsal to go on.
@@ -227,8 +242,7 @@ fn stop_preview(previewing: Previewing) {
 /// Hear `way` out of `from`, in place of whatever was being heard, which
 /// ends a rehearsal.
 fn start(previewing: Previewing, from: i64, way: MixWay) {
-    let mut rehearsing = previewing.1;
-    rehearsing.set(None);
+    end_rehearsal(previewing);
     start_preview(previewing, from, way);
 }
 
@@ -303,7 +317,8 @@ async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
 
     show(previewing, id, Some(Hearing::Starting));
     let url = format!("{}{}", backend().base(), render.stream);
-    let mut eval = document::eval(&script(&url, window, id));
+    let more = previewing.1.peek().as_ref().is_some_and(|rest| !rest.is_empty());
+    let mut eval = document::eval(&script(&url, window, id, more));
     let mut hearing = Hearing::Starting;
     while let Ok(message) = eval.recv::<serde_json::Value>().await {
         let Some(heard) = heard(&message) else {
@@ -356,10 +371,7 @@ fn rehearsal_move(reason: Option<&str>, current: bool, failed: bool) -> Move {
 fn carry_out(previewing: Previewing, moved: Move) {
     match moved {
         Move::Advance => advance(previewing),
-        Move::End => {
-            let mut rehearsing = previewing.1;
-            rehearsing.set(None);
-        }
+        Move::End => end_rehearsal(previewing),
         Move::Ignore => {}
     }
 }
@@ -372,7 +384,7 @@ fn advance(previewing: Previewing) {
         return;
     };
     if rest.is_empty() {
-        rehearsing.set(None);
+        end_rehearsal(previewing);
         return;
     }
     let (from, way) = rest.remove(0);
@@ -380,10 +392,12 @@ fn advance(previewing: Previewing) {
     start_preview(previewing, from, way);
 }
 
-/// The script that plays `window` of the stream at `url`, as preview `id`.
-fn script(url: &str, window: Window, id: u64) -> String {
+/// The script that plays `window` of the stream at `url`, as preview `id`;
+/// with `more`, a rehearsal's step with another after it, which keeps the
+/// session held once it is over.
+fn script(url: &str, window: Window, id: u64, more: bool) -> String {
     format!(
-        "{}({}, {}, {}, {id});",
+        "{}({}, {}, {}, {id}, {more});",
         include_str!("../../assets/preview.js").trim_end(),
         serde_json::to_string(url).unwrap_or_else(|_| "''".into()),
         window.start,
@@ -543,7 +557,9 @@ mod tests {
 
     #[test]
     fn the_script_is_called_with_its_window() {
-        let got = script("http://s/a\"b", Window { start: 222.0, end: 268.5 }, 7);
-        assert!(got.ends_with("})(\"http://s/a\\\"b\", 222, 268.5, 7);"), "{}", &got[got.len() - 60..]);
+        let got = script("http://s/a\"b", Window { start: 222.0, end: 268.5 }, 7, false);
+        assert!(got.ends_with("})(\"http://s/a\\\"b\", 222, 268.5, 7, false);"), "{}", &got[got.len() - 60..]);
+        // A rehearsal's step with more to come keeps the session held.
+        assert!(script("u", Window { start: 1.0, end: 2.0 }, 8, true).ends_with(", 1, 2, 8, true);"));
     }
 }
