@@ -34,7 +34,7 @@
 use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
 use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, tempo_track, Choose};
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
-use super::player::{edit_section, give_back_kept, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
+use super::player::{edit_section, fill_rows, give_back_kept, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay, SET_STRETCH};
 use crate::backend::backend;
@@ -85,7 +85,8 @@ pub fn pins_kept(upcoming: &[RemoteTrack], sorted: Vec<RemoteTrack>, pins: &[i64
 /// the one it is kept to in the queue, and is a track of the mix after it:
 /// a run from that track, `from`, to the pin, `to`, through as many tracks
 /// as now lie between the two, none of them a track the queue holds up to
-/// `from` or after the pin. `pin` is the pin's place in the mix.
+/// `from` or after the pin. `pin` is the pin's place in the mix, or in the
+/// run when that is a mix of its own, see `FillInto::Rows`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct ToPin {
     pub from: i64,
@@ -144,28 +145,41 @@ fn run_of(answer: Fill, from: &str, to: &str) -> Result<MixPlan, String> {
     }
 }
 
-/// What filling between two rows of a mix asks the server for, see
-/// `fill_ask`: mix `group`, `mix` as it is now, kept up to its track at
-/// `keep`, and the run from that track to the pin, which sounds like the
-/// mix, the two named `names`. Undone as `label`.
+/// What filling between two rows asks the server for, see `fill_ask`: the
+/// run from the first to the pin, which sounds like `like`, the two named
+/// `names`, and how it `lands`. Undone as `label`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct FillAsk {
-    pub group: u64,
-    pub mix: MixSegment,
-    pub keep: usize,
+    pub lands: FillInto,
+    pub like: Option<String>,
     pub run: ToPin,
     pub names: (String, String),
     pub label: String,
 }
 
+/// How a fill lands in the queue.
+#[derive(Clone, Debug, PartialEq)]
+pub enum FillInto {
+    /// Both rows are tracks of mix `group`, `mix` as it is now: an edit of
+    /// it, kept up to its track at `keep`, see `land`.
+    Mix { group: u64, mix: MixSegment, keep: usize },
+    /// The rows lie in different segments, or in none: a mix of its own in
+    /// place of the rows strictly between rows `from` and `to`, see
+    /// `Op::Fill`. `rows` are the tracks the queue holds from the one to the
+    /// other, which must be there still when it lands.
+    Rows { from: usize, to: usize, rows: Vec<i64> },
+}
+
 /// What filling from the row at `from_row` to the pinned row at `to_row`
 /// asks for: a run arriving at the pin through as many tracks as now lie
-/// between the two, at least one, sounding like the mix they are in, none
-/// of them a track the queue holds before the first or after the pin. From
-/// the track playing when that is already mixing out, the run starts from
-/// the track it mixes into. Refused, saying why, when the second row is not
-/// the next pin after the first, the two are not tracks of one mix, or the
-/// mix has moved on past where the run would start.
+/// between the two, at least one, none of them a track the queue holds
+/// before the first or after the pin. When the two are tracks of one mix it
+/// sounds like the mix, and from the track playing when that is already
+/// mixing out, the run starts from the track it mixes into. Otherwise it is
+/// a mix of its own, whatever segments lie between, sounding like the mix
+/// the first is in, if any. Refused, saying why, when the second row is not
+/// the next pin after the first, or the run would start from a track
+/// already mixing out.
 pub fn fill_ask(session: &Session, from_row: usize, to_row: usize) -> Result<FillAsk, String> {
     let (Some(first), Some(last)) = (session.queue.get(from_row), session.queue.get(to_row)) else {
         return Err("the queue changed meanwhile: try again".into());
@@ -174,30 +188,71 @@ pub fn fill_ask(session: &Session, from_row: usize, to_row: usize) -> Result<Fil
     if from_row < session.index || next_pin(session, from_row) != Some(to_row) {
         return Err(format!("{to_title} is not the next pin after {from_title}"));
     }
-    let apart = || format!("{from_title} and {to_title} are not in one mix: fill between plans within a mix");
-    let here = session.mixed(from_row).ok_or_else(apart)?;
-    let mix = segment(session, here.group).ok_or_else(apart)?;
-    let (cue, _) = mix.span_of(first.id).ok_or_else(apart)?;
-    mix.span_of(last.id).ok_or_else(apart)?;
-    let keep = open_from(session, here.group, &mix).map_or(cue, |open| cue.max(open));
+    let here = session.mixed(from_row).and_then(|here| Some((here.group, segment(session, here.group)?)));
+    let like = here.as_ref().and_then(|(_, mix)| mix.like.clone());
+    let within = here.filter(|(_, mix)| mix.span_of(first.id).is_some() && mix.span_of(last.id).is_some());
+    let Some((group, mix)) = within else {
+        if from_row == session.index && heard(session, from_row) {
+            return Err(already_mixing_out(&from_title));
+        }
+        let mut avoid: Vec<i64> = session.queue[..from_row].iter().chain(&session.queue[to_row + 1..]).map(|track| track.id).collect();
+        avoid.sort_unstable();
+        avoid.dedup();
+        let between = (to_row - from_row - 1).max(1);
+        let run = ToPin { from: first.id, to: last.id, between, avoid, pin: between + 1 };
+        let rows = session.queue[from_row..=to_row].iter().map(|track| track.id).collect();
+        let label = format!("fill to {to_title} — the old rows come back ungrouped");
+        return Ok(FillAsk { lands: FillInto::Rows { from: from_row, to: to_row, rows }, like, run, names: (from_title, to_title), label });
+    };
+    let (cue, _) = mix.span_of(first.id).expect("a track of the mix");
+    let keep = open_from(session, group, &mix).map_or(cue, |open| cue.max(open));
     let kept = mix.cues.get(keep).map(|cue| cue.track_id);
     let row = kept.and_then(|id| session.queue.iter().position(|track| track.id == id)).filter(|row| *row < to_row);
     let Some(row) = row else {
         return Err(already_mixing_out(&from_title));
     };
-    let mut run = run_between(session, &mix, keep, row, to_row).ok_or_else(apart)?;
+    let Some(mut run) = run_between(session, &mix, keep, row, to_row) else {
+        return Err(already_mixing_out(&from_title));
+    };
     run.between = run.between.max(1);
     let names = (name(session, run.from), to_title.clone());
-    Ok(FillAsk { group: here.group, mix, keep, run, names, label: format!("fill to {to_title}") })
+    Ok(FillAsk { lands: FillInto::Mix { group, mix, keep }, like, run, names, label: format!("fill to {to_title}") })
 }
 
-/// The mix `ask` was made from with the run the server `answer`ed in place of
-/// its tracks between the two, the pin and what follows it kept as they
-/// were; or why not.
+/// What the run the server `answer`ed for `ask` lands as, or why not: within
+/// a mix, the mix with the run in place of its tracks between the two, the
+/// pin and what follows it kept as they were; across segments, the run
+/// itself, from the first to the pin, with at least one track between.
 pub fn fill_plan(ask: &FillAsk, answer: Fill) -> Result<MixPlan, String> {
     let (from, to) = &ask.names;
     let run = run_of(answer, from, to)?;
-    filled_to(ask.mix.plan().first(ask.keep + 1), run, &ask.mix.plan(), ask.run.pin).ok_or_else(|| format!("the new plan does not arrive at {to}"))
+    let astray = || format!("the new plan does not arrive at {to}");
+    match &ask.lands {
+        FillInto::Mix { mix, keep, .. } => filled_to(mix.plan().first(keep + 1), run, &mix.plan(), ask.run.pin).ok_or_else(astray),
+        FillInto::Rows { .. } => {
+            let arrives = run.tracks.len() > 2 && run.tracks.first() == Some(&ask.run.from) && run.tracks.last() == Some(&ask.run.to);
+            arrives.then_some(run).ok_or_else(astray)
+        }
+    }
+}
+
+/// The tracks of `plan` between its first and its last, and the ways
+/// between them: what a fill across segments puts in, the two either side
+/// staying as they are.
+fn inside(plan: MixPlan) -> MixPlan {
+    let end = plan.tracks.len().saturating_sub(1);
+    let tracks = plan.tracks.get(1..end).unwrap_or_default().to_vec();
+    let ways = plan.ways.get(1..end.saturating_sub(1)).unwrap_or_default().to_vec();
+    MixPlan { tracks, ways, ..MixPlan::default() }
+}
+
+/// Whether a fill across segments asked as `ask` may still land in
+/// `session`: asked again it asks the same, the queue unchanged around it
+/// and the track playing not mixing out into what it replaces.
+pub fn fill_still(session: &Session, ask: &FillAsk) -> Result<(), String> {
+    let FillInto::Rows { from, to, .. } = ask.lands else { return Ok(()) };
+    let now = fill_ask(session, from, to)?;
+    (now == *ask).then_some(()).ok_or_else(|| "the queue changed meanwhile: try again".into())
 }
 
 /// The next pin after the row at `row`, when filling from it there may be
@@ -215,20 +270,31 @@ pub fn fillable(player: Player, row: usize) -> Option<usize> {
 }
 
 /// Plan the tracks between the row at `from_row`, pinned or the track
-/// playing, and the next pin, at `to_row`, anew so that the mix arrives at
-/// the pin, see `fill_ask`, rendered and landed as every edit of a mix is,
-/// see `land`, and undone as "fill to" the pin. Refused with "no way there
-/// from here" when the server finds no run there within the stretch
-/// allowed, the queue left as it was.
+/// playing, and the next pin, at `to_row`, anew so that the queue arrives at
+/// the pin, see `fill_ask`. Within one mix it is rendered and landed as
+/// every edit of a mix is, see `land`, undone as "fill to" the pin. Across
+/// segments the tracks between are rendered as a mix of their own and put in
+/// place of the rows between, see `player::fill_rows`, undone with the old
+/// rows back ungrouped. Refused with "no way there from here" when the
+/// server finds no run there within the stretch allowed, and when the queue
+/// changed meanwhile, the queue left as it was.
 pub async fn fill_between(player: Player, from_row: usize, to_row: usize) -> Result<(), String> {
     let ask = fill_ask(&player.peek_session(), from_row, to_row)?;
     let run = &ask.run;
     let answer = backend()
-        .mix_fill(run.from, run.to, run.between, ask.mix.like.clone(), run.avoid.clone(), SET_STRETCH)
+        .mix_fill(run.from, run.to, run.between, ask.like.clone(), run.avoid.clone(), SET_STRETCH)
         .await
         .map_err(|err| mix_failure(run.from, &err))?;
     let plan = fill_plan(&ask, answer)?;
-    land(player, ask.group, &ask.mix, plan, Some(ask.label.clone())).await
+    match &ask.lands {
+        FillInto::Mix { group, mix, .. } => land(player, *group, mix, plan, Some(ask.label.clone())).await,
+        FillInto::Rows { from, to, .. } => {
+            let (tracks, mix) = rendered(player, inside(plan), None, ask.like.clone()).await?;
+            fill_still(&player.peek_session(), &ask)?;
+            fill_rows(player, *from, *to, tracks, GroupKind::Mix(mix), ask.label.clone());
+            Ok(())
+        }
+    }
 }
 
 /// Mix `group` of the session, as it is now.
@@ -1116,6 +1182,7 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
             Undo { label, ops: vec![Op::Remove { at }], expect: vec![(at, id)] }
         }
         Op::Remove { at } => inverse_of_remove(session, *at, label)?,
+        Op::Fill { from, to, .. } => inverse_of_fill(session, &after, *from, *to, label)?,
         Op::Pick { pick } => inverse_of_pick(session, pick.from, pick.to, label),
         Op::Unpick { from, to } => inverse_of_pick(session, *from, *to, label),
         Op::Pin { track, on } => Undo { label, ops: vec![Op::Pin { track: *track, on: !on }], expect: Vec::new() },
@@ -1192,6 +1259,18 @@ pub fn inverse_of_remove(session: &Session, at: usize, label: String) -> Option<
     let (put, rows) = put_back(&after, session, &after, at)?;
     expect_too(&mut expect, rows);
     Some(Undo { label, ops: vec![put], expect })
+}
+
+/// How to undo a fill between rows `from` and `to` of `session`, `after`
+/// it: the rows it replaced put back between the two as plain rows, joining
+/// the segment of the first, their old grouping not restored. The two and
+/// the fill's rows between must still be where the fill left them.
+fn inverse_of_fill(session: &Session, after: &Session, from: usize, to: usize, label: String) -> Option<Undo> {
+    let old = session.queue.get(from + 1..to)?.to_vec();
+    let pin = session.queue.get(to)?.id;
+    let to = from + 1 + after.queue.get(from + 1..)?.iter().position(|track| track.id == pin)?;
+    let expect = after.queue[from..=to].iter().enumerate().map(|(row, track)| (from + row, track.id)).collect();
+    Some(Undo { label, ops: vec![Op::Fill { from, to, tracks: old, kind: None }], expect })
 }
 
 /// Add `rows` to what an undo expects, each row once.
@@ -1761,14 +1840,14 @@ mod tests {
         // 1, 11 playing, 12, 13, 14, 15, 5.
         let session = pinned_at(&[14]);
         let ask = fill_ask(&session, 1, 4).expect("from the track playing to the pin");
-        assert_eq!(ask.group, 2);
-        assert_eq!(ask.keep, 0);
+        assert!(matches!(ask.lands, FillInto::Mix { group: 2, keep: 0, .. }));
         assert_eq!(ask.run, ToPin { from: 11, to: 14, between: 2, avoid: vec![1, 5, 15], pin: 3 });
         assert_eq!(ask.label, "fill to 14");
         // Two pins side by side: one track is asked for between them.
         let session = pinned_at(&[13, 14]);
         let ask = fill_ask(&session, 3, 4).expect("between two pins");
-        assert_eq!((ask.keep, ask.run.from, ask.run.between, ask.run.pin), (2, 13, 1, 3));
+        assert!(matches!(ask.lands, FillInto::Mix { keep: 2, .. }));
+        assert_eq!((ask.run.from, ask.run.between, ask.run.pin), (13, 1, 3));
         // To a row that is not pinned, or backwards: nothing to arrive at.
         assert!(fill_ask(&session, 1, 5).is_err());
         assert!(fill_ask(&session, 4, 3).is_err());
@@ -1779,9 +1858,10 @@ mod tests {
         assert_eq!(fill_offer(&session, 3), Some(4));
         assert_eq!(fill_offer(&session, 2), None, "not pinned");
         assert_eq!(fill_offer(&session, 4), None, "no pin after it");
-        // A pin outside the mix is not one of its tracks to arrive at.
+        // A pin outside the mix is arrived at by a mix of its own, see
+        // `a_fill_across_segments_asks_for_a_fill_op`.
         let session = pinned_at(&[5]);
-        assert_eq!(fill_ask(&session, 1, 6).map(|ask| ask.run), Err("11 and 5 are not in one mix: fill between plans within a mix".into()));
+        assert!(matches!(fill_ask(&session, 1, 6).map(|ask| ask.lands), Ok(FillInto::Rows { from: 1, to: 6, .. })));
     }
 
     #[test]
@@ -1790,13 +1870,14 @@ mod tests {
         let GroupKind::Mix(mix) = &mut session.groups[1].kind else { unreachable!() };
         mix.like = Some("warm".into());
         let ask = fill_ask(&session, 1, 5).expect("fill");
-        assert_eq!(ask.mix.like.as_deref(), Some("warm"));
+        assert_eq!(ask.like.as_deref(), Some("warm"));
         assert_eq!(ask.run.between, 3);
         // 11 already mixing out into 12: the run starts from 12.
         session.position = 105.0;
         let ask = fill_ask(&session, 1, 5).expect("fill");
-        assert_eq!((ask.keep, ask.run.from, ask.run.between), (1, 12, 2));
-        assert_eq!(ask.mix.like.as_deref(), Some("warm"));
+        assert!(matches!(ask.lands, FillInto::Mix { keep: 1, .. }));
+        assert_eq!((ask.run.from, ask.run.between), (12, 2));
+        assert_eq!(ask.like.as_deref(), Some("warm"));
     }
 
     #[test]
@@ -1814,6 +1895,77 @@ mod tests {
         let run = MixPlan { tracks: vec![11, 21, 22, 14], ways: vec![way(21), way(22), way(14)], ..MixPlan::default() };
         let plan = fill_plan(&ask, Fill::Plan(run)).expect("filled");
         assert_eq!(plan.tracks, vec![11, 21, 22, 14, 15]);
+    }
+
+    #[test]
+    fn fill_is_offered_across_segments() {
+        // 1, 11 playing, 12, 13 pinned, 14, 15, 5 pinned: 13 to 5 leaves the mix.
+        let session = pinned_at(&[13, 5]);
+        assert_eq!(fill_offer(&session, 1), Some(3), "within the mix");
+        assert_eq!(fill_offer(&session, 3), Some(6), "out of the mix to a plain row");
+        // In a mixed queue of plain rows, from the track playing to a pin.
+        let mut plain = Session { queue: rows(&[1, 2, 3, 4]), pins: vec![3], ..Session::default() };
+        plain.groups = vec![crate::session::Group { id: 1, kind: GroupKind::Added, tracks: vec![1, 2, 3, 4], continued: false }];
+        assert_eq!(fill_offer(&plain, 0), Some(2));
+        assert_eq!(fill_offer(&plain, 1), None, "not pinned");
+        assert_eq!(fill_offer(&plain, 2), None, "no pin after it");
+    }
+
+    #[test]
+    fn a_fill_across_segments_asks_for_a_fill_op() {
+        // 1, 11 playing, 12, 13, 14, 15, 5 pinned.
+        let mut session = pinned_at(&[5]);
+        let GroupKind::Mix(mix) = &mut session.groups[1].kind else { unreachable!() };
+        mix.like = Some("warm".into());
+        let ask = fill_ask(&session, 1, 6).expect("from the track playing to a pin out of its mix");
+        assert_eq!(ask.lands, FillInto::Rows { from: 1, to: 6, rows: vec![11, 12, 13, 14, 15, 5] });
+        assert_eq!(ask.run, ToPin { from: 11, to: 5, between: 4, avoid: vec![1], pin: 5 });
+        assert_eq!(ask.like.as_deref(), Some("warm"), "the mix around the first");
+        assert_eq!(ask.label, "fill to 5 — the old rows come back ungrouped");
+        // Within one mix, the mix is edited as before.
+        let within = fill_ask(&pinned_at(&[14]), 1, 4).expect("within");
+        assert!(matches!(within.lands, FillInto::Mix { group: 2, keep: 0, .. }));
+        // The planned run is filled in between, the two kept out of it.
+        let way = |to| MixWay { to, ..MixWay::default() };
+        let run = MixPlan { tracks: vec![11, 21, 22, 5], ways: vec![way(21), way(22), way(5)], ..MixPlan::default() };
+        let plan = fill_plan(&ask, Fill::Plan(run)).expect("filled");
+        assert_eq!((plan.tracks.clone(), plan.ways.iter().map(|way| way.to).collect::<Vec<_>>()), (vec![11, 21, 22, 5], vec![21, 22, 5]));
+        let inner = inside(plan);
+        assert_eq!((inner.tracks, inner.ways.iter().map(|way| way.to).collect::<Vec<_>>()), (vec![21, 22], vec![22]));
+        let astray = MixPlan { tracks: vec![11, 21, 15], ways: vec![way(21), way(15)], ..MixPlan::default() };
+        assert_eq!(fill_plan(&ask, Fill::Plan(astray)), Err("the new plan does not arrive at 5".into()));
+        let empty = MixPlan { tracks: vec![11, 5], ways: vec![way(5)], ..MixPlan::default() };
+        assert_eq!(fill_plan(&ask, Fill::Plan(empty)), Err("the new plan does not arrive at 5".into()));
+        // Still as asked: the fill goes. A row dropped between meanwhile, or
+        // the track playing mixing out: refused.
+        assert_eq!(fill_still(&session, &ask), Ok(()));
+        let mut changed = session.clone();
+        changed.queue.remove(3);
+        changed.pins = vec![5];
+        assert_eq!(fill_still(&changed, &ask), Err("the queue changed meanwhile: try again".into()));
+        session.position = 105.0;
+        assert_eq!(fill_ask(&session, 1, 6).map(|ask| ask.run), Err("11 is already mixing out".into()));
+        assert_eq!(fill_still(&session, &ask), Err("11 is already mixing out".into()));
+    }
+
+    #[test]
+    fn undoing_a_fill_across_segments_brings_the_rows_back_ungrouped() {
+        // 1, 11 playing, 12, 13, 14, 15, 5 pinned.
+        let mut session = pinned_at(&[5]);
+        session.picks = vec![Pick { from: 12, to: 13, way: None }];
+        let op = Op::Fill { from: 1, to: 6, tracks: rows(&[21, 22]), kind: Some(GroupKind::Mix(MixSegment::default())) };
+        let label = "fill to 5 — the old rows come back ungrouped".to_string();
+        let undo = undo_of(&session, &op, label.clone()).expect("undoable");
+        assert_eq!(undo.label, label);
+        let old = session.queue[2..6].to_vec();
+        assert_eq!(undo.ops[0], Op::Fill { from: 1, to: 4, tracks: old, kind: None });
+        assert_eq!(undo.expect, vec![(1, 11), (2, 21), (3, 22), (4, 5)], "the new rows, and the two either side");
+        let after = applied(&session, std::slice::from_ref(&op)).expect("filled");
+        assert_eq!(after.queue.iter().map(|track| track.id).collect::<Vec<_>>(), vec![1, 11, 21, 22, 5]);
+        let back = applied(&after, &undo.ops).expect("undone");
+        assert_eq!(back.queue.iter().map(|track| track.id).collect::<Vec<_>>(), vec![1, 11, 12, 13, 14, 15, 5]);
+        assert_eq!(back.group_of(12).map(|group| group.id), back.group_of(11).map(|group| group.id), "in the segment before");
+        assert_eq!((back.picks, back.pins), (session.picks.clone(), vec![5]));
     }
 
     #[test]

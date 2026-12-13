@@ -1491,6 +1491,13 @@ pub fn edit_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, g
     commit_undoable(player, Op::Section { tracks, kind, replace: Some(group) }, label);
 }
 
+/// Put `tracks`, one group of `kind`, in place of the rows strictly between
+/// rows `from` and `to`, whatever segments those were in, see `Op::Fill`.
+/// The listener can undo it as `label`, the old rows coming back ungrouped.
+pub fn fill_rows(player: Player, from: usize, to: usize, tracks: Vec<RemoteTrack>, kind: GroupKind, label: String) {
+    commit_undoable(player, Op::Fill { from, to, tracks, kind: Some(kind) }, label);
+}
+
 /// Insert one track directly after whatever is playing, see `play_next`, an
 /// edit the listener can undo as `label`.
 pub fn put_next_undoable(player: Player, track: RemoteTrack, label: String) {
