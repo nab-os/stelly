@@ -32,7 +32,7 @@
 //! next pin, see `fill_between`.
 
 use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
-use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, session_now, tempo_track, Choose};
+use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, tempo_track, Choose};
 use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
 use super::player::{edit_section, give_back_kept, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
@@ -54,19 +54,6 @@ const WAYS: usize = 400;
 /// A replan asks for a few tracks more than it needs, since what it repeats
 /// of the queue is cut off.
 const SPARE: usize = 3;
-
-/// The session as this device has it, with the playing track's position.
-fn snapshot(player: Player) -> Session {
-    Session {
-        queue: player.queue.peek().clone(),
-        groups: player.groups.peek().clone(),
-        index: *player.index.peek(),
-        position: player.position.peek().0,
-        pins: player.pins.peek().clone(),
-        picks: player.picks.peek().clone(),
-        ..Session::default()
-    }
-}
 
 /// Whether the row at `row` holds a pinned track, see `Session::pins`.
 pub fn pinned(session: &Session, row: usize) -> bool {
@@ -224,7 +211,7 @@ pub fn fill_offer(session: &Session, row: usize) -> Option<usize> {
 
 /// `fill_offer` for this device's session.
 pub fn fillable(player: Player, row: usize) -> Option<usize> {
-    fill_offer(&snapshot(player), row)
+    fill_offer(&player.peek_session(), row)
 }
 
 /// Plan the tracks between the row at `from_row`, pinned or the track
@@ -234,7 +221,7 @@ pub fn fillable(player: Player, row: usize) -> Option<usize> {
 /// from here" when the server finds no run there within the stretch
 /// allowed, the queue left as it was.
 pub async fn fill_between(player: Player, from_row: usize, to_row: usize) -> Result<(), String> {
-    let ask = fill_ask(&snapshot(player), from_row, to_row)?;
+    let ask = fill_ask(&player.peek_session(), from_row, to_row)?;
     let run = &ask.run;
     let answer = backend()
         .mix_fill(run.from, run.to, run.between, ask.mix.like.clone(), run.avoid.clone(), SET_STRETCH)
@@ -282,13 +269,7 @@ fn target(session: &Session) -> Option<u64> {
 
 /// Whether there is a mix in the queue a track can be added to.
 pub fn has_mix(player: Player) -> bool {
-    let session = Session {
-        queue: player.queue.read().clone(),
-        groups: player.groups.read().clone(),
-        index: *player.index.read(),
-        ..Session::default()
-    };
-    target(&session).is_some()
+    target(&player.session()).is_some()
 }
 
 /// A plan from `from` of `count` tracks after it, as the mix's own, cut
@@ -318,7 +299,7 @@ async fn set_from(from: i64, like: Option<String>, count: usize) -> Result<MixPl
 /// one after it. A mix takes what is queued still to come, never what has
 /// played or another mix's tracks.
 pub fn carry_on(player: Player, generator: Generator, group: u64, onward: Onward) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let count = *generator.count.peek();
     let taken = session.not_to_mix();
     let from = onward.from;
@@ -398,7 +379,7 @@ fn edit(
 ) {
     let mut generator = generator;
     let mut player = player;
-    let Some(old) = segment(&snapshot(player), group) else { return };
+    let Some(old) = segment(&player.peek_session(), group) else { return };
     generator.status.set(None);
     generator.failed.set(false);
     generator.about.set(Some(group));
@@ -441,7 +422,7 @@ async fn land(player: Player, group: u64, old: &MixSegment, plan: MixPlan, label
     };
     let (rows, mix) = rendered(player, plan, Some(old.from.clone()), old.like.clone()).await?;
 
-    let session = snapshot(player);
+    let session = player.peek_session();
     if segment(&session, group).is_none_or(|now| now.key != old.key) {
         return Err("the mix was changed meanwhile: try again".into());
     }
@@ -478,7 +459,7 @@ async fn rendered(player: Player, plan: MixPlan, from: Option<String>, like: Opt
 /// follows it kept as they were; refused when the server finds no run there
 /// within the stretch allowed.
 pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let Some(mix) = segment(&session, group) else { return };
     let Some((cue, _)) = mix.span_of(track_id) else { return };
     let keep = open_from(&session, group, &mix).map_or(cue, |open| cue.max(open));
@@ -519,7 +500,7 @@ pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) 
 /// Mix `track` into the mix playing, or the next one to come, right after
 /// the track it is on, see the module's comment.
 pub fn add_to_mix(player: Player, generator: Generator, track: RemoteTrack) {
-    let Some(group) = target(&snapshot(player)) else { return };
+    let Some(group) = target(&player.peek_session()) else { return };
     mix_in(player, generator, group, track);
 }
 
@@ -527,7 +508,7 @@ pub fn add_to_mix(player: Player, generator: Generator, track: RemoteTrack) {
 /// `add_to_mix` does to the mix it finds, and the queue's strip of what to
 /// mix next to the mix playing.
 pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTrack) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let Some(mix) = segment(&session, group) else { return };
     let mut generator = generator;
     if mix.tracks().contains(&track.id) {
@@ -604,7 +585,7 @@ fn droppable(session: &Session, row: usize) -> Option<(u64, MixSegment, usize)> 
 /// when it is a track of one still to come, else as any row is. Refused,
 /// saying so, when it is pinned.
 pub fn remove_row(player: Player, generator: Generator, row: usize) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     if let Some(refused) = drop_refused(&session, row) {
         let segment = session.queue.get(row).and_then(|track| session.group_of(track.id)).map_or(0, |group| group.id);
         say(generator, segment, refused);
@@ -725,7 +706,7 @@ pub fn mix_of_spot(session: &Session, spot: Spot) -> Option<u64> {
 /// What a picker for `spot` asks with, when it can still be changed: in mix
 /// `group` when the spot is one of its, else among the queue's rows.
 pub fn opening(player: Player, group: u64, spot: Spot) -> Option<Opening> {
-    let session = snapshot(player);
+    let session = player.peek_session();
     match mix_of_spot(&session, spot) {
         Some(mix) if mix == group => mix_opening(&session, group, spot),
         Some(_) => None,
@@ -780,7 +761,7 @@ fn plain_place(session: &Session, spot: Spot) -> Option<(usize, bool)> {
 /// with `opened`: unless the queue has changed around the spot since. It
 /// joins the segment where it lands, see `Op::Place`.
 pub fn place(player: Player, generator: Generator, group: u64, spot: Spot, opened: &Opening, track: RemoteTrack) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let now = plain_opening(&session, spot);
     if now.as_ref().map(|now| (now.from, now.to)) != Some((opened.from, opened.to)) {
         say(generator, group, "the queue changed around there meanwhile: pick again".into());
@@ -818,7 +799,7 @@ pub fn picks_under(session: &Session, rows: std::ops::Range<usize>) -> Vec<Optio
 /// The mix and the track of the row at `row`, when a track can be picked in
 /// its place: for its menu.
 pub fn replaceable(player: Player, row: usize) -> Option<(u64, i64)> {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let (group, replace, _) = picks_under(&session, row..row + 1).pop().flatten()?;
     replace.then(|| (group, session.queue[row].id))
 }
@@ -826,7 +807,7 @@ pub fn replaceable(player: Player, row: usize) -> Option<(u64, i64)> {
 /// The mix and the track of the row at `row`, when a track can be picked to
 /// go in after it, between it and the next: for its menu.
 pub fn insertable(player: Player, row: usize) -> Option<(u64, i64)> {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let here = session.mixed(row)?;
     let mix = segment(&session, here.group)?;
     let id = session.queue.get(row)?.id;
@@ -837,7 +818,7 @@ pub fn insertable(player: Player, row: usize) -> Option<(u64, i64)> {
 /// having been opened with `opened`: unless the mix has changed around the
 /// spot since, or moved on into it.
 pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened: &Opening, bridge: MixBridge) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let Some(mix) = segment(&session, group) else { return };
     let title = name(&session, bridge.track_id);
     let Some(gap) = gap_of(&session, group, &mix, spot) else {
@@ -893,7 +874,7 @@ fn reway_plan(session: &Session, group: u64, at: usize, way: MixWay) -> Result<(
 /// fails. A blend changed is the same way with another `blend`. It can be
 /// undone as `label`.
 pub async fn reway(player: Player, group: u64, at: usize, way: MixWay, label: String) -> Result<(), String> {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let (old, plan) = reway_plan(&session, group, at, way)?;
     land(player, group, &old, plan, Some(label)).await
 }
@@ -906,7 +887,7 @@ pub fn way_label(session: &Session, to: i64) -> String {
 /// `reway` as the other edits of a mix are run, the pending card saying
 /// what it is doing meanwhile and the mix's card any failure, see `edit`.
 pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way: MixWay, label: String) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     match reway_plan(&session, group, at, way) {
         Ok((old, plan)) => {
             let doing = format!("mixing {} by the way chosen…", name(&session, old.cues[at].track_id));
@@ -940,12 +921,12 @@ pub async fn mix_now_ways(session: &Session, from: &MixNowFrom) -> Result<Vec<Mi
 /// sooner than it does by now, or the queue is not mixed.
 pub async fn mix_now(player: Player) -> Result<(), String> {
     let at = |session: &Session| mix_now_from(session).map_err(|not| not.to_string())?.ok_or_else(|| "the queue is not mixed: turn it mixed to mix the next track in".to_string());
-    let session = session_now(player);
+    let session = player.session();
     let asked = at(&session)?;
     let ways = mix_now_ways(&session, &asked).await?;
     // The track playing has gone on while the ways were weighed: the
     // soonest from where it has got to.
-    let now = at(&session_now(player))?;
+    let now = at(&player.session())?;
     if (now.row, now.from, now.to) != (asked.row, asked.from, asked.to) {
         return Err("the queue changed meanwhile: try again".into());
     }
@@ -980,7 +961,7 @@ pub fn native_gap(session: &Session, row: usize) -> Result<usize, String> {
 /// after it. Undone as "back to native", the head's edit only: undone, the
 /// mix takes its tracks back from the one queued after it.
 pub async fn back_to_native(player: Player, row: usize) -> Result<(), String> {
-    let session = session_now(player);
+    let session = player.session();
     let gap = native_gap(&session, row)?;
     match how_to_choose(&session, gap) {
         Choose::Pick => cut_here(player, gap, Some(NATIVE.into())),
@@ -993,7 +974,7 @@ pub async fn back_to_native(player: Player, row: usize) -> Result<(), String> {
 /// tracks had, see `kept_through_split`. Refused when the way out of that
 /// track is already being heard.
 async fn split_off(player: Player, group: u64, at: usize) -> Result<(), String> {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let old = segment(&session, group).ok_or_else(|| "the mix is no longer queued".to_string())?;
     let Some(cue) = old.cues.get(at) else {
         return Err("the mix was changed meanwhile: try again".into());
@@ -1040,7 +1021,7 @@ pub fn edit_plan(player: Player, generator: Generator, group: u64, doing: String
 /// next, which joins the segment playing, see `Op::PlayNext`, and which a
 /// mixed queue then mixes.
 pub fn put_next(player: Player, generator: Generator, track: RemoteTrack) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     match session.mixed(session.index) {
         Some(here) => mix_in(player, generator, here.group, track),
         None => {
@@ -1079,7 +1060,7 @@ pub fn landing(session: &Session, at: usize) -> Option<Landing> {
 /// mix can no longer change there; anywhere else as a plain row, which joins
 /// the segment where it lands.
 pub fn drop_at(player: Player, generator: Generator, at: usize, track: RemoteTrack, fit: Option<MixBridge>) {
-    let session = snapshot(player);
+    let session = player.peek_session();
     let Some(landing) = landing(&session, at) else { return };
     let near = session.group_of(session.queue[at - 1].id).map_or(0, |group| group.id);
     if session.queue.iter().any(|queued| queued.id == track.id) {

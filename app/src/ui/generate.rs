@@ -33,7 +33,7 @@ use super::player::{drop_group, queue_section, Player};
 pub use crate::api::Recipe;
 use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
 use crate::catalogue::RemoteTrack;
-use crate::session::{Carry, GroupKind, MixSegment, Session};
+use crate::session::{Carry, GroupKind, MixSegment};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -413,12 +413,7 @@ impl Generator {
     pub fn extend(self, group: u64) {
         let mut generator = self;
         let player = self.player;
-        let session = Session {
-            queue: player.queue.peek().clone(),
-            groups: player.groups.peek().clone(),
-            index: *player.index.peek(),
-            ..Session::default()
-        };
+        let session = player.peek_session();
         let Some(members) = session.groups.iter().find(|g| g.id == group).map(|g| g.tracks.clone()) else {
             return;
         };

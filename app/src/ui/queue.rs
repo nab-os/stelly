@@ -566,14 +566,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
         (at, from, to, crate::session::mixed_at(&queue, &groups, at - 1).is_some())
     });
     let (ways, picks) = if opened && mixing {
-        let session = Session {
-            queue: player.queue.peek().clone(),
-            groups: player.groups.peek().clone(),
-            index,
-            position: player.position.peek().0,
-            pins: player.pins.peek().clone(),
-            ..Session::default()
-        };
+        let session = Session { index, ..player.peek_session() };
         (ways_under(&session, rows.clone()), picks_under(&session, rows.clone()))
     } else {
         (vec![None; rows.len()], vec![None; rows.len()])

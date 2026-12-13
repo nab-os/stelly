@@ -6,8 +6,7 @@
 //! own tempo, when that is half a percent or more, with *back to native*,
 //! see `mix_edit::back_to_native`.
 
-use super::dj::session_of;
-use super::dj_ways::{session_now, tell, tempo_track};
+use super::dj_ways::{tell, tempo_track};
 use super::generate::Generator;
 use super::mix_edit::{back_to_native, native_gap};
 use super::player::Player;
@@ -122,7 +121,7 @@ pub fn drift_line(drift: f64) -> Option<String> {
 #[component]
 pub fn ShapeStrip(from: usize, to: usize) -> Element {
     let player = use_context::<Player>();
-    let session = session_of(player);
+    let session = player.session();
     let to = to.min(session.queue.len()).max(from);
     let rows: Vec<i64> = session.queue.get(from..to).unwrap_or_default().iter().map(|track| track.id).collect();
     let anchors: Vec<Option<i64>> = (from..to).map(|row| tempo_track(&session, row)).collect();
@@ -182,7 +181,7 @@ fn Drift(line: String) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let mut pressing = use_signal(|| false);
-    let session = session_of(player);
+    let session = player.session();
     let index = session.index;
     let gap = native_gap(&session, index);
     let busy = *generator.busy.read() || pressing();
@@ -206,7 +205,7 @@ fn Drift(line: String) -> Element {
                 onclick: move |_| {
                     pressing.set(true);
                     spawn(async move {
-                        let row = session_now(player).index;
+                        let row = player.session().index;
                         if let Err(message) = back_to_native(player, row).await {
                             tell(Some(generator), near, message);
                         }

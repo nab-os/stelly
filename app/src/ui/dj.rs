@@ -43,7 +43,7 @@
 
 use super::dj_shape::ShapeStrip;
 use super::dj_shelf::Shelf;
-use super::dj_ways::{heard, played_to, session_now, tell, DjWays, WAYS_OPEN};
+use super::dj_ways::{heard, played_to, tell, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_drag::DropGap;
@@ -79,23 +79,6 @@ pub fn open_dj(library: Library, player: Player) {
             queue_open.set(false);
         }
     });
-}
-
-/// The session as this device has it, for the view's own reckoning.
-pub(super) fn session_of(player: Player) -> Session {
-    Session {
-        queue: player.queue.read().clone(),
-        groups: player.groups.read().clone(),
-        mixing: player.mixing.read().clone(),
-        cuts: player.cuts.read().clone(),
-        picks: player.picks.read().clone(),
-        pins: player.pins.read().clone(),
-        cut_why: player.cut_why.read().clone(),
-        unfit: player.unfit.read().clone(),
-        mixed: *player.mixed.read(),
-        index: *player.index.read(),
-        ..Session::default()
-    }
 }
 
 /// How the row at `row` goes on into the next one.
@@ -389,7 +372,7 @@ pub fn DjScreen() -> Element {
     // one chosen has played or left the queue.
     let aim = use_signal(|| None::<i64>);
 
-    let session = session_of(player);
+    let session = player.session();
     let Some(playing) = session.current().cloned() else {
         return rsx! {
             div { class: "dj",
@@ -524,7 +507,7 @@ fn incoming_of(session: &Session) -> Option<Incoming> {
 fn NowDeck(track: RemoteTrack) -> Element {
     let player = use_context::<Player>();
     let state = super::screens::use_mix_state(track.id);
-    let session = session_of(player);
+    let session = player.session();
     let out = outgoing(&session);
     let next = session.queue.get(session.index + 1).cloned();
     let incoming = incoming_of(&session);
@@ -604,11 +587,11 @@ fn MixNow(from: i64) -> Element {
     let generator = use_context::<Generator>();
     let mut pressing = use_signal(|| false);
     let ways = use_resource(move || async move {
-        let session = session_now(player);
+        let session = player.session();
         let Ok(Some(at)) = mix_now_from(&session) else { return None };
         Some(mix_now_ways(&session, &at).await)
     });
-    let session = Session { position: player.position.read().0, ..session_of(player) };
+    let session = Session { position: player.position.read().0, ..player.session() };
     let at = match mix_now_from(&session) {
         Ok(None) => return rsx! {},
         Ok(Some(at)) => Ok(at),
@@ -667,7 +650,7 @@ struct Stop {
 #[component]
 fn Timeline(aim: Signal<Option<i64>>) -> Element {
     let player = use_context::<Player>();
-    let session = session_of(player);
+    let session = player.session();
     let index = session.index;
     let mut folded = use_signal(|| false);
     let end = timeline_end(index, session.queue.len(), folded());
@@ -748,7 +731,7 @@ fn TimelineTrack(row: usize, track: RemoteTrack, playing: bool, pinned: bool, gr
         _ => "dj-track",
     };
     // From a pinned track, or the one playing, to the next pin.
-    let fill_to = fill_offer(&Session { position: player.position.peek().0, ..session_of(player) }, row);
+    let fill_to = fill_offer(&player.session(), row);
     rsx! {
         li { class,
             Cover { url: track.image.clone(), class: "dj-track-cover" }

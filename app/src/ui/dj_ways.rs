@@ -19,7 +19,7 @@
 //! It opens from a mixed gap's score, or a cut gap's *mix…*, and stays with the gap's first track while
 //! rows move, one at a time, under the timeline as the picker does.
 
-use super::dj::{link, session_of, Link, MIX_NOW_LEAD};
+use super::dj::{link, Link, MIX_NOW_LEAD};
 use super::generate::Generator;
 use super::mix_edit::{already_mixing_out, reway, reway_in, way_label};
 use super::mix_next::{key_move, score_class, tempo_change};
@@ -173,12 +173,6 @@ pub fn ways_after(session: &Session, row: usize) -> Option<f64> {
     played_to(session, row).map(|played| played + MIX_NOW_LEAD)
 }
 
-/// The session as this device has it, with the playing track's position,
-/// not followed: the chooser need not redraw as it moves.
-pub(super) fn session_now(player: Player) -> Session {
-    Session { position: player.position.peek().0, ..session_of(player) }
-}
-
 /// The two tracks either side of the gap after the row at `row`, when the
 /// gap is still between them and its way out is not being heard; else why
 /// not, said on the DJ view too.
@@ -202,7 +196,7 @@ fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Ge
 /// Refused, saying why, when the queue has changed around the gap or its
 /// way out is already being heard.
 pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>) {
-    let session = session_now(player);
+    let session = player.session();
     let generator = try_consume_context::<Generator>();
     let Ok((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return };
     let label = label.unwrap_or_else(|| way_label(&session, to));
@@ -222,7 +216,7 @@ pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>
 /// next. Refused, saying why, when the queue has changed around the gap or
 /// its way out is already being heard.
 pub fn cut_here(player: Player, row: usize, label: Option<String>) -> Result<(), String> {
-    let session = session_now(player);
+    let session = player.session();
     let (from, to) = open_gap(&session, row, None, try_consume_context::<Generator>())?;
     let label = label.unwrap_or_else(|| way_label(&session, to));
     pick_way(player, Pick { from, to, way: None }, label);
@@ -231,7 +225,7 @@ pub fn cut_here(player: Player, row: usize, label: Option<String>) -> Result<(),
 
 /// Give the gap after the row at `row` back to the mixer's own choice.
 pub fn give_back(player: Player, row: usize) {
-    let session = session_now(player);
+    let session = player.session();
     if let Ok((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
         unpick_way(player, from, to, way_label(&session, to));
     }
@@ -251,7 +245,7 @@ pub(super) fn tell(generator: Option<Generator>, group: u64, message: String) {
 pub fn DjWays() -> Element {
     let player = use_context::<Player>();
     let open = *WAYS_OPEN.read();
-    let session = session_of(player);
+    let session = player.session();
     let Some(from) = open else { return rsx! {} };
     let Some(row) = session.queue.iter().position(|track| track.id == from).filter(|row| *row >= session.index) else {
         return rsx! {};
@@ -296,7 +290,7 @@ pub(super) async fn ranked(from: i64, to: i64, tempo_of: Option<i64>, after: Opt
 pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
-    let session = session_now(player);
+    let session = player.session();
     let asked = use_hook(|| (tempo_track(&session, row), ways_after(&session, row)));
     let ways = use_resource(move || async move { ranked(from, to, asked.0, asked.1, false, SHOWN).await });
     // The way the blend switch is for, by its phrases out and in: the

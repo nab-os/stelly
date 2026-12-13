@@ -100,6 +100,48 @@ impl Player {
         seek(self, position);
     }
 
+    /// The session the app's edits and the DJ view reason about, as this
+    /// device has it: the queue, its groups, the mixed queue's runs, cuts
+    /// and why, the picks set aside, the picks and pins, whether it is
+    /// mixed, the row playing, and its position. Read, so a component that
+    /// asks for it is drawn again when any of it changes, but the position,
+    /// peeked: it need not redraw as the track plays.
+    pub fn session(&self) -> Session {
+        Session {
+            queue: self.queue.read().clone(),
+            groups: self.groups.read().clone(),
+            mixing: self.mixing.read().clone(),
+            cuts: self.cuts.read().clone(),
+            cut_why: self.cut_why.read().clone(),
+            unfit: self.unfit.read().clone(),
+            picks: self.picks.read().clone(),
+            pins: self.pins.read().clone(),
+            mixed: *self.mixed.read(),
+            index: *self.index.read(),
+            position: self.position.peek().0,
+            ..Session::default()
+        }
+    }
+
+    /// `session`, every part of it peeked: for an edit worked out once, or
+    /// a list drawn again only when its own props change.
+    pub fn peek_session(&self) -> Session {
+        Session {
+            queue: self.queue.peek().clone(),
+            groups: self.groups.peek().clone(),
+            mixing: self.mixing.peek().clone(),
+            cuts: self.cuts.peek().clone(),
+            cut_why: self.cut_why.peek().clone(),
+            unfit: self.unfit.peek().clone(),
+            picks: self.picks.peek().clone(),
+            pins: self.pins.peek().clone(),
+            mixed: *self.mixed.peek(),
+            index: *self.index.peek(),
+            position: self.position.peek().0,
+            ..Session::default()
+        }
+    }
+
     /// What is playing, peeked: a list reading it is not drawn again on
     /// every change of track. Its rows' highlight is moved instead, see
     /// `use_playing_highlight`.
