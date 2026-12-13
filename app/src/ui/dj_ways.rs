@@ -21,7 +21,7 @@
 
 use super::dj::{link, session_of, Link};
 use super::generate::Generator;
-use super::mix_edit::{already_mixing_out, reway, reway_in};
+use super::mix_edit::{already_mixing_out, reway, reway_in, way_label};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_preview::{Hear, HearLine};
 use super::player::{pick_way, unpick_way, Player};
@@ -198,7 +198,7 @@ pub fn choose_way(player: Player, row: usize, way: MixWay) {
                 let _ = reway(player, group, at, way).await;
             });
         }
-        (Choose::Pick, _) => pick_way(player, Pick { from, to, way: Some(way) }),
+        (Choose::Pick, _) => pick_way(player, Pick { from, to, way: Some(way) }, way_label(&session, to)),
     }
 }
 
@@ -207,7 +207,7 @@ pub fn choose_way(player: Player, row: usize, way: MixWay) {
 pub fn cut_here(player: Player, row: usize) {
     let session = session_now(player);
     if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
-        pick_way(player, Pick { from, to, way: None });
+        pick_way(player, Pick { from, to, way: None }, way_label(&session, to));
     }
 }
 
@@ -215,7 +215,7 @@ pub fn cut_here(player: Player, row: usize) {
 pub fn give_back(player: Player, row: usize) {
     let session = session_now(player);
     if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
-        unpick_way(player, from, to);
+        unpick_way(player, from, to, way_label(&session, to));
     }
 }
 

@@ -25,7 +25,9 @@
 //!   timeline, which shows how well they would go in there as the queue
 //!   does, see `mix_drag`.
 //! - **Controls**: the mixed queue on or off, and its cut style, which
-//!   Settings has too.
+//!   Settings has too, and undo, which takes back the last edit made from
+//!   here or the queue, last first, and says for a few seconds what it
+//!   undid or why it could not.
 
 use super::dj_shelf::Shelf;
 use super::dj_ways::{DjWays, WAYS_OPEN};
@@ -36,7 +38,7 @@ use super::mix_edit::{remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{use_previews, Hear, HearLine};
-use super::player::{set_cut, set_mixed, Player};
+use super::player::{set_cut, set_mixed, undo_edit, Player};
 use super::waveform::{Along, Coming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
@@ -46,6 +48,9 @@ use dioxus::prelude::*;
 
 /// How many tracks after the one playing the timeline shows.
 const AHEAD: usize = 6;
+
+/// How long what an undo came to stays in the controls.
+const UNDONE_SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Open the DJ view. On a phone the queue is a drawer over the main area,
 /// so it is shut to show the view; beside it on a wide screen, it stays.
@@ -249,6 +254,8 @@ fn DjControls() -> Element {
     let mixing_in = mixed
         && current + 1 < total
         && crate::session::join_at(&player.queue.read(), &player.mixing.read(), &player.cuts.read(), current).is_none();
+    let undo = player.undo.read().clone();
+    let undone = use_undone(player);
     rsx! {
         div { class: "dj-controls",
             button {
@@ -277,8 +284,42 @@ fn DjControls() -> Element {
                     "{word}"
                 }
             }
+            button {
+                class: "chip dj-controls-label",
+                disabled: undo.is_none(),
+                title: undo.clone().unwrap_or_else(|| "nothing to undo".into()),
+                onclick: move |_| undo_edit(player),
+                "undo"
+            }
+            if let Some(said) = undone.read().clone() {
+                span { class: "muted", "{said}" }
+            }
         }
     }
+}
+
+/// What the last undo came to, see `Session::undone`, for `UNDONE_SHOWN`
+/// after it changes to something; what it was when the view opened is not
+/// shown.
+fn use_undone(player: Player) -> Signal<Option<String>> {
+    let mut shown = use_signal(|| None::<String>);
+    let mut seen = use_signal(|| player.undone.peek().clone());
+    use_effect(move || {
+        let now = player.undone.read().clone();
+        if now == *seen.peek() {
+            return;
+        }
+        seen.set(now.clone());
+        let Some(said) = now else { return };
+        shown.set(Some(said.clone()));
+        spawn(async move {
+            tokio::time::sleep(UNDONE_SHOWN).await;
+            if shown.peek().as_deref() == Some(said.as_str()) {
+                shown.set(None);
+            }
+        });
+    });
+    shown
 }
 
 /// The track playing: its waveform with the transition out of it, its line,

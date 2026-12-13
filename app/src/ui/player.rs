@@ -38,6 +38,11 @@ pub struct Player {
     /// The ways the listener picked between two tracks of the mixed queue,
     /// see `Session::picks`.
     pub picks: Signal<Vec<Pick>>,
+    /// The label of the edit an undo would undo, the top of the session's
+    /// undo stack, see `Session::undo`.
+    pub undo: Signal<Option<String>>,
+    /// What the last undo came to, see `Session::undone`.
+    pub undone: Signal<Option<String>>,
     pub index: Signal<usize>,
     pub playing: Signal<bool>,
     /// (position, duration) in seconds. From the audio element on the output,
@@ -300,6 +305,31 @@ fn commit(player: Player, op: Op) {
     show(player);
 }
 
+/// Commit `op` as an edit the listener can undo, called `label` on the undo
+/// button: how to undo it is worked out from the session as it is just
+/// before, see `mix_edit::undo_of`, and kept on the session's undo stack
+/// once this copy has taken the op, with the rows it left as it left them.
+fn commit_undoable(player: Player, op: Op, label: String) {
+    let before = mirror().session().clone();
+    let undo = super::mix_edit::undo_of(&before, &op, label);
+    commit(player, op);
+    let Some(undo) = undo else { return };
+    let taken = {
+        let mirror = mirror();
+        let after = mirror.session();
+        let changed = after.queue_version != before.queue_version || after.picks != before.picks;
+        changed && undo.expect.iter().all(|&(row, id)| after.queue.get(row).is_some_and(|track| track.id == id))
+    };
+    if taken {
+        commit(player, Op::Remember { undo });
+    }
+}
+
+/// Undo the last edit, see `Op::Undo`.
+pub fn undo_edit(player: Player) {
+    commit(player, Op::Undo);
+}
+
 /// Take what the server pushed.
 fn receive(player: Player, update: Update) {
     let mut resync = false;
@@ -439,6 +469,8 @@ fn show(mut player: Player) {
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
+    set_if_changed(player.undo, session.undo.last().map(|entry| entry.label.clone()));
+    set_if_changed(player.undone, session.undone.clone());
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);
     set_if_changed(player.output, session.output);
@@ -1389,6 +1421,18 @@ pub fn queue_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, 
     commit(player, Op::Section { tracks, kind, replace });
 }
 
+/// Put `tracks` of mix `group` in place of its rows still to come, an edit
+/// of it the listener can undo as `label`.
+pub fn edit_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, group: u64, label: String) {
+    commit_undoable(player, Op::Section { tracks, kind, replace: Some(group) }, label);
+}
+
+/// Insert one track directly after whatever is playing, see `play_next`, an
+/// edit the listener can undo as `label`.
+pub fn put_next_undoable(player: Player, track: RemoteTrack, label: String) {
+    commit_undoable(player, Op::PlayNext { tracks: vec![track], group: None }, label);
+}
+
 /// Move a whole group to just before the row at `to`. What dragging a
 /// group's header reports; see `queue-drag.js`.
 pub fn move_group(player: Player, group: u64, to: usize) {
@@ -1442,25 +1486,28 @@ pub fn clear_queue(player: Player) {
 
 /// Put a track picked by hand in at row `at`, in place of the row there
 /// when `replace`, else just before it; it joins the segment where it lands,
-/// see `Op::Place`.
-pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool) {
-    commit(player, Op::Place { track, at, replace });
+/// see `Op::Place`. The listener can undo it as `label`.
+pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool, label: String) {
+    commit_undoable(player, Op::Place { track, at, replace }, label);
 }
 
 /// Mix two tracks of a mixed queue into each other by the way picked, or
-/// cut between them when it has none, see `Session::picks`.
-pub fn pick_way(player: Player, pick: Pick) {
-    commit(player, Op::Pick { pick });
+/// cut between them when it has none, see `Session::picks`. The listener
+/// can undo it as `label`.
+pub fn pick_way(player: Player, pick: Pick, label: String) {
+    commit_undoable(player, Op::Pick { pick }, label);
 }
 
 /// Give the way between two tracks of a mixed queue back to the mixer's
-/// own choice, see `Session::picks`.
-pub fn unpick_way(player: Player, from: i64, to: i64) {
-    commit(player, Op::Unpick { from, to });
+/// own choice, see `Session::picks`. The listener can undo it as `label`.
+pub fn unpick_way(player: Player, from: i64, to: i64, label: String) {
+    commit_undoable(player, Op::Unpick { from, to }, label);
 }
 
-pub fn remove_at(player: Player, at: usize) {
-    commit(player, Op::Remove { at });
+/// Take the row at `at` out of the queue. The listener can undo it as
+/// `label`, when it was still to come.
+pub fn remove_at(player: Player, at: usize, label: String) {
+    commit_undoable(player, Op::Remove { at }, label);
 }
 
 /// Move one entry to another position. This is what a drag reports; see
