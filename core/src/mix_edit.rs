@@ -165,6 +165,36 @@ pub fn dropped(plan: MixPlan, at: usize, across: Option<MixWay>) -> Option<MixPl
     Some(plan)
 }
 
+/// The plan with its way into its track at `at + 1` replaced by `way`, the
+/// tracks as they were. Its length and score are no longer known, so are
+/// left unset. `None` when `way` does not go into that track.
+pub fn rewayed(plan: MixPlan, at: usize, way: MixWay) -> Option<MixPlan> {
+    if plan.tracks.get(at + 1) != Some(&way.to) || at >= plan.ways.len() {
+        return None;
+    }
+    let mut plan = plan;
+    plan.ways[at] = way;
+    plan.seconds = 0.0;
+    plan.mean_score = 0.0;
+    Some(plan)
+}
+
+/// The plan cut in two after its track at `at`: the tracks up to it with the
+/// ways between them, and the tracks after it with theirs, the way across
+/// the cut belonging to neither. `None` when either half would be empty.
+pub fn split(plan: MixPlan, at: usize) -> Option<(MixPlan, MixPlan)> {
+    if at + 1 >= plan.tracks.len() {
+        return None;
+    }
+    let mut head = plan;
+    let tail = MixPlan { tracks: head.tracks.split_off(at + 1), ways: head.ways.split_off(at + 1), ..Default::default() };
+    // The way across the cut is the last the head kept, going into the tail's first track.
+    head.ways.truncate(at);
+    head.seconds = 0.0;
+    head.mean_score = 0.0;
+    Some((head, tail))
+}
+
 /// The plan with `into.to` put in after its track at `after`, mixed into
 /// from it by `into` and out into the track that followed it by `out`.
 /// `None` when either way is not between those tracks, or when there is a
@@ -297,6 +327,38 @@ mod tests {
 
     fn ways_to(plan: &MixPlan) -> Vec<i64> {
         plan.ways.iter().map(|way| way.to).collect()
+    }
+
+    #[test]
+    fn rewayed_changes_only_that_way() {
+        let mut blended = way(3, 0.9);
+        blended.blend = Some(crate::api::Blend::Cut);
+        let new = rewayed(plan(&[1, 2, 3, 4]), 1, blended.clone()).unwrap();
+        assert_eq!(new.tracks, vec![1, 2, 3, 4]);
+        assert_eq!(new.ways[1], blended);
+        assert_eq!((new.ways[0].clone(), new.ways[2].clone()), (way(2, 0.5), way(4, 0.5)));
+    }
+
+    #[test]
+    fn rewayed_into_another_track_is_none() {
+        assert_eq!(rewayed(plan(&[1, 2, 3]), 0, way(3, 0.5)), None);
+        assert_eq!(rewayed(plan(&[1, 2, 3]), 2, way(3, 0.5)), None, "no gap there");
+    }
+
+    #[test]
+    fn split_keeps_each_halfs_ways() {
+        let (head, tail) = split(plan(&[1, 2, 3, 4, 5]), 1).unwrap();
+        assert_eq!((head.tracks.clone(), ways_to(&head)), (vec![1, 2], vec![2]));
+        assert_eq!((tail.tracks.clone(), ways_to(&tail)), (vec![3, 4, 5], vec![4, 5]));
+        let (head, tail) = split(plan(&[1, 2, 3]), 0).unwrap();
+        assert_eq!((head.tracks, head.ways), (vec![1], vec![]));
+        assert_eq!((ways_to(&tail), tail.tracks), (vec![3], vec![2, 3]));
+    }
+
+    #[test]
+    fn split_at_the_end_is_none() {
+        assert_eq!(split(plan(&[1, 2, 3]), 2), None);
+        assert_eq!(split(plan(&[1, 2, 3]), 7), None);
     }
 
     #[test]
