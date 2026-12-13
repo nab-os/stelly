@@ -26,6 +26,7 @@ use super::generate::Generator;
 use super::mix_edit::{already_mixing_out, reway, reway_in, way_label};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_preview::{Hear, HearLine};
+use super::onward::{onward_words, use_onward_at};
 use super::player::{pick_way, unpick_way, Player};
 use super::waveform::Along;
 use super::{icons, side::title_for};
@@ -325,6 +326,9 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
     let busy = *generator.busy.read();
     let title = |id: i64| session.queue.iter().find(|track| track.id == id).map_or_else(|| title_for(id), |track| track.title.clone());
     let place = format!("from {} into {}", title(from), title(to));
+    // How many ways lead on from `to`, said once in the head, at the tempo
+    // the ways are ranked at.
+    let onward = onward_words(use_onward_at(vec![to], asked.0).get(&to).copied().flatten());
 
     let close = move |event: Event<MouseData>| {
         event.stop_propagation();
@@ -348,6 +352,9 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
                 div { class: "mix-pick-title",
                     span { class: "title ellipsis", "Ways to mix" }
                     span { class: "muted ellipsis", "{place}" }
+                    if !onward.is_empty() {
+                        span { class: "muted ellipsis", title: "how many tracks mix well out of the one it goes into", "{onward} from there" }
+                    }
                 }
                 button { class: "icon-btn", title: "close", onclick: close, {icons::close()} }
             }

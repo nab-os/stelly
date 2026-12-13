@@ -17,6 +17,7 @@ mod mix_pick;
 mod dj;
 mod dj_shape;
 mod dj_shelf;
+mod onward;
 mod dj_ways;
 mod mix_next;
 mod mix_preview;

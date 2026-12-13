@@ -24,9 +24,11 @@
 //! both.
 
 use super::generate::Generator;
+use super::dj_ways::tempo_track;
 use super::mix_edit::{fill, opening, place, Opening, Spot};
 use super::mix_next::{drops_note, key_move, score_class, tempo_change};
 use super::mix_preview::{use_previews, Hear, HearLine};
+use super::onward::{onward_words, use_onward_at};
 use super::player::Player;
 use super::{icons, Cover};
 use crate::api::{MixBrief, MixBridge, MixWay, SpaceSort, TrackMeta};
@@ -148,6 +150,23 @@ fn Picker(group: u64, spot: Spot) -> Element {
         }
     });
 
+    // How many ways lead on from each candidate listed, at the tempo of the
+    // run the track before the spot is in, asked for those listed only.
+    let session = player.session();
+    let anchor = opened
+        .as_ref()
+        .and_then(|opened| opened.from)
+        .and_then(|from| session.queue.iter().position(|track| track.id == from))
+        .and_then(|row| tempo_track(&session, row));
+    let mut listed: Vec<i64> = Vec::new();
+    if let Some(Ok((list, _))) = &*ranked.read() {
+        listed.extend(list.iter().map(|candidate| candidate.id));
+    }
+    if let Some(Ok(Some((list, _)))) = &*found.read() {
+        listed.extend(list.iter().map(|candidate| candidate.id));
+    }
+    let onward = use_onward_at(listed, anchor);
+
     let close = move |event: Event<MouseData>| {
         event.stop_propagation();
         close_pickers();
@@ -190,7 +209,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
                 Some(Ok((list, ends))) => rsx! {
                     ul { class: "mix-pick-list",
                         for candidate in list.iter().cloned() {
-                            CandidateRow { key: "{candidate.id}", group, spot, opened: opened.clone(), ends: ends.clone(), candidate, busy }
+                            CandidateRow { key: "{candidate.id}", group, spot, opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
                         }
                     }
                 },
@@ -211,7 +230,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
                 Some(Ok(Some((list, ends)))) => rsx! {
                     ul { class: "mix-pick-list",
                         for candidate in list.iter().cloned() {
-                            CandidateRow { key: "found-{candidate.id}", group, spot, opened: opened.clone(), ends: ends.clone(), candidate, busy }
+                            CandidateRow { key: "found-{candidate.id}", group, spot, opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
                         }
                     }
                 },
@@ -224,7 +243,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
 /// and its score, or why it does not go there; the way in to hear, and a
 /// button to put it in.
 #[component]
-fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: Candidate, busy: bool) -> Element {
+fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: Candidate, busy: bool, onward: Option<u32>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let Candidate { id, track, camelot, bridge, refused } = candidate;
@@ -244,6 +263,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
     let lost = [&into, &out].into_iter().flatten().any(|way| drops_note(way.drop_lands, way.cuts_drop).is_some_and(|(_, lost)| lost));
     let score = bridge.as_ref().map_or(0.0, |bridge| bridge.score);
     let from = opened.from;
+    let onward = onward_words(onward);
 
     rsx! {
         li { class: if choosable { "mix-pick-row" } else { "mix-pick-row refused" },
@@ -263,6 +283,9 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                     }
                     if let Some(line) = &out_line {
                         span { class: "mix-pick-detail muted ellipsis", "{line}" }
+                    }
+                    if !onward.is_empty() {
+                        span { class: "mix-pick-detail muted", title: "how many tracks mix well out of it", "{onward}" }
                     }
                     if lost {
                         span { class: "mix-pick-detail mix-next-drop lost", "mixes over a drop" }

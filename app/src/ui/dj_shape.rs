@@ -28,7 +28,7 @@ const KEPT: usize = 200;
 static BRIEFS: Mutex<Vec<MixBrief>> = Mutex::new(Vec::new());
 
 /// The briefs of `ids`, those not kept asked for at once.
-async fn briefs_of(ids: Vec<i64>) -> Vec<MixBrief> {
+pub(super) async fn briefs_of(ids: Vec<i64>) -> Vec<MixBrief> {
     let mut found: Vec<MixBrief> = {
         let kept = BRIEFS.lock().unwrap_or_else(|e| e.into_inner());
         kept.iter().filter(|brief| ids.contains(&brief.track_id)).cloned().collect()

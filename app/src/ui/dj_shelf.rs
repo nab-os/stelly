@@ -22,10 +22,12 @@
 //! left out of it as the queue changes, from the same answer. For a track
 //! with no mix analysis the shelf says so.
 
+use super::dj_ways::tempo_track;
 use super::generate::Generator;
 use super::mix_edit::{drop_at, put_next};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_preview::{Hear, HearLine};
+use super::onward::{onward_words, use_onward_at};
 use super::player::Player;
 use super::{icons, Cover};
 use crate::api::{MixBrief, MixSpot, MixWay, TrackMeta};
@@ -169,6 +171,15 @@ pub fn Shelf(from: i64, title: String, next: bool) -> Element {
     let player = use_context::<Player>();
     let ways = use_resource(move || async move { ways_out(from).await });
     let answer = ways.read().clone();
+    // How many ways lead on from each tile, at the tempo of the run the
+    // track is in, asked for the tiles shown only.
+    let session = player.session();
+    let anchor = session.queue.iter().position(|track| track.id == from).and_then(|row| tempo_track(&session, row));
+    let shown_ids: Vec<i64> = match &answer {
+        Some(Ok(Some(found))) => shown(&found.choices, &session.queue).iter().map(|choice| choice.way.to).collect(),
+        _ => Vec::new(),
+    };
+    let onward = use_onward_at(shown_ids, anchor);
     let where_to = if next { "next" } else { "in after it" };
 
     let body = match answer {
@@ -178,14 +189,14 @@ pub fn Shelf(from: i64, title: String, next: bool) -> Element {
             p { class: "muted dj-shelf-note", "{title} has no mix analysis: analyse it under “For mixing” on its page to see what mixes out of it" }
         },
         Some(Ok(Some(found))) => {
-            let choices = shown(&found.choices, &player.queue.read());
+            let choices = shown(&found.choices, &session.queue);
             if choices.is_empty() {
                 rsx! { p { class: "muted dj-shelf-note", "nothing in reach that is not queued already" } }
             } else {
                 rsx! {
                     div { class: "dj-shelf-list",
                         for choice in choices {
-                            ShelfTile { key: "{choice.way.to}", from, from_key: found.camelot.clone(), choice, next }
+                            ShelfTile { key: "{choice.way.to}", from, from_key: found.camelot.clone(), onward: onward.get(&choice.way.to).copied().flatten(), choice, next }
                         }
                     }
                 }
@@ -204,11 +215,11 @@ pub fn Shelf(from: i64, title: String, next: bool) -> Element {
 }
 
 /// One track of the shelf: its cover, title and artist, the tempo change
-/// and key move into it, the way's score, to hear it, and to put it in the
+/// and key move into it, how many ways lead on from it, the way's score, to hear it, and to put it in the
 /// gap the shelf is for. Dragged, it goes where it is dropped, see
 /// `mix_drag`.
 #[component]
-fn ShelfTile(from: i64, from_key: Option<String>, choice: Choice, next: bool) -> Element {
+fn ShelfTile(from: i64, from_key: Option<String>, choice: Choice, next: bool, onward: Option<u32>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let Choice { way, track, camelot } = choice;
@@ -222,6 +233,7 @@ fn ShelfTile(from: i64, from_key: Option<String>, choice: Choice, next: bool) ->
         .collect::<Vec<_>>()
         .join(" · ");
     let queued = track.as_remote();
+    let onward = onward_words(onward);
     rsx! {
         div {
             class: "dj-tile",
@@ -233,6 +245,9 @@ fn ShelfTile(from: i64, from_key: Option<String>, choice: Choice, next: bool) ->
                 span { class: "title ellipsis", "{track.title}" }
                 span { class: "muted ellipsis", "{track.artist}" }
                 span { class: "muted ellipsis dj-tile-detail", "{detail}" }
+                if !onward.is_empty() {
+                    span { class: "muted ellipsis dj-tile-detail", title: "how many tracks mix well out of it", "{onward}" }
+                }
                 HearLine { to: id }
             }
             div { class: "dj-tile-foot",
