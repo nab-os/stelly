@@ -127,6 +127,27 @@ fn fit_of(track_id: i64, weighed: bool, spots: &[MixSpot]) -> Fit {
     }
 }
 
+/// What a tile says of `fit`, against `session`, and the gap it fits best,
+/// by the track before it, with its score.
+fn fit_words(fit: &Fit, session: &Session) -> (String, Option<(i64, f64)>) {
+    match fit {
+        Fit::NotWeighed => (format!("only the first {WEIGHED} are weighed"), None),
+        Fit::Asking => ("weighing where it fits…".to_string(), None),
+        Fit::Failed(err) => (err.clone(), None),
+        Fit::Unanalysed => ("no mix analysis: it goes in cut, not mixed".to_string(), None),
+        Fit::Nowhere => ("mixes into none of the gaps shown".to_string(), None),
+        Fit::Best { from, score } => {
+            let row = session.queue.iter().position(|queued| queued.id == *from);
+            let words = match row {
+                Some(row) if row == session.index => "best next".to_string(),
+                Some(row) => format!("best after {}", session.queue[row].title),
+                None => "best in a gap that has moved".to_string(),
+            };
+            (words, Some((*from, *score)))
+        }
+    }
+}
+
 /// The crate, under the shelf: each track with where it fits best among the
 /// gaps shown, to put it there, drag it onto a gap, or take it out.
 #[component]
@@ -164,10 +185,9 @@ pub fn Crate() -> Element {
                 } else {
                     div { class: "dj-shelf-list",
                         for (n, track) in tracks.into_iter().enumerate() {
-                            CrateTile {
-                                key: "{track.id}",
-                                fit: fit_of(track.id, n < WEIGHED, &spots),
-                                track,
+                            {
+                                let (said, best) = fit_words(&fit_of(track.id, n < WEIGHED, &spots), &session);
+                                rsx! { CrateTile { key: "{track.id}", said, best, track } }
                             }
                         }
                     }
@@ -181,27 +201,10 @@ pub fn Crate() -> Element {
 /// and how well, to put it there, and to take it out. Dragged, it goes where
 /// it is dropped, see `mix_drag`.
 #[component]
-fn CrateTile(track: RemoteTrack, fit: Fit) -> Element {
+fn CrateTile(track: RemoteTrack, said: String, best: Option<(i64, f64)>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
-    let session = player.session();
     let id = track.id;
-    let (said, best) = match &fit {
-        Fit::NotWeighed => (format!("only the first {WEIGHED} are weighed"), None),
-        Fit::Asking => ("weighing where it fits…".to_string(), None),
-        Fit::Failed(err) => (err.clone(), None),
-        Fit::Unanalysed => ("no mix analysis: it goes in cut, not mixed".to_string(), None),
-        Fit::Nowhere => ("mixes into none of the gaps shown".to_string(), None),
-        Fit::Best { from, score } => {
-            let row = session.queue.iter().position(|queued| queued.id == *from);
-            let words = match row {
-                Some(row) if row == session.index => "best next".to_string(),
-                Some(row) => format!("best after {}", session.queue[row].title),
-                None => "best in a gap that has moved".to_string(),
-            };
-            (words, Some((*from, *score)))
-        }
-    };
     let title = format!("{} — {}: drag it onto a gap, or put it in its best one", track.title, track.artist);
     let queued = track.clone();
     rsx! {
@@ -278,6 +281,17 @@ mod tests {
         assert_eq!(best_spot(&fits, &spots), None);
         assert_eq!(best_spot(&[], &spots), None);
         assert_eq!(best_spot(&fits, &[]), None);
+    }
+
+    #[test]
+    fn a_best_gap_is_named_by_the_track_before_it() {
+        let queue: Vec<RemoteTrack> = [1, 2, 3].into_iter().map(|id| RemoteTrack { id, title: format!("t{id}"), ..RemoteTrack::default() }).collect();
+        let session = Session { queue, index: 1, ..Session::default() };
+        let words = |from| fit_words(&Fit::Best { from, score: 0.6 }, &session);
+        assert_eq!(words(2), ("best next".to_string(), Some((2, 0.6))));
+        assert_eq!(words(3), ("best after t3".to_string(), Some((3, 0.6))));
+        assert_eq!(words(9).0, "best in a gap that has moved");
+        assert_eq!(fit_words(&Fit::Nowhere, &session).1, None);
     }
 
     #[test]

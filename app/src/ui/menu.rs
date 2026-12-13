@@ -663,6 +663,9 @@ fn QueueItems(index: usize) -> Element {
             }
         }
 
+        // A played row that does not come again, to play again later.
+        CrateItem { track: track.clone() }
+
         div { class: "menu-rule" }
         if !pinned {
             button {
@@ -686,14 +689,28 @@ fn QueueItems(index: usize) -> Element {
     }
 }
 
+/// What the crate item offers for track `id`: `Some(true)` to take it out
+/// when it is kept, `Some(false)` to put it in, `None` when it is queued to
+/// come, the track playing or one after it, which the crate refuses, see
+/// `Session::crate_tracks`.
+fn crate_offer(queue: &[RemoteTrack], index: usize, kept: &[RemoteTrack], id: i64) -> Option<bool> {
+    if kept.iter().any(|kept| kept.id == id) {
+        return Some(true);
+    }
+    let to_come = queue.iter().skip(index).any(|track| track.id == id);
+    (!to_come).then_some(false)
+}
+
 /// Put a track in the crate, to play at some point, or take it out when it
-/// is in it, see `Session::crate_tracks`.
+/// is in it, see `Session::crate_tracks`. Nothing for a track queued to come.
 #[component]
 fn CrateItem(track: RemoteTrack) -> Element {
     let player = use_context::<Player>();
     let mut menu = use_context::<ContextMenu>().0;
     let id = track.id;
-    let kept = player.crate_tracks.read().iter().any(|kept| kept.id == id);
+    let Some(kept) = crate_offer(&player.queue.read(), *player.index.read(), &player.crate_tracks.read(), id) else {
+        return rsx! {};
+    };
     rsx! {
         button {
             class: "menu-item",
@@ -922,7 +939,24 @@ fn SpaceTrackItems(track_id: i64) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::MenuTarget;
+    use super::{crate_offer, MenuTarget};
+    use crate::catalogue::RemoteTrack;
+
+    #[test]
+    fn the_crate_is_offered_for_a_track_not_to_come() {
+        let track = |id| RemoteTrack { id, ..RemoteTrack::default() };
+        let queue = vec![track(1), track(2), track(3), track(1)];
+        let kept = vec![track(5)];
+        // Played and not coming again: to the crate.
+        assert_eq!(crate_offer(&queue, 2, &kept, 2), Some(false));
+        // Played but coming again, playing, or to come: nothing.
+        assert_eq!(crate_offer(&queue, 2, &kept, 1), None);
+        assert_eq!(crate_offer(&queue, 2, &kept, 3), None);
+        // Kept already: out of it.
+        assert_eq!(crate_offer(&queue, 2, &kept, 5), Some(true));
+        // Not in the queue at all: to the crate.
+        assert_eq!(crate_offer(&queue, 2, &kept, 9), Some(false));
+    }
 
     /// Every variant, because the pair is only useful if it is total: a
     /// variant that fails to parse is a row whose long press does nothing,
