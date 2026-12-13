@@ -603,16 +603,20 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
                 h3 { "Coming up" }
                 span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
             }
-            ol { class: "dj-timeline",
-                for Stop { row, track, to, link, group, in_mix } in stops {
-                    TimelineTrack { key: "{track.id}", row, track: track.clone(), playing: row == index, group }
-                    TimelineGap { row, from: track.id, to, link, group, in_mix, aimed: aimed == track.id, aim }
+            // One scroller for the timeline and the strip under it, so that
+            // each cell stays under its track.
+            div { class: "dj-timeline-scroll",
+                ol { class: "dj-timeline",
+                    for Stop { row, track, to, link, group, in_mix } in stops {
+                        TimelineTrack { key: "{track.id}", row, track: track.clone(), playing: row == index, group }
+                        TimelineGap { row, from: track.id, to, link, group, in_mix, aimed: aimed == track.id, aim }
+                    }
+                    if more > 0 {
+                        li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
+                    }
                 }
-                if more > 0 {
-                    li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
-                }
+                ShapeStrip { from: index, to: end }
             }
-            ShapeStrip { from: index, to: end }
         }
     }
 }

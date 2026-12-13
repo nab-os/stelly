@@ -168,20 +168,20 @@ pub(super) fn session_now(player: Player) -> Session {
 
 /// The two tracks either side of the gap after the row at `row`, when the
 /// gap is still between them and its way out is not being heard; else why
-/// not, said on the DJ view.
-fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Generator>) -> Option<(i64, i64)> {
-    let from = session.queue.get(row)?.id;
-    let near = session.group_of(from).map_or(0, |group| group.id);
-    let next = session.queue.get(row + 1).map(|track| track.id);
-    if next.is_none() || to.is_some_and(|to| Some(to) != next) {
-        tell(generator, near, "the queue changed around there meanwhile: choose again".into());
-        return None;
-    }
-    if heard(session, row) {
-        tell(generator, near, already_mixing_out(&session.queue[row].title));
-        return None;
-    }
-    Some((from, next?))
+/// not, said on the DJ view too.
+fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Generator>) -> Result<(i64, i64), String> {
+    let Some(here) = session.queue.get(row) else {
+        return Err("the queue changed around there meanwhile: choose again".into());
+    };
+    let near = session.group_of(here.id).map_or(0, |group| group.id);
+    let next = session.queue.get(row + 1).map(|track| track.id).filter(|next| to.is_none_or(|to| to == *next));
+    let refused = match next {
+        None => "the queue changed around there meanwhile: choose again".to_string(),
+        Some(_) if heard(session, row) => already_mixing_out(&here.title),
+        Some(next) => return Ok((here.id, next)),
+    };
+    tell(generator, near, refused.clone());
+    Err(refused)
 }
 
 /// Play the gap after the row at `row` by `way` from now on, see the
@@ -191,7 +191,7 @@ fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Ge
 pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>) {
     let session = session_now(player);
     let generator = try_consume_context::<Generator>();
-    let Some((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return };
+    let Ok((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return };
     let label = label.unwrap_or_else(|| way_label(&session, to));
     match (how_to_choose(&session, row), generator) {
         (Choose::Reway { group, at }, Some(generator)) => reway_in(player, generator, group, at, way, label),
@@ -206,19 +206,20 @@ pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>
 
 /// Cut the mixed queue at the gap after the row at `row`, as the listener's
 /// pick, see `Session::picks`, undone as `label`, else as the way into the
-/// next.
-pub fn cut_here(player: Player, row: usize, label: Option<String>) {
+/// next. Refused, saying why, when the queue has changed around the gap or
+/// its way out is already being heard.
+pub fn cut_here(player: Player, row: usize, label: Option<String>) -> Result<(), String> {
     let session = session_now(player);
-    if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
-        let label = label.unwrap_or_else(|| way_label(&session, to));
-        pick_way(player, Pick { from, to, way: None }, label);
-    }
+    let (from, to) = open_gap(&session, row, None, try_consume_context::<Generator>())?;
+    let label = label.unwrap_or_else(|| way_label(&session, to));
+    pick_way(player, Pick { from, to, way: None }, label);
+    Ok(())
 }
 
 /// Give the gap after the row at `row` back to the mixer's own choice.
 pub fn give_back(player: Player, row: usize) {
     let session = session_now(player);
-    if let Some((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
+    if let Ok((from, to)) = open_gap(&session, row, None, try_consume_context::<Generator>()) {
         unpick_way(player, from, to, way_label(&session, to));
     }
 }
@@ -361,7 +362,7 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
                             disabled: busy,
                             onclick: move |event: Event<MouseData>| {
                                 event.stop_propagation();
-                                cut_here(player, row, None);
+                                let _ = cut_here(player, row, None);
                             },
                             "cut here"
                         }

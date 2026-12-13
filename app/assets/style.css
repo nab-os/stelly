@@ -2252,8 +2252,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   margin: 0;
   padding: 0 0 8px;
   list-style: none;
-  overflow-x: auto;
 }
+.dj-timeline-scroll { overflow-x: auto; padding-bottom: 8px; }
 .dj-track {
   flex: none;
   width: 148px;
@@ -2308,11 +2308,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-more { flex: none; align-self: center; padding: 0 12px; }
 /* The shape strip: under each track of the timeline its tempo as it
    plays, its key and its energy as a bar, the gaps left as wide as the
-   timeline's so that each cell sits under its track. Above it, how far the
-   track playing is off its own tempo. */
-.dj-shape { display: flex; flex-direction: column; gap: 6px; }
-.dj-drift { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.dj-shape-strip { display: flex; gap: 124px; margin: 0; padding: 0; list-style: none; overflow-x: auto; }
+   timeline's so that each cell sits under its track, in the timeline's
+   scroller. Above it, how far the track playing is off its own tempo, held
+   at the left as the two scroll. */
+.dj-shape { width: max-content; min-width: 100%; display: flex; flex-direction: column; gap: 6px; }
+.dj-drift { position: sticky; left: 0; width: max-content; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.dj-shape-strip { display: flex; gap: 124px; margin: 0; padding: 0; list-style: none; }
 .dj-shape-cell {
   flex: none;
   width: 148px;
@@ -2374,6 +2375,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .dj-gap .drop-gap { top: 50%; left: auto; right: 8px; transform: translateY(-50%); }
   .dj-gap .drop-gap.target { transform: translateY(-50%) scale(1.25); }
   .dj-more { align-self: flex-start; padding: 6px 28px; }
+  .dj-shape { width: auto; }
+  .dj-drift { width: auto; }
   .dj-shape-strip { flex-wrap: wrap; gap: 6px; }
   .dj-shape-cell { width: 96px; padding: 0; }
   .dj-countdown-time { font-size: 15px; }

@@ -1460,12 +1460,16 @@ impl Session {
             .map(|(_, track)| track.clone())
             .collect();
         let new = unduplicated(tracks, &mut identities(&staying));
+        // A mix with no rows still to come, its last the one playing or one
+        // played, goes on right after it: its stream plays on from there,
+        // and what it takes back, cut off as a mix of its own, was there.
+        let ended = matches!(kind, GroupKind::Mix(_)) && self.queue[..=index].iter().any(|track| old.contains(&track.id));
 
         let upcoming = self.queue.split_off(index + 1);
         let at = upcoming
             .iter()
             .position(|track| old.contains(&track.id))
-            .unwrap_or_else(|| self.landing(&upcoming));
+            .unwrap_or_else(|| if ended { 0 } else { self.landing(&upcoming) });
         let keep = |tracks: &[RemoteTrack]| -> Vec<RemoteTrack> {
             tracks
                 .iter()
@@ -2606,6 +2610,34 @@ mod tests {
         apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None });
         apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None });
         assert_eq!(ids(&session), vec![1, 11, 12, 13, 14, 5, 6]);
+    }
+
+    #[test]
+    fn a_mix_with_no_rows_to_come_takes_them_back_right_after_its_last() {
+        // 12 playing, the mix cut after it, 13 and 14 a mix of their own,
+        // and radio after.
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
+        let group = session.group_of(11).unwrap().id;
+        let mut head = mix();
+        head.key = "head".into();
+        head.cues.truncate(2);
+        head.ways.truncate(1);
+        let mut tail = mix();
+        tail.key = "tail".into();
+        tail.cues.drain(..2);
+        tail.ways.drain(..2);
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 12]), kind: GroupKind::Mix(head), replace: Some(group) });
+        apply(&mut session, Op::After { group, tracks: tracks(&[13, 14]), kind: GroupKind::Mix(tail) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
+        assert_ne!(session.group_of(13).map(|tail| tail.id), Some(group));
+
+        // The whole mix again: 13 and 14 go back right after 12.
+        apply(&mut session, Op::Section { tracks: tracks(&[13, 14]), kind: GroupKind::Mix(mix()), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
+        assert_eq!(session.group_of(13).map(|mix| mix.id), Some(group));
     }
 
     #[test]

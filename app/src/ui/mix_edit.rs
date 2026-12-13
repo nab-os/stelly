@@ -179,20 +179,8 @@ fn mix_after(player: Player, generator: Generator, group: u64, from: i64, like: 
             if let Some(pending) = pending.write().as_mut() {
                 pending.doing = "rendering it…".into();
             }
-            let first = plan.tracks.first().copied().unwrap_or_default();
-            let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(first, &err))?;
-            let known = player.queue.peek().clone();
-            let tracks = mix_rows(&plan.tracks, &known).await;
-            let kind = GroupKind::Mix(MixSegment {
-                from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
-                like,
-                key: render.key,
-                stream: render.stream,
-                seconds: render.seconds,
-                cues: render.tracks,
-                ways: plan.ways,
-            });
-            queue_after(player, group, tracks, kind);
+            let (tracks, mix) = rendered(player, plan, None, like).await?;
+            queue_after(player, group, tracks, GroupKind::Mix(mix));
             Ok::<(), String>(())
         };
         if let Err(message) = done.await {
@@ -266,10 +254,7 @@ async fn land(player: Player, group: u64, old: &MixSegment, plan: MixPlan, label
     let Some(changed) = first_change(&old.plan(), &plan) else {
         return Err("the mix came out as it was".into());
     };
-    let first = plan.tracks.first().copied().unwrap_or_default();
-    let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(first, &err))?;
-    let known = player.queue.peek().clone();
-    let rows = mix_rows(&plan.tracks, &known).await;
+    let (rows, mix) = rendered(player, plan, Some(old.from.clone()), old.like.clone()).await?;
 
     let session = snapshot(player);
     if segment(&session, group).is_none_or(|now| now.key != old.key) {
@@ -280,20 +265,24 @@ async fn land(player: Player, group: u64, old: &MixSegment, plan: MixPlan, label
     }
     let played = played(&session);
     let tracks: Vec<RemoteTrack> = rows.into_iter().filter(|track| !played.contains(&track.id)).collect();
-    let kind = GroupKind::Mix(MixSegment {
-        from: old.from.clone(),
-        like: old.like.clone(),
-        key: render.key,
-        stream: render.stream,
-        seconds: render.seconds,
-        cues: render.tracks,
-        ways: plan.ways,
-    });
+    let kind = GroupKind::Mix(mix);
     match label {
         Some(label) => edit_section(player, tracks, kind, group, label),
         None => queue_section(player, tracks, kind, Some(group)),
     }
     Ok(())
+}
+
+/// `plan` rendered by the server as a mix segment called `from`, its first
+/// track's title when `None`, sounding like `like`, with its rows.
+async fn rendered(player: Player, plan: MixPlan, from: Option<String>, like: Option<String>) -> Result<(Vec<RemoteTrack>, MixSegment), String> {
+    let first = plan.tracks.first().copied().unwrap_or_default();
+    let render = backend().mix_render(&plan).await.map_err(|err| mix_failure(first, &err))?;
+    let known = player.queue.peek().clone();
+    let rows = mix_rows(&plan.tracks, &known).await;
+    let from = from.unwrap_or_else(|| rows.first().map(|track| track.title.clone()).unwrap_or_default());
+    let mix = MixSegment { from, like, key: render.key, stream: render.stream, seconds: render.seconds, cues: render.tracks, ways: plan.ways };
+    Ok((rows, mix))
 }
 
 /// Keep mix `group` as it is up to `track_id` and plan the rest anew from
@@ -752,10 +741,7 @@ pub async fn back_to_native(player: Player, row: usize) -> Result<(), String> {
     let session = session_now(player);
     let gap = native_gap(&session, row)?;
     match how_to_choose(&session, gap) {
-        Choose::Pick => {
-            cut_here(player, gap, Some(NATIVE.into()));
-            Ok(())
-        }
+        Choose::Pick => cut_here(player, gap, Some(NATIVE.into())),
         Choose::Reway { group, at } => split_off(player, group, at).await,
     }
 }
@@ -773,21 +759,9 @@ async fn split_off(player: Player, group: u64, at: usize) -> Result<(), String> 
         return Err(already_mixing_out(&name(&session, cue.track_id)));
     }
     let (head, tail) = split(old.plan(), at).ok_or_else(|| "the mix was changed meanwhile: try again".to_string())?;
-    let first = tail.tracks.first().copied().unwrap_or_default();
-    let render = backend().mix_render(&tail).await.map_err(|err| mix_failure(first, &err))?;
-    let known = player.queue.peek().clone();
-    let tracks = mix_rows(&tail.tracks, &known).await;
+    let (tracks, mix) = rendered(player, tail, None, old.like.clone()).await?;
     land(player, group, &old, head, Some(NATIVE.into())).await?;
-    let kind = GroupKind::Mix(MixSegment {
-        from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
-        like: old.like.clone(),
-        key: render.key,
-        stream: render.stream,
-        seconds: render.seconds,
-        cues: render.tracks,
-        ways: tail.ways,
-    });
-    queue_after(player, group, tracks, kind);
+    queue_after(player, group, tracks, GroupKind::Mix(mix));
     Ok(())
 }
 
@@ -1353,6 +1327,27 @@ mod tests {
         assert_eq!(undo.expect, vec![(2, 6), (3, 12), (4, 13), (6, 7)], "and the rows of the segment 6 goes back into");
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
         assert_eq!((&session.picks, &session.pins), (&before.picks, &before.pins));
+    }
+
+    #[test]
+    fn undoing_back_to_native_at_the_track_playing_puts_the_rest_back_in_order() {
+        // 11 playing, then 12 and 13 of its mix, 5, and a generated 7 and 8.
+        let mut session = mixing();
+        session.queue.extend(rows(&[7, 8]));
+        let radio = GroupKind::Generated { recipe: crate::api::Recipe::Radio { seed: 1 } };
+        session.groups.push(crate::session::Group { id: 3, kind: radio, tracks: vec![7, 8], continued: false });
+        let before = session.queue.clone();
+        // Split after 11: it stays the mix, 12 and 13 a mix of their own
+        // right after it.
+        let head = Op::Section { tracks: rows(&[11]), kind: GroupKind::Mix(replanned(&[11], "head")), replace: Some(2) };
+        let undo = undo_of(&session, &head, NATIVE.into()).expect("undoable");
+        apply(&mut session, Op::Edit { edit: Box::new(head), undo });
+        apply(&mut session, Op::After { group: 2, tracks: rows(&[12, 13]), kind: GroupKind::Mix(replanned(&[12, 13], "tail")) });
+        assert_eq!(session.queue, before);
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("undone: back to native"));
+        assert_eq!(session.queue, before, "12 and 13 back right after 11, not after the generated tracks");
+        assert_eq!(session.group_of(13).map(|group| group.id), Some(2));
     }
 
     #[test]

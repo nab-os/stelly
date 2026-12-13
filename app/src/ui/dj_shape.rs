@@ -14,37 +14,39 @@ use super::player::Player;
 use crate::api::MixBrief;
 use crate::backend::backend;
 use dioxus::prelude::*;
-use std::collections::HashMap;
 use std::sync::Mutex;
 
 /// How far off its own tempo, in percent either way, the track playing is
 /// said to be, and offered back to it.
 const DRIFT_SHOWN: f64 = 0.5;
 
-/// The briefs asked for so far, by track. A track whose tempo is not known
-/// is not kept, so that it is asked again once it has been analysed.
-static BRIEFS: Mutex<Option<HashMap<i64, MixBrief>>> = Mutex::new(None);
+/// How many tracks' briefs are kept.
+const KEPT: usize = 200;
+
+/// The last few hundred briefs asked for, newest last. A track whose tempo
+/// is not known is not kept, so that it is asked again once it has been
+/// analysed.
+static BRIEFS: Mutex<Vec<MixBrief>> = Mutex::new(Vec::new());
 
 /// The briefs of `ids`, those not kept asked for at once.
 async fn briefs_of(ids: Vec<i64>) -> Vec<MixBrief> {
-    let kept = |ids: &[i64]| -> (Vec<MixBrief>, Vec<i64>) {
-        let briefs = BRIEFS.lock().unwrap_or_else(|e| e.into_inner());
-        let known = briefs.as_ref();
-        let found = ids.iter().filter_map(|id| known?.get(id).cloned()).collect::<Vec<_>>();
-        let missing = ids.iter().copied().filter(|id| !found.iter().any(|brief| brief.track_id == *id)).collect();
-        (found, missing)
+    let mut found: Vec<MixBrief> = {
+        let kept = BRIEFS.lock().unwrap_or_else(|e| e.into_inner());
+        kept.iter().filter(|brief| ids.contains(&brief.track_id)).cloned().collect()
     };
-    let (mut found, missing) = kept(&ids);
+    let missing: Vec<i64> = ids.into_iter().filter(|id| !found.iter().any(|brief| brief.track_id == *id)).collect();
     if missing.is_empty() {
         return found;
     }
     let asked = backend().mix_briefs(missing).await.unwrap_or_default();
     {
-        let mut briefs = BRIEFS.lock().unwrap_or_else(|e| e.into_inner());
-        let briefs = briefs.get_or_insert_with(HashMap::new);
+        let mut kept = BRIEFS.lock().unwrap_or_else(|e| e.into_inner());
         for brief in asked.iter().filter(|brief| brief.bpm.is_some()) {
-            briefs.insert(brief.track_id, brief.clone());
+            kept.retain(|known| known.track_id != brief.track_id);
+            kept.push(brief.clone());
         }
+        let over = kept.len().saturating_sub(KEPT);
+        kept.drain(..over);
     }
     found.extend(asked);
     found
