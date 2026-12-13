@@ -14,12 +14,14 @@
 //! pick the mixed queue's mixer honours, see `Session::picks`. A gap of the
 //! mixed queue can also be cut, a gap the mixed queue cuts mixed by picking
 //! a way, and a gap picked for given back to the mixer's own choice. A gap
-//! whose way out is already being heard is shown, not changed.
+//! whose way out is already being heard is shown, not changed. Once a way
+//! is chosen, the chooser moves on to the next gap the timeline shows that
+//! is still the server's to plan, and closes when there is none.
 //!
 //! It opens from a mixed gap's score, or a cut gap's *mix…*, and stays with the gap's first track while
 //! rows move, one at a time, under the timeline as the picker does.
 
-use super::dj::{link, Link, MIX_NOW_LEAD};
+use super::dj::{link, next_unplanned, shown_end, Link, AIM, MIX_NOW_LEAD};
 use super::generate::Generator;
 use super::mix_edit::{already_mixing_out, reway, reway_in, way_label};
 use super::mix_next::{key_move, score_class, tempo_change};
@@ -201,11 +203,11 @@ fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Ge
 /// Play the gap after the row at `row` by `way` from now on, see the
 /// module's comment, undone as `label`, else as the way into the next.
 /// Refused, saying why, when the queue has changed around the gap or its
-/// way out is already being heard.
-pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>) {
+/// way out is already being heard; whether it was not.
+pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>) -> bool {
     let session = player.session();
     let generator = try_consume_context::<Generator>();
-    let Ok((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return };
+    let Ok((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return false };
     let label = label.unwrap_or_else(|| way_label(&session, to));
     match (how_to_choose(&session, row), generator) {
         (Choose::Reway { group, at }, Some(generator)) => reway_in(player, generator, group, at, way, label),
@@ -216,6 +218,21 @@ pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>
         }
         (Choose::Pick, _) => pick_way(player, Pick { from, to, way: Some(way) }, label),
     }
+    true
+}
+
+/// Once a way is chosen in the chooser for the gap after the row at `row`,
+/// the chooser and the selection move on to the next gap the timeline shows
+/// that is still the server's to plan, see `dj::next_unplanned`, so a set
+/// is planned gap by gap; with none left the chooser closes, the selection
+/// staying where it was.
+fn move_on(player: Player, row: usize) {
+    let session = player.peek_session();
+    let next = next_unplanned(&session, row, shown_end(&session)).map(|row| session.queue[row].id);
+    if next.is_some() {
+        *AIM.write() = next;
+    }
+    *WAYS_OPEN.write() = next;
 }
 
 /// Cut the mixed queue at the gap after the row at `row`, as the listener's
@@ -440,7 +457,9 @@ fn WayRow(row: usize, from: i64, way: MixWay, keys: Keys, current: bool, selecte
                             move |event: Event<MouseData>| {
                                 event.stop_propagation();
                                 onselect.call(phrases);
-                                choose_way(player, row, way.clone(), None);
+                                if choose_way(player, row, way.clone(), None) {
+                                    move_on(player, row);
+                                }
                             }
                         },
                         "choose"
@@ -475,7 +494,11 @@ fn BlendSwitch(row: usize, way: MixWay, current: bool, fixed: bool) -> Element {
                         let way = way.clone();
                         move |event: Event<MouseData>| {
                             event.stop_propagation();
-                            choose_way(player, row, MixWay { blend: Some(blend), ..way.clone() }, None);
+                            // Another blend for the way it mixes by stays on
+                            // the gap; another way moves on.
+                            if choose_way(player, row, MixWay { blend: Some(blend), ..way.clone() }, None) && !current {
+                                move_on(player, row);
+                            }
                         }
                     },
                     "{word}"

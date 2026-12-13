@@ -2314,6 +2314,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-gap-dot.unknown { border: 1px dotted var(--muted); }
 .dj-gap-dot.cut { background: var(--muted); }
 .dj-gap-why { max-width: 100%; font-size: 11px; }
+.dj-gap-plan { font-size: 10px; color: var(--muted); letter-spacing: 0.02em; }
+.dj-gap-plan.plan-yours { color: var(--accent); }
+.dj-gap-plan.plan-server { opacity: 0.7; }
+.dj-section-head .dj-keep { font-size: 12px; }
 .dj-gap-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
 .dj-gap-actions .link { font-size: 11px; }
 .dj-gap-actions .icon-btn { width: 26px; height: 26px; }

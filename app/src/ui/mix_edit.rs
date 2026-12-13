@@ -1204,6 +1204,8 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         Op::Fill { from, to, .. } => inverse_of_fill(session, &after, *from, *to, label)?,
         Op::Pick { pick } => inverse_of_pick(session, pick.from, pick.to, label),
         Op::Unpick { from, to } => inverse_of_pick(session, *from, *to, label),
+        Op::Picks { picks } => inverse_of_picks(session, picks.iter().map(|pick| (pick.from, pick.to)), label),
+        Op::Unpicks { pairs } => inverse_of_picks(session, pairs.iter().copied().filter(|&(from, to)| session.picks.iter().any(|pick| (pick.from, pick.to) == (from, to))), label),
         Op::Pin { track, on } => Undo { label, ops: vec![Op::Pin { track: *track, on: !on }], expect: Vec::new() },
         _ => return None,
     };
@@ -1343,6 +1345,28 @@ pub fn inverse_of_pick(session: &Session, from: i64, to: i64, label: String) -> 
         None => Op::Unpick { from, to },
     };
     Undo { label, ops: vec![op], expect: Vec::new() }
+}
+
+/// How to undo picking or unpicking the ways between the pairs `pairs`:
+/// the picks there were put back, and those there were none for given back
+/// to the mixer's own choice. An unpicking names only the pairs it took a
+/// pick from.
+pub fn inverse_of_picks(session: &Session, pairs: impl Iterator<Item = (i64, i64)>, label: String) -> Undo {
+    let (mut picks, mut unpicks) = (Vec::new(), Vec::new());
+    for (from, to) in pairs {
+        match session.picks.iter().find(|pick| (pick.from, pick.to) == (from, to)) {
+            Some(pick) => picks.push(pick.clone()),
+            None => unpicks.push((from, to)),
+        }
+    }
+    let mut ops = Vec::new();
+    if !picks.is_empty() {
+        ops.push(Op::Picks { picks });
+    }
+    if !unpicks.is_empty() {
+        ops.push(Op::Unpicks { pairs: unpicks });
+    }
+    Undo { label, ops, expect: Vec::new() }
 }
 
 /// Say `message` on segment `group`'s card, as a failure.

@@ -29,7 +29,9 @@
 //!   `dj_ways`. Under it, each track's tempo as it plays, key and energy,
 //!   and how far the run has pulled the track playing off its own tempo,
 //!   with a way back to it, see `dj_shape`. Filling between two pins is
-//!   offered only within one mix segment for now.
+//!   offered only within one mix segment for now. Each gap says whose plan
+//!   it is, see `planned`, and *keep the next N as planned* picks the way
+//!   each of the server's mixes by now, see `keep_op`, in one edit.
 //!   Across the page on a wide screen, down it on a phone.
 //! - **Candidates**: the shelf of what mixes best out of the track before
 //!   the gap chosen in the timeline, the gap after the track playing unless
@@ -43,7 +45,7 @@
 
 use super::dj_shape::ShapeStrip;
 use super::dj_shelf::Shelf;
-use super::dj_ways::{follow, heard, played_to, tell, DjWays, WAYS_OPEN};
+use super::dj_ways::{follow, heard, how_to_choose, offers, played_to, tell, Choose, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_drag::DropGap;
@@ -51,12 +53,12 @@ use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_ro
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
 use super::mix_preview::{use_previews, Hear, HearLine};
-use super::player::{set_cut, set_mixed, toggle_pin, undo_edit, Player};
+use super::player::{pick_ways, set_cut, set_mixed, toggle_pin, undo_edit, Player};
 use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
-use crate::session::{Cut, GroupKind, Session};
+use crate::session::{Cut, GroupKind, Op, Pick, Session};
 use dioxus::prelude::*;
 use stelly_core::mixing::CutWhy;
 
@@ -65,12 +67,22 @@ use stelly_core::mixing::CutWhy;
 const AHEAD: usize = 12;
 const FOLDED: usize = 3;
 
+/// The track before the gap the shelf works for, by id so it stays with it
+/// while rows move; the track playing when none is chosen, or when the one
+/// chosen has played or left the queue. The way chooser moves it on too,
+/// see `dj_ways`.
+pub static AIM: GlobalSignal<Option<i64>> = Signal::global(|| None);
+
+/// Whether the timeline shows only the next three tracks.
+static FOLD: GlobalSignal<bool> = Signal::global(|| false);
+
 /// How long what an undo came to stays in the controls.
 const UNDONE_SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// Open the DJ view. On a phone the queue is a drawer over the main area,
 /// so it is shut to show the view; beside it on a wide screen, it stays.
 pub fn open_dj(library: Library, player: Player) {
+    *AIM.write() = None;
     library.go(View::Dj);
     spawn(async move {
         let narrow = document::eval("return window.matchMedia('(max-width: 900px)').matches;").join::<bool>().await;
@@ -183,6 +195,83 @@ fn says_unfit(ready: Ready, unfit: bool) -> bool {
 /// The row after the last the timeline shows, from the one playing.
 fn timeline_end(index: usize, len: usize, folded: bool) -> usize {
     (index + if folded { FOLDED } else { AHEAD } + 1).min(len)
+}
+
+/// The row after the last the timeline shows of `session`, folded or not.
+pub fn shown_end(session: &Session) -> usize {
+    timeline_end(session.index, session.queue.len(), *FOLD.peek())
+}
+
+/// Whose plan the way across a gap is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Planned {
+    /// The listener's: a pick for the gap, see `Session::picks`.
+    Yours,
+    /// A mix segment's own way between two of its tracks, its plan.
+    Mix,
+    /// Between two pinned rows, as a fill arriving at the pin planned it.
+    Pinned,
+    /// The mixed queue's mixer's own, which may still change.
+    Server,
+    /// No one's: played whole, or the queue's end.
+    None,
+}
+
+/// Whose plan the gap after the row at `row` is. A pick makes it the
+/// listener's wherever it is; else it is the pins', when a pinned row lies
+/// at or before it and another at or after the next; else its mix's, when
+/// the two are a mix's tracks one after the other; else the server's in a
+/// mixed queue.
+pub fn planned(session: &Session, row: usize) -> Planned {
+    let (Some(here), Some(next)) = (session.queue.get(row), session.queue.get(row + 1)) else {
+        return Planned::None;
+    };
+    let pinned = |rows: &[RemoteTrack]| rows.iter().any(|track| session.pins.contains(&track.id));
+    if session.picks.iter().any(|pick| (pick.from, pick.to) == (here.id, next.id)) {
+        Planned::Yours
+    } else if pinned(&session.queue[..=row]) && pinned(&session.queue[row + 1..]) {
+        Planned::Pinned
+    } else if matches!(how_to_choose(session, row), Choose::Reway { .. }) {
+        Planned::Mix
+    } else if session.mixed {
+        Planned::Server
+    } else {
+        Planned::None
+    }
+}
+
+/// What keeps the server's gaps from the one playing up to the row `end` as
+/// they mix by now: one pick of the way each mixes by, see `Session::picks`.
+/// A gap the server cuts, or has not said of yet, has no way to keep, and
+/// one whose way out is being heard needs none. `None` when no gap is left.
+pub fn keep_op(session: &Session, end: usize) -> Option<Op> {
+    let picks: Vec<Pick> = (session.index..end.min(session.queue.len()))
+        .filter(|row| planned(session, *row) == Planned::Server && !heard(session, *row))
+        .filter_map(|row| match link(session, row)? {
+            Link::Mixed(Some(way)) => Some(Pick { from: session.queue[row].id, to: session.queue[row + 1].id, way: Some(way) }),
+            _ => None,
+        })
+        .collect();
+    (!picks.is_empty()).then_some(Op::Picks { picks })
+}
+
+/// The first gap after the row at `after_row`, before the row `end`, that
+/// is the server's and has ways to choose from, for the chooser to move on
+/// to; `None` when every one up to `end` is planned, or has none.
+pub fn next_unplanned(session: &Session, after_row: usize, end: usize) -> Option<usize> {
+    (after_row + 1..end.min(session.queue.len())).find(|row| planned(session, *row) == Planned::Server && offers(session, *row).ways)
+}
+
+/// How a gap's plan is marked in the timeline: its words and what they
+/// mean, nothing for no one's.
+fn planned_words(planned: Planned) -> Option<(&'static str, &'static str)> {
+    match planned {
+        Planned::Yours => Some(("yours", "planned by you: a way or a cut you picked")),
+        Planned::Mix => Some(("mix", "the mix's own way, as it was planned")),
+        Planned::Pinned => Some(("pinned", "between two pins, as filled to arrive at the pin")),
+        Planned::Server => Some(("server", "the mixed queue's own choice, which may still change")),
+        Planned::None => None,
+    }
 }
 
 /// The transition out of the track playing, as the Now deck draws it.
@@ -368,10 +457,6 @@ pub fn DjScreen() -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     use_previews();
-    // The track before the gap the shelf works for, by id so it stays with
-    // it while rows move; the track playing when none is chosen, or when the
-    // one chosen has played or left the queue.
-    let aim = use_signal(|| None::<i64>);
 
     let session = player.session();
     let Some(playing) = session.current().cloned() else {
@@ -383,7 +468,7 @@ pub fn DjScreen() -> Element {
         };
     };
     let index = session.index;
-    let from_row = aim().and_then(|id| session.queue.iter().position(|track| track.id == id)).filter(|row| *row >= index).unwrap_or(index);
+    let from_row = AIM().and_then(|id| session.queue.iter().position(|track| track.id == id)).filter(|row| *row >= index).unwrap_or(index);
     let from = session.queue[from_row].clone();
     // What an edit of the queue said, a mix's or a pick's: on the card of
     // its segment in the queue, and here.
@@ -395,7 +480,7 @@ pub fn DjScreen() -> Element {
         div { class: "dj",
             DjControls {}
             NowDeck { key: "{playing.id}", track: playing.clone() }
-            Timeline { aim }
+            Timeline {}
             DjPick {}
             DjWays {}
             if let Some(message) = status {
@@ -649,14 +734,14 @@ struct Stop {
 
 /// The track playing and the next ones, with the gaps between them.
 #[component]
-fn Timeline(aim: Signal<Option<i64>>) -> Element {
+fn Timeline() -> Element {
     let player = use_context::<Player>();
     let session = player.session();
     let index = session.index;
-    let mut folded = use_signal(|| false);
-    let end = timeline_end(index, session.queue.len(), folded());
+    let folded = FOLD();
+    let end = timeline_end(index, session.queue.len(), folded);
     let seen = player.render.read().clone();
-    let aimed = aim().filter(|id| session.queue[index..].iter().any(|track| track.id == *id)).unwrap_or(session.queue[index].id);
+    let aimed = AIM().filter(|id| session.queue[index..].iter().any(|track| track.id == *id)).unwrap_or(session.queue[index].id);
     let stops: Vec<Stop> = (index..end)
         .map(|row| {
             let track = session.queue[row].clone();
@@ -684,18 +769,31 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
         })
         .collect();
     let more = session.queue.len() - end;
+    let keep = match keep_op(&session, end) {
+        Some(Op::Picks { picks }) => Some(picks),
+        _ => None,
+    };
+    let shown = end - index - 1;
 
     rsx! {
         section { class: "dj-timeline-wrap",
             div { class: "dj-section-head",
                 h3 { "Coming up" }
                 span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
+                if let Some(picks) = keep {
+                    button {
+                        class: "link dj-keep",
+                        title: "pick the way each of the server's gaps shown mixes by now, so it stays so",
+                        onclick: move |_| pick_ways(player, picks.clone(), format!("keep the next {shown} as planned")),
+                        "keep the next {shown} as planned"
+                    }
+                }
                 if session.queue.len() > index + FOLDED + 1 {
                     button {
                         class: "link",
-                        title: if folded() { "show the next twelve tracks" } else { "show only the next three" },
-                        onclick: move |_| folded.set(!folded()),
-                        if folded() { "show more" } else { "fold" }
+                        title: if folded { "show the next twelve tracks" } else { "show only the next three" },
+                        onclick: move |_| *FOLD.write() = !folded,
+                        if folded { "show more" } else { "fold" }
                     }
                 }
             }
@@ -705,7 +803,7 @@ fn Timeline(aim: Signal<Option<i64>>) -> Element {
                 ol { class: "dj-timeline",
                     for Stop { row, track, to, link, ready, unfit, group, in_mix } in stops {
                         TimelineTrack { key: "{track.id}", row, pinned: session.pins.contains(&track.id), track: track.clone(), playing: row == index, group }
-                        TimelineGap { row, from: track.id, to, link, ready, unfit, group, in_mix, aimed: aimed == track.id, aim }
+                        TimelineGap { row, from: track.id, to, link, ready, unfit, group, in_mix, planned: planned(&session, row), aimed: aimed == track.id }
                     }
                     if more > 0 {
                         li { class: "dj-more muted", if more == 1 { "and 1 more" } else { "and {more} more" } }
@@ -798,8 +896,7 @@ pub fn PinButton(track: RemoteTrack, pinned: bool) -> Element {
 /// way to hear it, a track to pick for it, and, while a track is dragged,
 /// how well that one would go in there. Clicked, the shelf works for it.
 #[component]
-fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready: Ready, unfit: bool, group: u64, in_mix: bool, aimed: bool, aim: Signal<Option<i64>>) -> Element {
-    let mut aim = aim;
+fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready: Ready, unfit: bool, group: u64, in_mix: bool, planned: Planned, aimed: bool) -> Element {
     let (words, kind) = match &link {
         Some(link) => link_words(link),
         None => ("the end of the queue".to_string(), "end"),
@@ -826,7 +923,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
             class: "{class}",
             title: "click for what mixes best out of the track before this gap",
             onclick: move |_| {
-                aim.set(Some(from));
+                *AIM.write() = Some(from);
                 let open = follow(*WAYS_OPEN.peek(), from);
                 *WAYS_OPEN.write() = open;
             },
@@ -841,6 +938,9 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                 if let Ready::Cut(why) = ready {
                     span { class: "dj-gap-why muted", "{cut_words(why)}" }
                 }
+                if let Some((mark, meaning)) = planned_words(planned) {
+                    span { class: "dj-gap-plan plan-{mark}", title: "{meaning}", "{mark}" }
+                }
                 if says_unfit(ready, unfit) {
                     span { class: "dj-gap-why muted", "{cut_words(CutWhy::PickDoesNotFit)}" }
                 }
@@ -850,7 +950,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                         title: "how well the two mix, from 0 to 1: click for the other ways to mix them, and how",
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
-                            aim.set(Some(from));
+                            *AIM.write() = Some(from);
                             let open = if choosing { None } else { Some(from) };
                             *WAYS_OPEN.write() = open;
                         },
@@ -873,7 +973,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                             title: "the ways the two could mix by, to pick one",
                             onclick: move |event: Event<MouseData>| {
                                 event.stop_propagation();
-                                aim.set(Some(from));
+                                *AIM.write() = Some(from);
                                 let open = if choosing { None } else { Some(from) };
                                 *WAYS_OPEN.write() = open;
                             },
@@ -920,6 +1020,7 @@ mod tests {
     use super::*;
     use crate::api::MixCue;
     use crate::session::{Group, MixSegment};
+    use super::super::mix_edit::undo_of;
 
     fn track(id: i64) -> RemoteTrack {
         RemoteTrack { id, duration: Some(300), ..RemoteTrack::default() }
@@ -1167,6 +1268,116 @@ mod tests {
         ] {
             assert_eq!(cut_words(why), words);
         }
+    }
+
+    /// A mixed queue playing 1, then the mix of 11, 12 and 13, which the
+    /// server cuts out of, a run of the mixed queue over 5, 6 and 7, a cut
+    /// the listener picked from 7 into 8, 8 and 9 pinned, and 10 last.
+    fn planned_session() -> Session {
+        let cue = |track_id, enters: f64| MixCue { track_id, enters, leaves: enters + 130.0, transition: None, swap: None, own: None };
+        let way = |to| MixWay { to, score: 0.7, ..MixWay::default() };
+        let run = MixSegment {
+            key: "run".into(),
+            seconds: 330.0,
+            cues: vec![cue(5, 0.0), cue(6, 100.0), cue(7, 200.0)],
+            ways: vec![way(6), way(7)],
+            ..MixSegment::default()
+        };
+        let mut session = session();
+        session.queue = [1, 11, 12, 13, 5, 6, 7, 8, 9, 10].into_iter().map(track).collect();
+        session.groups[0].tracks = vec![1, 5, 6, 7, 8, 9, 10];
+        session.index = 0;
+        session.mixed = true;
+        session.mixing = vec![run];
+        session.cuts = vec![13, 7];
+        session.picks = vec![Pick { from: 7, to: 8, way: None }];
+        session.pins = vec![8, 9];
+        session
+    }
+
+    #[test]
+    fn gaps_say_whose_plan_they_are() {
+        let mut session = planned_session();
+        let marks: Vec<Planned> = (0..10).map(|row| planned(&session, row)).collect();
+        assert_eq!(
+            marks,
+            [
+                Planned::Server,
+                Planned::Mix,
+                Planned::Mix,
+                Planned::Server,
+                Planned::Server,
+                Planned::Server,
+                Planned::Yours,
+                Planned::Pinned,
+                Planned::Server,
+                Planned::None,
+            ],
+            "waiting on the server, the mix's own two, the server's cut and its run, a pick, between two pins, and the end"
+        );
+        // A pick in the mix is the listener's, and between pins too.
+        session.picks.push(Pick { from: 11, to: 12, way: None });
+        session.picks.push(Pick { from: 8, to: 9, way: None });
+        assert_eq!(planned(&session, 1), Planned::Yours);
+        assert_eq!(planned(&session, 7), Planned::Yours);
+        // Not mixed, the queue's gaps are no one's plan; the mix's still are.
+        session.mixed = false;
+        session.mixing.clear();
+        session.picks.clear();
+        assert_eq!(planned(&session, 0), Planned::None);
+        assert_eq!(planned(&session, 4), Planned::None);
+        assert_eq!(planned(&session, 2), Planned::Mix);
+    }
+
+    #[test]
+    fn keeping_as_planned_picks_every_server_gap_shown() {
+        let session = planned_session();
+        let way = |to| Some(MixWay { to, score: 0.7, ..MixWay::default() });
+        let all = Op::Picks { picks: vec![Pick { from: 5, to: 6, way: way(6) }, Pick { from: 6, to: 7, way: way(7) }] };
+        assert_eq!(keep_op(&session, 10), Some(all.clone()), "the ways the run mixes by, not a cut or a gap still waiting");
+        assert_eq!(keep_op(&session, 5), Some(Op::Picks { picks: vec![Pick { from: 5, to: 6, way: way(6) }] }), "only what is shown");
+        assert_eq!(keep_op(&session, 4), None, "nothing of the server's mixed shown");
+
+        // Undone, the gaps go back to the server's choice.
+        let undo = undo_of(&session, &all, "keep the next 9 as planned".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Unpicks { pairs: vec![(5, 6), (6, 7)] }]);
+
+        // Once kept, they are the listener's, and nothing is left to keep.
+        let mut kept = session.clone();
+        kept.apply(all, kept.queue_version, 0).unwrap();
+        assert_eq!(planned(&kept, 4), Planned::Yours);
+        assert_eq!(keep_op(&kept, 10), None);
+    }
+
+    #[test]
+    fn picks_and_unpicks_undo_to_the_picks_before() {
+        let session = planned_session();
+        let new = Pick { from: 5, to: 6, way: None };
+        let again = Pick { from: 7, to: 8, way: Some(MixWay { to: 8, ..MixWay::default() }) };
+        let undo = undo_of(&session, &Op::Picks { picks: vec![new, again] }, "picks".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Picks { picks: vec![Pick { from: 7, to: 8, way: None }] }, Op::Unpicks { pairs: vec![(5, 6)] }]);
+        let undo = undo_of(&session, &Op::Unpicks { pairs: vec![(7, 8), (5, 6)] }, "unpicks".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Picks { picks: vec![Pick { from: 7, to: 8, way: None }] }]);
+    }
+
+    #[test]
+    fn the_chooser_moves_on_to_the_next_unplanned_gap() {
+        let session = planned_session();
+        assert_eq!(next_unplanned(&session, 0, 10), Some(3), "past the mix's own ways, to the server's cut");
+        assert_eq!(next_unplanned(&session, 3, 10), Some(4));
+        assert_eq!(next_unplanned(&session, 4, 10), Some(5));
+        assert_eq!(next_unplanned(&session, 3, 5), Some(4), "within what is shown");
+    }
+
+    #[test]
+    fn with_nothing_left_unplanned_the_chooser_closes() {
+        let session = planned_session();
+        // After 6 into 7: a pick, a pinned gap, a gap still waiting on the
+        // server, and the end. Nothing to choose a way for, and it does not
+        // go back round to the first.
+        assert_eq!(next_unplanned(&session, 5, 10), None);
+        assert_eq!(next_unplanned(&session, 4, 5), None, "the last gap shown");
+        assert_eq!(next_unplanned(&session, 9, 10), None);
     }
 
     #[test]

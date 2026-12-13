@@ -1589,6 +1589,12 @@ pub fn unpick_way(player: Player, from: i64, to: i64, label: String) {
     commit_undoable(player, Op::Unpick { from, to }, label);
 }
 
+/// Pick the ways between several pairs of tracks of a mixed queue at once,
+/// see `Session::picks`, in one edit the listener can undo as `label`.
+pub fn pick_ways(player: Player, picks: Vec<Pick>, label: String) {
+    commit_undoable(player, Op::Picks { picks }, label);
+}
+
 /// Pin `track` where it is, or unpin it when it is pinned, see
 /// `Session::pins`. The listener can undo it as "pin" or "unpin" and its
 /// title.
