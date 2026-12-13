@@ -34,6 +34,31 @@ pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
 
+/// A handler's own 422: the request was understood and asked for something
+/// that cannot be done. Reads as any other refusal, and is kept apart so
+/// that a caller can tell it from one.
+#[derive(Debug)]
+struct Unprocessable(String);
+
+impl std::fmt::Display for Unprocessable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Unprocessable {}
+
+/// What `mix_fill` came back with.
+#[derive(Debug, PartialEq)]
+pub enum Fill {
+    Plan(MixPlan),
+    /// The server found no run from one track to the other within the tempo
+    /// stretch allowed.
+    NoWay,
+    /// Either end has no mix analysis.
+    Unknown,
+}
+
 /// A handler's own 404: the route is there, what it was asked about is not.
 /// It reads as any other refusal, and is kept apart so that a caller can
 /// tell it from one.
@@ -147,6 +172,9 @@ impl Remote {
         }
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(NotFound(format!("server returned {status}: {message}")).into());
+        }
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+            return Err(Unprocessable(format!("server returned {status}: {message}")).into());
         }
         anyhow::bail!("server returned {status}: {message}")
     }
@@ -760,13 +788,16 @@ impl Remote {
 
     /// A run from `from` to `to` through `between` tracks the server
     /// chooses, sounding like `like` if anything, leaving out `avoid`, a
-    /// tempo moving at most `stretch` percent. `None` when either end has no
-    /// mix analysis; an error saying so when there is no way there from here.
-    pub async fn mix_fill(&self, from: i64, to: i64, between: usize, like: Option<String>, avoid: Vec<i64>, stretch: f64) -> Result<Option<MixPlan>> {
+    /// tempo moving at most `stretch` percent. `Unknown` when either end has
+    /// no mix analysis, `NoWay` when the server refuses the ask as it stands:
+    /// no way there from here (the only 422 an ask within 0 to 20 tracks
+    /// between and a stretch of zero or more can meet).
+    pub async fn mix_fill(&self, from: i64, to: i64, between: usize, like: Option<String>, avoid: Vec<i64>, stretch: f64) -> Result<Fill> {
         let request = MixFillRequest { from, to, between, like, avoid, stretch };
         match self.post("/api/mix/fill", &request).await {
-            Ok(plan) => Ok(Some(plan)),
-            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Ok(plan) => Ok(Fill::Plan(plan)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(Fill::Unknown),
+            Err(err) if err.downcast_ref::<Unprocessable>().is_some() => Ok(Fill::NoWay),
             Err(err) => Err(err),
         }
     }

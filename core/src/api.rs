@@ -737,19 +737,6 @@ pub struct MixBrief {
     pub energy: Option<f32>,
 }
 
-/// The ways from one track into another, as `/api/mix/ways` is asked: in the
-/// query, as the fields of this.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct MixWaysRequest {
-    pub from: i64,
-    pub to: i64,
-    /// The tempo to judge against, bpm; the first track's own when absent.
-    pub tempo: Option<f64>,
-    /// Only ways leaving after this second of the first track.
-    pub after: Option<f64>,
-    pub count: Option<usize>,
-}
-
 /// A run of tracks from one to another to plan, as `/api/mix/fill` takes it.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct MixFillRequest {

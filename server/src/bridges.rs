@@ -177,12 +177,26 @@ pub fn ways(
         .collect())
 }
 
+/// The most tracks a fill may put between its two.
+pub const FILL_BETWEEN_MOST: usize = 20;
+
+/// Why `ask` cannot be planned as it stands, if so: a count of tracks
+/// between past what a plan holds, or a stretch that is not a percentage.
+pub fn check_fill(ask: &MixFillRequest) -> Result<(), String> {
+    if ask.between > FILL_BETWEEN_MOST {
+        return Err(format!("between must be at most {FILL_BETWEEN_MOST} tracks, not {}", ask.between));
+    }
+    if !ask.stretch.is_finite() || ask.stretch < 0.0 {
+        return Err(format!("stretch must be a percentage of zero or more, not {}", ask.stretch));
+    }
+    Ok(())
+}
+
 /// The run `ask` wants, from `ask.from` to `ask.to` through `ask.between`
 /// tracks, every transition at the first's tempo, `like` the library's
 /// likeness to a description in the library's own order when there is one.
-/// `NoWay` when no run gets there within the stretch allowed. The sound
-/// scale is the planner's own, measured over the library as it plans.
-pub fn fill(mix: &Mix, _scale: SoundScale, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
+/// `NoWay` when no run gets there within the stretch allowed.
+pub fn fill(mix: &Mix, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
     let entries = library(mix);
     let place = |id: i64| entries.iter().position(|(other, _)| *other == id).ok_or(Refused::Unknown(id));
     let (first, last) = (place(ask.from)?, place(ask.to)?);
@@ -507,18 +521,27 @@ pub(crate) mod tests {
     #[test]
     fn fill_starts_and_ends_on_the_two_and_avoids() {
         let mix = Mix::new(synthetic(400, 2));
-        let scale = Scales::default().of(&mix);
         let mut ask = MixFillRequest { from: 1, to: 13, between: 3, stretch: 6.0, ..Default::default() };
-        let plan = fill(&mix, scale, &ask, None).unwrap();
+        let plan = fill(&mix, &ask, None).unwrap();
         assert_eq!(plan.tracks.len(), 5);
         assert_eq!((plan.tracks[0], plan.tracks[4]), (1, 13));
         assert_eq!(plan.ways.len(), 4);
         assert!(plan.ways.iter().zip(&plan.tracks[1..]).all(|(way, id)| way.to == *id));
         // The same run without one of its middle tracks goes through others.
         ask.avoid = vec![plan.tracks[2]];
-        let other = fill(&mix, scale, &ask, None).unwrap();
+        let other = fill(&mix, &ask, None).unwrap();
         assert_eq!((other.tracks[0], other.tracks[4]), (1, 13));
         assert!(!other.tracks.contains(&plan.tracks[2]));
+    }
+
+    #[test]
+    fn fill_asks_are_checked() {
+        let ask = MixFillRequest { from: 1, to: 13, between: 20, stretch: 6.0, ..Default::default() };
+        assert!(check_fill(&ask).is_ok());
+        assert!(check_fill(&MixFillRequest { between: 21, ..ask.clone() }).unwrap_err().contains("between"));
+        for stretch in [-1.0, f64::NAN, f64::INFINITY] {
+            assert!(check_fill(&MixFillRequest { stretch, ..ask.clone() }).unwrap_err().contains("stretch"), "{stretch}");
+        }
     }
 
     #[test]
@@ -530,11 +553,10 @@ pub(crate) mod tests {
         entries.push((1001, track(1001, 90.0, 300.0, &genre, &mut rng)));
         entries.push((1002, track(1002, 150.0, 300.0, &genre, &mut rng)));
         let mix = Mix::new(entries);
-        let scale = Scales::default().of(&mix);
         let ask = MixFillRequest { from: 1001, to: 1002, between: 2, stretch: 6.0, ..Default::default() };
-        assert_eq!(fill(&mix, scale, &ask, None), Err(Refused::NoWay));
+        assert_eq!(fill(&mix, &ask, None), Err(Refused::NoWay));
         let unknown = MixFillRequest { to: 9999, ..ask };
-        assert_eq!(fill(&mix, scale, &unknown, None), Err(Refused::Unknown(9999)));
+        assert_eq!(fill(&mix, &unknown, None), Err(Refused::Unknown(9999)));
     }
 
     #[test]

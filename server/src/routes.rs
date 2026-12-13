@@ -1144,10 +1144,16 @@ async fn mix_briefs(
     _: PlayAuth,
     Json(body): Json<stelly_core::api::TracksRequest>,
 ) -> Reply<Vec<stelly_core::api::MixBrief>> {
-    // As a wave reads it; without a built space there is none to say.
-    let axes = energy_axes(&state).await;
+    // As a wave reads it; without a built space there is none to say. The
+    // axes are embedded only the first time, while the energy is worked out.
     let ids = body.ids.clone();
-    let energies = on_space(&state, move |space| space.energies(&ids, axes.as_deref())).await.unwrap_or_default();
+    let handle = tokio::runtime::Handle::current();
+    let axes_state = state.clone();
+    let energies = on_space(&state, move |space| {
+        space.energies(&ids, || handle.block_on(energy_axes(&axes_state)))
+    })
+    .await
+    .unwrap_or_default();
     Ok(Json(state.hub.mix().briefs(&body.ids, &energies).await?))
 }
 
@@ -1297,6 +1303,7 @@ async fn mix_fill(
     _: PlayAuth,
     Json(request): Json<stelly_core::api::MixFillRequest>,
 ) -> Reply<stelly_core::api::MixPlan> {
+    crate::bridges::check_fill(&request).map_err(Failure::unprocessable)?;
     let service = state.hub.mix().clone();
     let mix = service.mix().await?;
     let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
@@ -1307,10 +1314,9 @@ async fn mix_fill(
         None => None,
     };
     let found = tokio::task::spawn_blocking(move || {
-        let scale = service.scale(&mix);
         // Scored against every phrase, as `/api/mix/set` scores it.
         let like = embedded.map(|(query, baseline)| mix.likeness(&query, &baseline));
-        crate::bridges::fill(&mix, scale, &request, like)
+        crate::bridges::fill(&mix, &request, like)
     })
     .await
     .map_err(anyhow::Error::from)?;

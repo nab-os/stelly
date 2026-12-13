@@ -449,11 +449,11 @@ impl SpaceService {
     }
 
     /// The energy of those of `ids` the space holds, 0 to 1, as a wave reads
-    /// it; `axes` as `generate` takes them for a wave. None while no space is
-    /// built.
-    pub fn energies(&self, ids: &[i64], axes: Option<&[f32]>) -> Option<HashMap<i64, f32>> {
+    /// it; `axes` as `generate` takes them for a wave, asked for only when
+    /// the energy is not worked out yet. None while no space is built.
+    pub fn energies(&self, ids: &[i64], axes: impl FnOnce() -> Option<Vec<f32>>) -> Option<HashMap<i64, f32>> {
         let loaded = self.loaded()?;
-        let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
+        let energy = loaded.engine.energy_with(axes);
         Some(energies_of(&loaded.engine.space.index_of, &energy, ids))
     }
 
