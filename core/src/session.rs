@@ -42,6 +42,12 @@ pub struct Session {
     /// than it.
     #[serde(default, rename = "crate", skip_serializing_if = "Vec::is_empty")]
     pub crate_tracks: Vec<RemoteTrack>,
+    /// The track a mixed queue is laid out and rendered as far as, past the
+    /// usual ten minutes when it is further, see `Op::PlanUntil`. Forgotten
+    /// once it is played past or leaves the queue. Absent from servers older
+    /// than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_until: Option<i64>,
     pub index: usize,
     pub playing: bool,
     /// Seconds into the current track, as of when this copy was taken.
@@ -721,6 +727,10 @@ pub enum Op {
     Crate { track: RemoteTrack },
     /// Take a track out of the crate.
     Uncrate { track_id: i64 },
+    /// Lay the mixed queue out and render it as far as `track`, see
+    /// `Session::plan_until`, or only the usual ten minutes for `None` or a
+    /// track not still to come.
+    PlanUntil { track: Option<i64> },
     /// Pin a track the queue holds, or unpin it, see `Session::pins`.
     Pin { track: i64, on: bool },
     /// Make the edit `edit` as it would be made alone, and keep `undo` on
@@ -780,6 +790,7 @@ impl Op {
                 | Op::Unpicks { .. }
                 | Op::Crate { .. }
                 | Op::Uncrate { .. }
+                | Op::PlanUntil { .. }
                 | Op::Pin { .. }
                 | Op::Undo
         )
@@ -1151,6 +1162,7 @@ impl Session {
                 }
             }
             Op::Uncrate { track_id } => self.crate_tracks.retain(|track| track.id != track_id),
+            Op::PlanUntil { track } => self.plan_until = track.filter(|&track| self.to_come(track)),
             Op::Pin { track, on } => {
                 if !on {
                     self.pins.retain(|pinned| *pinned != track);
@@ -1173,6 +1185,7 @@ impl Session {
         if self.queue_version != queue_version || self.index != index {
             let kept = std::mem::take(&mut self.crate_tracks);
             self.crate_tracks = kept.into_iter().filter(|track| !self.to_come(track.id)).collect();
+            self.plan_until = self.plan_until.filter(|&track| self.to_come(track));
         }
         self.version += 1;
         Ok(())
@@ -3702,6 +3715,43 @@ mod tests {
         apply(&mut session, Op::Uncrate { track_id: 5 });
         apply(&mut session, Op::Uncrate { track_id: 99 });
         assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6]);
+    }
+
+    #[test]
+    fn plan_until_is_cleared_once_played_past_or_gone() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::PlanUntil { track: Some(3) });
+        assert_eq!(session.plan_until, Some(3));
+        // Playing it still plans as far as it; past it, nothing is.
+        apply(&mut session, Op::Jump { index: 2 });
+        assert_eq!(session.plan_until, Some(3));
+        apply(&mut session, Op::Ended { index: 2 });
+        assert_eq!(session.plan_until, None);
+        // A track that leaves the queue plans nothing, and one not to come
+        // is not planned to.
+        let mut session = loaded(&[1, 2, 3, 4], 1);
+        apply(&mut session, Op::PlanUntil { track: Some(4) });
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!(session.plan_until, None);
+        apply(&mut session, Op::PlanUntil { track: Some(1) });
+        assert_eq!(session.plan_until, None);
+        apply(&mut session, Op::PlanUntil { track: Some(3) });
+        apply(&mut session, Op::PlanUntil { track: None });
+        assert_eq!(session.plan_until, None);
+        // An edit, but not one an undo makes, nor one that names a row.
+        let op = Op::PlanUntil { track: Some(3) };
+        assert!(op.edits() && !op.undo_could_make() && !op.addresses_rows());
+    }
+
+    #[test]
+    fn a_session_without_a_plan_reads() {
+        let mut session = loaded(&[1, 2], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains(r#""plan_until""#), "left out when empty");
+        apply(&mut session, Op::PlanUntil { track: Some(2) });
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json[json.find(r#""queue":"#).unwrap()..].contains(r#""plan_until":2"#));
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
     }
 
     #[test]

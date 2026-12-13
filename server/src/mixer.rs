@@ -109,6 +109,7 @@ struct Laid {
     cut: Cut,
     groups: Vec<Group>,
     picks: Vec<Pick>,
+    plan_until: Option<i64>,
 }
 
 impl Laid {
@@ -119,6 +120,7 @@ impl Laid {
             cut: session.cut,
             groups: session.groups.clone(),
             picks: session.picks.clone(),
+            plan_until: session.plan_until,
         }
     }
 }
@@ -429,6 +431,24 @@ mod tests {
         send(&playback, Op::Cut { cut: Cut::Whole });
         settle().await;
         assert_eq!(fake.renders.lock().unwrap().len(), 3, "a new style is laid out again");
+    }
+
+    #[tokio::test]
+    async fn the_mixer_lays_out_again_when_the_plan_reaches_further() {
+        let ids: Vec<i64> = (1..=20).collect();
+        let playback = queued(&ids);
+        let every: Vec<(i64, i64)> = (1..20).map(|k| (k, k + 1)).collect();
+        let fake = Arc::new(Fake::mixing(&every));
+        let _mixer = mixed(&playback, &fake).await;
+        assert_eq!(runs(&playback), vec![(2..=7).collect::<Vec<_>>()], "ten minutes ahead");
+        send(&playback, Op::PlanUntil { track: Some(12) });
+        settle().await;
+        assert_eq!(runs(&playback), vec![(2..=13).collect::<Vec<_>>()]);
+        // Taken back, the mixer falls back to ten minutes ahead, which the
+        // fake's renders, 200 seconds a track, now have reach 4.
+        send(&playback, Op::PlanUntil { track: None });
+        settle().await;
+        assert_eq!(runs(&playback), vec![vec![2, 3, 4]]);
     }
 
     #[tokio::test]

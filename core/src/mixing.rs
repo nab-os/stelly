@@ -20,6 +20,9 @@
 //! playing stays one, and is cut into the next row, where the first run
 //! starts.
 //!
+//! A track the listener planned as far as, see `Session::plan_until`, takes
+//! the layout on to its end when that is further than the horizon.
+//!
 //! A mix segment's rows that still follow its plan keep the ways it was
 //! planned with, which are taken as they come, the segment's own stretch
 //! carried on past the horizon too: its stream has them rendered already,
@@ -177,6 +180,8 @@ pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&Mix
             (single(queue[index + 1].id), index + 1, None)
         }
     };
+    // The row planned as far as, laid out to its end however far ahead.
+    let planned = session.plan_until.and_then(|track| queue.iter().skip(index).position(|queued| queued.id == track)).map(|at| index + at);
     // Seconds from now until the row `row` ends and the next comes in.
     let mut ahead = (length(index) - session.position).max(0.0) + (index + 1..=row).map(length).sum::<f64>();
 
@@ -193,7 +198,7 @@ pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&Mix
         let own = own_way(session, row);
         let (from, next) = (queue[row].id, queue[row + 1].id);
         let pick = session.picks.iter().find(|pick| pick.from == from && pick.to == next);
-        let past = ahead > HORIZON;
+        let past = ahead > HORIZON && planned.is_none_or(|planned| row > planned);
         if past && own.is_none() {
             // Past the horizon only a mix segment's own stretch goes on.
             break;
@@ -321,6 +326,21 @@ mod tests {
         // looked at.
         assert_eq!(tracks(&layout), vec![(2..=7).collect::<Vec<_>>()]);
         assert_eq!(asked.len(), 5);
+    }
+
+    #[test]
+    fn lay_out_reaches_the_planned_track_past_the_horizon() {
+        let mut session = queued(&(1..=20).collect::<Vec<_>>(), 0);
+        let every: Vec<(i64, i64)> = (1..20).map(|k| (k, k + 1)).collect();
+        // Planned as far as track 12: laid out to its end, the join out of
+        // it into 13 too, and no further.
+        session.plan_until = Some(12);
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=13).collect::<Vec<_>>()]);
+        // Planned nearer than the horizon, the horizon still holds.
+        session.plan_until = Some(4);
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=7).collect::<Vec<_>>()]);
     }
 
     #[test]
