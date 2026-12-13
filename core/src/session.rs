@@ -12,6 +12,7 @@
 
 use crate::api::{MixCue, MixWay, Recipe};
 use crate::catalogue::{RemoteAlbum, RemoteTrack, TrackIdentity};
+use crate::mix_edit::first_change;
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -680,7 +681,44 @@ impl Op {
                 | Op::MoveGroup { .. }
         )
     }
+
+    /// Whether the op may change the queue, its groups, picks or pins, or
+    /// the undo stack, after which what the last undo came to is old news.
+    /// The output's reports and the transport leave it, so a device a few
+    /// seconds behind still sees it.
+    fn edits(&self) -> bool {
+        matches!(
+            self,
+            Op::Load { .. }
+                | Op::Append { .. }
+                | Op::PlayNext { .. }
+                | Op::Section { .. }
+                | Op::MoveGroup { .. }
+                | Op::DropGroup { .. }
+                | Op::Upcoming { .. }
+                | Op::Extend { .. }
+                | Op::Carry { .. }
+                | Op::After { .. }
+                | Op::Place { .. }
+                | Op::Clear
+                | Op::Remove { .. }
+                | Op::Move { .. }
+                | Op::Shift { .. }
+                | Op::Pick { .. }
+                | Op::Unpick { .. }
+                | Op::Pin { .. }
+                | Op::Remember { .. }
+                | Op::Undo
+        )
+    }
 }
+
+/// Why an undo is refused: the rows it names are not what it left.
+const QUEUE_CHANGED: &str = "the queue has changed since";
+/// Why an undo is refused: it would cut into what is being heard.
+const WOULD_CHANGE_PLAYING: &str = "it would change what is playing";
+/// Why an undo is refused: it holds an op no undo makes.
+const NOT_AN_UNDO: &str = "it is not an edit an undo makes";
 
 /// What a device sends: the op, and the queue it was looking at.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -807,7 +845,9 @@ impl Session {
             return Err(Stale);
         }
 
-        self.undone = None;
+        if op.edits() {
+            self.undone = None;
+        }
         let queue_version = self.queue_version;
         match op {
             Op::Load { tracks, index, group } => {
@@ -1056,8 +1096,12 @@ impl Session {
         let mut undone = self.clone();
         for op in entry.ops {
             let queue_version = undone.queue_version;
-            if undone.refuses(&op) || undone.apply(op, queue_version, from).is_err() {
-                self.undone = Some(format!("can't undo {}: it would change what is playing", entry.label));
+            let why = match undone.refuses(&op) {
+                Some(why) => Some(why),
+                None => undone.apply(op, queue_version, from).err().map(|Stale| QUEUE_CHANGED),
+            };
+            if let Some(why) = why {
+                self.undone = Some(format!("can't undo {}: {why}", entry.label));
                 return;
             }
         }
@@ -1065,31 +1109,34 @@ impl Session {
         *self = undone;
     }
 
-    /// Whether an undo's `op` would change what is heard, or would not be
-    /// taken at all: the track playing or its place in it, a row played or
-    /// playing, or a row that is not there. An undo never undoes an undo.
-    fn refuses(&self, op: &Op) -> bool {
+    /// Why an undo's `op` is refused, if it is: it would change the track
+    /// playing or where it is, it names a row played or not there, or it is
+    /// not an edit, an undo or the server's own say.
+    fn refuses(&self, op: &Op) -> Option<&'static str> {
         let length = self.queue.len();
-        let to_come = |row: usize| row > self.index && row < length;
+        let row = |row: usize| match row {
+            row if row == self.index => Some(WOULD_CHANGE_PLAYING),
+            row if row < self.index || row >= length => Some(QUEUE_CHANGED),
+            _ => None,
+        };
         match op {
-            Op::Undo | Op::Remember { .. } => true,
-            Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => true,
-            Op::Remove { at } => !to_come(*at),
-            Op::Place { at, replace, .. } => !(to_come(*at) || (!replace && *at == length && *at > self.index)),
-            Op::Move { from, to } => !to_come(*from) || !to_come(*to),
-            Op::Shift { at, delta } => {
-                let target = *at as i64 + delta;
-                !to_come(*at) || target < 0 || !to_come(target as usize)
-            }
-            Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace),
-            _ => false,
+            Op::Undo | Op::Remember { .. } | Op::Mixing { .. } | Op::Carry { .. } => Some(NOT_AN_UNDO),
+            Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => Some(WOULD_CHANGE_PLAYING),
+            Op::Remove { at } => row(*at),
+            // Put in at the end, after the track playing.
+            Op::Place { at, replace: false, .. } if *at == length && *at > self.index => None,
+            Op::Place { at, .. } => row(*at),
+            Op::Move { from, to } => row(*from).or(row(*to)),
+            Op::Shift { at, delta } => row(*at).or_else(|| usize::try_from(*at as i64 + delta).map_or(Some(QUEUE_CHANGED), row)),
+            Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace).then_some(WOULD_CHANGE_PLAYING),
+            _ => None,
         }
     }
 
-    /// Whether a mix planned anew in place of mix `replace`, playing, would
-    /// sound otherwise than the old one where its stream has already got to.
-    /// An edit to a mix playing keeps what it plays up to the way out of the
-    /// track playing, see `MixSegment::open_from`.
+    /// Whether a mix planned anew in place of mix `replace` changes the way
+    /// out of a track the mix has already moved on past, which would cut
+    /// into what is being heard: the same check an edit to a mix makes
+    /// before it is sent, see `Session::mix_open_from`.
     fn changes_heard(&self, kind: &GroupKind, replace: Option<u64>) -> bool {
         let (GroupKind::Mix(new), Some(group)) = (kind, replace) else {
             return false;
@@ -1097,7 +1144,10 @@ impl Session {
         let Some(GroupKind::Mix(old)) = self.groups.iter().find(|candidate| candidate.id == group).map(|group| &group.kind) else {
             return false;
         };
-        self.stream_at(group).is_some_and(|at| old.agrees_with(new) <= at)
+        let Some(changed) = first_change(&old.plan(), &new.plan()) else {
+            return false;
+        };
+        self.mix_open_from(group, old).is_some_and(|open| open > changed)
     }
 
     /// The group the track with this id is in.
@@ -2918,8 +2968,14 @@ mod tests {
         assert_eq!(session.pins, vec![3]);
         assert_eq!(session.undone.as_deref(), Some("undone: replace 3"));
         assert_eq!(session.undo.len(), 1, "the one below stays");
-        // The next op applied clears what undo said.
+        // The output's reports and the transport leave what undo said; the
+        // next edit clears it.
+        session.output = Some(ME);
+        apply(&mut session, Op::Report { index: 0, playing: true, position: 12.0 });
+        apply(&mut session, Op::Volume { level: 0.5 });
         apply(&mut session, Op::Pause);
+        assert_eq!(session.undone.as_deref(), Some("undone: replace 3"));
+        apply(&mut session, Op::Place { track: track(7), at: 4, replace: false });
         assert_eq!(session.undone, None);
     }
 
@@ -2952,6 +3008,17 @@ mod tests {
         assert!(session.undo.is_empty());
         assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: it would change what is playing"));
 
+        // A row played or not there is a queue changed since.
+        for back in [Op::Remove { at: 9 }, Op::Place { track: track(8), at: 0, replace: false }] {
+            apply(&mut session, Op::Remember { undo: undo("drop 8", vec![back], vec![]) });
+            apply(&mut session, Op::Undo);
+            assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: the queue has changed since"));
+        }
+        // The server's own ops are no undo's.
+        apply(&mut session, Op::Remember { undo: undo("mixed", vec![Op::Mixing { runs: vec![], cuts: vec![] }], vec![]) });
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("can't undo mixed: it is not an edit an undo makes"));
+
         // Nothing to undo says so.
         apply(&mut session, Op::Undo);
         assert_eq!(session.undone.as_deref(), Some("nothing to undo"));
@@ -2978,6 +3045,25 @@ mod tests {
         // Sent as an edit, the same plan is refused too.
         apply(&mut session, Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old), replace: Some(group) });
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+    }
+
+    #[test]
+    fn an_edit_to_the_mix_playing_lands_when_the_way_out_it_changes_is_still_ahead() {
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        session.position = 30.0;
+        let group = session.group_of(12).unwrap().id;
+        assert_eq!(session.stream_at(group), Some(145.0));
+        // 12 now mixes out into 8 from 130, before where the stream is: the
+        // old stream plays on into the new one at 12's way out, which has not
+        // been heard yet.
+        let mut new = replanned(12, &[8, 9]);
+        new.cues[1].transition = Some((130.0, 160.0));
+        new.cues[2].enters = 130.0;
+        assert!(mix().agrees_with(&new) <= 145.0);
+        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 8, 9]);
+        assert_eq!(session.group_of(12).unwrap().kind, GroupKind::Mix(new));
     }
 
     #[test]
