@@ -36,6 +36,12 @@ pub struct Session {
     /// row.
     pub queue_version: u64,
     pub queue: Vec<RemoteTrack>,
+    /// Tracks the listener set aside to play at some point, at most
+    /// `CRATE_KEPT`, the latest last. A track leaves once it is queued or
+    /// played. After the queue, as it holds text. Absent from servers older
+    /// than it.
+    #[serde(default, rename = "crate", skip_serializing_if = "Vec::is_empty")]
+    pub crate_tracks: Vec<RemoteTrack>,
     pub index: usize,
     pub playing: bool,
     /// Seconds into the current track, as of when this copy was taken.
@@ -138,6 +144,9 @@ fn is_zero(value: &u64) -> bool {
 fn is_zero_len(value: &usize) -> bool {
     *value == 0
 }
+
+/// How many tracks the crate keeps, the oldest dropped for a new one.
+pub const CRATE_KEPT: usize = 50;
 
 /// How many edits the session keeps to undo.
 pub const UNDO_KEPT: usize = 10;
@@ -701,6 +710,17 @@ pub enum Op {
     Pick { pick: Pick },
     /// Forget the way picked from `from` into `to`.
     Unpick { from: i64, to: i64 },
+    /// Pick each of `picks` as `Op::Pick` would, so that keeping many gaps as
+    /// planned is one edit.
+    Picks { picks: Vec<Pick> },
+    /// Forget the ways picked for each of the `(from, to)` pairs, as
+    /// `Op::Unpick` would.
+    Unpicks { pairs: Vec<(i64, i64)> },
+    /// Put a track in the crate, see `Session::crate_tracks`, unless it is
+    /// there already or the queue holds it still to come.
+    Crate { track: RemoteTrack },
+    /// Take a track out of the crate.
+    Uncrate { track_id: i64 },
     /// Pin a track the queue holds, or unpin it, see `Session::pins`.
     Pin { track: i64, on: bool },
     /// Make the edit `edit` as it would be made alone, and keep `undo` on
@@ -756,6 +776,10 @@ impl Op {
                 | Op::Shift { .. }
                 | Op::Pick { .. }
                 | Op::Unpick { .. }
+                | Op::Picks { .. }
+                | Op::Unpicks { .. }
+                | Op::Crate { .. }
+                | Op::Uncrate { .. }
                 | Op::Pin { .. }
                 | Op::Undo
         )
@@ -774,6 +798,8 @@ impl Op {
                 | Op::Remove { .. }
                 | Op::Pick { .. }
                 | Op::Unpick { .. }
+                | Op::Picks { .. }
+                | Op::Unpicks { .. }
                 | Op::Pin { .. }
         )
     }
@@ -1108,13 +1134,23 @@ impl Session {
                     self.volume = Some(level.clamp(0.0, 1.0));
                 }
             }
-            Op::Pick { pick } => {
-                if self.holds(pick.from) && self.holds(pick.to) {
-                    self.picks.retain(|old| (old.from, old.to) != (pick.from, pick.to));
-                    self.picks.push(pick);
+            Op::Pick { pick } => self.set_pick(pick),
+            Op::Unpick { from, to } => self.picks.retain(|pick| (pick.from, pick.to) != (from, to)),
+            Op::Picks { picks } => {
+                for pick in picks {
+                    self.set_pick(pick);
                 }
             }
-            Op::Unpick { from, to } => self.picks.retain(|pick| (pick.from, pick.to) != (from, to)),
+            Op::Unpicks { pairs } => self.picks.retain(|pick| !pairs.contains(&(pick.from, pick.to))),
+            Op::Crate { track } => {
+                let coming = self.queue.iter().skip(self.index).any(|queued| queued.id == track.id);
+                if !coming && !self.crate_tracks.iter().any(|kept| kept.id == track.id) {
+                    self.crate_tracks.push(track);
+                    let over = self.crate_tracks.len().saturating_sub(CRATE_KEPT);
+                    self.crate_tracks.drain(..over);
+                }
+            }
+            Op::Uncrate { track_id } => self.crate_tracks.retain(|track| track.id != track_id),
             Op::Pin { track, on } => {
                 if !on {
                     self.pins.retain(|pinned| *pinned != track);
@@ -1173,10 +1209,20 @@ impl Session {
         self.queue.iter().any(|track| track.id == track_id)
     }
 
+    /// Pick `pick` in place of any for the same two tracks, when the queue
+    /// holds both.
+    fn set_pick(&mut self, pick: Pick) {
+        if self.holds(pick.from) && self.holds(pick.to) {
+            self.picks.retain(|old| (old.from, old.to) != (pick.from, pick.to));
+            self.picks.push(pick);
+        }
+    }
+
     /// Forget the picks and pins of tracks that left the queue, replaced or
-    /// taken out.
+    /// taken out, and the crate's tracks that have been queued or played.
     fn forget_unqueued(&mut self) {
         let queued: HashSet<i64> = self.queue.iter().map(|track| track.id).collect();
+        self.crate_tracks.retain(|track| !queued.contains(&track.id));
         self.picks.retain(|pick| queued.contains(&pick.from) && queued.contains(&pick.to));
         self.pins.retain(|track| queued.contains(track));
     }
@@ -3564,5 +3610,83 @@ mod tests {
         assert_eq!((server.undo_top.as_deref(), server.undo_len), (Some("first"), 1));
         apply(&mut server, Op::Undo);
         assert_eq!((server.undo_top, server.undo_len), (None, 0));
+    }
+
+    #[test]
+    fn many_picks_at_once_are_one_edit_and_one_undo() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, None) });
+        let picks = vec![pick(1, 2, Some(way_to(2, 1))), pick(2, 3, None), pick(3, 9, None)];
+        let back = undo("keep as planned", vec![Op::Unpicks { pairs: vec![(2, 3)] }, Op::Picks { picks: vec![pick(1, 2, None)] }], vec![]);
+        apply(&mut session, Op::Edit { edit: Box::new(Op::Picks { picks }), undo: back });
+        // The pair that is not queued is ignored, a repeated pair replaced.
+        assert_eq!(session.picks, vec![pick(1, 2, Some(way_to(2, 1))), pick(2, 3, None)]);
+        assert_eq!((session.undo.len(), session.undo_len), (1, 1));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.picks, vec![pick(1, 2, None)]);
+        assert_eq!(session.undone.as_deref(), Some("undone: keep as planned"));
+        apply(&mut session, Op::Picks { picks: vec![pick(2, 3, None), pick(3, 4, None)] });
+        apply(&mut session, Op::Unpicks { pairs: vec![(1, 2), (3, 4), (7, 8)] });
+        assert_eq!(session.picks, vec![pick(2, 3, None)]);
+        assert!(Op::Picks { picks: vec![] }.undo_could_make() && Op::Unpicks { pairs: vec![] }.undo_could_make());
+    }
+
+    #[test]
+    fn the_crate_keeps_fifty_and_no_twice() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Crate { track: track(100) });
+        apply(&mut session, Op::Crate { track: track(100) });
+        assert_eq!(session.crate_tracks.len(), 1);
+        for id in 101..160 {
+            apply(&mut session, Op::Crate { track: track(id) });
+        }
+        assert_eq!(session.crate_tracks.len(), CRATE_KEPT);
+        assert_eq!((session.crate_tracks[0].id, session.crate_tracks[CRATE_KEPT - 1].id), (110, 159));
+        // A track still to come is not added; one already played may be.
+        apply(&mut session, Op::Crate { track: track(2) });
+        assert!(!session.crate_tracks.iter().any(|kept| kept.id == 2));
+        let mut session = loaded(&[1, 2], 1);
+        apply(&mut session, Op::Crate { track: track(1) });
+        assert_eq!(session.crate_tracks.len(), 1);
+        // Neither op is an undoable edit, but both are edits.
+        assert!(!Op::Crate { track: track(1) }.undo_could_make() && !Op::Uncrate { track_id: 1 }.undo_could_make());
+        assert!(Op::Crate { track: track(1) }.edits() && Op::Uncrate { track_id: 1 }.edits());
+    }
+
+    #[test]
+    fn a_crate_track_leaves_once_queued_or_played() {
+        let mut session = loaded(&[1, 2], 0);
+        for id in [5, 6, 7, 8] {
+            apply(&mut session, Op::Crate { track: track(id) });
+        }
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 7, 8]);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
+        // A new queue holding one that was played counts too.
+        apply(&mut session, Op::Load { tracks: tracks(&[8, 9]), index: 1, group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6]);
+    }
+
+    #[test]
+    fn uncrate_removes_it() {
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Crate { track: track(5) });
+        apply(&mut session, Op::Crate { track: track(6) });
+        apply(&mut session, Op::Uncrate { track_id: 5 });
+        apply(&mut session, Op::Uncrate { track_id: 99 });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6]);
+    }
+
+    #[test]
+    fn a_session_without_a_crate_reads() {
+        let mut session = loaded(&[1, 2], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains(r#""crate""#), "left out when empty");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+        apply(&mut session, Op::Crate { track: track(5) });
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json[json.find(r#""queue":"#).unwrap()..].contains(r#""crate":["#));
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
     }
 }
