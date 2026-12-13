@@ -53,7 +53,7 @@ use super::mix_drag::DropGap;
 use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, score_class, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
-use super::mix_preview::{use_previews, Hear, HearLine};
+use super::mix_preview::{is_heard, is_rehearsing, use_previews, use_rehearse, Hear, HearLine};
 use super::player::{pick_ways, set_cut, set_mixed, toggle_pin, undo_edit, Player};
 use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
@@ -203,6 +203,17 @@ fn timeline_end(index: usize, len: usize, folded: bool) -> usize {
 /// The row after the last the timeline shows of `session`, folded or not.
 pub fn shown_end(session: &Session) -> usize {
     timeline_end(session.index, session.queue.len(), *FOLD.peek())
+}
+
+/// The mixed gaps after the rows in `rows`, in order, as the track each goes
+/// out of and the way it mixes by: what rehearsing plays. Gaps that are cut,
+/// played whole or not yet said of have nothing to hear.
+pub fn rehearsal(session: &Session, rows: Range<usize>) -> Vec<(i64, MixWay)> {
+    rows.filter_map(|row| match link(session, row)? {
+        Link::Mixed(Some(way)) => Some((session.queue[row].id, way)),
+        _ => None,
+    })
+    .collect()
 }
 
 /// Whose plan the way across a gap is.
@@ -907,6 +918,9 @@ fn Timeline() -> Element {
         _ => Vec::new(),
     };
     let kept = keep.len();
+    let steps = rehearsal(&session, index..end);
+    let rehearsing = is_rehearsing();
+    let start_rehearsal = use_rehearse();
 
     rsx! {
         section { class: "dj-timeline-wrap",
@@ -929,6 +943,13 @@ fn Timeline() -> Element {
                     }
                 }
                 if end > index + 1 {
+                    button {
+                        class: "link dj-rehearse",
+                        disabled: !rehearsing && steps.is_empty(),
+                        title: if rehearsing { "stop the rehearsal" } else { "hear the transitions shown, one after the other" },
+                        onclick: move |_| start_rehearsal(steps.clone()),
+                        if rehearsing { "stop rehearsing" } else { "rehearse" }
+                    }
                     button {
                         class: "link dj-keep",
                         disabled: kept == 0,
@@ -1077,7 +1098,14 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
         Ready::Cut(why) => (Some("cut"), cut_words(why).to_string()),
         Ready::Plain => (None, String::new()),
     };
-    let class = if aimed { format!("dj-gap {kind} aimed") } else { format!("dj-gap {kind}") };
+    let heard = way.as_ref().is_some_and(is_heard);
+    let mut class = format!("dj-gap {kind}");
+    if aimed {
+        class.push_str(" aimed");
+    }
+    if heard {
+        class.push_str(" hearing");
+    }
     let choosing = *WAYS_OPEN.read() == Some(from);
     rsx! {
         li {
@@ -1235,6 +1263,22 @@ mod tests {
         session.cuts = vec![13];
         assert_eq!(link(&session, 3), Some(Link::Cut));
         assert_eq!(link(&session, 0), Some(Link::Waiting));
+    }
+
+    #[test]
+    fn a_rehearsal_is_the_mixed_gaps_in_order() {
+        let mut session = session();
+        let got = rehearsal(&session, 0..5);
+        let steps: Vec<(i64, i64)> = got.iter().map(|(from, way)| (*from, way.to)).collect();
+        assert_eq!(steps, vec![(11, 12), (12, 13)], "the whole gaps and the end are skipped");
+        assert_eq!(rehearsal(&session, 2..5).len(), 1, "only the rows asked for");
+        assert!(rehearsal(&session, 3..5).is_empty());
+
+        // A gap the server cuts, or has not said of yet, is skipped too.
+        session.mixed = true;
+        session.cuts = vec![13];
+        assert_eq!(rehearsal(&session, 0..5).len(), 2);
+        assert!(rehearsal(&session, 3..5).is_empty());
     }
 
     #[test]

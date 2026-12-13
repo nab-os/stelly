@@ -2301,6 +2301,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 }
 .dj-gap:hover, .dj-gap.aimed { background: var(--panel); }
 .dj-gap.aimed { box-shadow: inset 0 0 0 1px var(--row-hover); }
+.dj-gap.hearing { background: var(--panel); box-shadow: inset 2px 0 0 var(--accent, var(--row-hover)); }
 .dj-gap-line { display: block; height: 0; border-top: 2px solid var(--row-hover); }
 .dj-gap.mixed .dj-gap-line { border-top-color: var(--accent); }
 .dj-gap.cut .dj-gap-line { border-top: 1px dashed var(--muted); }
@@ -2317,7 +2318,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-gap-plan { font-size: 10px; color: var(--muted); letter-spacing: 0.02em; }
 .dj-gap-plan.plan-yours { color: var(--accent); }
 .dj-gap-plan.plan-server { opacity: 0.7; }
-.dj-section-head .dj-keep { font-size: 12px; }
+.dj-section-head .dj-rehearse, .dj-section-head .dj-keep { font-size: 12px; }
 .dj-gap-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
 .dj-gap-actions .link { font-size: 11px; }
 .dj-gap-actions .icon-btn { width: 26px; height: 26px; }

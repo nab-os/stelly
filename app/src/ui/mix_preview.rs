@@ -34,7 +34,11 @@ const POLL: Duration = Duration::from_millis(1500);
 
 /// The preview asked for last, shared by the rows of one list.
 #[derive(Clone, Copy)]
-pub struct Previewing(Signal<Option<Preview>>);
+pub struct Previewing(Signal<Option<Preview>>, Rehearsing);
+
+/// The transitions a rehearsal has still to play after the one being heard,
+/// `None` when no rehearsal is going.
+type Rehearsing = Signal<Option<Vec<(i64, MixWay)>>>;
 
 /// Which way is being heard, and how far it has got. `id` tells this ask
 /// from an earlier one of the same way, whose task may still be finishing.
@@ -90,10 +94,44 @@ enum Heard {
 /// the page.
 pub fn use_previews() {
     let previewing = use_signal(|| None);
-    use_context_provider(|| Previewing(previewing));
+    let rehearsing = use_signal(|| None);
+    use_context_provider(|| Previewing(previewing, rehearsing));
     use_drop(|| {
         document::eval("window.stellyPreview && window.stellyPreview.stop('left');");
     });
+}
+
+/// Whether the transition of `way` is the one being heard, for its gap to
+/// show it.
+pub fn is_heard(way: &MixWay) -> bool {
+    let previewing = use_context::<Previewing>();
+    let heard = previewing.0.read().as_ref().is_some_and(|p| p.to == way.to && p.out_at == way.out_at);
+    heard
+}
+
+/// Whether a rehearsal is going.
+pub fn is_rehearsing() -> bool {
+    use_context::<Previewing>().1.read().is_some()
+}
+
+/// The context to rehearse with, taken in a component as it renders.
+pub fn use_rehearse() -> impl Fn(Vec<(i64, MixWay)>) + Copy {
+    let previewing = use_context::<Previewing>();
+    move |steps| rehearse(previewing, steps)
+}
+
+/// Play the transitions `steps` one after the other, in place of whatever
+/// was being heard; or, while a rehearsal is going, stop it.
+fn rehearse(previewing: Previewing, steps: Vec<(i64, MixWay)>) {
+    let mut rehearsing = previewing.1;
+    if rehearsing.peek().is_some() {
+        return stop(previewing);
+    }
+    let mut steps = steps.into_iter();
+    if let Some((from, way)) = steps.next() {
+        start(previewing, from, way);
+        rehearsing.set(Some(steps.collect()));
+    }
 }
 
 /// The row's button: hear the way from `from`, or stop hearing it.
@@ -163,7 +201,14 @@ fn waiting_label(hearing: &Hearing) -> &'static str {
 
 /// Stop the preview, whichever way it is of and however far it has got.
 fn stop(previewing: Previewing) {
-    let Previewing(mut signal) = previewing;
+    let mut rehearsing = previewing.1;
+    rehearsing.set(None);
+    stop_preview(previewing);
+}
+
+/// Stop the preview heard, leaving a rehearsal to go on.
+fn stop_preview(previewing: Previewing) {
+    let mut signal = previewing.0;
     let id = signal.peek().as_ref().map(|p| p.id);
     signal.set(None);
     if let Some(id) = id {
@@ -173,12 +218,20 @@ fn stop(previewing: Previewing) {
     }
 }
 
-/// Hear `way` out of `from`, in place of whatever was being heard.
+/// Hear `way` out of `from`, in place of whatever was being heard, which
+/// ends a rehearsal.
 fn start(previewing: Previewing, from: i64, way: MixWay) {
+    let mut rehearsing = previewing.1;
+    rehearsing.set(None);
+    start_preview(previewing, from, way);
+}
+
+/// Hear `way` out of `from`, the rehearsal going on or not.
+fn start_preview(previewing: Previewing, from: i64, way: MixWay) {
     static IDS: AtomicU64 = AtomicU64::new(0);
-    stop(previewing);
+    stop_preview(previewing);
     let id = IDS.fetch_add(1, Ordering::Relaxed) + 1;
-    let Previewing(mut signal) = previewing;
+    let mut signal = previewing.0;
     signal.set(Some(Preview { to: way.to, out_at: way.out_at, id, hearing: Hearing::Asking }));
     spawn(hear(previewing, id, from, way));
 }
@@ -194,7 +247,7 @@ fn show(previewing: Previewing, id: u64, hearing: Option<Hearing>) {
     if !current(previewing, id) {
         return;
     }
-    let Previewing(mut signal) = previewing;
+    let mut signal = previewing.0;
     let (to, out_at) = signal.peek().as_ref().map(|p| (p.to, p.out_at)).unwrap_or_default();
     signal.set(hearing.map(|hearing| Preview { to, out_at, id, hearing }));
 }
@@ -202,7 +255,10 @@ fn show(previewing: Previewing, id: u64, hearing: Option<Hearing>) {
 /// Render the two tracks, wait for the render to get past the transition,
 /// and play the stretch around it, saying how it goes.
 async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
-    let fail = |message: String| show(previewing, id, Some(Hearing::Failed(message)));
+    let fail = |message: String| {
+        end_rehearsal(previewing, id);
+        show(previewing, id, Some(Hearing::Failed(message)));
+    };
     let plan = MixPlan { tracks: vec![from, way.to], ways: vec![way], ..Default::default() };
     let mut render = match backend().mix_render(&plan).await {
         Ok(render) => render,
@@ -248,7 +304,15 @@ async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
         };
         let over = matches!(heard, Heard::Over(_));
         let next = after(&hearing, heard);
+        let finished = over && next.is_none() && current(previewing, id);
+        if over && !finished {
+            end_rehearsal(previewing, id);
+        }
         show(previewing, id, next.clone());
+        if finished {
+            advance(previewing);
+            return;
+        }
         match next {
             Some(next) if !over => hearing = next,
             _ => return,
@@ -256,6 +320,30 @@ async fn hear(previewing: Previewing, id: u64, from: i64, way: MixWay) {
     }
     // The channel went without a word: the preview is gone.
     show(previewing, id, None);
+}
+
+/// A preview that failed ends the rehearsal it was part of.
+fn end_rehearsal(previewing: Previewing, id: u64) {
+    if current(previewing, id) {
+        let mut rehearsing = previewing.1;
+        rehearsing.set(None);
+    }
+}
+
+/// Play the next transition of the rehearsal going, if any is left; the
+/// rehearsal is over after the last.
+fn advance(previewing: Previewing) {
+    let mut rehearsing = previewing.1;
+    let Some(mut rest) = rehearsing.peek().clone() else {
+        return;
+    };
+    if rest.is_empty() {
+        rehearsing.set(None);
+        return;
+    }
+    let (from, way) = rest.remove(0);
+    rehearsing.set(Some(rest));
+    start_preview(previewing, from, way);
 }
 
 /// The script that plays `window` of the stream at `url`, as preview `id`.
