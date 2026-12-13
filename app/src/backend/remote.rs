@@ -770,9 +770,14 @@ impl Remote {
 
     /// Every way from `from` into `to`, best first, at most `count`: judged
     /// against `tempo` (the first track's own when none), leaving `from`
-    /// after `after` seconds of it. `None` when either has no mix analysis.
-    pub async fn mix_ways(&self, from: i64, to: i64, tempo: Option<f64>, after: Option<f64>, count: usize) -> Result<Option<Vec<MixWay>>> {
+    /// after `after` seconds of it. With `soonest`, the best way out of each
+    /// phrase of `from` instead, the one leaving soonest first. `None` when
+    /// either has no mix analysis.
+    pub async fn mix_ways(&self, from: i64, to: i64, tempo: Option<f64>, after: Option<f64>, soonest: bool, count: usize) -> Result<Option<Vec<MixWay>>> {
         let mut path = format!("/api/mix/ways?from={from}&to={to}&count={count}");
+        if soonest {
+            path.push_str("&soonest=true");
+        }
         if let Some(tempo) = tempo {
             path.push_str(&format!("&tempo={tempo}"));
         }

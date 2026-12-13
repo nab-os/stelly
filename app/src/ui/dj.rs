@@ -199,6 +199,8 @@ pub enum NotNow {
     NoNext,
     /// The way it mixes by now goes out sooner than any Mix now could.
     Earlier,
+    /// The stream it plays from does not say where in it it has got to.
+    Unplaced,
 }
 
 impl std::fmt::Display for NotNow {
@@ -208,6 +210,7 @@ impl std::fmt::Display for NotNow {
             NotNow::NothingSoon => "nothing to mix into soon enough",
             NotNow::NoNext => "nothing after this track",
             NotNow::Earlier => "it mixes out sooner already",
+            NotNow::Unplaced => "the stream does not say where in this track it is",
         })
     }
 }
@@ -245,9 +248,10 @@ pub struct MixNowFrom {
 }
 
 /// Where Mix now goes from in `session`, its position that of the row
-/// playing. Refused when nothing follows the track playing or its way out
-/// is being heard; `None` when it plays whole into the next, the queue not
-/// mixed, where there is no way to choose.
+/// playing. Refused when nothing follows the track playing, its way out is
+/// being heard, or the stream it plays from does not place it in its own
+/// seconds; `None` when it plays whole into the next, the queue not mixed,
+/// where there is no way to choose.
 pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
     let row = session.index;
     let current = match link(session, row) {
@@ -259,7 +263,7 @@ pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
     if heard(session, row) {
         return Err(NotNow::Mixing);
     }
-    let position = played_to(session, row).unwrap_or(session.position);
+    let position = played_to(session, row).ok_or(NotNow::Unplaced)?;
     Ok(Some(MixNowFrom { row, from: session.queue[row].id, to: session.queue[row + 1].id, position, current }))
 }
 
@@ -842,6 +846,7 @@ mod tests {
         assert_eq!(NotNow::NothingSoon.to_string(), "nothing to mix into soon enough");
         assert_eq!(NotNow::NoNext.to_string(), "nothing after this track");
         assert_eq!(NotNow::Earlier.to_string(), "it mixes out sooner already");
+        assert_eq!(NotNow::Unplaced.to_string(), "the stream does not say where in this track it is");
     }
 
     #[test]
@@ -855,6 +860,14 @@ mod tests {
 
         session.position = 105.0;
         assert_eq!(mix_now_from(&session), Err(NotNow::Mixing), "its way out is being heard");
+
+        // A stream that does not place its tracks: the stream's seconds are
+        // not the track's, so nothing is chosen by them.
+        session.position = 50.0;
+        if let GroupKind::Mix(mix) = &mut session.groups[1].kind {
+            mix.cues[0].own = None;
+        }
+        assert_eq!(mix_now_from(&session), Err(NotNow::Unplaced));
 
         session.index = 4;
         session.position = 10.0;

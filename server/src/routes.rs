@@ -1284,6 +1284,10 @@ struct WaysQuery {
     to: i64,
     tempo: Option<f64>,
     after: Option<f64>,
+    /// The best way out of each phrase, soonest first, rather than the best
+    /// ways by score; see `bridges::ways`.
+    #[serde(default)]
+    soonest: bool,
     count: Option<usize>,
 }
 
@@ -1299,7 +1303,7 @@ async fn mix_ways(
     let count = query.count.unwrap_or(WAYS_SHOWN).min(WAYS_MOST);
     let found = tokio::task::spawn_blocking(move || {
         let scale = service.scale(&mix);
-        crate::bridges::ways(&mix, scale, query.from, query.to, query.tempo, query.after, count)
+        crate::bridges::ways(&mix, scale, query.from, query.to, query.tempo, query.after, query.soonest, count)
     })
     .await
     .map_err(anyhow::Error::from)?;

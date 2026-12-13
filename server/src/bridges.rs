@@ -155,7 +155,11 @@ pub fn way(from: &Track, to: &Track, to_id: i64, options: &transitions::Options)
 /// The ways from `from` into `to`, every phrase pair that mixes, best first,
 /// at most `count`. `tempo` is the tempo they are judged against, `from`'s
 /// own when absent, so a run that plays at another tempo asks for it; with
-/// `after`, only the ways that leave `from` after that second of it.
+/// `after`, only the ways that leave `from` after that second of it. With
+/// `soonest`, the best way out of each phrase of `from` instead, the one
+/// leaving soonest first, the better of two leaving together, so that the
+/// nearest way out is never left out for scoring lower: what Mix now asks.
+#[allow(clippy::too_many_arguments)]
 pub fn ways(
     mix: &Mix,
     scale: SoundScale,
@@ -163,6 +167,7 @@ pub fn ways(
     to: i64,
     tempo: Option<f64>,
     after: Option<f64>,
+    soonest: bool,
     count: usize,
 ) -> Result<Vec<MixWay>, Refused> {
     let track = |id: i64| mix.track(id).ok_or(Refused::Unknown(id));
@@ -170,11 +175,17 @@ pub fn ways(
     let options = transitions::Options { tempo, sound: scale, ..Default::default() };
     // The way's own `to` is the id it is given, the place in a library of
     // one is of no use.
-    Ok(transitions::pairs(playing, next, 0, &options, after)
-        .iter()
-        .take(count)
-        .map(|transition| wire(Way::of(transition, playing, next, to)))
-        .collect())
+    let found = transitions::pairs(playing, next, 0, &options, after);
+    let wired = |transition| wire(Way::of(transition, playing, next, to));
+    if !soonest {
+        return Ok(found.iter().take(count).map(wired).collect());
+    }
+    // The pairs come best first, so the first out of a phrase is its best.
+    let mut seen = HashSet::new();
+    let mut ways: Vec<MixWay> = found.iter().filter(|transition| seen.insert(transition.out)).map(wired).collect();
+    ways.sort_by(|a, b| a.out_at.0.total_cmp(&b.out_at.0).then(b.score.total_cmp(&a.score)));
+    ways.truncate(count);
+    Ok(ways)
 }
 
 /// The most tracks a fill may put between its two.
@@ -488,14 +499,14 @@ pub(crate) mod tests {
         let scale = Scales::default().of(&mix);
         let options = transitions::Options { sound: scale, ..Default::default() };
         let (from, to) = (1, 7);
-        let found = ways(&mix, scale, from, to, None, None, 5).unwrap();
+        let found = ways(&mix, scale, from, to, None, None, false, 5).unwrap();
         assert!(!found.is_empty() && found.len() <= 5);
         assert!(found.iter().all(|w| w.to == to));
         assert!(found.windows(2).all(|pair| pair[0].score >= pair[1].score), "best first");
         assert_eq!(Some(&found[0]), way(mix.track(from).unwrap(), mix.track(to).unwrap(), to, &options).as_ref());
-        assert_eq!(ways(&mix, scale, from, to, None, None, 1).unwrap(), found[..1]);
-        assert_eq!(ways(&mix, scale, 9999, to, None, None, 5), Err(Refused::Unknown(9999)));
-        assert_eq!(ways(&mix, scale, from, 9999, None, None, 5), Err(Refused::Unknown(9999)));
+        assert_eq!(ways(&mix, scale, from, to, None, None, false, 1).unwrap(), found[..1]);
+        assert_eq!(ways(&mix, scale, 9999, to, None, None, false, 5), Err(Refused::Unknown(9999)));
+        assert_eq!(ways(&mix, scale, from, 9999, None, None, false, 5), Err(Refused::Unknown(9999)));
     }
 
     #[test]
@@ -503,9 +514,39 @@ pub(crate) mod tests {
         let mix = Mix::new(synthetic(300, 7));
         let scale = Scales::default().of(&mix);
         let after = 100.0;
-        let later = ways(&mix, scale, 1, 7, None, Some(after), 20).unwrap();
+        let later = ways(&mix, scale, 1, 7, None, Some(after), false, 20).unwrap();
         assert!(!later.is_empty());
         assert!(later.iter().all(|w| w.out_at.0 >= after), "each leaves at or after {after}");
+    }
+
+    #[test]
+    fn ways_soonest_are_one_per_phrase_out_soonest_first() {
+        let mix = Mix::new(synthetic(300, 7));
+        let scale = Scales::default().of(&mix);
+        let after = 60.0;
+        let every = ways(&mix, scale, 1, 7, None, Some(after), false, usize::MAX).unwrap();
+        let soonest = ways(&mix, scale, 1, 7, None, Some(after), true, usize::MAX).unwrap();
+        assert!(!soonest.is_empty());
+        let outs: HashSet<usize> = soonest.iter().map(|w| w.out).collect();
+        assert_eq!(outs.len(), soonest.len(), "one way per phrase out");
+        assert_eq!(outs, every.iter().map(|w| w.out).collect(), "every phrase out that mixes");
+        assert!(soonest.windows(2).all(|pair| pair[0].out_at.0 <= pair[1].out_at.0), "soonest first");
+        for way in &soonest {
+            let best = every.iter().find(|w| w.out == way.out).unwrap();
+            assert_eq!(way, best, "the best way out of its phrase");
+        }
+        // The earliest phrase out is there with one asked for, though here it
+        // scores lowest of all.
+        let earliest = every.iter().map(|w| w.out_at.0).fold(f64::INFINITY, f64::min);
+        assert_eq!(every.last().map(|w| w.out_at.0), Some(earliest), "the fixture's earliest way scores lowest");
+        let first = ways(&mix, scale, 1, 7, None, Some(after), true, 1).unwrap();
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].out_at.0, earliest);
+        assert!(first[0].out_at.0 >= after);
+        // Asked by score, one way is the best, and not the earliest.
+        let best = ways(&mix, scale, 1, 7, None, Some(after), false, 1).unwrap();
+        assert_eq!(best[0], every[0]);
+        assert!(best[0].out_at.0 > earliest);
     }
 
     #[test]
@@ -513,9 +554,9 @@ pub(crate) mod tests {
         let mix = Mix::new(synthetic(300, 7));
         let scale = Scales::default().of(&mix);
         let own = mix.track(1).unwrap().bpm().unwrap();
-        assert!(!ways(&mix, scale, 1, 7, Some(own), None, 5).unwrap().is_empty());
+        assert!(!ways(&mix, scale, 1, 7, Some(own), None, false, 5).unwrap().is_empty());
         // Past 6% of every track's tempo, which run from 116 to 132.
-        assert!(ways(&mix, scale, 1, 7, Some(150.0), None, 5).unwrap().is_empty());
+        assert!(ways(&mix, scale, 1, 7, Some(150.0), None, false, 5).unwrap().is_empty());
     }
 
     #[test]

@@ -685,16 +685,18 @@ pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way
     }
 }
 
-/// How many of the best ways into the next Mix now looks through for the
-/// soonest: as many as the server answers with.
+/// How many ways into the next Mix now asks for, each out of another phrase,
+/// the soonest first: more than it needs, as the playing track goes on past
+/// the first while the button waits.
 const MIX_NOW_WAYS: usize = 20;
 
-/// The ways Mix now chooses among from `from` in `session`: the best into
-/// the next track at the tempo of the run the one playing is in, out of it
-/// `MIX_NOW_LEAD` ahead of where it has got to or more.
+/// The ways Mix now chooses among from `from` in `session`: the best out of
+/// each phrase of the one playing into the next track, soonest first, at
+/// the tempo of the run it is in, out of it `MIX_NOW_LEAD` ahead of where it
+/// has got to or more.
 pub async fn mix_now_ways(session: &Session, from: &MixNowFrom) -> Result<Vec<MixWay>, String> {
     let tempo = tempo_track(session, from.row);
-    let (ways, _) = ranked(from.from, from.to, tempo, Some(from.position + MIX_NOW_LEAD), MIX_NOW_WAYS).await?;
+    let (ways, _) = ranked(from.from, from.to, tempo, Some(from.position + MIX_NOW_LEAD), true, MIX_NOW_WAYS).await?;
     Ok(ways)
 }
 

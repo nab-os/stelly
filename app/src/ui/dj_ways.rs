@@ -260,14 +260,15 @@ pub(super) struct Keys {
 
 /// The best ways from `from` into `to` at the tempo of `tempo_of`, or
 /// `from`'s own, out of `from` after its second `after`, at most `count` of
-/// them, with the two keys.
-pub(super) async fn ranked(from: i64, to: i64, tempo_of: Option<i64>, after: Option<f64>, count: usize) -> Result<(Vec<MixWay>, Keys), String> {
+/// them, with the two keys. With `soonest`, the best out of each phrase
+/// instead, the one leaving soonest first.
+pub(super) async fn ranked(from: i64, to: i64, tempo_of: Option<i64>, after: Option<f64>, soonest: bool, count: usize) -> Result<(Vec<MixWay>, Keys), String> {
     let ids: Vec<i64> = [from, to].into_iter().chain(tempo_of).collect();
     let briefs = backend().mix_briefs(ids).await.unwrap_or_default();
     let brief = |id: i64| briefs.iter().find(|brief| brief.track_id == id);
     let tempo = tempo_of.and_then(|id| brief(id)?.bpm);
     let keys = Keys { from: brief(from).and_then(|brief| brief.camelot.clone()), to: brief(to).and_then(|brief| brief.camelot.clone()) };
-    let ways = backend().mix_ways(from, to, tempo, after, count).await.map_err(|err| format!("{err:#}"))?;
+    let ways = backend().mix_ways(from, to, tempo, after, soonest, count).await.map_err(|err| format!("{err:#}"))?;
     let ways = ways.ok_or_else(|| format!("{} or {} is not analysed for mixing", title_for(from), title_for(to)))?;
     Ok((ways, keys))
 }
@@ -281,7 +282,7 @@ pub fn WayChooser(row: usize, from: i64, to: i64, current: Option<MixWay>) -> El
     let generator = use_context::<Generator>();
     let session = session_now(player);
     let asked = use_hook(|| (tempo_track(&session, row), played_to(&session, row)));
-    let ways = use_resource(move || async move { ranked(from, to, asked.0, asked.1, SHOWN).await });
+    let ways = use_resource(move || async move { ranked(from, to, asked.0, asked.1, false, SHOWN).await });
     // The way the blend switch is for, by its phrases out and in: the
     // current one until another is clicked.
     let mut selected = use_signal(|| current.as_ref().map(|way| (way.out, way.into)));
