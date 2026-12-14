@@ -85,6 +85,18 @@ const FOLDED: usize = 3;
 /// see `dj_ways`.
 pub static AIM: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
+/// The Set screen's two tabs: Live, to play and steer the night, and Prep,
+/// to plan it, which holds the DJ view's tools.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Tab {
+    Prep,
+    #[default]
+    Live,
+}
+
+/// The tab the Set screen shows.
+pub static TAB: GlobalSignal<Tab> = Signal::global(Tab::default);
+
 /// Whether the timeline shows only the next three tracks.
 static FOLD: GlobalSignal<bool> = Signal::global(|| false);
 
@@ -488,7 +500,7 @@ pub fn ends_words(now: f64, seconds: f64, end_at: Option<&str>) -> String {
 }
 
 /// Seconds since local midnight, from the browser.
-async fn local_seconds() -> Option<f64> {
+pub(super) async fn local_seconds() -> Option<f64> {
     document::eval("const d = new Date(); return d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();")
         .join::<f64>()
         .await
@@ -605,8 +617,34 @@ fn link_words(link: &Link) -> (String, &'static str) {
     }
 }
 
+/// The Set screen: its tabs, and the one shown.
 #[component]
 pub fn DjScreen() -> Element {
+    let tab = TAB();
+    rsx! {
+        div { class: "set",
+            div { class: "set-tabs", role: "tablist",
+                for (each, name) in [(Tab::Prep, "Prep"), (Tab::Live, "Live")] {
+                    button {
+                        class: if tab == each { "set-tab active" } else { "set-tab" },
+                        role: "tab",
+                        aria_selected: tab == each,
+                        onclick: move |_| *TAB.write() = each,
+                        "{name}"
+                    }
+                }
+            }
+            match tab {
+                Tab::Live => rsx! { super::live::Live {} },
+                Tab::Prep => rsx! { Prep {} },
+            }
+        }
+    }
+}
+
+/// The Prep tab: the DJ view's timeline, picker, ways, shelf and crate.
+#[component]
+fn Prep() -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     use_previews();
@@ -806,7 +844,7 @@ fn RenderAhead() -> Element {
 /// What the last undo came to, see `Session::undone`, for `UNDONE_SHOWN`
 /// after each undo, the same word twice included; what it was when the view
 /// opened is not shown.
-fn use_undone(player: Player) -> Signal<Option<(u64, String)>> {
+pub(super) fn use_undone(player: Player) -> Signal<Option<(u64, String)>> {
     let mut shown = use_signal(|| None::<(u64, String)>);
     let mut seen = use_signal(|| player.undone.peek().clone());
     use_effect(move || {
@@ -844,9 +882,10 @@ fn incoming_of(session: &Session) -> Option<Incoming> {
 }
 
 /// The track playing: its waveform with the transition out of it, its line,
-/// and the countdown. Keyed by the track where it is drawn.
+/// and the countdown, and *mix now* beside it unless `mix_now` is false,
+/// where the page shows it elsewhere. Keyed by the track where it is drawn.
 #[component]
-fn NowDeck(track: RemoteTrack) -> Element {
+pub(super) fn NowDeck(track: RemoteTrack, #[props(default = true)] mix_now: bool) -> Element {
     let player = use_context::<Player>();
     let state = super::screens::use_mix_state(track.id);
     let session = player.session();
@@ -887,8 +926,10 @@ fn NowDeck(track: RemoteTrack) -> Element {
                     span { class: "muted ellipsis", "{track.artist} · {how}" }
                 }
                 Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.clone().map(|next| next.title) }
-                for next_id in std::iter::once(next.as_ref().map_or(0, |next| next.id)) {
-                    MixNow { key: "{next_id}", from: track.id }
+                if mix_now {
+                    for next_id in std::iter::once(next.as_ref().map_or(0, |next| next.id)) {
+                        MixNow { key: "{next_id}", from: track.id }
+                    }
                 }
             }
             match &*state.read() {
@@ -932,9 +973,11 @@ fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Elemen
 /// way out of the track playing that can still be rendered in time, see
 /// `mix_edit::mix_now`. Greyed out, saying why, when it cannot, reckoned as
 /// the position moves against the ways out weighed when it was drawn; not
-/// shown when the track plays whole into the next. Keyed by the next track.
+/// shown when the track plays whole into the next. With `said`, why it
+/// cannot is written beside it too, not only in its tooltip. Keyed by the
+/// next track.
 #[component]
-fn MixNow(from: i64) -> Element {
+pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let mut pressing = use_signal(|| false);
@@ -961,9 +1004,10 @@ fn MixNow(from: i64) -> Element {
         Ok(()) => "bring the next track in at the soonest way out that can still be rendered in time".into(),
     };
     let near = session.group_of(from).map_or(0, |group| group.id);
+    let why = verdict.as_ref().err().filter(|_| said).cloned();
     rsx! {
         button {
-            class: "chip dj-mix-now",
+            class: if said { "live-btn dj-mix-now" } else { "chip dj-mix-now" },
             title: "{title}",
             disabled: verdict.is_err() || busy,
             onclick: move |_| {
@@ -976,6 +1020,9 @@ fn MixNow(from: i64) -> Element {
                 });
             },
             "mix now"
+        }
+        if let Some(why) = why {
+            span { class: "live-why muted", "{why}" }
         }
     }
 }

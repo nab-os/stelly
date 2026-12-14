@@ -1,0 +1,605 @@
+//! The Set screen's Live tab: what the person at the event looks at and
+//! touches, on a phone held as a remote or on the desktop.
+//!
+//! - **Now** and **Next**: the track playing, as the DJ view's deck draws
+//!   it, and the one coming in, with whether its way in is ready to be
+//!   heard, see `next_state`.
+//! - **Coming up**: the next three transitions after Next's way in, each
+//!   with its clock time and a level, *smooth*, *ok* or *risky*, and why
+//!   when it is not smooth, see `coming_up`. A tap opens that gap in Prep.
+//! - **Controls**: Auto, the three steer buttons, *mix now*, *request…*,
+//!   which puts a track where it mixes best after the lock row, see
+//!   `request_spot`, and *undo*.
+//!
+//! A queue that nothing mixes shows only the decks and *Mix this queue*,
+//! see `needs_mixing`.
+
+use super::dj::{clock_at, local_seconds, mix_times, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
+use super::player::{request, set_auto, set_mixed, set_steer, undo_edit, Player};
+use super::{icons, Cover};
+use crate::api::SpaceSort;
+use crate::backend::backend;
+use crate::catalogue::RemoteTrack;
+use crate::session::{Session, Steer, STEER_AHEAD};
+use dioxus::prelude::*;
+use stelly_core::mixing::{level, level_why, Level, OK_FROM};
+
+/// How many transitions *Coming up* shows.
+const COMING: usize = 3;
+
+/// How many tracks a request's search lists.
+const FOUND: usize = 8;
+
+/// One transition still to come: from a track into the next, at row `row`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ComingUp {
+    pub from: RemoteTrack,
+    pub to: RemoteTrack,
+    /// The row of `to`.
+    pub row: usize,
+    /// Seconds from now until it mixes, when the lengths on the way are known.
+    pub at: Option<f64>,
+    pub level: Level,
+    /// Why it is only ok or risky, when something says.
+    pub why: Option<String>,
+}
+
+/// The `n` transitions after Next's way in.
+pub fn coming_up(session: &Session, position: f64, n: usize) -> Vec<ComingUp> {
+    let first = session.index + 2;
+    let rows = first..(first + n).min(session.queue.len()).max(first);
+    // Each comes in as the gap after the row before it mixes.
+    let times = mix_times(session, position, first - 1..rows.end - 1);
+    rows.enumerate()
+        .map(|(at, row)| {
+            let (way, cut) = session.way_into(row);
+            ComingUp {
+                from: session.queue[row - 1].clone(),
+                to: session.queue[row].clone(),
+                row,
+                at: times.get(at).copied().flatten(),
+                level: level(way, cut),
+                why: level_why(way, cut),
+            }
+        })
+        .collect()
+}
+
+/// Whether the way from Now into Next is ready to be heard.
+#[derive(Clone, Debug, PartialEq)]
+pub enum NextState {
+    Ready,
+    Rendering,
+    /// Cut into it, for this reason.
+    Cuts(String),
+}
+
+/// How Next stands, `rendered` being how far the stream Now plays from is
+/// rendered when this device follows it, see `dj::ready`.
+pub fn next_state(session: &Session, rendered: Option<f64>) -> NextState {
+    match ready(session, session.index, rendered) {
+        Ready::Rendering => NextState::Rendering,
+        Ready::Cut(why) => NextState::Cuts(why.words().to_string()),
+        // Rendered, or played whole into it; or mixed on a stream this
+        // device does not follow, which the one playing it keeps ahead of.
+        Ready::Rendered | Ready::Unknown | Ready::Plain => NextState::Ready,
+    }
+}
+
+/// Whether nothing mixes the queue where it plays: it is not mixed, and the
+/// row playing is not in a mix segment.
+pub fn needs_mixing(session: &Session) -> bool {
+    !session.mixed && session.mixed(session.index).is_none()
+}
+
+/// Where a request goes: of `fits`, each candidate row with how well the
+/// track would mix in there, the best after the lock row, and whether it
+/// mixes there, its score at least `OK_FROM`; when none does, the row after
+/// the lock row, cut in.
+pub fn request_spot(session: &Session, position: f64, fits: &[(usize, f64)]) -> (usize, bool) {
+    let lock_row = session.lock_row(position);
+    let mut best: Option<(usize, f64)> = None;
+    for &(row, score) in fits.iter().filter(|(row, _)| *row > lock_row) {
+        if best.is_none_or(|(_, best)| score > best) {
+            best = Some((row, score));
+        }
+    }
+    match best {
+        Some((row, score)) if score >= OK_FROM => (row, true),
+        _ => ((lock_row + 1).min(session.queue.len()), false),
+    }
+}
+
+/// The rows a request may go in at, before each: those of the gaps after
+/// the lock row that mix within `STEER_AHEAD` seconds, the queue's end
+/// included.
+pub fn request_rows(session: &Session, position: f64) -> Vec<usize> {
+    let len = session.queue.len();
+    let lock_row = session.lock_row(position);
+    if lock_row >= len {
+        return Vec::new();
+    }
+    let mut times = mix_times(session, position, lock_row..len);
+    // The queue's end mixes when its last row has played out.
+    if let Some(last) = times.last_mut() {
+        *last = plan_ends(session, position, len);
+    }
+    (lock_row..len)
+        .zip(times)
+        .map_while(|(row, at)| at.filter(|at| *at <= STEER_AHEAD).map(|_| row + 1))
+        .collect()
+}
+
+/// Where a request went, put in at row `at` of `session` as it was just
+/// before: "plays at 23:42, after Silence", the clock left out when `now`
+/// or a length on the way is not known, and " — cut in, nothing mixes
+/// there" when it does not mix.
+pub fn request_words(session: &Session, position: f64, now: Option<f64>, at: usize, mixes: bool) -> String {
+    let before = at.checked_sub(1).and_then(|row| Some((row, session.queue.get(row)?)));
+    let mut words = match before {
+        Some((row, before)) => {
+            let starts = if row + 1 < session.queue.len() {
+                mix_times(session, position, row..row + 1).into_iter().next().flatten()
+            } else {
+                plan_ends(session, position, row + 1)
+            };
+            match now.zip(starts) {
+                Some((now, starts)) => format!("plays at {}, after {}", clock_at(now, starts), before.title),
+                None => format!("plays after {}", before.title),
+            }
+        }
+        None => "plays next".to_string(),
+    };
+    if !mixes {
+        words.push_str(" \u{2014} cut in, nothing mixes there");
+    }
+    words
+}
+
+/// A level in words, and the class it is drawn with.
+fn level_words(level: Level) -> &'static str {
+    match level {
+        Level::Smooth => "smooth",
+        Level::Ok => "ok",
+        Level::Risky => "risky",
+    }
+}
+
+/// The Live tab.
+#[component]
+pub fn Live() -> Element {
+    let player = use_context::<Player>();
+    let session = player.session();
+    let Some(playing) = session.current().cloned() else {
+        return rsx! {
+            div { class: "live",
+                p { class: "muted dj-empty", "Nothing is playing. Queue something, then come back here to play and steer it." }
+            }
+        };
+    };
+    let next = session.queue.get(session.index + 1).cloned();
+    let unmixed = needs_mixing(&session);
+
+    rsx! {
+        div { class: "live",
+            div { class: "live-decks",
+                // In lists of one: a deck's hooks are its track's.
+                for track in std::iter::once(playing) {
+                    NowDeck { key: "{track.id}", track, mix_now: false }
+                }
+                for track in next.into_iter() {
+                    NextDeck { key: "{track.id}", track }
+                }
+            }
+            if unmixed {
+                div { class: "live-unmixed",
+                    p { class: "muted", "Nothing mixes this queue yet: it plays each track whole, then the next." }
+                    button { class: "live-btn primary", onclick: move |_| set_mixed(player, true), "Mix this queue" }
+                }
+            } else {
+                ComingUpList {}
+                LiveControls {}
+            }
+        }
+    }
+}
+
+/// The track coming in: its title, artist, tempo and key, and whether its
+/// way in is ready. Keyed by the track where it is drawn.
+#[component]
+fn NextDeck(track: RemoteTrack) -> Element {
+    let player = use_context::<Player>();
+    let id = track.id;
+    let brief = use_resource(move || async move {
+        backend().mix_briefs(vec![id]).await.ok().and_then(|briefs| briefs.into_iter().find(|brief| brief.track_id == id))
+    });
+    let session = player.session();
+    let seen = player.render.read().clone();
+    let rendered = seen
+        .filter(|seen| session.streamed(session.index).is_some_and(|streamed| streamed.render.key == seen.key))
+        .map(|seen| seen.rendered);
+    let (state, class) = match next_state(&session, rendered) {
+        NextState::Ready => ("\u{2713} ready".to_string(), "ready"),
+        NextState::Rendering => ("rendering\u{2026}".to_string(), "rendering"),
+        NextState::Cuts(why) => (format!("cuts: {why}"), "cuts"),
+    };
+    let shape = brief.read().clone().flatten().map(|brief| {
+        [brief.bpm.map(|bpm| format!("{} BPM", bpm.round())), brief.camelot].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
+    });
+
+    rsx! {
+        section { class: "dj-now live-next",
+            div { class: "dj-now-head",
+                Cover { url: track.image.clone(), class: "dj-now-cover" }
+                div { class: "dj-now-text",
+                    span { class: "card-label", "next" }
+                    span { class: "title ellipsis", "{track.title}" }
+                    span { class: "muted ellipsis", "{track.artist}" }
+                    if let Some(shape) = shape.filter(|shape| !shape.is_empty()) {
+                        span { class: "muted", "{shape}" }
+                    }
+                }
+                span { class: "live-state {class}", "{state}" }
+            }
+        }
+    }
+}
+
+/// The next three transitions after Next's way in, each a tap away from
+/// Prep with its gap chosen.
+#[component]
+fn ComingUpList() -> Element {
+    let player = use_context::<Player>();
+    // The clock, read now and every half minute after.
+    let mut now = use_signal(|| None::<f64>);
+    use_future(move || async move {
+        loop {
+            now.set(local_seconds().await);
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
+    let now = now();
+    let session = player.session();
+    let lines = coming_up(&session, session.position, COMING);
+    if lines.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "live-coming",
+            span { class: "card-label", "coming up" }
+            ul {
+                for up in lines {
+                    li { key: "{up.row}-{up.to.id}",
+                        button {
+                            class: "live-coming-line",
+                            title: "open this transition in Prep",
+                            onclick: {
+                                let from = up.from.id;
+                                move |_| {
+                                    *AIM.write() = Some(from);
+                                    *TAB.write() = Tab::Prep;
+                                }
+                            },
+                            span { class: "ellipsis", "{up.from.title} \u{2192} {up.to.title}" }
+                            if let Some(at) = now.zip(up.at).map(|(now, at)| clock_at(now, at)) {
+                                span { class: "muted live-at", "{at}" }
+                            }
+                            span { class: "live-level {level_words(up.level)}",
+                                "{level_words(up.level)}"
+                                if let Some(why) = &up.why {
+                                    ": {why}"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Auto, the steer buttons, *mix now*, *request…* and *undo*.
+#[component]
+fn LiveControls() -> Element {
+    let player = use_context::<Player>();
+    let auto = *player.auto.read();
+    let steer = *player.steer.read();
+    let undo = player.undo.read().clone();
+    let undone = use_undone(player);
+    let mut requesting = use_signal(|| false);
+    let said = use_signal(|| None::<Result<String, String>>);
+    let session = player.session();
+    let from = session.current().map_or(0, |track| track.id);
+    let next_id = session.queue.get(session.index + 1).map_or(0, |next| next.id);
+    let toggle = move |which: Steer| set_steer(player, if steer == Some(which) { None } else { Some(which) });
+
+    rsx! {
+        section { class: "live-controls",
+            button {
+                class: if auto { "live-btn on" } else { "live-btn" },
+                title: "let Stelly replace what is not locked and keep the night going",
+                aria_pressed: auto,
+                onclick: move |_| set_auto(player, !auto),
+                "Auto"
+            }
+            for (which, name) in [(Steer::Calmer, "calmer"), (Steer::Hold, "hold"), (Steer::More, "more energy")] {
+                button {
+                    class: if steer == Some(which) { "live-btn on" } else { "live-btn" },
+                    aria_pressed: steer == Some(which),
+                    onclick: move |_| toggle(which),
+                    "{name}"
+                }
+            }
+            div { class: "live-mix-now",
+                for next_id in std::iter::once(next_id) {
+                    MixNow { key: "{next_id}", from, said: true }
+                }
+            }
+            button {
+                class: if requesting() { "live-btn on" } else { "live-btn" },
+                onclick: move |_| requesting.toggle(),
+                "request\u{2026}"
+            }
+            if let Some(label) = undo {
+                button {
+                    class: "live-btn",
+                    title: "undo {label}",
+                    onclick: move |_| undo_edit(player),
+                    "undo"
+                    span { class: "live-undo-label", " {label}" }
+                }
+            }
+        }
+        if let Some((_, words)) = undone() {
+            p { class: "muted live-said", "{words}" }
+        }
+        if requesting() {
+            Request { open: requesting, said }
+        }
+        match said() {
+            Some(Ok(words)) => rsx! { p { class: "live-said notice", "{words}" } },
+            Some(Err(err)) => rsx! { p { class: "live-said error", "{err}" } },
+            None => rsx! {},
+        }
+    }
+}
+
+/// *Request…*'s search: tracks of the space by title, one chosen put where
+/// it mixes best, see `player::request`, and where it went said.
+#[component]
+fn Request(open: Signal<bool>, said: Signal<Option<Result<String, String>>>) -> Element {
+    let player = use_context::<Player>();
+    let mut query = use_signal(String::new);
+    let mut busy = use_signal(|| false);
+    let found = use_resource(move || {
+        let text = query.read().trim().to_string();
+        async move {
+            if text.chars().count() < 2 {
+                return Ok(Vec::new());
+            }
+            tokio::time::sleep(super::DEBOUNCE).await;
+            let found = backend().space_search(&text, SpaceSort::Rank, false, FOUND).await.map_err(|err| format!("{err:#}"))?;
+            super::remember(&found.tracks);
+            Ok::<_, String>(found.tracks)
+        }
+    });
+    let queued: Vec<i64> = player.queue.read().iter().map(|track| track.id).collect();
+
+    rsx! {
+        div { class: "mix-pick live-request",
+            div { class: "mix-pick-search",
+                span { class: "mix-pick-search-icon", {icons::search()} }
+                input {
+                    r#type: "search",
+                    placeholder: "request a track by title",
+                    value: "{query}",
+                    autofocus: true,
+                    oninput: move |event: Event<FormData>| query.set(event.value()),
+                }
+            }
+            match &*found.read() {
+                None => rsx! {},
+                Some(Err(err)) => rsx! { p { class: "muted mix-pick-note", "{err}" } },
+                Some(Ok(list)) if list.is_empty() && query.read().trim().chars().count() >= 2 => rsx! {
+                    p { class: "muted mix-pick-note", "no title in the space has that" }
+                },
+                Some(Ok(list)) => rsx! {
+                    ul { class: "mix-pick-list",
+                        for meta in list.iter().cloned() {
+                            li {
+                                key: "{meta.track_id}",
+                                class: if queued.contains(&meta.track_id) { "mix-pick-row refused" } else { "mix-pick-row" },
+                                Cover { url: meta.image.clone(), class: "thumb" }
+                                div { class: "mix-pick-main",
+                                    span { class: "title ellipsis",
+                                        "{meta.title}"
+                                        span { class: "muted", " \u{2014} {meta.artist}" }
+                                    }
+                                    if queued.contains(&meta.track_id) {
+                                        span { class: "mix-pick-detail muted", "in the queue already" }
+                                    }
+                                }
+                                button {
+                                    class: "chip",
+                                    disabled: busy() || queued.contains(&meta.track_id),
+                                    onclick: {
+                                        let track = meta.as_remote();
+                                        move |_| {
+                                            let track = track.clone();
+                                            let mut open = open;
+                                            let mut said = said;
+                                            busy.set(true);
+                                            spawn(async move {
+                                                let now = local_seconds().await;
+                                                said.set(Some(request(player, track, now).await));
+                                                busy.set(false);
+                                                open.set(false);
+                                            });
+                                        }
+                                    },
+                                    "request"
+                                }
+                            }
+                        }
+                    }
+                },
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::api::{MixCue, MixWay};
+    use crate::session::{Group, GroupKind, MixSegment};
+    use stelly_core::mixing::CutWhy;
+
+    fn track(id: i64) -> RemoteTrack {
+        RemoteTrack { id, title: format!("t{id}"), duration: Some(300), ..RemoteTrack::default() }
+    }
+
+    /// A stream over `ids`, each part 100 seconds from the swap into it,
+    /// mixing into the next by a way of the score given, one fewer than ids.
+    fn stream(ids: &[i64], ways: &[MixWay]) -> MixSegment {
+        let cues = ids
+            .iter()
+            .enumerate()
+            .map(|(at, &track_id)| {
+                let enters = at as f64 * 100.0;
+                let last = at + 1 == ids.len();
+                MixCue {
+                    track_id,
+                    enters,
+                    leaves: enters + 130.0,
+                    transition: (!last).then_some((enters + 100.0, enters + 130.0)),
+                    swap: (!last).then_some(enters + 115.0),
+                    own: Some((enters - 20.0, 1.0)),
+                }
+            })
+            .collect();
+        MixSegment { key: "run".into(), seconds: ids.len() as f64 * 100.0 + 30.0, cues, ways: ways.to_vec(), ..MixSegment::default() }
+    }
+
+    fn way(to: i64, score: f64) -> MixWay {
+        MixWay { to, score, ratio: 1.0, key_steps: Some(1), out_at: (120.0, 150.0), ..MixWay::default() }
+    }
+
+    fn queue(ids: impl IntoIterator<Item = i64>) -> Vec<RemoteTrack> {
+        ids.into_iter().map(track).collect()
+    }
+
+    #[test]
+    fn coming_up_lists_the_three_after_next_with_their_levels() {
+        let clash = MixWay { key_steps: Some(4), ..way(4, 0.4) };
+        let ways = [way(2, 0.7), way(3, 0.6), clash, way(5, 0.2), way(6, 0.9)];
+        let session = Session {
+            queue: queue(1..=6),
+            mixing: vec![stream(&[1, 2, 3, 4, 5, 6], &ways)],
+            mixed: true,
+            ..Session::default()
+        };
+        let got = coming_up(&session, 10.0, 3);
+        let rows: Vec<(i64, i64, usize, Level, Option<&str>)> =
+            got.iter().map(|up| (up.from.id, up.to.id, up.row, up.level, up.why.as_deref())).collect();
+        assert_eq!(
+            rows,
+            vec![(2, 3, 2, Level::Smooth, None), (3, 4, 3, Level::Ok, Some("key clash")), (4, 5, 4, Level::Risky, None)],
+            "Next's own way in, 1 into 2, is not among them"
+        );
+        // Each at the time its gap mixes: 2 mixes out 190 seconds from now.
+        assert_eq!(got[0].at, Some(190.0));
+        assert_eq!(got.iter().map(|up| up.at).collect::<Vec<_>>(), crate::ui::dj::mix_times(&session, 10.0, 1..4));
+        // Fewer near the queue's end.
+        assert_eq!(coming_up(&Session { index: 3, ..session.clone() }, 10.0, 3).len(), 1);
+        assert!(coming_up(&Session { index: 5, ..session }, 10.0, 3).is_empty());
+    }
+
+    #[test]
+    fn a_cut_reads_as_risky_with_its_reason() {
+        let session = Session {
+            queue: queue(1..=6),
+            mixed: true,
+            cuts: vec![3],
+            cut_why: vec![(3, CutWhy::Tempo)],
+            ..Session::default()
+        };
+        let got = coming_up(&session, 0.0, 3);
+        assert_eq!(got.len(), 3);
+        assert_eq!((got[0].level, got[0].why.as_deref()), (Level::Ok, None), "nothing said of 2 into 3 yet");
+        assert_eq!((got[1].from.id, got[1].level, got[1].why.as_deref()), (3, Level::Risky, Some("tempo too far")));
+    }
+
+    #[test]
+    fn next_state_says_why_it_cuts() {
+        let mut session = Session { queue: queue(1..=3), mixed: true, cuts: vec![1], ..Session::default() };
+        session.cut_why = vec![(1, CutWhy::NotAnalysed(2))];
+        assert_eq!(next_state(&session, None), NextState::Cuts("not analysed for mixing".into()));
+
+        // Mixed into it: ready once rendered past the way, 130 of the stream.
+        let session = Session {
+            queue: queue(1..=3),
+            mixing: vec![stream(&[1, 2, 3], &[way(2, 0.7), way(3, 0.7)])],
+            mixed: true,
+            ..Session::default()
+        };
+        assert_eq!(next_state(&session, Some(130.0)), NextState::Ready);
+        assert_eq!(next_state(&session, Some(40.0)), NextState::Rendering);
+    }
+
+    #[test]
+    fn a_queue_in_a_mix_segment_needs_no_mixing_even_unmixed() {
+        let mix = stream(&[11, 12, 13], &[way(12, 0.7), way(13, 0.7)]);
+        let mut session = Session {
+            queue: queue([1, 11, 12, 13, 5]),
+            groups: vec![
+                Group { id: 1, kind: GroupKind::Added, tracks: vec![1, 5], continued: false },
+                Group { id: 2, kind: GroupKind::Mix(mix), tracks: vec![11, 12, 13], continued: false },
+            ],
+            index: 2,
+            ..Session::default()
+        };
+        assert!(!needs_mixing(&session), "playing from the mix");
+        session.index = 0;
+        assert!(needs_mixing(&session), "a plain track of a queue not mixed");
+        session.mixed = true;
+        assert!(!needs_mixing(&session));
+    }
+
+    /// Six tracks of 300 seconds from the start of the first: rows up to 2
+    /// start within ten minutes and are locked.
+    fn six() -> Session {
+        Session { queue: queue(1..=6), mixed: true, ..Session::default() }
+    }
+
+    #[test]
+    fn a_request_goes_where_it_mixes_best_after_the_lock_row() {
+        let session = six();
+        assert_eq!(session.lock_row(0.0), 2);
+        assert_eq!(request_spot(&session, 0.0, &[(3, 0.4), (4, 0.6), (5, 0.2)]), (4, true));
+        // A row up to the lock row is not taken, however well it fits.
+        assert_eq!(request_spot(&session, 0.0, &[(2, 0.9), (3, 0.36)]), (3, true));
+        // The first of equals.
+        assert_eq!(request_spot(&session, 0.0, &[(3, 0.5), (4, 0.5)]), (3, true));
+        // The gaps asked of are after the lock row and mix within twenty
+        // minutes: after row 2 at 900 seconds and row 3 at 1200.
+        assert_eq!(request_rows(&session, 0.0), vec![3, 4]);
+    }
+
+    #[test]
+    fn a_request_says_when_it_plays_and_after_what() {
+        let session = six();
+        // Row 3 comes in as row 2, t3, ends 900 seconds from now.
+        assert_eq!(request_words(&session, 0.0, Some(22.0 * 3600.0), 3, true), "plays at 22:15, after t3");
+        assert_eq!(request_words(&session, 0.0, None, 3, false), "plays after t3 \u{2014} cut in, nothing mixes there");
+        // At the queue's end, once it has played out.
+        assert_eq!(request_words(&session, 0.0, Some(0.0), 6, true), "plays at 00:30, after t6");
+    }
+
+    #[test]
+    fn a_request_that_fits_nowhere_goes_after_the_lock_row_as_a_cut() {
+        let session = six();
+        assert_eq!(request_spot(&session, 0.0, &[(3, 0.2), (4, 0.34)]), (3, false));
+        assert_eq!(request_spot(&session, 0.0, &[]), (3, false));
+    }
+}

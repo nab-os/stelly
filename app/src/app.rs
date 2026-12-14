@@ -351,6 +351,8 @@ fn Shell() -> Element {
         endless: Signal::new(false),
         mixed: Signal::new(false),
         cut: Signal::new(Default::default()),
+        auto: Signal::new(false),
+        steer: Signal::new(None),
         mixing: Signal::new(Vec::new()),
         cuts: Signal::new(Vec::new()),
         picks: Signal::new(Vec::new()),

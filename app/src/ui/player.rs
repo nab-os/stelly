@@ -10,9 +10,9 @@
 use super::screens::toggle_like;
 use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, Selection};
 use crate::backend::{backend, Sent, SessionFeed};
-use crate::api::MixRender;
+use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Session, Update};
+use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Session, Steer, Update};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -32,6 +32,10 @@ pub struct Player {
     /// `Session::mixed`.
     pub mixed: Signal<bool>,
     pub cut: Signal<Cut>,
+    /// Stelly may change what is not locked, and which way it steers the
+    /// energy, see `Session::auto` and `Session::steer`.
+    pub auto: Signal<bool>,
+    pub steer: Signal<Option<Steer>>,
     /// The runs the server mixed and the tracks it cuts out of, see
     /// `Session::mixing`.
     pub mixing: Signal<Vec<MixRun>>,
@@ -124,6 +128,8 @@ impl Player {
             crate_tracks: self.crate_tracks.read().clone(),
             plan_until: *self.plan_until.read(),
             mixed: *self.mixed.read(),
+            auto: *self.auto.read(),
+            steer: *self.steer.read(),
             index: *self.index.read(),
             position: self.position.peek().0,
             ..Session::default()
@@ -145,6 +151,8 @@ impl Player {
             crate_tracks: self.crate_tracks.peek().clone(),
             plan_until: *self.plan_until.peek(),
             mixed: *self.mixed.peek(),
+            auto: *self.auto.peek(),
+            steer: *self.steer.peek(),
             index: *self.index.peek(),
             position: self.position.peek().0,
             ..Session::default()
@@ -536,6 +544,8 @@ fn show(mut player: Player) {
     set_if_changed(player.endless, session.endless);
     set_if_changed(player.mixed, session.mixed);
     set_if_changed(player.cut, session.cut);
+    set_if_changed(player.auto, session.auto);
+    set_if_changed(player.steer, session.steer);
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
@@ -1563,6 +1573,53 @@ pub fn set_endless(player: Player, on: bool) {
 /// Mix every two neighbours of the queue, or stop, see `Session::mixed`.
 pub fn set_mixed(player: Player, on: bool) {
     commit(player, Op::Mixed { on });
+}
+
+/// Let Stelly change what is not locked, or stop, see `Session::auto`.
+pub fn set_auto(player: Player, on: bool) {
+    commit(player, Op::Auto { on });
+}
+
+/// Steer the energy of the queue calmer, level or higher, or stop, see
+/// `Session::steer`.
+pub fn set_steer(player: Player, steer: Option<Steer>) {
+    commit(player, Op::Steer { steer });
+}
+
+/// Put `track` in where it mixes best among the gaps after the lock row
+/// that mix within `STEER_AHEAD`, as `/api/mix/fits` weighs them, or cut in
+/// after the lock row when it mixes well nowhere, see `live::request_spot`;
+/// put in by hand, it is locked there. Says where it went: "plays at 23:42,
+/// after Silence", `now` being the clock in seconds since midnight.
+pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Result<String, String> {
+    let session = player.peek_session();
+    let position = player.position.peek().0;
+    let rows = super::live::request_rows(&session, position);
+    let spots: Vec<MixSpot> = rows
+        .iter()
+        .map(|&row| MixSpot { from: session.queue.get(row - 1).map(|before| before.id), to: session.queue.get(row).map(|after| after.id) })
+        .collect();
+    let fits = if spots.is_empty() {
+        None
+    } else {
+        backend().mix_fits(track.id, spots.clone()).await.map_err(|err| format!("{err:#}"))?
+    };
+    let scored: Vec<(usize, f64)> = fits
+        .unwrap_or_default()
+        .iter()
+        .zip(&spots)
+        .zip(&rows)
+        .map(|((fit, spot), &row)| (row, if fit.fits(spot.from.is_some(), spot.to.is_some()) { fit.score } else { 0.0 }))
+        .collect();
+    // Weighed against the session as it is now: the queue may have moved on
+    // while the server was asked.
+    let session = player.peek_session();
+    let position = player.position.peek().0;
+    let (at, mixes) = super::live::request_spot(&session, position, &scored);
+    let words = super::live::request_words(&session, position, now, at, mixes);
+    let label = format!("request {}", track.title);
+    place_at(player, track, at, false, label);
+    Ok(words)
 }
 
 /// How a mixed queue cuts its tracks into each other, see `Cut`.

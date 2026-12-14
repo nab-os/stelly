@@ -10,6 +10,7 @@ pub mod family;
 pub mod generate;
 pub mod icons;
 pub mod library;
+mod live;
 pub mod menu;
 pub mod mix_edit;
 mod mix_drag;

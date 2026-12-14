@@ -2433,3 +2433,62 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-section-head .dj-end-at { flex: none; font-size: 12px; }
 .dj-end-at input { font: inherit; color: inherit; background: transparent; border: 1px solid var(--row-hover); border-radius: 4px; padding: 0 2px; }
 .dj-gap-at { font-size: 11px; font-variant-numeric: tabular-nums; }
+
+/* The Set screen: its Prep and Live tabs over the page. */
+.set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.set-tabs { display: flex; gap: 4px; }
+.set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+.set-tab.active { background: var(--accent); color: #12131a; }
+
+/* Live: the two decks side by side, what comes up, and big controls. */
+.live { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 28px; min-width: 0; }
+.live-decks { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; align-items: start; min-width: 0; }
+.live-next .dj-now-head { align-items: flex-start; }
+.live-state { flex: none; font-size: 15px; font-weight: 600; }
+.live-state.ready { color: var(--path-a); }
+.live-state.rendering { color: var(--accent); }
+.live-state.cuts { color: var(--danger); max-width: 45%; text-align: right; }
+.live-coming { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel); }
+.live-coming ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.live-coming-line {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 8px;
+  border: none; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.live-coming-line:hover { background: var(--row-hover); }
+.live-coming-line > .ellipsis { flex: 1; min-width: 0; }
+.live-at { flex: none; font-variant-numeric: tabular-nums; }
+.live-level { flex: none; font-weight: 600; }
+.live-level.smooth { color: var(--path-a); }
+.live-level.ok { color: #e0af68; }
+.live-level.risky { color: var(--danger); }
+.live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-btn {
+  min-height: 40px; padding: 8px 16px; border: none; border-radius: 20px;
+  background: var(--row); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer;
+}
+.live-btn:hover:not(:disabled) { background: var(--row-hover); }
+.live-btn.on, .live-btn.primary { background: var(--accent); color: #12131a; font-weight: 600; }
+.live-btn.on:hover:not(:disabled), .live-btn.primary:hover:not(:disabled) { background: #8fb3ff; }
+.live-btn:disabled { opacity: 0.5; cursor: default; }
+.live-undo-label { color: var(--muted); font-size: 12px; }
+.live-mix-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.live-why { max-width: 260px; }
+.live-said { margin: 0; }
+.live-unmixed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.live-request { padding: 10px; border-radius: 12px; background: var(--panel); }
+.live-request .mix-pick-search input { font-size: 14px; padding: 6px 10px; }
+
+/* On a phone: the decks stacked, Coming up under them, and the controls a
+   grid of large targets held at the bottom. */
+@media (max-width: 900px) {
+  .live-decks { grid-template-columns: 1fr; }
+  .live-controls {
+    display: grid; grid-template-columns: repeat(2, 1fr);
+    position: sticky; bottom: 0; z-index: 2; padding: 8px 0; background: var(--bg);
+  }
+  .live-btn { min-height: 48px; width: 100%; border-radius: 12px; }
+  .live-mix-now { grid-column: 1 / -1; flex-direction: column; align-items: stretch; }
+  .live-why { max-width: none; text-align: center; }
+  .live-coming-line { min-height: 48px; }
+  .set-tab { min-height: 44px; flex: 1; }
+}
