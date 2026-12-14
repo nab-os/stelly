@@ -308,7 +308,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         tracks: doc.tracks.len(),
         seconds: seconds_of(doc),
         risky: risky_of(doc),
-        render: None,
+        render: crate::set_renders::progress(doc.id),
         short_by: doc.short_by,
         created_at: doc.created_at,
     }

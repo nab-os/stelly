@@ -44,6 +44,7 @@ mod playback;
 mod provider;
 mod refs;
 mod render;
+mod set_renders;
 mod routes;
 mod space;
 use stelly_core::schema;
@@ -512,6 +513,7 @@ fn serve(args: Serve, paths: Paths, store: AuthStore) -> Result<()> {
         }
         state.hub.show_mix_finds();
         state.hub.mix().queue_likes();
+        set_renders::start(state.clone());
 
         if !no_lyrics {
             tokio::spawn(state.hub.clone().watch_lyrics());
