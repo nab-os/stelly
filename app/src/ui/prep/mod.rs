@@ -623,7 +623,7 @@ fn Night(doc: SetDoc) -> Element {
                     if drafting.is_some() {
                         button {
                             class: "chip",
-                            title: "cancel the draft: the set stays as it was",
+                            title: "stop drafting; the tracks stay as they were",
                             onclick: move |_| prepping.stop_draft(),
                             "cancel"
                         }

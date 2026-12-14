@@ -72,12 +72,15 @@ impl Drafts {
             older.cancel.store(true, Ordering::Relaxed);
         }
         let drafts = self.clone();
+        let cancelled = cancel.clone();
         tokio::spawn(async move {
             let ran = tokio::task::spawn_blocking(move || {
                 work(&cancel, &|done| progress.store(done.clamp(0.0, 1.0).to_bits(), Ordering::Relaxed))
             })
             .await;
             let (state, doc) = match ran {
+                // Stopped as it finished: what it made is not kept.
+                Ok(Ok(_)) if cancelled.load(Ordering::Relaxed) => (State::Cancelled, None),
                 Ok(Ok(doc)) => match save(doc).await {
                     Ok(Saved::Done(saved)) => (State::Done, Some(saved)),
                     Ok(Saved::Stale(_)) => (State::Cancelled, None),
@@ -203,6 +206,34 @@ mod tests {
         assert_eq!(drafts.status(1, 5).unwrap().state, State::Cancelled);
         worker.recv_timeout(Duration::from_secs(5)).expect("the work was told to stop");
         assert_eq!(settled(&drafts, 5).await.state, State::Cancelled);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_draft_cancelled_as_it_finishes_is_not_saved() {
+        let drafts = Arc::new(Drafts::default());
+        let (asked, go) = (std::sync::mpsc::channel::<()>(), std::sync::mpsc::channel::<()>());
+        let saved = Arc::new(AtomicBool::new(false));
+        let saving = saved.clone();
+        drafts.start(
+            1,
+            5,
+            move |_, _| {
+                asked.0.send(()).unwrap();
+                go.1.recv().unwrap();
+                // Done before it looked at the flag again.
+                Ok(doc(2))
+            },
+            move |doc| {
+                saving.store(true, Ordering::Relaxed);
+                saves(doc)
+            },
+        );
+        asked.1.recv().unwrap();
+        drafts.cancel(1, 5);
+        go.0.send(()).unwrap();
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(drafts.status(1, 5).unwrap().state, State::Cancelled);
+        assert!(!saved.load(Ordering::Relaxed), "a cancelled draft is never saved");
     }
 
     #[tokio::test(flavor = "multi_thread")]
