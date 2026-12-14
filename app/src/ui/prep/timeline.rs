@@ -21,12 +21,39 @@ use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
 use crate::ui::mix_next::{level_class, level_words};
 use dioxus::prelude::*;
 use std::collections::HashMap;
-use std::rc::Rc;
 use stelly_core::sets::{Curve, SetEdit};
 
 /// How far a block is dragged, in pixels, before it moves rather than is
 /// clicked.
 const MOVE_SLOP: f32 = 4.0;
+
+/// Where the drawing's corner is on screen, from a handle pressed at
+/// `client` on screen that is drawn at `at` in the drawing. Worked out from
+/// the press itself: the webview cannot always say where an SVG element is
+/// (asking it fails with "FailedToQuery"), and a drag needs it at once.
+pub fn drawing_origin(client: (f64, f64), at: (f32, f32)) -> (f64, f64) {
+    (client.0 - f64::from(at.0), client.1 - f64::from(at.1))
+}
+
+/// A block let go somewhere new: it is drawn where it was dropped while the
+/// set is drafted again around it, rather than jumping back for the half a
+/// minute that takes.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Landing {
+    pub track: i64,
+    /// Where the block was drawn when it was let go.
+    pub from_x: f32,
+    /// How far it was dragged.
+    pub dx: f32,
+}
+
+/// How far to shift the block of `track`, drawn now at `x`, to show it
+/// where it was dropped, however the edit itself moved it meanwhile; the
+/// landing is forgotten once the redraft is over (see `Timeline`).
+pub fn landing_shift(landing: Option<Landing>, track: i64, x: f32) -> Option<f32> {
+    let landing = landing?;
+    (landing.track == track).then_some(landing.from_x + landing.dx - x)
+}
 
 /// The edit a block of `track` dragged to `x` makes: an anchor where it was
 /// let go, which the set is drafted again around.
@@ -77,7 +104,6 @@ fn fitted(title: &str, width: f32) -> String {
 #[component]
 pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<f32>, chosen: Option<i64>, picked: Option<i64>, curve: Option<Curve>) -> Element {
     let prepping = use_context::<Prepping>();
-    let mut svg = use_signal(|| None::<Rc<MountedData>>);
     // The handle being dragged and the curve as it is dragged to, with
     // where the drawing's corner is on screen.
     let mut dragging = use_signal(|| None::<(usize, Curve)>);
@@ -92,6 +118,23 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
     // The block being dragged: its track, where the pointer went down on
     // screen, and how far it has gone.
     let mut moving = use_signal(|| None::<(i64, f64, f32)>);
+    // A block let go somewhere new, drawn there until the redraft lands;
+    // and whether that redraft has been seen under way, so the block goes
+    // back to the set's own drawing once it is over, whatever it decided.
+    let mut landing = use_signal(|| None::<Landing>);
+    let mut landing_seen = use_signal(|| false);
+    let drafting_now = prepping.drafting.read().is_some();
+    use_effect(use_reactive!(|drafting_now| {
+        if drafting_now {
+            if landing.peek().is_some() {
+                landing_seen.set(true);
+            }
+        } else if *landing_seen.peek() {
+            landing.set(None);
+            landing_seen.set(false);
+        }
+    }));
+    let drafts = laid.slot_seconds.is_some() && curve.is_some();
     let tracks: Vec<i64> = laid.blocks.iter().map(|block| block.track).collect();
     // A track dragged from elsewhere, weighed at every gap of the set once
     // a drag, as the queue weighs its own.
@@ -121,6 +164,10 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
             return;
         }
         if let Some(block) = dropping.blocks.iter().find(|block| block.track == track) {
+            if drafts {
+                landing.set(Some(Landing { track, from_x: block.x, dx }));
+                landing_seen.set(false);
+            }
             prepping.edit_then_draft(moved(&dropping, track, block.x + dx));
         }
     };
@@ -140,7 +187,6 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
             width: "{width}",
             height: "{HEIGHT}",
             view_box: "0 0 {width} {HEIGHT}",
-            onmounted: move |cx| svg.set(Some(cx.data())),
             onpointermove: move |event| {
                 if let Some((track, from, _)) = moving() {
                     let dx = (event.client_coordinates().x - from) as f32;
@@ -173,9 +219,14 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
             for block in laid.blocks.iter() {
                 g {
                     key: "{block.track}",
-                    class: if picked == Some(block.track) { "prep-block-g picked" } else { "prep-block-g" },
-                    transform: match moving() {
-                        Some((track, _, dx)) if track == block.track => format!("translate({dx} 0)"),
+                    class: match (picked == Some(block.track), landing_shift(landing(), block.track, block.x).is_some()) {
+                        (_, true) => "prep-block-g landing",
+                        (true, false) => "prep-block-g picked",
+                        (false, false) => "prep-block-g",
+                    },
+                    transform: match (moving(), landing_shift(landing(), block.track, block.x)) {
+                        (Some((track, _, dx)), _) if track == block.track => format!("translate({dx} 0)"),
+                        (_, Some(dx)) => format!("translate({dx} 0)"),
                         _ => String::new(),
                     },
                     onpointerdown: {
@@ -255,12 +306,8 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                             let Some(curve) = start.clone() else { return };
                             dragging.set(Some((handle.i, curve)));
                             moved.set(false);
-                            let Some(element) = svg() else { return };
-                            spawn(async move {
-                                if let Ok(rect) = element.get_client_rect().await {
-                                    origin.set(Some((rect.origin.x, rect.origin.y)));
-                                }
-                            });
+                            let at = event.client_coordinates();
+                            origin.set(Some(drawing_origin((at.x, at.y), (handle.x, handle.y))));
                         },
                         title { "drag to reshape the night; letting go drafts it again" }
                     }
@@ -288,6 +335,31 @@ mod tests {
     use super::*;
     use crate::api::MixWay;
     use stelly_core::sets::{starts, CrateEntry, SetDoc, SetTrack};
+
+    #[test]
+    fn a_handle_pressed_says_where_the_drawing_is_on_screen() {
+        // A handle drawn at (300, 40) in the drawing, pressed at (328, 258)
+        // on screen: the drawing's corner is at (28, 218), whatever the
+        // drawing is scrolled to.
+        assert_eq!(drawing_origin((328.0, 258.0), (300.0, 40.0)), (28.0, 218.0));
+        // A move to (328, 288) is then 30 lower in the drawing.
+        let (left, top) = drawing_origin((328.0, 258.0), (300.0, 40.0));
+        assert_eq!(((328.0 - left) as f32, (288.0 - top) as f32), (300.0, 70.0));
+    }
+
+    #[test]
+    fn a_block_let_go_stays_where_it_was_dropped_until_the_redraft_is_over() {
+        // Dropped 120 px left of where it was drawn at 500: shown there,
+        // even when the edit itself moves it a little (the ways around it
+        // are planned again before the redraft starts)…
+        let landing = Some(Landing { track: 7, from_x: 500.0, dx: -120.0 });
+        assert_eq!(landing_shift(landing, 7, 500.0), Some(-120.0));
+        assert_eq!(landing_shift(landing, 7, 488.0), Some(-108.0));
+        // …another track is not moved, nor anything once the redraft is
+        // over and the landing forgotten.
+        assert_eq!(landing_shift(landing, 8, 500.0), None);
+        assert_eq!(landing_shift(None, 7, 500.0), None);
+    }
 
     #[tokio::test]
     async fn dragging_a_block_makes_an_anchor_at_the_new_time() {

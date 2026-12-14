@@ -2408,6 +2408,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    a track is dragged over the night, each gap glows by how it fits. */
 .prep-block-g { cursor: grab; }
 .prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
+.prep-block-g.landing { opacity: 0.6; }
 .prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }
 .prep-gap rect { fill: currentColor; fill-opacity: 0.3; stroke: currentColor; stroke-width: 1; }
 .prep-gap.drop-gap.target { transform: none; }
