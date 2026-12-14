@@ -82,10 +82,27 @@ impl Remote {
     }
 
     /// Have the server draft the set as it is at `revision`; follow it with
-    /// `set_draft_status`. A newer edit or draft stops it.
-    pub async fn set_draft(&self, id: i64, revision: u64) -> Result<()> {
-        let _: serde_json::Value = self.post(&format!("/api/sets/{id}/draft"), &DraftRequest { revision }).await?;
-        Ok(())
+    /// `set_draft_status`. A newer edit or draft stops it. An older
+    /// revision than the server's is not drafted: the set as it is now.
+    pub async fn set_draft(&self, id: i64, revision: u64) -> Result<Option<SetDoc>> {
+        let path = format!("/api/sets/{id}/draft");
+        let started = crate::timings::clock();
+        let sent = self
+            .http
+            .post(self.url(&path))
+            .bearer_auth(&self.token)
+            .json(&DraftRequest { revision })
+            .timeout(REQUEST_TIMEOUT)
+            .send()
+            .await;
+        let status = sent.as_ref().ok().map(|response| response.status().as_u16());
+        crate::timings::http("POST", &path, status, started, 0);
+        let response = sent.with_context(|| format!("POST {}", self.url(&path)))?;
+        if response.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(Some(response.json().await?));
+        }
+        Self::check(response).await?;
+        Ok(None)
     }
 
     /// Notes that the set was opened: the renders of sets nobody opens go
@@ -151,6 +168,15 @@ mod tests {
         let (base, _) = answering("409 Conflict", serde_json::to_string(&set(9)).unwrap()).await;
         let edited = Remote::new(base, "token").edit_set(7, &request()).await.unwrap();
         assert_eq!(edited, Edited::Stale(set(9)));
+    }
+
+    #[tokio::test]
+    async fn a_stale_draft_answers_with_the_set_as_it_is() {
+        let (base, asked) = answering("409 Conflict", serde_json::to_string(&set(9)).unwrap()).await;
+        assert_eq!(Remote::new(base, "token").set_draft(7, 3).await.unwrap(), Some(set(9)));
+        assert!(asked.await.unwrap().starts_with("POST /api/sets/7/draft "));
+        let (base, _) = answering("202 Accepted", r#"{"job":4}"#.to_string()).await;
+        assert_eq!(Remote::new(base, "token").set_draft(7, 3).await.unwrap(), None);
     }
 
     #[test]

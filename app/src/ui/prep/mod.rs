@@ -80,7 +80,9 @@ const FIRST_WIDTH: f32 = 1000.0;
 pub trait SetStore {
     async fn load(&self, id: i64) -> Result<SetDoc>;
     async fn edit(&self, id: i64, revision: u64, edit: &SetEdit) -> Result<Edited>;
-    async fn draft(&self, id: i64, revision: u64) -> Result<()>;
+    /// Starts a draft of the set at `revision`; the set as it is now, not
+    /// drafted, when that is older than the server's.
+    async fn draft(&self, id: i64, revision: u64) -> Result<Option<SetDoc>>;
     async fn draft_status(&self, id: i64) -> Result<DraftStatus>;
     /// Notes that the set was opened, which renders of sets nobody opens
     /// go before.
@@ -96,7 +98,7 @@ impl SetStore for Remote {
         self.edit_set(id, &SetEditRequest { revision, edit: edit.clone() }).await
     }
 
-    async fn draft(&self, id: i64, revision: u64) -> Result<()> {
+    async fn draft(&self, id: i64, revision: u64) -> Result<Option<SetDoc>> {
         self.set_draft(id, revision).await
     }
 
@@ -152,7 +154,9 @@ pub fn draftable(doc: &SetDoc) -> bool {
 pub async fn edit_then_draft<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result<(SetDoc, Option<&'static str>)> {
     let (doc, said) = send(store, doc, edit).await?;
     if said.is_none() && draftable(&doc) {
-        store.draft(doc.id, doc.revision).await?;
+        if let Some(current) = store.draft(doc.id, doc.revision).await? {
+            return Ok((current, Some(CHANGED_ELSEWHERE)));
+        }
     }
     Ok((doc, said))
 }
@@ -317,7 +321,7 @@ impl Prepping {
         spawn(async move {
             let Some(doc) = self.doc.peek().clone() else { return };
             let started = backend().draft(doc.id, doc.revision).await;
-            if started.is_ok() {
+            if matches!(started, Ok(None)) {
                 let mut undo = undo_of(doc.id);
                 undo.push(doc.clone());
                 keep_undo(doc.id, undo);
@@ -353,10 +357,21 @@ impl Prepping {
         });
     }
 
-    async fn follow(mut self, id: i64, started: Result<()>) {
-        if let Err(err) = started {
-            self.said.set(Some(format!("{err:#}")));
-            return;
+    async fn follow(mut self, id: i64, started: Result<Option<SetDoc>>) {
+        match started {
+            Err(err) => {
+                self.said.set(Some(format!("{err:#}")));
+                return;
+            }
+            // Changed elsewhere since: reloaded, as a stale edit is.
+            Ok(Some(current)) => {
+                let mut undo = undo_of(id);
+                undo.forget();
+                keep_undo(id, undo);
+                self.settle(current, Some(CHANGED_ELSEWHERE.to_string()));
+                return;
+            }
+            Ok(None) => {}
         }
         self.drafting.set(Some(0.0));
         let mut drafting = self.drafting;
@@ -680,9 +695,10 @@ pub(super) mod tests {
             Ok(Edited::Done(doc.clone()))
         }
 
-        async fn draft(&self, _: i64, revision: u64) -> Result<()> {
+        async fn draft(&self, _: i64, revision: u64) -> Result<Option<SetDoc>> {
             self.asked.borrow_mut().push(format!("draft at {revision}"));
-            Ok(())
+            let doc = self.doc.borrow();
+            Ok((revision != doc.revision).then(|| doc.clone()))
         }
 
         async fn draft_status(&self, _: i64) -> Result<DraftStatus> {
