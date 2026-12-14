@@ -14,7 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use stelly_core::sets::{render_runs, SetDoc};
+use stelly_core::mixing::UNKNOWN_LENGTH;
+use stelly_core::sets::{render_runs, starts, SetDoc};
 
 use crate::render::RenderRequest;
 use crate::AppState;
@@ -31,12 +32,17 @@ const RETRY_FIRST: i64 = 10 * 60;
 const RETRY_LAST: i64 = 2 * 3600;
 
 /// How much of each set the keeper has rendered, 0..1, for the sets it has
-/// asked a render of.
-static PROGRESS: Mutex<Option<HashMap<i64, f32>>> = Mutex::new(None);
+/// asked a render of, and why a piece of it can't be, when one can't.
+static PROGRESS: Mutex<Option<HashMap<i64, (f32, Option<String>)>>> = Mutex::new(None);
 
 /// How much of set `id` is rendered, none while nothing has been asked.
 pub fn progress(id: i64) -> Option<f32> {
-    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id).copied()
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id).map(|(done, _)| *done)
+}
+
+/// Why a piece of set `id` can't be rendered, when one can't.
+pub fn failure(id: i64) -> Option<String> {
+    PROGRESS.lock().unwrap_or_else(|e| e.into_inner()).as_ref()?.get(&id).and_then(|(_, why)| why.clone())
 }
 
 /// What the keeper needs of the renderer.
@@ -54,8 +60,11 @@ pub(crate) trait Renders {
 /// Where a render asked for stands.
 pub(crate) struct Asked {
     pub done: bool,
-    /// Why it stopped, if it failed.
+    /// Why it stopped, if it failed, or why it can't be rendered at all.
     pub failed: Option<String>,
+    /// Seconds of it rendered from the top, and of it in all.
+    pub rendered: f64,
+    pub seconds: f64,
 }
 
 struct Live(AppState);
@@ -71,10 +80,15 @@ impl Renders for Live {
     }
 
     async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
-        crate::routes::render_ahead(&self.0, request.clone())
-            .await
-            .map(|render| Asked { done: render.done, failed: render.failed })
-            .map_err(|err| err.message().to_string())
+        match crate::routes::render_ahead(&self.0, request.clone()).await {
+            Ok(render) => Ok(Asked { done: render.done, failed: render.failed, rendered: render.rendered, seconds: render.seconds }),
+            // The plan itself is refused, a track not analysed or analysed
+            // again since: the render's own failure, tried again later.
+            Err(err) if err.status == axum::http::StatusCode::UNPROCESSABLE_ENTITY => {
+                Ok(Asked { done: false, failed: Some(err.message().to_string()), rendered: 0.0, seconds: 0.0 })
+            }
+            Err(err) => Err(err.message().to_string()),
+        }
     }
 
     fn ready(&self, key: &str) -> bool {
@@ -124,17 +138,30 @@ async fn sets_of(state: &AppState) -> anyhow::Result<Vec<SetDoc>> {
     Ok(found)
 }
 
-/// One run of a set: what is asked of the render, and where it stands.
+/// One run of a set: what is asked of the render, and where it stands. A
+/// run of one track plays as a plain row, and is not rendered.
 struct Run {
     request: Option<RenderRequest>,
     /// Found when the renderer can say, which it cannot while the library
     /// loads.
     key: Option<String>,
     done: bool,
+    /// How much of it is rendered from the top, 0..1.
+    rendered: f64,
+    /// Seconds of the set it plays for.
+    span: f64,
+    /// Why it isn't rendered, when it failed.
+    failed: Option<String>,
     /// Not asked again before this unix second, after the render failed.
     retry_at: i64,
     /// How long the next failure holds it off, seconds.
     delay: i64,
+}
+
+impl Run {
+    fn single(&self) -> bool {
+        self.request.as_ref().is_some_and(|request| request.tracks.len() == 1)
+    }
 }
 
 /// What the keeper has of one set: the runs it last saw, and whether it has
@@ -150,6 +177,24 @@ fn requests(doc: &SetDoc) -> Vec<Option<RenderRequest>> {
     render_runs(doc)
         .into_iter()
         .map(|plan| serde_json::from_value(serde_json::to_value(plan).ok()?).ok())
+        .collect()
+}
+
+/// Seconds of the set each of its pieces plays for, by the set's clock,
+/// as `requests` gives them.
+fn spans(doc: &SetDoc) -> Vec<f64> {
+    let starts = starts(doc);
+    let Some(&last) = starts.last() else { return Vec::new() };
+    let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
+    let end = last + length.unwrap_or(UNKNOWN_LENGTH);
+    let mut row = 0;
+    render_runs(doc)
+        .iter()
+        .map(|run| {
+            let (from, to) = (row, row + run.tracks.len());
+            row = to;
+            starts.get(to).copied().unwrap_or(end) - starts[from]
+        })
         .collect()
 }
 
@@ -217,8 +262,18 @@ impl Keeper {
             if self.kept.get(&doc.id).is_some_and(|kept| kept.signature == signature) {
                 continue;
             }
-            let runs = plans.into_iter().map(|request| Run { request, key: None, done: false, retry_at: 0, delay: RETRY_FIRST }).collect();
-            self.kept.insert(doc.id, Kept { signature, runs, asked: false });
+            let runs: Vec<Run> = plans
+                .into_iter()
+                .zip(spans(doc))
+                .map(|(request, span)| {
+                    let mut run = Run { request, key: None, done: false, rendered: 0.0, span, failed: None, retry_at: 0, delay: RETRY_FIRST };
+                    run.done = run.single();
+                    run
+                })
+                .collect();
+            // A set of plain rows only has nothing to render: it is ready.
+            let asked = runs.iter().all(|run: &Run| run.done);
+            self.kept.insert(doc.id, Kept { signature, runs, asked });
         }
         // Keys not found yet are looked for again, and what was rendered is
         // looked at still being there.
@@ -229,8 +284,9 @@ impl Keeper {
                         run.key = renders.key(request).await.ok();
                     }
                 }
-                if run.done && !run.key.as_deref().is_some_and(|key| renders.ready(key)) {
+                if run.done && !run.single() && !run.key.as_deref().is_some_and(|key| renders.ready(key)) {
                     run.done = false;
+                    run.rendered = 0.0;
                 }
             }
         }
@@ -252,13 +308,21 @@ impl Keeper {
                 let Some(request) = &run.request else { continue };
                 kept.asked = true;
                 match renders.ask(request).await {
-                    Ok(Asked { done: true, .. }) => run.done = true,
+                    Ok(Asked { done: true, .. }) => {
+                        run.done = true;
+                        run.failed = None;
+                    }
                     Ok(Asked { failed: Some(why), .. }) => {
                         eprintln!("set {} is not rendered ahead: {why}", doc.id);
+                        run.failed = Some(why);
                         run.retry_at = now + run.delay;
                         run.delay = (run.delay * 2).min(RETRY_LAST);
                     }
-                    Ok(_) => return true,
+                    Ok(Asked { rendered, seconds, .. }) => {
+                        run.rendered = if seconds > 0.0 { (rendered / seconds).clamp(0.0, 1.0) } else { 0.0 };
+                        run.failed = None;
+                        return true;
+                    }
                     // Not the render's own failure: the library may not be
                     // loaded yet; asked again at the next look.
                     Err(err) => eprintln!("set {} is not asked to render yet: {err}", doc.id),
@@ -268,16 +332,35 @@ impl Keeper {
         false
     }
 
-    /// How much of set `id` is rendered, none while nothing has been asked.
+    /// How much of set `id` is ready to play, none while nothing has been
+    /// asked: the longest stretch from its start that is rendered, or
+    /// plays as plain rows, over the set's length.
     pub(crate) fn progress(&self, id: i64) -> Option<f32> {
         let kept = self.kept.get(&id).filter(|kept| kept.asked)?;
-        let done = kept.runs.iter().filter(|run| run.done).count();
-        Some(done as f32 / kept.runs.len().max(1) as f32)
+        let total: f64 = kept.runs.iter().map(|run| run.span).sum();
+        if total <= 0.0 {
+            return Some(if kept.runs.iter().all(|run| run.done) { 1.0 } else { 0.0 });
+        }
+        let mut ready = 0.0;
+        for run in &kept.runs {
+            if !run.done {
+                ready += run.span * run.rendered;
+                break;
+            }
+            ready += run.span;
+        }
+        Some((ready / total).clamp(0.0, 1.0) as f32)
     }
 
-    /// What `progress` says for every set, where the set list reads it.
+    /// Why a piece of set `id` can't be rendered, when one can't now.
+    pub(crate) fn failure(&self, id: i64) -> Option<String> {
+        self.kept.get(&id)?.runs.iter().find_map(|run| run.failed.clone())
+    }
+
+    /// What `progress` and `failure` say for every set, where the set list
+    /// reads it.
     fn publish(&self) {
-        let all = self.kept.keys().filter_map(|&id| Some((id, self.progress(id)?))).collect();
+        let all = self.kept.keys().filter_map(|&id| Some((id, (self.progress(id)?, self.failure(id))))).collect();
         *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
     }
 }
@@ -298,6 +381,8 @@ mod tests {
         broken: Mutex<usize>,
         stale: Mutex<HashSet<String>>,
         upcoming: Mutex<HashSet<String>>,
+        /// How much of a render going on is rendered, 0..1.
+        partly: Mutex<f64>,
     }
 
     impl Renders for Fake {
@@ -312,9 +397,13 @@ mod tests {
         async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
             self.asked.lock().unwrap().push(request.tracks.clone());
             let key = format!("{:?}", request.tracks);
+            let done = self.done.lock().unwrap().contains(&key);
+            let seconds = 600.0;
             Ok(Asked {
-                done: self.done.lock().unwrap().contains(&key),
+                done,
                 failed: self.failing.lock().unwrap().contains(&key).then(|| "no".to_string()),
+                rendered: if done { seconds } else { seconds * *self.partly.lock().unwrap() },
+                seconds,
             })
         }
         fn ready(&self, key: &str) -> bool {
@@ -343,9 +432,10 @@ mod tests {
             tracks: tracks.iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect(),
             plan: MixPlan {
                 tracks: tracks.to_vec(),
-                ways: tracks[1..].iter().map(|&to| MixWay { to, ..Default::default() }).collect(),
+                ways: tracks[1..].iter().map(|&to| MixWay { to, out_at: (180.0, 195.0), into_at: (0.0, 15.0), ..Default::default() }).collect(),
                 ..Default::default()
             },
+            lengths: vec![Some(240.0); tracks.len()],
             slot: date.map(|date| Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 60 }),
             opened_at,
             ..Default::default()
@@ -421,7 +511,50 @@ mod tests {
         let sets = vec![doc];
         assert!(keeper.tick(&renders, &sets, NOW).await);
         assert_eq!(renders.last_asked(), vec![22, 23], "each run is a plan of its own, the ways into its tracks");
-        assert_eq!(keeper.progress(2), Some(1.0 / 3.0));
+        // By the set's clock: the first run is 367.5 s of 967.5.
+        let progress = keeper.progress(2).unwrap();
+        assert!((progress - 367.5 / 967.5).abs() < 1e-4, "{progress}");
+    }
+
+    /// Readiness is how far from the start it is ready to play, in
+    /// seconds: the render going on counts as far as it has got, a piece
+    /// of one track is never rendered and plays as it is, and nothing past
+    /// a piece not rendered counts.
+    #[tokio::test]
+    async fn readiness_is_the_rendered_stretch_from_the_start() {
+        let renders = Fake::default();
+        *renders.partly.lock().unwrap() = 0.5;
+        let mut keeper = Keeper::default();
+        let mut doc = set(2, &[20, 21, 22, 23], Some(soon()), 5);
+        // [20] alone, then [21, 22, 23].
+        doc.seams = vec![1];
+        let sets = vec![doc];
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(*renders.asked.lock().unwrap(), vec![vec![21, 22, 23]], "the piece of one track is not rendered");
+        // 187.5 s for the first, 547.5 + 240 for the rest, half of it rendered.
+        let progress = keeper.progress(2).unwrap();
+        assert!((progress - (187.5 + 0.5 * 600.0) / 787.5).abs() < 1e-4, "{progress}");
+        renders.finish(&[21, 22, 23]);
+        keeper.tick(&renders, &sets, NOW).await;
+        assert_eq!(keeper.progress(2), Some(1.0));
+    }
+
+    /// A piece the render refuses, a track not analysed, is a failure that
+    /// is tried again later and said, not asked every few seconds.
+    #[tokio::test]
+    async fn a_refused_piece_says_why_and_waits() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        let sets = vec![set(2, &[20, 21], Some(soon()), 5)];
+        renders.failing.lock().unwrap().insert("[20, 21]".into());
+        assert!(!keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(keeper.failure(2).as_deref(), Some("no"));
+        keeper.publish();
+        assert_eq!(failure(2).as_deref(), Some("no"));
+        renders.failing.lock().unwrap().clear();
+        renders.finish(&[20, 21]);
+        keeper.tick(&renders, &sets, NOW + RETRY_FIRST + 1).await;
+        assert_eq!((keeper.failure(2), keeper.progress(2)), (None, Some(1.0)));
     }
 
     #[tokio::test]

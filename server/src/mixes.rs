@@ -310,6 +310,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         seconds: seconds_of(doc),
         risky: risky_of(doc),
         render: crate::set_renders::progress(doc.id),
+        render_failed: crate::set_renders::failure(doc.id),
         short_by: doc.short_by,
         created_at: doc.created_at,
     }

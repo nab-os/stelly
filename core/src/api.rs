@@ -822,8 +822,12 @@ pub struct SetSummary {
     pub seconds: f64,
     /// Transitions that are risky, a cut among them.
     pub risky: usize,
-    /// How much of the set is rendered, 0..1; none while nothing is.
+    /// How much of the set is ready to play, 0..1, from its start: what is
+    /// rendered and what plays as plain rows; none while nothing is asked.
     pub render: Option<f32>,
+    /// Why a piece of it can't be rendered, when one can't.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_failed: Option<String>,
     /// Minutes the set falls short of its slot, when it does.
     pub short_by: Option<u32>,
     /// Unix seconds.

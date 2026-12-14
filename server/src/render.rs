@@ -2634,7 +2634,7 @@ pub(crate) mod tests {
             }
             async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
                 let render = self.0.start_whole(self.plan(request)?).map_err(|err| format!("{err:#}"))?;
-                Ok(Asked { done: render.done, failed: render.failed })
+                Ok(Asked { done: render.done, failed: render.failed, rendered: render.rendered, seconds: render.seconds })
             }
             fn ready(&self, key: &str) -> bool {
                 self.0.status(key, None).is_some_and(|render| render.done)

@@ -82,6 +82,7 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
         parts.push(format!("{} risky", s.risky));
     }
     match s.render {
+        _ if s.render_failed.is_some() => parts.push(format!("can't render: {}", s.render_failed.as_deref().unwrap_or_default())),
         Some(done) if done >= 1.0 => parts.push("rendered".into()),
         Some(done) if done > 0.0 => parts.push(format!("rendering {:.0}%", done * 100.0)),
         _ => {}
@@ -635,6 +636,8 @@ mod tests {
         assert_eq!(summary_words(&set, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · rendering 40%");
         let done = SetSummary { render: Some(1.0), risky: 0, tracks: 1, ..set.clone() };
         assert_eq!(summary_words(&done, None), "Sat 23:00–02:00 · 1 track · rendered");
+        let refused = SetSummary { render_failed: Some("track 7 has no mix analysis".into()), ..set.clone() };
+        assert_eq!(summary_words(&refused, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · can't render: track 7 has no mix analysis");
         let nothing = SetSummary { tracks: 0, risky: 0, render: None, ..set };
         assert_eq!(summary_words(&nothing, None), "Sat 23:00–02:00 · no tracks yet");
     }
