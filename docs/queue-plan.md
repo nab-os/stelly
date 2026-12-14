@@ -616,8 +616,8 @@ after `queue`, each with a serde default and left out when empty).
 ## Set screen: Live
 
 The DJ view is now the Set screen (`View::Dj`, reached from the queue head's
-*Set ▸* chip), with two tabs, *Prep* and *Live*. Prep keeps the planning
-tools above; Live is for playing a night without looking at it much
+*Set ▸* chip), with two tabs, *Prep* and *Live*. Prep plans a set, see
+*Sets and Prep*; Live is for playing a night without looking at it much
 (`ui/live.rs`). While the Set screen shows, the queue panel steps aside. A
 queue that is not mixed offers one button, *Mix this queue*, with Auto or a
 steer still lit beside it to put out. Live assumes mixing: lighting Auto or a
@@ -720,7 +720,209 @@ What the DJ view had, and where it went:
 | *Back to native* | gone |
 | *End at* | gone; belongs to sets |
 | Raw scores | gone; smooth / ok / risky |
-| Timeline, ways and blends, picker, pins, fill between, crate, undo | stay in Prep (undo also in Live) |
+| Timeline, ways and blends, picker, pins, fill between, crate, undo | stayed in Prep, which is now a set's timeline of the night, see *Sets and Prep* (undo also in Live) |
+
+## Sets and Prep
+
+A night prepared ahead: a **set** is a document with a slot, an energy curve,
+a crate and its tracks and transitions, drafted by the server, planned on
+Prep's timeline of the night, rendered in the background and started in
+Live (`docs/superpowers/specs/2026-12-14-sets-and-prep-design.md`). It
+replaces the Set screen's old Prep, the timeline of the queue with its
+shape strip, way chooser, picker and crate, which edited the playing
+session; Prep now edits the saved document and never what is playing. Live
+keeps its meaning.
+
+- **The document.** `stelly_core::sets::SetDoc`: a name, a revision, the
+  slot (`Slot`: an optional day, start and end as minutes after local
+  midnight, and the UTC offset of the device that made it; an end at or
+  before the start is the next day, and *New set* refuses equal times), the
+  curve, the
+  crate, `crate_only`, the tracks and the plan, `doesnt_fit`, `short_by`,
+  `seams` and `lengths`. A **curve** is 3 to 7 handles, a place in the slot
+  and an energy, both 0 to 1, joined by a cubic that passes through every
+  handle and never overshoots (`Curve::at`); four shapes start one:
+  *warm-up → peak → close* (the default), *steady*, *build all night*, *two
+  peaks*. A **crate** is tracks, each loose or pinned to a minute of the
+  slot, an anchor. Each track is *mine* (put there by hand, moved, or
+  anchored) or Stelly's, and *open* or *locked*; the plan holds the way into
+  each track after the first, and a track with no way into it is a cut.
+  `seams` are the rows where a new run starts, `lengths` each track's
+  seconds where the server knows them.
+- **Times.** `starts` gives each track's start in seconds from the slot's
+  start on the clock of a mix segment (`MixSegment::spans`): a track mixed
+  into starts in the middle of the transition into it, a cut at the end of
+  the track before. The slot's time zone is the device's offset at the slot's
+  own day, today's when it has none. `Slot::minute_now` says where in the slot
+  a unix time is, for a slot with no day on today or yesterday's, so 00:30
+  is minute 90 of a 23:00 to 02:00 slot.
+- **Stored in `mixes`.** A set is a row of the `mixes` table with four
+  nullable columns, `set_json` (the whole document), `revision`,
+  `opened_at` and `set_date` (`db.rs` `migrate()`). The mix's own columns
+  are kept in step on every save, so `/api/mixes` lists, plays and renames a
+  set as a saved mix as before, and a mix saved before sets reads as a set
+  with no slot and no curve, every track its own and locked. `/api/sets`
+  lists them, those with a day soonest first, then the rest newest first,
+  each as a `SetSummary` (slot, track count, seconds, risky count, how much
+  is rendered, `short_by`).
+- **Edits.** `POST /api/sets/{id}/edit` takes a revision and one `SetEdit`:
+  rename, slot, curve, crate add, remove and pin, crate only, move (which
+  makes the track an anchor), place, remove, lock, a way, and `Replace`,
+  which restores a whole document and is what undo sends. An edit made
+  against an older revision is answered 409 with the set as it is, and
+  nothing is merged; one the document refuses is 422 with the reason. An
+  edit, a delete of the set, and the old `DELETE /api/mixes/{id}` all stop a
+  draft running for it.
+
+### Drafting
+
+*Draft the set* (*Draft again* once it has tracks) is a job on the server:
+`POST /api/sets/{id}/draft` with the revision answers 202 with the job's
+number, `GET` says how far it has got, `DELETE` stops it. A set at another
+revision is 409 with the set; one with no slot or no curve is 422, "give the
+set a slot to draft". It runs from the set as it was, on the blocking pool,
+and keeps its result only if the set is still at that revision: a newer
+draft or any edit cancels it, and one that finishes on a set that moved is
+discarded. A finished draft is one revision, so one undo step.
+
+- **What stays.** Every track the person put there or locked, every anchor,
+  and a run of kept tracks beside each other keeps its ways. Only open
+  tracks Stelly drafted are replaced. Drafting again draws again: the tracks
+  the last draft chose and nobody kept are used only where nothing else
+  mixes.
+- **Anchors.** An anchor lands as near its time as whole tracks and a way in
+  allow, usually within a minute or two. From 25 minutes before it the
+  draft tries a few counts of tracks that bridge to it and takes the bridge
+  when it lands within two minutes of the time; else the nearer of the bridge
+  and a run on from the last track with a cut into the anchor, a way winning a
+  near thing. A cut does not come more than two minutes early: a stretch that
+  cannot land in time is walked on from a fresh track first. A stretch
+  nothing mixes across ends in a cut, which the timeline shows as risky: the
+  draft as a whole never fails.
+- **The curve.** A drafted track's energy sits within 0.08 of the curve's
+  at that minute, the band widening by 0.04, to 0.2 at most, while fewer
+  than 20 tracks qualify. Every stretch is planned at its first track's
+  tempo, as stelly-mix plans a run, ten minutes at a time so a long one
+  follows the curve, so the night moves tempo at the tracks the draft keeps
+  or by a cut. No song is played twice, nor another edit of it.
+- **The crate.** Unless *crate only* is on, loose crate tracks are placed
+  first, by energy so the crate's order makes no difference: each at the
+  minute where the curve is nearest its own energy, at least 8 minutes from
+  the others where the slot has room; the stretches between are then filled
+  as usual. A loose track with no good way in from or out to the pool is
+  listed as *doesn't fit* and never forced in. *Crate only* fills every
+  stretch from the loose crate tracks alone.
+- **The end.** The slot's end is a target: the draft stops at the first
+  transition after it, so a set may run up to a track over. With *crate only*
+  and too few tracks it stops where the crate runs out and says how short
+  ("ends 01:20 · 40 min short", `short_by`); it never pads with cuts. When
+  the crate runs out before an anchor, the anchor plays early after one cut,
+  and the short-by says so.
+- **Long sets.** A set over 60 tracks (`RUN_UP_TO`) is split into runs at
+  the calmest *smooth* transition in the middle half of each window, by the
+  curve's energy there. The split is a seam. The way into a seam's track
+  stays, which keeps the clock right, but `render_runs` starts a run there.
+  A cut starts one too, so a set is rendered and started in the pieces
+  `render_runs` gives, each a chain of tracks joined by their ways; a piece
+  of one track plays whole.
+
+### The timeline
+
+Prep (`ui/prep/`) shows the open set; Library → Sets (`ui/sets.rs`, the
+*Sets* chip) opens one, and *Add to set …* in a track's menu puts the track
+in a set's crate. A set with no slot, a former saved mix, counts from 0:00
+and has no curve to draft to; the header says "Give it a slot to draft".
+The document and `SetEdit::Slot` take a slot; Prep has no control for it
+yet.
+
+- **Library → Sets.** A line a set: name, then "Sat 23:00–02:00 · 41 tracks
+  · 2 risky · rendering 40%", "Tonight" for a slot that is on, "ends 01:20 ·
+  40 min short" when it falls short. Actions: *Start set*, open, rename,
+  duplicate (a copy named "<name> copy", starting again at revision 0),
+  delete, and the DJ export. *New set* asks for a name, an optional day,
+  start and end, and a shape, and opens the set it makes in Prep. Former
+  saved mixes are listed too and stay under *mixes*.
+- **Blocks.** Along the clock, a block a track: as wide as it plays, as
+  tall as its energy, coloured by its key; the person's solid, Stelly's
+  lighter. The energy and key come from `/api/mix/briefs`. An anchor shows
+  the time asked for beside where the track starts.
+- **Transitions.** A thin bar between two blocks, coloured by level, *smooth*,
+  *ok* or *risky* as in Live, a cut being risky, with the reason on hover or
+  tap. A dashed line marks a seam. While the set plays, a line at the clock
+  time.
+- **The curve.** Drawn over the blocks with its handles; releasing one saves
+  the curve and drafts the set again as one undo step. The shape select in
+  the header does the same with a preset.
+- **The header.** "23:00–02:00 · 41 tracks · 2 risky · rendered to 23:48",
+  the shape, *Draft the set* or *Draft again* (showing the draft's progress
+  while it runs), *crate only*, undo, and the zoom: the whole night, an
+  hour, about 20 minutes. The night fits the width without scrolling
+  sideways; the others scroll.
+- **Undo.** The last 20 edits to the set, kept in the app per open set. A
+  swapped track's place and remove, and a draft, are one step. Undoing sends
+  the document as it was as a `Replace` against the revision now, so it is
+  one more edit; a set changed elsewhere forgets what could be undone, since
+  restoring it would throw that change away.
+- **Two devices.** Edits go one at a time, each against the set as the one
+  before left it. One refused as stale reloads the set, says "changed
+  elsewhere — reloaded" and is not retried.
+- **The editor.** A click on a bar opens the transition under the timeline:
+  the two waveforms lined up at the run's tempo, mix points marked on both
+  and drawn bolder for the chosen way, the best few other ways as mix points
+  to click, the blend (*bass swap*, *crossfade*, *cut*), *hear 30 s*,
+  *swap the track…* for another that goes between its neighbours, and *open*
+  or *locked*. A click on a block shows its card: cover, title and artist,
+  tempo, key and energy, when it plays, remove, *open* or *locked*.
+- **Editing tracks.** A block dragged along the clock asks its track to play
+  where it is let go, which makes it an anchor. A track dragged from the
+  crate or search over the timeline makes each gap glow by how well it goes
+  in (`/api/mix/fits`), and goes in where it is let go.
+- **The crate.** Beside the timeline, each crate track says where it is:
+  "pinned 23:40", "pinned 23:40 · not in the set" when the draft could not
+  use it, "plays 00:10" when the draft put it in, "fits ~00:30" for a loose
+  one (weighed against the set's gaps for the first few only), *doesn't fit*.
+  Pin a time, unpin, take out, or search under it to add more. Beside the
+  timeline on a wide window, below it on a narrow one.
+
+### Readiness
+
+The server renders sets in the background (`set_renders.rs`) so they are
+ready for the gig: one set at a time, the soonest first, those with a day by
+their day and start in the slot's own time, undated ones after, the one
+opened last first. A set is rendered piece by piece, the pieces of
+`render_runs` as *Start set* loads them, so what was rendered is what
+streams; everything renders, open tracks included. The keeper looks every
+minute, every few seconds while a render goes, renders a set again when its
+pieces are no longer the ones it asked for (a render takes over from the old
+one what agrees with it), and checks that a render it counted done is still
+there. A piece that fails is tried again after 10 minutes, then 20, doubling
+to two hours. The set list and Prep's header say how far it has got: the
+fraction of pieces rendered, "rendering 40%", "rendered to 23:48".
+
+Only sets that have been opened as one are rendered: one made or copied, or
+stamped by `POST /api/sets/{id}/opened`, which the app does not send yet, so
+a former saved mix is not rendered ahead. The render cache is 5 GB, as
+`STELLY_MIX_CACHE_GB` says. When it is over, the renders of sets dated over
+7 days ago, or undated and not opened for 7 days, are evicted first, oldest
+first, and those of sets starting within the last day or still to come last;
+sets that are stale are not rendered at all.
+
+### Start set
+
+Intended behaviour, as the spec's ninth goal and the plan's ruling have
+it: the step is still in review and this is adjusted if the review changes
+it. *Start set* loads the set into the play
+session: one mix segment for each piece of `render_runs`, back to back, a
+piece of one track a plain row, every track locked except those marked
+open, from the first track or, when started late, from the track that
+should be playing at the clock time (`minute_now`, 02:00 on a 23:00 slot
+being the next day), at its beginning. The segments stream the renders made
+ahead. Open tracks follow the curve at that clock time when Auto or endless
+fills them, unless a steer is lit, which wins for as long as it is. The
+session holds its own copy: editing the set in Prep changes the saved
+document and nothing heard, and Live says the set was edited since it
+started. *Stop set* ends it. When a started set ends or is stopped, Live
+offers to keep what played as a new set, "<set name> as played", with no slot.
 
 ## Steps
 
@@ -746,6 +948,8 @@ What the DJ view had, and where it went:
 | 18 | Favourites radio: `Recipe::Favourites`, radio kept to liked tracks and liked albums' tracks, from a track or from the newest likes, carried on as itself; the chip on Favourites and the start and row menus | M | favourites-radio |
 | 19 | Artist radio: `Recipe::Artist`, radio kept to one artist's tracks in the space, albums alternating, from a track or from the middle of their catalogue, carried on as itself; the chip on an artist's page and the start and row menus | M | artist-radio |
 | 20 | The Set screen's Live tab: Now and Next, the next three transitions as smooth, ok or risky, locks, the Auto and Steer keepers, request and undo; the DJ view's controls moved to Live, kept in Prep or gone; Mix now's lead measured | L | set-live |
+| 21 | Sets and Prep: the set document in the `mixes` table, drafted by the server as a cancellable job from a slot, a curve and a crate, Library → Sets, Prep's timeline of the night with its editor, crate and undo, sets rendered ahead in the background | L | set-live |
+| 22 | *Start set*: a set loaded into Live piece by piece, the curve followed by open tracks, kept as played | M | set-live |
 
 ## Open questions
 
