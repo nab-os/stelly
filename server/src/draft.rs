@@ -709,8 +709,9 @@ impl Drafter<'_> {
 
     /// The pool tracks not used, nor another edit of one, within the band
     /// of the curve at minute `until`, that mix into `to` at their own
-    /// tempo at least ok, the best way in first, with that way: the tracks
-    /// a stretch may arrive at `to` through.
+    /// tempo at least ok, with that way: the tracks a stretch may arrive at
+    /// `to` through. The last draft's tracks come last, as they are used
+    /// only where nothing else mixes; among the rest, the best way in first.
     fn ways_into_kept(&self, to: i64, until: f64) -> Vec<(i64, MixWay)> {
         let band = band(self.energy, &self.pool, self.curve_at(until), &self.used);
         let mut found: Vec<(i64, MixWay)> = self
@@ -723,7 +724,8 @@ impl Drafter<'_> {
                 (way.score >= OK_FROM).then_some((id, way))
             })
             .collect();
-        found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(&b.0)));
+        let stale = |id: &i64| self.stale.contains(id);
+        found.sort_by(|a, b| stale(&a.0).cmp(&stale(&b.0)).then(b.1.score.total_cmp(&a.1.score)).then(a.0.cmp(&b.0)));
         found.retain(|(id, _)| !self.clashes(*id));
         found.truncate(THROUGH);
         found
@@ -1263,6 +1265,50 @@ mod tests {
         println!("kept tracks reached by a cut or a risky way: {rough} of {kept}");
         assert!(kept >= 8, "{kept} kept tracks placed");
         assert!(rough * 4 <= kept, "{rough} of {kept} kept tracks reached by a cut or a risky way");
+    }
+
+    /// A drafter over `pool` along a steady hour, nothing in it yet, the
+    /// last draft having chosen `stale`.
+    fn drafter<'a>(mix: &'a Mix, curve: &'a Curve, pool: &[i64], stale: HashSet<i64>, cancel: &'a AtomicBool) -> Drafter<'a> {
+        Drafter {
+            mix,
+            energy: &energy,
+            curve,
+            minutes: 60.0,
+            pool: pool.to_vec(),
+            stale,
+            loose: &[],
+            crate_only: false,
+            used: HashSet::new(),
+            cancel,
+            progress: &|_| {},
+            told: std::cell::Cell::new(None),
+            scale: OnceCell::new(),
+            rows: Vec::new(),
+            ways: Vec::new(),
+            lengths: Vec::new(),
+            clock: 0.0,
+        }
+    }
+
+    #[test]
+    fn drafting_again_draws_again_into_kept_tracks() {
+        let (mix, ids) = library(600);
+        let (curve, cancel) = (Curve::preset(Shape::Steady), AtomicBool::new(false));
+        let fresh = drafter(&mix, &curve, &ids, HashSet::new(), &cancel);
+        // A kept track more than one track mixes into.
+        let (to, chosen) = ids
+            .iter()
+            .filter(|&&id| mix.track(id).and_then(|t| t.bpm()).is_some_and(|bpm| (122.0..126.0).contains(&bpm)))
+            .find_map(|&to| {
+                let found = fresh.ways_into_kept(to, 30.0);
+                (found.len() == THROUGH).then(|| (to, found[0].0))
+            })
+            .unwrap();
+        // The last draft chose the best of them: drafting again tries it last.
+        let again = drafter(&mix, &curve, &ids, HashSet::from([chosen]), &cancel);
+        let found = again.ways_into_kept(to, 30.0);
+        assert!(found.len() == THROUGH && found[0].0 != chosen, "{found:?}");
     }
 
     #[test]
