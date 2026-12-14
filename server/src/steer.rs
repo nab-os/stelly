@@ -400,6 +400,23 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_steered_track_swapped_by_auto_is_not_steered_again() {
+        let playback = queued(8);
+        let fake = Arc::new(Fake::default());
+        let _keeper = steer(&playback, &fake, Steer::More).await;
+        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 102, 6, 7, 8]);
+        // Auto swaps the last track steered for one it can mix into.
+        let queue_version = playback.snapshot().queue_version;
+        assert!(playback.edit(Op::Place { track: track(50), at: 4, replace: true }, "Auto replaced t102".into(), queue_version));
+        settle().await;
+        assert_eq!(fake.asked().len(), 1, "the stretch is not walked again");
+        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 50, 6, 7, 8], "Auto's track stays");
+        let session = playback.snapshot();
+        assert_eq!(session.steered_to, Some(50));
+        assert_eq!(session.undo_top.as_deref(), Some("Auto replaced t102"));
+    }
+
+    #[tokio::test]
     async fn steer_with_auto_off_keeps_the_queue_length() {
         // The window runs past the queue's end: its last row is kept.
         let playback = queued(5);

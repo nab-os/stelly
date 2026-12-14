@@ -1010,6 +1010,11 @@ impl Session {
         }
         let queue_version = self.queue_version;
         let index = self.index;
+        // The queue as it was, for how far steering got to follow its row.
+        let steered_row = self
+            .steered_to
+            .and_then(|to| self.queue.iter().position(|track| track.id == to))
+            .map(|row| (row, ids(&self.queue)));
         match op {
             Op::Load { tracks, index, group } => {
                 let wanted = tracks.get(index).map(|track| track.identity());
@@ -1256,6 +1261,9 @@ impl Session {
         if self.queue_version != queue_version {
             self.tidy_groups();
             self.forget_unqueued();
+            if let Some((row, old)) = steered_row {
+                self.follow_steered(row, &old);
+            }
         }
         if self.queue_version != queue_version || self.index != index {
             let kept = std::mem::take(&mut self.crate_tracks);
@@ -1324,6 +1332,32 @@ impl Session {
         self.picks.retain(|pick| queued.contains(&pick.from) && queued.contains(&pick.to));
         self.pins.retain(|track| queued.contains(track));
         self.locked.retain(|track| queued.contains(track));
+    }
+
+    /// Keep `steered_to` on the row it was on, `row` of the queue `old`,
+    /// when its track left the queue: on the track that took its place, the
+    /// last put in when fewer were; on the row before when none did and
+    /// that row is still to come or playing; else nowhere.
+    fn follow_steered(&mut self, row: usize, old: &[i64]) {
+        if self.steered_to.is_none_or(|to| self.holds(to)) {
+            return;
+        }
+        let now = |id: i64| self.queue.iter().position(|track| track.id == id);
+        let Some((old_prev, new_prev)) = (0..row).rev().find_map(|at| now(old[at]).map(|new| (at, new))) else {
+            self.steered_to = None;
+            return;
+        };
+        // Where what followed it, still queued, is now: the rows between are
+        // what took its place.
+        let next = (row + 1..old.len()).find_map(|at| now(old[at])).filter(|&new| new > new_prev).unwrap_or(self.queue.len());
+        let same = new_prev + (row - old_prev);
+        self.steered_to = if same < next {
+            Some(self.queue[same].id)
+        } else if new_prev + 1 < next {
+            Some(self.queue[next - 1].id)
+        } else {
+            (new_prev >= self.index).then(|| self.queue[new_prev].id)
+        };
     }
 
     /// Lock the track, see `Session::locked`.
@@ -2749,6 +2783,45 @@ mod tests {
         assert_eq!((session.steer, session.steered_to), (Some(Steer::Calmer), None));
         apply(&mut session, Op::Steer { steer: None });
         assert_eq!(session.steer, None);
+    }
+
+    #[test]
+    fn how_far_steering_got_follows_a_steered_track_swapped_out() {
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
+        apply(&mut session, Op::Steered { to: 4 });
+        // Auto's swap of the row.
+        apply(&mut session, Op::Place { track: track(40), at: 3, replace: true });
+        assert_eq!(session.steered_to, Some(40));
+        // A fill over it and the row after: the track now on that row.
+        apply(&mut session, Op::Fill { from: 1, to: 5, tracks: tracks(&[7, 8, 9]), kind: None });
+        assert_eq!(ids(&session), vec![1, 2, 7, 8, 9, 6]);
+        assert_eq!(session.steered_to, Some(8));
+        // A fill of fewer rows: the last track put in.
+        apply(&mut session, Op::Fill { from: 1, to: 5, tracks: tracks(&[10]), kind: None });
+        assert_eq!(session.steered_to, Some(10));
+        // Moved, it is still held: nothing to follow.
+        apply(&mut session, Op::Move { from: 2, to: 1 });
+        assert_eq!(session.steered_to, Some(10));
+    }
+
+    #[test]
+    fn how_far_steering_got_steps_back_when_its_track_is_dropped() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        apply(&mut session, Op::Steered { to: 4 });
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!(session.steered_to, Some(3));
+        // Dropped back past the track playing: cleared.
+        let mut session = loaded(&[1, 2, 3, 4, 5], 2);
+        apply(&mut session, Op::Steered { to: 4 });
+        apply(&mut session, Op::Jump { index: 3 });
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!(session.steered_to, None);
+        // The whole queue loaded anew: cleared.
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Steered { to: 3 });
+        apply(&mut session, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None });
+        assert_eq!(session.steered_to, None);
     }
 
     /// Review Focus 5: an older build reads a session with the new fields.
