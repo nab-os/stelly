@@ -451,6 +451,15 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// Energy steered from `seed`: each track a step calmer or higher than
+    /// the last, or level, see `Steer`. `from_energy` is the energy to steer
+    /// from, the seed's own when `None`.
+    Steer {
+        seed: i64,
+        steer: crate::session::Steer,
+        #[serde(default)]
+        from_energy: Option<f32>,
+    },
     /// Radio kept to the listener's favourites, the tracks they like and
     /// every track of an album they like, for when they want what they know.
     /// From `seed`, which need not be one of them, or else from one of their

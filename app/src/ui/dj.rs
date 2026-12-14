@@ -186,17 +186,7 @@ pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
 
 /// Why a track is cut into the next, in words.
 pub fn cut_words(why: CutWhy) -> &'static str {
-    match why {
-        CutWhy::NotAnalysed(_) => "not analysed for mixing",
-        CutWhy::Tempo => "tempo too far",
-        CutWhy::NoPhrases => "no phrases go together",
-        CutWhy::RunFull => "run too long",
-        CutWhy::Picked => "cut here by you",
-        CutWhy::PickDoesNotFit => "your pick does not fit here",
-        CutWhy::Playing => "playing whole, mixed from the next",
-        CutWhy::RenderFailed => "the mix would not render",
-        CutWhy::Unknown => "no way to mix",
-    }
+    why.words()
 }
 
 /// Whether a gap says its pick does not fit apart from its cut reason: the

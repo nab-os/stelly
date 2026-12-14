@@ -51,6 +51,57 @@ pub(crate) const UNKNOWN_LENGTH: f64 = 240.0;
 /// as a mix carried on that has grown too long is, see `MIX_JOINED_UP_TO`.
 pub const RUN_UP_TO: usize = MIX_JOINED_UP_TO;
 
+/// How a transition is rated, for the listener: how sure it is to sound right.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Level {
+    Smooth,
+    Ok,
+    Risky,
+}
+
+/// The score from which a transition is smooth.
+pub const SMOOTH_FROM: f64 = 0.5;
+/// The score from which a transition is ok, `stelly_mix::set::MIN_TRANSITION`.
+pub const OK_FROM: f64 = 0.35;
+
+/// How far apart two keys may be, in steps round the wheel, before they clash.
+const KEY_CLASH_OVER: u32 = 2;
+/// How far the tempo may move, as a fraction, before it is worth saying.
+const TEMPO_JUMP_OVER: f64 = 0.04;
+
+/// The level of a transition: a cut is risky, a way by its score. With
+/// neither, nothing says it will go badly, so it is ok.
+pub fn level(way: Option<&MixWay>, cut: Option<CutWhy>) -> Level {
+    if cut.is_some() {
+        return Level::Risky;
+    }
+    match way {
+        Some(way) if way.score >= SMOOTH_FROM => Level::Smooth,
+        Some(way) if way.score >= OK_FROM => Level::Ok,
+        Some(_) => Level::Risky,
+        None => Level::Ok,
+    }
+}
+
+/// Why a transition is only ok or risky, in a few words, when something says.
+pub fn level_why(way: Option<&MixWay>, cut: Option<CutWhy>) -> Option<String> {
+    if level(way, cut) == Level::Smooth {
+        return None;
+    }
+    if let Some(way) = way {
+        if way.key_steps.is_some_and(|steps| steps > KEY_CLASH_OVER) {
+            return Some("key clash".into());
+        }
+        if way.ratio.is_finite() && way.ratio > 0.0 && (way.ratio - 1.0).abs() > TEMPO_JUMP_OVER {
+            // How far the incoming track's tempo moves, as the app words it.
+            let percent = ((1.0 / way.ratio - 1.0) * 100.0).round() as i64;
+            let sign = if percent < 0 { '\u{2212}' } else { '+' };
+            return Some(format!("tempo {sign}{}%", percent.abs()));
+        }
+    }
+    cut.map(|why| why.words().to_string())
+}
+
 /// Why a track is cut into the row after it rather than mixed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "kebab-case")]
@@ -74,6 +125,23 @@ pub enum CutWhy {
     RenderFailed,
     /// A reason this build does not know.
     Unknown,
+}
+
+impl CutWhy {
+    /// The reason, in words.
+    pub fn words(self) -> &'static str {
+        match self {
+            CutWhy::NotAnalysed(_) => "not analysed for mixing",
+            CutWhy::Tempo => "tempo too far",
+            CutWhy::NoPhrases => "no phrases go together",
+            CutWhy::RunFull => "run too long",
+            CutWhy::Picked => "cut here by you",
+            CutWhy::PickDoesNotFit => "your pick does not fit here",
+            CutWhy::Playing => "playing whole, mixed from the next",
+            CutWhy::RenderFailed => "the mix would not render",
+            CutWhy::Unknown => "no way to mix",
+        }
+    }
 }
 
 impl<'de> Deserialize<'de> for CutWhy {
@@ -254,6 +322,31 @@ mod tests {
     use crate::api::MixCue;
     use crate::catalogue::RemoteTrack;
     use crate::session::{Group, MixSegment, Op, Pick};
+
+    fn scored(score: f64, ratio: f64, key_steps: Option<u32>) -> MixWay {
+        MixWay { score, ratio, key_steps, ..Default::default() }
+    }
+
+    #[test]
+    fn levels_follow_the_thresholds() {
+        let at = |score| level(Some(&scored(score, 1.0, Some(0))), None);
+        assert_eq!(at(0.5), Level::Smooth);
+        assert_eq!(at(0.49), Level::Ok);
+        assert_eq!(at(0.35), Level::Ok);
+        assert_eq!(at(0.34), Level::Risky);
+        assert_eq!(level(Some(&scored(0.9, 1.0, None)), Some(CutWhy::Tempo)), Level::Risky);
+        assert_eq!(level(None, Some(CutWhy::RenderFailed)), Level::Risky);
+    }
+
+    #[test]
+    fn level_why_names_a_key_clash_and_a_tempo_jump() {
+        assert_eq!(level_why(Some(&scored(0.8, 1.0, Some(0))), None), None, "smooth needs no why");
+        assert_eq!(level_why(Some(&scored(0.4, 1.0, Some(3))), None), Some("key clash".into()));
+        assert_eq!(level_why(Some(&scored(0.4, 1.0, Some(2))), None), None);
+        assert_eq!(level_why(Some(&scored(0.4, 1.0 / 0.94, Some(1))), None), Some("tempo \u{2212}6%".into()));
+        assert_eq!(level_why(Some(&scored(0.4, 1.0 / 1.05, Some(1))), None), Some("tempo +5%".into()));
+        assert_eq!(level_why(None, Some(CutWhy::RunFull)), Some("run too long".into()));
+    }
 
     fn track(id: i64) -> RemoteTrack {
         RemoteTrack { id, title: format!("track {id}"), duration: Some(100), streamable: true, ..Default::default() }

@@ -673,7 +673,7 @@ impl Generator {
                 generator.produce(*seed, replace);
             }
             // Made by a newer Stelly, in a mode this one cannot make again.
-            Recipe::Other => {
+            Recipe::Other | Recipe::Steer { .. } => {
                 generator.status.set(Some("made by a newer version of Stelly: update to make it again".into()));
                 generator.failed.set(true);
             }
@@ -871,6 +871,7 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
         Recipe::Artist { name, seed: Some(seed), .. } => format!("{} radio from {}", artist_name(name), label(Some(*seed))),
         Recipe::Artist { name, seed: None, .. } => format!("{} radio", artist_name(name)),
         Recipe::Other => "A list made by a newer version of Stelly".into(),
+        Recipe::Steer { seed, .. } => format!("Steered from {}", label(Some(*seed))),
         Recipe::Path { a, b, even } => format!(
             "Path {} → {}{}",
             label(Some(*a)),

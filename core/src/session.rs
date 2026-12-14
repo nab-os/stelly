@@ -128,6 +128,19 @@ pub struct Session {
     /// `Session::is_locked`. Only tracks the queue holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locked: Vec<i64>,
+    /// Auto is on: the server replaces an unlocked track whose way in is
+    /// risky, and keeps the queue endless. Set by `Op::Auto`, which sets
+    /// `endless` with it. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// Which way the server steers the energy of what is unlocked ahead, if
+    /// it does. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer: Option<Steer>,
+    /// The track id of the last row steered so far, which a steering after
+    /// it goes on from. Cleared whenever `steer` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steered_to: Option<i64>,
     /// The last edits that can be undone, the latest last, at most
     /// `UNDO_KEPT` of them. The server's own: never sent, as every device
     /// needs only `undo_top` and `undo_len`, and never read, so a device's
@@ -190,6 +203,15 @@ pub struct Undo {
     pub ops: Vec<Op>,
     #[serde(default)]
     pub expect: Vec<(usize, i64)>,
+}
+
+/// Which way the energy of the queue is steered, see `Session::steer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Steer {
+    Calmer,
+    Hold,
+    More,
 }
 
 /// How a mixed queue cuts its tracks into each other, see `Session::mixed`.
@@ -312,6 +334,7 @@ impl Recipe {
                 Recipe::Artist { artist: *artist, name: name.clone(), seed: Some(last), skip: 0 }
             }
             Recipe::Neighbours { .. } => Recipe::Neighbours { seed: last },
+            Recipe::Steer { steer, .. } => Recipe::Steer { seed: last, steer: *steer, from_energy: None },
             // A mode this build cannot make goes on as radio, as one with
             // nowhere further to go does.
             Recipe::Radio { .. } | Recipe::Path { .. } | Recipe::Other => Recipe::Radio { seed: last },
@@ -658,6 +681,13 @@ pub enum Op {
     SkipGroup { group: u64 },
     /// Keep the queue going, or stop doing so, see `Session::endless`.
     Endless { on: bool },
+    /// Turn Auto on or off, see `Session::auto`, which also makes the queue
+    /// endless, or not.
+    Auto { on: bool },
+    /// Steer the energy of what is queued, or stop, see `Session::steer`.
+    Steer { steer: Option<Steer> },
+    /// The server's own: how far steering has got, see `Session::steered_to`.
+    Steered { to: i64 },
     /// Mix every two neighbours of the queue, or stop doing so, see
     /// `Session::mixed`.
     Mixed { on: bool },
@@ -806,6 +836,8 @@ impl Op {
                 | Op::Uncrate { .. }
                 | Op::PlanUntil { .. }
                 | Op::Pin { .. }
+                | Op::Auto { .. }
+                | Op::Steer { .. }
                 | Op::Undo
         )
     }
@@ -1043,6 +1075,15 @@ impl Session {
                 }
             }
             Op::Endless { on } => self.endless = on,
+            Op::Auto { on } => {
+                self.auto = on;
+                self.endless = on;
+            }
+            Op::Steer { steer } => {
+                self.steer = steer;
+                self.steered_to = None;
+            }
+            Op::Steered { to } => self.steered_to = Some(to),
             Op::Mixed { on } => {
                 self.mixed = on;
                 if !on {
@@ -2656,6 +2697,58 @@ mod tests {
         let group: Group = serde_json::from_str(r#"{"id":4,"kind":{"kind":"generated","recipe":{"mode":"jukebox","seed":7}},"tracks":[7]}"#).unwrap();
         assert_eq!(group.kind, GroupKind::Generated { recipe: Recipe::Other });
         assert_eq!(Recipe::Other.carried_on(7), Recipe::Radio { seed: 7 });
+    }
+
+    #[test]
+    fn auto_on_makes_the_queue_endless_and_off_stops_it() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Auto { on: true });
+        assert!(session.auto && session.endless);
+        apply(&mut session, Op::Auto { on: false });
+        assert!(!session.auto && !session.endless);
+    }
+
+    #[test]
+    fn steer_clears_how_far_it_had_steered() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
+        apply(&mut session, Op::Steered { to: 3 });
+        assert_eq!((session.steer, session.steered_to), (Some(Steer::More), Some(3)));
+        apply(&mut session, Op::Steer { steer: Some(Steer::Calmer) });
+        assert_eq!((session.steer, session.steered_to), (Some(Steer::Calmer), None));
+        apply(&mut session, Op::Steer { steer: None });
+        assert_eq!(session.steer, None);
+    }
+
+    /// Review Focus 5: an older build reads a session with the new fields.
+    #[test]
+    fn a_session_with_auto_and_steer_reads_in_an_older_shape() {
+        #[derive(Deserialize)]
+        struct Older {
+            queue: Vec<RemoteTrack>,
+            endless: bool,
+        }
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Auto { on: true });
+        apply(&mut session, Op::Steer { steer: Some(Steer::Hold) });
+        apply(&mut session, Op::Steered { to: 2 });
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.contains("\"auto\":true") && json.contains("\"steer\":\"hold\"") && json.contains("\"steered_to\":2"));
+        let older: Older = serde_json::from_str(&json).unwrap();
+        assert!(older.endless);
+        assert_eq!(older.queue.len(), 2);
+        let again: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!((again.auto, again.steer, again.steered_to), (true, Some(Steer::Hold), Some(2)));
+    }
+
+    #[test]
+    fn an_unknown_recipe_still_reads_as_other() {
+        let group: Group = serde_json::from_str(r#"{"id":4,"kind":{"kind":"generated","recipe":{"mode":"steer-sideways","seed":7}},"tracks":[7]}"#).unwrap();
+        assert_eq!(group.kind, GroupKind::Generated { recipe: Recipe::Other });
+        let steer = Recipe::Steer { seed: 7, steer: Steer::More, from_energy: Some(0.4) };
+        let json = serde_json::to_string(&steer).unwrap();
+        assert_eq!(serde_json::from_str::<Recipe>(&json).unwrap(), steer);
+        assert_eq!(steer.carried_on(9), Recipe::Steer { seed: 9, steer: Steer::More, from_energy: None });
     }
 
     #[test]

@@ -961,6 +961,7 @@ fn heading(recipe: &Recipe) -> (Element, String) {
             return (Mode::Artist.icon(), format!("{} radio · {from}", super::generate::artist_name(name)));
         }
         Recipe::Other => (Mode::Radio, "a newer Stelly's".into()),
+        Recipe::Steer { seed, .. } => (Mode::Radio, title_for(*seed)),
         Recipe::Path { a, b, .. } => (Mode::Path, format!("{} → {}", title_for(*a), title_for(*b))),
         Recipe::Drift { seed, phrase } => (Mode::Drift, format!("{} → “{phrase}”", title_for(*seed))),
         Recipe::Mood { phrase } => (Mode::Mood, format!("“{phrase}”")),

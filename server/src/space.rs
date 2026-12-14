@@ -421,6 +421,8 @@ impl SpaceService {
             }
             // A mode only a newer build knows: nothing to make here.
             (Recipe::Other, _) => Vec::new(),
+            // Made by the steer keeper, not here.
+            (Recipe::Steer { .. }, _) => Vec::new(),
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
             (Recipe::Path { a, b, even: false }, _) => navigator.graph_path(*a, *b, 16, count, PATH_BUDGET),
             (Recipe::Drift { seed, .. }, Some(embedding)) => {

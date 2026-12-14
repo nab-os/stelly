@@ -2,6 +2,7 @@
 
 pub use crate::api::Step;
 use crate::api::Shape;
+use crate::session::Steer;
 use crate::atlas::Atlas;
 use crate::db::Catalog;
 use crate::space::{dot, dots, pool, ranked, Request, WeightedSpace};
@@ -94,6 +95,10 @@ pub const WAVE_PULL: f32 = 0.75;
 /// How many tracks around its start a wave measures energy against, when
 /// it measures it locally.
 const WAVE_LOCAL: usize = 500;
+
+/// How far from its start a held walk's energy may stray before it is pulled
+/// back, in percentile.
+const HOLD_BAND: f32 = 0.05;
 
 /// How many of the tracks nearest its start a wave may open on.
 const WAVE_OPENERS: usize = 64;
@@ -502,7 +507,7 @@ impl Navigator {
             let aimed = aim.and_then(|aim| Some((aim, *aim.targets.get(walk.chosen.len())?)));
             if let Some((aim, target)) = aimed {
                 for (score, &energy) in sims.iter_mut().zip(aim.energy) {
-                    *score -= aim.strength * (energy - target).abs();
+                    *score -= aim.cost(energy, target);
                 }
             }
 
@@ -514,7 +519,7 @@ impl Navigator {
             let Some(pick) = pick else { break };
             // The pulls and the aim only steer: what is reported is the
             // similarity as it always was, the artist penalty in it.
-            let steered = aimed.map_or(0.0, |(aim, target)| aim.strength * (aim.energy[pick] - target).abs());
+            let steered = aimed.map_or(0.0, |(aim, target)| aim.cost(aim.energy[pick], target));
             walk.push(self, pick, Some(sims[pick] + pulls[pick] + steered));
         }
     }
@@ -721,7 +726,7 @@ impl Navigator {
             .iter()
             .map(|&e| (1.0 - reach) * crate::energy::rank_in(&local, e) + reach * e)
             .collect();
-        let aim = Aim { energy: &felt, targets: &targets, strength: WAVE_PULL };
+        let aim = Aim { energy: &felt, targets: &targets, strength: WAVE_PULL, slack: 0.0 };
 
         // The opener: the nearest calm one, the anchor itself if it is calm.
         let pulls = self.pulls(history);
@@ -762,6 +767,47 @@ impl Navigator {
             None => self.walk_on(&mut walk, count, artist_penalty, &pulls, None, Some(&aim), c),
         }
         walk.steps(self)
+    }
+
+    /// Tracks that steer the energy on from `seed`, `count` of them, not
+    /// counting the seed: each one aimed a step calmer or higher than the
+    /// last, or level, see `energy::steered_targets`. `energy` is the
+    /// percentile of each track, and the walk starts at `from_energy`, the
+    /// seed's own when `None`. Holding keeps within `HOLD_BAND` of the
+    /// start, off which the wave's pull is doubled. Empty when the seed is
+    /// not in the space or is hidden.
+    #[allow(clippy::too_many_arguments)]
+    pub fn steered(
+        &self,
+        seed: i64,
+        steer: Steer,
+        from_energy: Option<f32>,
+        count: usize,
+        artist_penalty: f32,
+        history: &History,
+        energy: &[f32],
+        c: &Constraints,
+    ) -> Vec<Step> {
+        let _request = Request::start();
+        let n = self.space.n_tracks;
+        if energy.len() != n || count == 0 {
+            return Vec::new();
+        }
+        let Some(start) = self.index_of.get(&seed).copied().filter(|&i| !self.catalog.is_blocked(i)) else {
+            return Vec::new();
+        };
+        let from = from_energy.unwrap_or(energy[start]);
+        // The seed stands at step 0, so the walk aims from step 1.
+        let mut targets = vec![from];
+        targets.extend(crate::energy::steered_targets(from, steer, count));
+        let aim = match steer {
+            Steer::Hold => Aim { energy, targets: &targets, strength: 2.0 * WAVE_PULL, slack: HOLD_BAND },
+            Steer::Calmer | Steer::More => Aim { energy, targets: &targets, strength: WAVE_PULL, slack: 0.0 },
+        };
+        let pulls = self.pulls(history);
+        let mut walk = Walk::new(self, &[start]);
+        self.walk_on(&mut walk, count + 1, artist_penalty, &pulls, None, Some(&aim), c);
+        walk.steps(self).into_iter().skip(1).collect()
     }
 
     /// The rows a listener knows, each with how well, see `KNOWN_TRACK`:
@@ -1389,6 +1435,15 @@ struct Aim<'a> {
     energy: &'a [f32],
     targets: &'a [f32],
     strength: f32,
+    /// How far off the target costs nothing.
+    slack: f32,
+}
+
+impl Aim<'_> {
+    /// What a track of `energy` costs, aiming at `target`.
+    fn cost(&self, energy: f32, target: f32) -> f32 {
+        self.strength * ((energy - target).abs() - self.slack).max(0.0)
+    }
 }
 
 struct Walk {
@@ -2046,6 +2101,28 @@ mod tests {
             .iter()
             .map(|step| nav.index_of[&step.track.track_id])
             .collect()
+    }
+
+    #[test]
+    fn a_steered_walk_rises_for_more_energy() {
+        use crate::session::Steer;
+        let (nav, energy) = energetic(400);
+        let seed = (0..400).find(|&i| energy[i] > 0.25 && energy[i] < 0.35).unwrap();
+        let walk = |steer| -> Vec<f32> {
+            nav.steered(1000 + seed as i64, steer, None, 30, 0.0, &History::default(), &energy, &loose())
+                .iter()
+                .map(|step| energy[nav.index_of[&step.track.track_id]])
+                .collect()
+        };
+        let mean = |rows: &[f32]| rows.iter().sum::<f32>() / rows.len() as f32;
+        let more = walk(Steer::More);
+        assert_eq!(more.len(), 30);
+        assert!(mean(&more[20..]) > mean(&more[..10]), "{more:?}");
+        let calmer = walk(Steer::Calmer);
+        assert!(mean(&calmer[20..]) < mean(&calmer[..10]), "{calmer:?}");
+        let hold = walk(Steer::Hold);
+        assert!(hold.iter().all(|e| (e - energy[seed]).abs() < 0.2), "{hold:?}");
+        assert!(nav.steered(555, Steer::More, None, 5, 0.0, &History::default(), &energy, &loose()).is_empty());
     }
 
     #[test]
