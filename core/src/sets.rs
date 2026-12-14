@@ -388,6 +388,39 @@ impl SetDoc {
         Ok(())
     }
 
+    /// Puts `way` in as the way into its `to`, in place of any there, with
+    /// no new revision: what the server plans into an edit it makes.
+    pub fn set_way(&mut self, way: MixWay) {
+        self.plan.ways.retain(|existing| existing.to != way.to);
+        self.plan.ways.push(way);
+        self.sync_plan();
+    }
+
+    /// The first track of the run row `row` is in, whose tempo the run
+    /// plays at: back from the row while a way leads into it and no seam
+    /// splits the set there.
+    pub fn run_first(&self, row: usize) -> Option<i64> {
+        let mut at = row.min(self.tracks.len().checked_sub(1)?);
+        while at > 0 && !self.seams.contains(&at) && self.plan.ways.iter().any(|way| way.to == self.tracks[at].id) {
+            at -= 1;
+        }
+        Some(self.tracks[at].id)
+    }
+
+    /// The pairs of neighbouring rows, as track ids, with no way between
+    /// them now that were not such a pair in `before`: the ways an edit
+    /// dropped, or new neighbours it made, for the server to plan again.
+    /// A cut `before` already had stays one.
+    pub fn dropped_since(&self, before: &SetDoc) -> Vec<(i64, i64)> {
+        let has_way = |doc: &SetDoc, to: i64| doc.plan.ways.iter().any(|way| way.to == to);
+        let was_cut = |a: i64, b: i64| before.tracks.windows(2).any(|pair| pair[0].id == a && pair[1].id == b) && !has_way(before, b);
+        self.tracks
+            .windows(2)
+            .map(|pair| (pair[0].id, pair[1].id))
+            .filter(|&(a, b)| !has_way(self, b) && !was_cut(a, b))
+            .collect()
+    }
+
     fn row_of(&self, track: i64) -> Option<usize> {
         self.tracks.iter().position(|row| row.id == track)
     }
@@ -565,6 +598,25 @@ mod tests {
         let ways: Vec<Vec<i64>> = runs.iter().map(|run| run.ways.iter().map(|way| way.to).collect()).collect();
         assert_eq!(ways, vec![vec![2, 3], vec![], vec![6]]);
         assert!(render_runs(&SetDoc::default()).is_empty());
+    }
+
+    #[test]
+    fn an_edit_says_which_pairs_it_left_without_a_way() {
+        let mut before = doc(&[1, 2, 3, 4, 5]);
+        // A cut into 5 the set already had.
+        before.plan.ways.retain(|way| way.to != 5);
+        let mut after = before.clone();
+        after.apply(SetEdit::Remove { track: 2 }).unwrap();
+        assert_eq!(after.dropped_since(&before), vec![(1, 3)], "the cut into 5 stays one");
+        let mut placed = before.clone();
+        placed.apply(SetEdit::Place { track: 9, at: 2 }).unwrap();
+        assert_eq!(placed.dropped_since(&before), vec![(2, 9), (9, 3)]);
+        placed.set_way(way(9, 100.0, 0.0));
+        assert_eq!(placed.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![2, 9, 4], "in the order of the rows");
+        assert_eq!(placed.revision, before.revision + 1, "set_way is no edit of its own");
+        assert_eq!(placed.run_first(2), Some(1));
+        assert_eq!(placed.run_first(4), Some(3), "after the way dropped into 3");
+        assert_eq!(placed.run_first(5), Some(5), "after the cut");
     }
 
     fn doc(ids: &[i64]) -> SetDoc {

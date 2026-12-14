@@ -20,7 +20,7 @@ use crate::api::{Blend, MixBrief, MixState, MixWay, TrackMeta};
 use crate::ui::dj_ways::ranked;
 use crate::ui::mix_edit::Opening;
 use crate::ui::mix_next::{level_class, level_words};
-use crate::ui::mix_pick::SetPick;
+use crate::ui::mix_pick::{Picked, SetPick};
 use crate::ui::mix_preview::{use_previews, Hear, HearLine};
 use crate::ui::screens::use_mix_state;
 use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
@@ -77,11 +77,23 @@ pub fn blend_edit(from: i64, way: &MixWay, blend: Blend) -> SetEdit {
 /// plays at: back from the row while a way leads into it and no seam
 /// splits the set there.
 pub fn run_first(doc: &SetDoc, row: usize) -> Option<i64> {
-    let mut at = row.min(doc.tracks.len().checked_sub(1)?);
-    while at > 0 && !doc.seams.contains(&at) && doc.plan.ways.iter().any(|way| way.to == doc.tracks[at].id) {
-        at -= 1;
+    doc.run_first(row)
+}
+
+/// The edits that swap `to`, at row `at` after `from`, for the track
+/// `picked`, with `after` the row after it: the new one put in and the old
+/// one taken out, then the picker's ways into and out of it, those it was
+/// weighed by, in place of the best ones the server plans there.
+pub fn swap_edits(from: i64, to: i64, at: usize, after: Option<i64>, picked: Picked) -> Vec<SetEdit> {
+    let track = picked.id;
+    let mut edits = vec![SetEdit::Place { track, at }, SetEdit::Remove { track: to }];
+    if let Some(way) = picked.into {
+        edits.push(SetEdit::Way { from, to: track, way: MixWay { to: track, ..way } });
     }
-    Some(doc.tracks[at].id)
+    if let (Some(after), Some(way)) = (after, picked.out) {
+        edits.push(SetEdit::Way { from: track, to: after, way: MixWay { to: after, ..way } });
+    }
+    edits
 }
 
 /// A time into the set, as a clock time with a slot, else from 0:00.
@@ -179,9 +191,9 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 heading: format!("In place of {to_title}"),
                 place,
                 anchor,
-                chosen: move |track: i64| {
+                chosen: move |picked: Picked| {
                     swapping.set(false);
-                    prepping.edits(vec![SetEdit::Place { track, at }, SetEdit::Remove { track: to }]);
+                    prepping.edits(swap_edits(from, to, at, after, picked));
                 },
                 close: move |_| swapping.set(false),
             }
@@ -295,6 +307,22 @@ mod tests {
         let mut chosen = way(2, 180.0, 0.0, 0.6);
         chosen.blend = Some(Blend::Crossfade);
         SetDoc { tracks, plan: MixPlan { tracks: vec![1, 2, 3], ways: vec![chosen, way(3, 200.0, 16.0, 0.7)], ..MixPlan::default() }, ..set() }
+    }
+
+    #[test]
+    fn a_swap_sends_the_pickers_ways_in_and_out() {
+        let mut doc = three();
+        let (into, out) = (way(0, 170.0, 8.0, 0.7), way(0, 190.0, 24.0, 0.65));
+        let edits = swap_edits(1, 2, 1, Some(3), Picked { id: 9, into: Some(into.clone()), out: Some(out.clone()) });
+        for edit in edits {
+            doc.apply(edit).unwrap();
+        }
+        assert_eq!(doc.plan.tracks, vec![1, 9, 3]);
+        assert_eq!(doc.plan.ways, vec![MixWay { to: 9, ..into }, MixWay { to: 3, ..out }]);
+        // One that doesn't mix there goes in as a cut either side, for the
+        // server to plan what it can.
+        let edits = swap_edits(1, 2, 1, Some(3), Picked { id: 9, into: None, out: None });
+        assert_eq!(edits, vec![SetEdit::Place { track: 9, at: 1 }, SetEdit::Remove { track: 2 }]);
     }
 
     #[tokio::test]

@@ -29,7 +29,7 @@ use stelly_core::sets::{Curve, SetEdit};
 const MOVE_SLOP: f32 = 4.0;
 
 /// The edit a block of `track` dragged to `x` makes: an anchor where it was
-/// let go.
+/// let go, which the set is drafted again around.
 pub fn moved(laid: &Layout, track: i64, x: f32) -> SetEdit {
     SetEdit::Move { track, to_minute: laid.minute_at(x) }
 }
@@ -121,7 +121,7 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
             return;
         }
         if let Some(block) = dropping.blocks.iter().find(|block| block.track == track) {
-            prepping.edit(moved(&dropping, track, block.x + dx));
+            prepping.edit_then_draft(moved(&dropping, track, block.x + dx));
         }
     };
     // Letting go of a handle that was not moved changes nothing.

@@ -41,7 +41,16 @@ use std::collections::HashMap;
 #[derive(Clone, PartialEq)]
 enum Put {
     Queue { group: u64, spot: Spot },
-    Chosen(EventHandler<i64>),
+    Chosen(EventHandler<Picked>),
+}
+
+/// A track picked for a set's spot, with the ways the picker weighed it
+/// by, into it and out of it, where it mixes there.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Picked {
+    pub id: i64,
+    pub into: Option<MixWay>,
+    pub out: Option<MixWay>,
 }
 
 /// The spot a track is being picked for, and its segment: one at a time.
@@ -134,7 +143,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
 /// `opened`'s two tracks, and a search, any track not in `opened.except`
 /// handed to `chosen`. `anchor` is the track whose tempo the run plays at.
 #[component]
-pub fn SetPick(opened: Opening, heading: String, place: String, anchor: Option<i64>, chosen: EventHandler<i64>, close: EventHandler<()>) -> Element {
+pub fn SetPick(opened: Opening, heading: String, place: String, anchor: Option<i64>, chosen: EventHandler<Picked>, close: EventHandler<()>) -> Element {
     rsx! {
         PickBody { opened, heading, place, anchor, put: Put::Chosen(chosen), close }
     }
@@ -323,7 +332,8 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                         title: if fits { "put it in the set here" } else { "put it in the set here, cut rather than mixed" },
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
-                            chosen.call(id);
+                            let (into, out) = if fits { (into.clone(), out.clone()) } else { (None, None) };
+                            chosen.call(Picked { id, into, out });
                         },
                         "choose"
                     }

@@ -114,8 +114,20 @@ pub async fn send<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result
 /// Gives the set a new curve and, once that is saved, drafts it again to
 /// follow it; a set changed meanwhile is reloaded and not drafted.
 pub async fn reshape<S: SetStore>(store: &S, doc: &SetDoc, curve: Curve) -> Result<(SetDoc, Option<&'static str>)> {
-    let (doc, said) = send(store, doc, SetEdit::Curve { curve: Some(curve) }).await?;
-    if said.is_none() {
+    edit_then_draft(store, doc, SetEdit::Curve { curve: Some(curve) }).await
+}
+
+/// Whether the set has what a draft needs, a slot and a curve.
+pub fn draftable(doc: &SetDoc) -> bool {
+    doc.slot.is_some() && doc.curve.is_some()
+}
+
+/// Makes `edit` and, once it is saved, drafts the set again around it, as
+/// a curve reshaped or a track moved to a time asks; a set changed
+/// meanwhile is reloaded and not drafted, nor one with no slot to draft.
+pub async fn edit_then_draft<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result<(SetDoc, Option<&'static str>)> {
+    let (doc, said) = send(store, doc, edit).await?;
+    if said.is_none() && draftable(&doc) {
         store.draft(doc.id, doc.revision).await?;
     }
     Ok((doc, said))
@@ -293,14 +305,20 @@ impl Prepping {
     /// Gives the open set a new curve, then drafts it to follow it, the two
     /// one undo step.
     pub fn reshape(self, curve: Curve) {
+        self.edit_then_draft(SetEdit::Curve { curve: Some(curve) });
+    }
+
+    /// Makes `edit` to the open set, then drafts it again around it, the
+    /// two one undo step: see `edit_then_draft`.
+    pub fn edit_then_draft(self, edit: SetEdit) {
         let mut this = self;
         spawn(async move {
             let saving = SAVING.lock().await;
             let Some(doc) = this.doc.peek().clone() else { return };
             let mut undo = undo_of(doc.id);
-            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![SetEdit::Curve { curve: Some(curve) }]).await;
+            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
             keep_undo(doc.id, undo);
-            let reshaped = said.is_none();
+            let reshaped = said.is_none() && draftable(&now);
             let (id, revision) = (now.id, now.revision);
             this.settle(now, said);
             drop(saving);
@@ -657,6 +675,24 @@ pub(super) mod tests {
         let (doc, said) = reshape(&store, &set(), curve.clone()).await.unwrap();
         assert_eq!((doc.curve, doc.revision, said), (Some(curve), 6, None));
         assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
+    }
+
+    /// A block dragged to a new time is an anchor there, and the night is
+    /// drafted again around it, so it moves rather than snapping back
+    /// with a cut either side.
+    #[tokio::test]
+    async fn moving_a_track_drafts_the_set_around_it() {
+        let tracks = (1..=3).map(|id| stelly_core::sets::SetTrack { id, open: true, ..Default::default() }).collect();
+        let doc = SetDoc { tracks, ..set() };
+        let store = Fake::new(doc.clone());
+        let (moved, said) = edit_then_draft(&store, &doc, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
+        assert_eq!((moved.revision, said), (6, None));
+        assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
+        // Without a slot there is nothing to draft towards.
+        let unslotted = SetDoc { slot: None, ..doc };
+        let store = Fake::new(unslotted.clone());
+        edit_then_draft(&store, &unslotted, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
+        assert_eq!(*store.asked.borrow(), ["edit at 5"]);
     }
 
     #[tokio::test]
