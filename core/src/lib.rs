@@ -11,6 +11,7 @@ pub mod mixing;
 pub mod recording;
 pub mod phrases;
 pub mod session;
+pub mod sets;
 pub mod vectors;
 
 #[cfg(feature = "engine")]

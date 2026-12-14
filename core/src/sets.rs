@@ -1,0 +1,578 @@
+//! A set as a document: when and how long it is played (its slot), the
+//! energy it should follow (its curve), the crate it is drafted from with
+//! the tracks pinned to a time of night, the tracks it ended up with and
+//! the transitions between them, and the edits that change any of it. The
+//! server stores and drafts these; the apps show and edit them.
+
+use serde::{Deserialize, Serialize};
+
+use crate::api::{MixPlan, MixWay};
+use crate::mixing::UNKNOWN_LENGTH;
+
+const DAY_MINUTES: u32 = 24 * 60;
+
+/// The part of a night a set is played in. Times are minutes after local
+/// midnight on `date`, so an `end` at or before `start` is the next day.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Slot {
+    /// The day the slot starts, `YYYY-MM-DD`; absent for a set with no day.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub date: Option<String>,
+    pub start: u16,
+    pub end: u16,
+    /// Local time minus UTC, in minutes, where the set is played.
+    pub utc_offset: i32,
+}
+
+impl Slot {
+    /// Minutes the slot lasts; an `end` at or before the `start` is the
+    /// next day's, and equal times are a whole day.
+    pub fn length(&self) -> u32 {
+        let (start, end) = (u32::from(self.start), u32::from(self.end));
+        if end > start {
+            end - start
+        } else {
+            end + DAY_MINUTES - start
+        }
+    }
+
+    /// Minutes into the slot at the unix time `unix` (seconds), or `None`
+    /// before it starts, or when the slot has no valid day to count from.
+    pub fn minute_at(&self, unix: i64) -> Option<u32> {
+        let days = days_from_date(self.date.as_deref()?)?;
+        let start = days * 86_400 + i64::from(self.start) * 60 - i64::from(self.utc_offset) * 60;
+        let since = unix - start;
+        (since >= 0).then_some((since / 60) as u32)
+    }
+}
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date, `None` when it is not one.
+fn days_from_date(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let shifted = (month + 9) % 12;
+    let day_of_year = (153 * shifted + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Some(era * 146_097 + day_of_era - 719_468)
+}
+
+/// The shape of the night's energy a curve starts from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Shape {
+    #[default]
+    WarmUpPeakClose,
+    Steady,
+    BuildAllNight,
+    TwoPeaks,
+}
+
+/// How many handles a curve has, at least and at most.
+pub const CURVE_POINTS: std::ops::RangeInclusive<usize> = 3..=7;
+/// The least the neighbouring handles of a curve are apart, of the slot.
+const POINT_GAP: f32 = 0.01;
+
+/// The energy a set follows over its slot: handles at a place in the slot
+/// (0..1) and an energy (0..1), joined by a smooth line.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Curve {
+    pub points: Vec<(f32, f32)>,
+}
+
+impl Curve {
+    /// The curve of a shape: three to seven handles.
+    pub fn preset(shape: Shape) -> Curve {
+        let points: &[(f32, f32)] = match shape {
+            Shape::WarmUpPeakClose => &[(0.0, 0.3), (0.2, 0.45), (0.55, 0.9), (0.8, 0.75), (1.0, 0.35)],
+            Shape::Steady => &[(0.0, 0.6), (0.5, 0.6), (1.0, 0.6)],
+            Shape::BuildAllNight => &[(0.0, 0.25), (0.35, 0.45), (0.7, 0.75), (1.0, 0.95)],
+            Shape::TwoPeaks => &[(0.0, 0.3), (0.2, 0.85), (0.45, 0.5), (0.75, 0.9), (1.0, 0.4)],
+        };
+        Curve { points: points.to_vec() }
+    }
+
+    /// Whether it can be a set's curve: three to seven handles, in range
+    /// and in order.
+    pub fn is_valid(&self) -> bool {
+        CURVE_POINTS.contains(&self.points.len())
+            && self.points.iter().all(|&(x, e)| (0.0..=1.0).contains(&x) && (0.0..=1.0).contains(&e))
+            && self.points.windows(2).all(|pair| pair[0].0 < pair[1].0)
+    }
+
+    /// The energy at `x` (0..1 of the slot): a cubic that passes through
+    /// every handle and never overshoots between two, so a peak is a
+    /// handle and not a bulge. Clamped to 0..1; flat beyond the ends.
+    pub fn at(&self, x: f32) -> f32 {
+        let points = &self.points;
+        let (first, last) = match (points.first(), points.last()) {
+            (Some(first), Some(last)) => (*first, *last),
+            _ => return 0.0,
+        };
+        if points.len() == 1 || x <= first.0 {
+            return first.1.clamp(0.0, 1.0);
+        }
+        if x >= last.0 {
+            return last.1.clamp(0.0, 1.0);
+        }
+        let i = points.windows(2).position(|pair| x < pair[1].0).unwrap_or(points.len() - 2);
+        let (x0, y0) = points[i];
+        let (x1, y1) = points[i + 1];
+        let width = x1 - x0;
+        let t = (x - x0) / width;
+        let (m0, m1) = (self.slope(i) * width, self.slope(i + 1) * width);
+        let (t2, t3) = (t * t, t * t * t);
+        let y = (2.0 * t3 - 3.0 * t2 + 1.0) * y0
+            + (t3 - 2.0 * t2 + t) * m0
+            + (-2.0 * t3 + 3.0 * t2) * y1
+            + (t3 - t2) * m1;
+        y.clamp(0.0, 1.0)
+    }
+
+    /// The slope at handle `i`, Fritsch-Carlson: zero at a peak or a dip,
+    /// else the harmonic mean of the two sides, which keeps it monotone.
+    fn slope(&self, i: usize) -> f32 {
+        let p = &self.points;
+        let secant = |a: usize| (p[a + 1].1 - p[a].1) / (p[a + 1].0 - p[a].0);
+        if i == 0 {
+            return secant(0);
+        }
+        if i == p.len() - 1 {
+            return secant(i - 1);
+        }
+        let (before, after) = (secant(i - 1), secant(i));
+        if before * after <= 0.0 {
+            0.0
+        } else {
+            let (w0, w1) = (p[i + 1].0 - p[i].0, p[i].0 - p[i - 1].0);
+            let (a, b) = (2.0 * w0 + w1, w0 + 2.0 * w1);
+            (a + b) / (a / before + b / after)
+        }
+    }
+
+    /// Moves handle `i` to `x` and `e`, both kept in 0..1 and `x` between
+    /// its neighbours so the handles stay in order. An `i` past the last
+    /// handle changes nothing.
+    pub fn set_point(&mut self, i: usize, x: f32, e: f32) {
+        if i >= self.points.len() {
+            return;
+        }
+        let lowest = if i == 0 { 0.0 } else { self.points[i - 1].0 + POINT_GAP };
+        let highest = if i + 1 == self.points.len() { 1.0 } else { self.points[i + 1].0 - POINT_GAP };
+        let x = x.clamp(0.0, 1.0).clamp(lowest, highest.max(lowest));
+        self.points[i] = (x, e.clamp(0.0, 1.0));
+    }
+}
+
+/// A track in a set's crate, the tracks it is drafted from, optionally
+/// pinned to a time of the night.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct CrateEntry {
+    pub track: i64,
+    /// The minute into the slot the track is asked to be playing at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub anchor: Option<u32>,
+}
+
+/// A track of the set as drafted or edited.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetTrack {
+    pub id: i64,
+    /// Put there by hand, so a new draft keeps it.
+    pub mine: bool,
+    /// A new draft may swap it; the opposite of locked.
+    pub open: bool,
+    /// For an anchor, the minute into the slot it is asked to play at.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<u32>,
+}
+
+/// A set: what is stored, listed, planned on Prep and started in Live.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetDoc {
+    pub id: i64,
+    pub name: String,
+    /// Counts the edits made; an edit made against an older one is refused.
+    pub revision: u64,
+    pub slot: Option<Slot>,
+    pub curve: Option<Curve>,
+    pub crate_tracks: Vec<CrateEntry>,
+    /// Draft from the crate alone, not from the whole library.
+    pub crate_only: bool,
+    pub tracks: Vec<SetTrack>,
+    /// The transitions: `plan.tracks` mirrors `tracks`, and each way is
+    /// the one into its `to`, in the order of the tracks. A way is missing
+    /// where an edit dropped it, to be planned again.
+    pub plan: MixPlan,
+    /// Crate tracks that mix with nothing in the set.
+    pub doesnt_fit: Vec<i64>,
+    /// Minutes the set falls short of its slot, when it does.
+    pub short_by: Option<u32>,
+    /// Rows where a new run starts; empty for a set of one run.
+    pub seams: Vec<usize>,
+    /// Seconds each track plays for, as `tracks`, where the server knows.
+    pub lengths: Vec<Option<f64>>,
+    pub opened_at: i64,
+    pub created_at: i64,
+}
+
+/// One change to a set, applied to the document only: planning what the
+/// change leaves open is the server's.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "edit", rename_all = "kebab-case")]
+pub enum SetEdit {
+    Rename { name: String },
+    Slot { slot: Option<Slot> },
+    Curve { curve: Option<Curve> },
+    CrateAdd { track: i64, anchor: Option<u32> },
+    CrateRemove { track: i64 },
+    CratePin { track: i64, anchor: Option<u32> },
+    CrateOnly { on: bool },
+    /// Asks the track to play at a minute of the slot, which makes it an
+    /// anchor of its own.
+    Move { track: i64, to_minute: u32 },
+    /// Puts the track at row `at`, from wherever it is or from outside.
+    Place { track: i64, at: usize },
+    Remove { track: i64 },
+    Lock { track: i64, open: bool },
+    /// Chooses the way from one track into the next by hand.
+    Way { from: i64, to: i64, way: MixWay },
+    /// Restores a whole document, which is what undo does.
+    Replace { doc: Box<SetDoc> },
+}
+
+impl SetDoc {
+    /// Makes the edit, or says why it can't be made and leaves the document
+    /// as it was. A successful edit bumps `revision`.
+    pub fn apply(&mut self, edit: SetEdit) -> Result<(), &'static str> {
+        match edit {
+            SetEdit::Rename { name } => {
+                let name = name.trim();
+                if name.is_empty() {
+                    return Err("a set needs a name");
+                }
+                self.name = name.to_string();
+            }
+            SetEdit::Slot { slot } => {
+                if let Some(slot) = &slot {
+                    if u32::from(slot.start) >= DAY_MINUTES || u32::from(slot.end) >= DAY_MINUTES {
+                        return Err("a slot's times are within a day");
+                    }
+                    if slot.date.as_deref().is_some_and(|date| days_from_date(date).is_none()) {
+                        return Err("a slot's date is YYYY-MM-DD");
+                    }
+                }
+                self.slot = slot;
+            }
+            SetEdit::Curve { curve } => {
+                if curve.as_ref().is_some_and(|curve| !curve.is_valid()) {
+                    return Err("a curve has three to seven handles in order");
+                }
+                self.curve = curve;
+            }
+            SetEdit::CrateAdd { track, anchor } => {
+                if self.crate_tracks.iter().any(|entry| entry.track == track) {
+                    return Err("already in the crate");
+                }
+                self.crate_tracks.push(CrateEntry { track, anchor });
+            }
+            SetEdit::CrateRemove { track } => {
+                let before = self.crate_tracks.len();
+                self.crate_tracks.retain(|entry| entry.track != track);
+                if self.crate_tracks.len() == before {
+                    return Err("not in the crate");
+                }
+            }
+            SetEdit::CratePin { track, anchor } => {
+                let entry = self.crate_tracks.iter_mut().find(|entry| entry.track == track).ok_or("not in the crate")?;
+                entry.anchor = anchor;
+                if let Some(row) = self.tracks.iter_mut().find(|row| row.id == track) {
+                    row.asked_at = anchor;
+                }
+            }
+            SetEdit::CrateOnly { on } => self.crate_only = on,
+            SetEdit::Move { track, to_minute } => {
+                let row = self.tracks.iter_mut().find(|row| row.id == track).ok_or("not in the set")?;
+                row.asked_at = Some(to_minute);
+                row.mine = true;
+                match self.crate_tracks.iter_mut().find(|entry| entry.track == track) {
+                    Some(entry) => entry.anchor = Some(to_minute),
+                    None => self.crate_tracks.push(CrateEntry { track, anchor: Some(to_minute) }),
+                }
+                self.drop_ways_of(&[track]);
+            }
+            SetEdit::Place { track, at } => {
+                let mut row = match self.row_of(track) {
+                    Some(from) => self.take_row(from),
+                    None => SetTrack { id: track, open: true, ..SetTrack::default() },
+                };
+                row.mine = true;
+                let at = at.min(self.tracks.len());
+                self.drop_ways_of(&[track]);
+                self.insert_row(at, row);
+            }
+            SetEdit::Remove { track } => {
+                let from = self.row_of(track).ok_or("not in the set")?;
+                self.take_row(from);
+                self.drop_ways_of(&[track]);
+            }
+            SetEdit::Lock { track, open } => {
+                self.tracks.iter_mut().find(|row| row.id == track).ok_or("not in the set")?.open = open;
+            }
+            SetEdit::Way { from, to, mut way } => {
+                let at = self.row_of(from).ok_or("not in the set")?;
+                if self.tracks.get(at + 1).map(|row| row.id) != Some(to) {
+                    return Err("those two are not next to each other");
+                }
+                way.to = to;
+                self.plan.ways.retain(|existing| existing.to != to);
+                self.plan.ways.push(way);
+            }
+            SetEdit::Replace { doc } => {
+                let revision = self.revision;
+                *self = *doc;
+                self.revision = revision;
+            }
+        }
+        self.sync_plan();
+        self.revision += 1;
+        Ok(())
+    }
+
+    fn row_of(&self, track: i64) -> Option<usize> {
+        self.tracks.iter().position(|row| row.id == track)
+    }
+
+    /// Drops the ways into and out of a track, wherever it is: its own and
+    /// the ones into the rows around it, which the server plans again.
+    fn drop_ways_of(&mut self, touched: &[i64]) {
+        // A way into a track is out of the one before it, so the track
+        // after each touched row loses its way too.
+        let mut dropped: Vec<i64> = touched.to_vec();
+        for &track in touched {
+            if let Some(at) = self.row_of(track) {
+                dropped.extend(self.tracks.get(at + 1).map(|row| row.id));
+            }
+        }
+        self.plan.ways.retain(|way| !dropped.contains(&way.to));
+    }
+
+    /// Takes row `at` out, with the length and seam bookkeeping.
+    fn take_row(&mut self, at: usize) -> SetTrack {
+        // The track after it loses the way out of it.
+        if let Some(next) = self.tracks.get(at + 1).map(|row| row.id) {
+            self.plan.ways.retain(|way| way.to != next);
+        }
+        if self.lengths.len() == self.tracks.len() {
+            self.lengths.remove(at);
+        }
+        let row = self.tracks.remove(at);
+        let rows = self.tracks.len();
+        for seam in &mut self.seams {
+            if *seam > at {
+                *seam -= 1;
+            }
+        }
+        self.seams.retain(|&seam| seam > 0 && seam < rows);
+        self.seams.sort_unstable();
+        self.seams.dedup();
+        row
+    }
+
+    fn insert_row(&mut self, at: usize, row: SetTrack) {
+        if self.lengths.len() == self.tracks.len() {
+            self.lengths.insert(at, None);
+        }
+        self.tracks.insert(at, row);
+        for seam in &mut self.seams {
+            if *seam >= at {
+                *seam += 1;
+            }
+        }
+        // The track now after it lost its way from the old neighbour.
+        if let Some(next) = self.tracks.get(at + 1).map(|row| row.id) {
+            self.plan.ways.retain(|way| way.to != next);
+        }
+    }
+
+    /// Makes the plan's tracks the document's, and its ways follow them in
+    /// order, those that no longer lead into a track of the set gone.
+    fn sync_plan(&mut self) {
+        self.plan.tracks = self.tracks.iter().map(|row| row.id).collect();
+        let order = |way: &MixWay| self.tracks.iter().position(|row| row.id == way.to);
+        let mut ways: Vec<(usize, MixWay)> =
+            self.plan.ways.drain(..).filter_map(|way| order(&way).filter(|&at| at > 0).map(|at| (at, way))).collect();
+        ways.sort_by_key(|(at, _)| *at);
+        self.plan.ways = ways.into_iter().map(|(_, way)| way).collect();
+    }
+}
+
+/// Each track's start in seconds from the slot's start (the first at 0,
+/// slot or none). A track with a way into the next starts the next where
+/// the way's mix-out point is, less how far into the next track the mix
+/// comes in; one without, a cut or the last, plays for its length in the
+/// document, or `UNKNOWN_LENGTH`.
+pub fn starts(doc: &SetDoc) -> Vec<f64> {
+    let mut starts = Vec::with_capacity(doc.tracks.len());
+    let mut start = 0.0;
+    for i in 0..doc.tracks.len() {
+        starts.push(start);
+        let way_out = doc.tracks.get(i + 1).and_then(|next| doc.plan.ways.iter().find(|way| way.to == next.id));
+        start += match way_out {
+            Some(way) => (way.out_at.0 - way.into_at.0).max(0.0),
+            None if doc.lengths.len() == doc.tracks.len() => doc.lengths[i].unwrap_or(UNKNOWN_LENGTH),
+            None => UNKNOWN_LENGTH,
+        };
+    }
+    starts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn doc(ids: &[i64]) -> SetDoc {
+        let tracks: Vec<SetTrack> = ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+        let ways = ids.windows(2).map(|pair| way(pair[1], 200.0, 0.0)).collect();
+        SetDoc {
+            id: 1,
+            name: "Friday".into(),
+            plan: MixPlan { tracks: ids.to_vec(), ways, ..MixPlan::default() },
+            tracks,
+            ..SetDoc::default()
+        }
+    }
+
+    fn way(to: i64, out: f64, into: f64) -> MixWay {
+        MixWay { to, out_at: (out, out + 15.0), into_at: (into, into + 15.0), ..MixWay::default() }
+    }
+
+    #[test]
+    fn a_slot_crossing_midnight_lasts_until_the_next_day() {
+        let slot = Slot { date: Some("2026-12-14".into()), start: 23 * 60, end: 2 * 60, utc_offset: 60 };
+        assert_eq!(slot.length(), 180);
+        // 2026-12-15 00:30 at UTC+1 is 2026-12-14 23:30 UTC.
+        let midnight = days_from_date("2026-12-15").unwrap() * 86_400;
+        let half_past = midnight + 30 * 60 - 60 * 60;
+        assert_eq!(slot.minute_at(half_past), Some(90));
+        assert_eq!(slot.minute_at(half_past - 3 * 3600), None);
+        let undated = Slot { date: None, ..slot };
+        assert_eq!(undated.minute_at(half_past), None);
+    }
+
+    #[test]
+    fn presets_have_three_to_seven_points_and_stay_in_range() {
+        for shape in [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks] {
+            let curve = Curve::preset(shape);
+            assert!(curve.is_valid(), "{shape:?}");
+            for step in 0..=100 {
+                let e = curve.at(step as f32 / 100.0);
+                assert!((0.0..=1.0).contains(&e));
+            }
+        }
+        assert_eq!(Shape::default(), Shape::WarmUpPeakClose);
+        assert_eq!(serde_json::to_string(&Shape::BuildAllNight).unwrap(), "\"build-all-night\"");
+    }
+
+    #[test]
+    fn the_curve_passes_through_its_points_and_is_smooth_between() {
+        let mut curve = Curve::preset(Shape::TwoPeaks);
+        for &(x, e) in &curve.points {
+            assert!((curve.at(x) - e).abs() < 1e-5);
+        }
+        // Never beyond the handles either side, so a peak is not a bulge.
+        for pair in curve.points.windows(2) {
+            let (low, high) = (pair[0].1.min(pair[1].1), pair[0].1.max(pair[1].1));
+            for step in 1..10 {
+                let x = pair[0].0 + (pair[1].0 - pair[0].0) * step as f32 / 10.0;
+                assert!(curve.at(x) >= low - 1e-5 && curve.at(x) <= high + 1e-5);
+            }
+        }
+        // No jump: neighbouring samples are close.
+        for step in 0..1000 {
+            let (a, b) = (curve.at(step as f32 / 1000.0), curve.at((step + 1) as f32 / 1000.0));
+            assert!((a - b).abs() < 0.02);
+        }
+        assert_eq!(curve.at(-1.0), curve.points[0].1);
+        // A handle stays between its neighbours.
+        curve.set_point(1, 0.9, 2.0);
+        assert!(curve.points[1].0 < curve.points[2].0);
+        assert_eq!(curve.points[1].1, 1.0);
+        assert!(curve.is_valid());
+    }
+
+    #[test]
+    fn moving_a_track_makes_it_an_anchor_and_bumps_the_revision() {
+        let mut set = doc(&[1, 2, 3]);
+        set.apply(SetEdit::Move { track: 2, to_minute: 75 }).unwrap();
+        assert_eq!(set.revision, 1);
+        assert_eq!(set.tracks[1].asked_at, Some(75));
+        assert!(set.tracks[1].mine);
+        assert_eq!(set.crate_tracks, vec![CrateEntry { track: 2, anchor: Some(75) }]);
+        assert!(set.plan.ways.is_empty(), "the ways into and out of it are dropped");
+        assert_eq!(set.apply(SetEdit::Move { track: 9, to_minute: 5 }), Err("not in the set"));
+        assert_eq!(set.revision, 1, "a refused edit changes nothing");
+    }
+
+    #[test]
+    fn removing_a_track_drops_its_ways() {
+        let mut set = doc(&[1, 2, 3, 4]);
+        set.seams = vec![2, 3];
+        set.apply(SetEdit::Remove { track: 2 }).unwrap();
+        assert_eq!(set.plan.tracks, vec![1, 3, 4]);
+        assert_eq!(set.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![4]);
+        assert_eq!(set.seams, vec![1, 2], "the runs still start at the same tracks");
+        let mut set = doc(&[1, 2, 3]);
+        set.apply(SetEdit::Place { track: 3, at: 0 }).unwrap();
+        assert_eq!(set.plan.tracks, vec![3, 1, 2]);
+        // 1 into 2 is still next to each other; nothing leads into 3 or 1 now.
+        assert_eq!(set.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![2]);
+    }
+
+    #[test]
+    fn replace_restores_a_whole_document() {
+        let mut set = doc(&[1, 2, 3]);
+        let before = set.clone();
+        set.apply(SetEdit::Rename { name: "Saturday".into() }).unwrap();
+        set.apply(SetEdit::Remove { track: 1 }).unwrap();
+        set.apply(SetEdit::Replace { doc: Box::new(before.clone()) }).unwrap();
+        assert_eq!(set.revision, 3);
+        assert_eq!(SetDoc { revision: 0, ..set }, before);
+    }
+
+    #[test]
+    fn starts_follow_the_mix_out_points() {
+        let mut set = doc(&[1, 2, 3]);
+        set.plan.ways = vec![way(2, 200.0, 20.0), way(3, 180.0, 0.0)];
+        assert_eq!(starts(&set), vec![0.0, 180.0, 360.0]);
+        // A cut has no way: the track's own length, else the unknown one.
+        set.plan.ways.remove(0);
+        set.lengths = vec![Some(100.0), None, None];
+        assert_eq!(starts(&set)[..2], [0.0, 100.0]);
+        set.plan.ways.clear();
+        assert_eq!(starts(&set), vec![0.0, 100.0, 100.0 + UNKNOWN_LENGTH]);
+        set.plan.ways = vec![way(3, 180.0, 0.0)];
+        assert_eq!(starts(&set), vec![0.0, 100.0, 280.0]);
+    }
+
+    #[test]
+    fn a_set_without_a_slot_reads_and_starts_from_zero() {
+        let set: SetDoc = serde_json::from_str(r#"{"id":4,"name":"Old mix","tracks":[{"id":7},{"id":8}]}"#).unwrap();
+        assert!(set.slot.is_none() && set.curve.is_none() && set.seams.is_empty());
+        assert_eq!(starts(&set), vec![0.0, UNKNOWN_LENGTH]);
+        let edit: SetEdit = serde_json::from_str(r#"{"edit":"crate-only","on":true}"#).unwrap();
+        assert_eq!(edit, SetEdit::CrateOnly { on: true });
+    }
+}
