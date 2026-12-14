@@ -12,7 +12,9 @@
 //!   `request_spot`, and *undo*.
 //!
 //! A queue that nothing mixes shows only the decks and *Mix this queue*,
-//! see `needs_mixing`.
+//! see `needs_mixing`, with Auto or a steer still lit beside it, to put out,
+//! see `lit`. Lighting either, or requesting, turns mixing on first, see
+//! `mixed_first`.
 
 use super::dj::{clock_at, local_seconds, mix_times, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
 use super::player::{request, set_auto, set_mixed, set_steer, undo_edit, Player};
@@ -134,6 +136,24 @@ pub fn mixed_first(session: &Session, op: Op) -> Vec<Op> {
     }
 }
 
+/// A steer button's words.
+fn steer_name(steer: Steer) -> &'static str {
+    match steer {
+        Steer::Calmer => "calmer",
+        Steer::Hold => "hold",
+        Steer::More => "more energy",
+    }
+}
+
+/// What is lit, Auto and a steer, as its button's words and the op that
+/// puts it out: shown beside *Mix this queue* when mixing stopped mid-night,
+/// so that it can still be seen and put out.
+pub fn lit(auto: bool, steer: Option<Steer>) -> Vec<(&'static str, Op)> {
+    let auto = auto.then_some(("Auto", Op::Auto { on: false }));
+    let steer = steer.map(|steer| (steer_name(steer), Op::Steer { steer: None }));
+    auto.into_iter().chain(steer).collect()
+}
+
 /// Where a request goes: of `fits`, each candidate row with how well the
 /// track would mix in there, the best after the lock row, and whether it
 /// mixes there, its score at least `OK_FROM`; when none does, the row after
@@ -229,6 +249,20 @@ pub fn Live() -> Element {
                 div { class: "live-unmixed",
                     p { class: "muted", "Nothing mixes this queue yet: it plays each track whole, then the next." }
                     button { class: "live-btn primary", onclick: move |_| set_mixed(player, true), "Mix this queue" }
+                    for (name, off) in lit(*player.auto.read(), *player.steer.read()) {
+                        button {
+                            key: "{name}",
+                            class: "live-btn on",
+                            aria_pressed: true,
+                            title: "put out {name}",
+                            onclick: move |_| match off {
+                                Op::Auto { on } => set_auto(player, on),
+                                Op::Steer { steer } => set_steer(player, steer),
+                                _ => {}
+                            },
+                            "{name}"
+                        }
+                    }
                 }
             } else {
                 ComingUpList {}
@@ -368,7 +402,7 @@ fn LiveControls() -> Element {
                 onclick: move |_| set_auto(player, !auto),
                 "Auto"
             }
-            for (which, name) in [(Steer::Calmer, "calmer"), (Steer::Hold, "hold"), (Steer::More, "more energy")] {
+            for (which, name) in [Steer::Calmer, Steer::Hold, Steer::More].map(|which| (which, steer_name(which))) {
                 button {
                     class: if steer == Some(which) { "live-btn on" } else { "live-btn" },
                     aria_pressed: steer == Some(which),
@@ -646,6 +680,12 @@ mod tests {
         }
         let mixed = Session { mixed: true, ..unmixed };
         assert_eq!(mixed_first(&mixed, place.clone()), vec![place]);
+    }
+
+    #[test]
+    fn a_queue_needing_mixing_still_shows_what_is_lit_to_put_it_out() {
+        assert!(lit(false, None).is_empty());
+        assert_eq!(lit(true, Some(Steer::Hold)), vec![("Auto", Op::Auto { on: false }), ("hold", Op::Steer { steer: None })]);
     }
 
     #[test]
