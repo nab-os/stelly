@@ -153,22 +153,14 @@ pub fn request_spot(session: &Session, position: f64, fits: &[(usize, f64)]) -> 
 }
 
 /// The rows a request may go in at, before each: those of the gaps after
-/// the lock row that mix within `STEER_AHEAD` seconds, the queue's end
-/// included.
+/// the lock row that start within `STEER_AHEAD` seconds, the queue's end
+/// included, measured as the keepers measure their window, see
+/// `Session::row_starts`.
 pub fn request_rows(session: &Session, position: f64) -> Vec<usize> {
-    let len = session.queue.len();
+    let starts = session.row_starts(position);
     let lock_row = session.lock_row(position);
-    if lock_row >= len {
-        return Vec::new();
-    }
-    let mut times = mix_times(session, position, lock_row..len);
-    // The queue's end mixes when its last row has played out.
-    if let Some(last) = times.last_mut() {
-        *last = plan_ends(session, position, len);
-    }
-    (lock_row..len)
-        .zip(times)
-        .map_while(|(row, at)| at.filter(|at| *at <= STEER_AHEAD).map(|_| row + 1))
+    (lock_row + 1..=session.queue.len())
+        .take_while(|row| starts.get(row - session.index).is_some_and(|start| *start <= STEER_AHEAD))
         .collect()
 }
 
@@ -349,7 +341,19 @@ fn LiveControls() -> Element {
     let undo = player.undo.read().clone();
     let undone = use_undone(player);
     let mut requesting = use_signal(|| false);
-    let said = use_signal(|| None::<Result<String, String>>);
+    let mut said = use_signal(|| None::<Result<String, String>>);
+    let mut asking = use_signal(|| false);
+    // Sent from here, not from the search: closed while it is asked, the
+    // request still lands and where it went is still said.
+    let ask = move |track: RemoteTrack| {
+        asking.set(true);
+        spawn(async move {
+            let now = local_seconds().await;
+            said.set(Some(request(player, track, now).await));
+            asking.set(false);
+            requesting.set(false);
+        });
+    };
     let session = player.session();
     let from = session.current().map_or(0, |track| track.id);
     let next_id = session.queue.get(session.index + 1).map_or(0, |next| next.id);
@@ -396,7 +400,7 @@ fn LiveControls() -> Element {
             p { class: "muted live-said", "{words}" }
         }
         if requesting() {
-            Request { open: requesting, said }
+            Request { asking, ask }
         }
         match said() {
             Some(Ok(words)) => rsx! { p { class: "live-said notice", "{words}" } },
@@ -406,13 +410,13 @@ fn LiveControls() -> Element {
     }
 }
 
-/// *Request…*'s search: tracks of the space by title, one chosen put where
-/// it mixes best, see `player::request`, and where it went said.
+/// *Request…*'s search: tracks of the space by title, one chosen handed to
+/// `ask`, which puts it where it mixes best, see `player::request`, and
+/// says where it went; `asking` while it does.
 #[component]
-fn Request(open: Signal<bool>, said: Signal<Option<Result<String, String>>>) -> Element {
+fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element {
     let player = use_context::<Player>();
     let mut query = use_signal(String::new);
-    let mut busy = use_signal(|| false);
     let found = use_resource(move || {
         let text = query.read().trim().to_string();
         async move {
@@ -463,23 +467,12 @@ fn Request(open: Signal<bool>, said: Signal<Option<Result<String, String>>>) -> 
                                 }
                                 button {
                                     class: "chip",
-                                    disabled: busy() || queued.contains(&meta.track_id),
+                                    disabled: asking() || queued.contains(&meta.track_id),
                                     onclick: {
                                         let track = meta.as_remote();
-                                        move |_| {
-                                            let track = track.clone();
-                                            let mut open = open;
-                                            let mut said = said;
-                                            busy.set(true);
-                                            spawn(async move {
-                                                let now = local_seconds().await;
-                                                said.set(Some(request(player, track, now).await));
-                                                busy.set(false);
-                                                open.set(false);
-                                            });
-                                        }
+                                        move |_| ask.call(track.clone())
                                     },
-                                    "request"
+                                    if asking() { "asking\u{2026}" } else { "request" }
                                 }
                             }
                         }
@@ -704,6 +697,15 @@ mod tests {
         assert_eq!(request_spot(&session, 0.0, &[(3, 0.5), (4, 0.5)]), (3, true));
         // The gaps asked of are after the lock row and mix within twenty
         // minutes: after row 2 at 900 seconds and row 3 at 1200.
+        assert_eq!(request_rows(&session, 0.0), vec![3, 4]);
+    }
+
+    #[test]
+    fn a_row_of_unknown_length_counts_four_minutes_for_a_request() {
+        let mut session = six();
+        session.queue[3].duration = None;
+        // Row 3 counts 240 seconds: the gap after it mixes at 1140, within
+        // twenty minutes, the one after at 1440.
         assert_eq!(request_rows(&session, 0.0), vec![3, 4]);
     }
 

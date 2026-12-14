@@ -31,7 +31,7 @@ use crate::AppState;
 use std::collections::HashSet;
 use std::future::Future;
 use stelly_core::catalogue::RemoteTrack;
-use stelly_core::mixing::{level, CutWhy, Level, OK_FROM, UNKNOWN_LENGTH};
+use stelly_core::mixing::{level, CutWhy, Level, OK_FROM};
 use stelly_core::session::{Gap, Op, Session, STEER_AHEAD};
 
 /// How far a tempo may move, in percent, as `/api/mix/between` lets it by
@@ -203,13 +203,10 @@ impl Swaps {
 /// pair not tried already.
 fn risky(session: &Session, tried: &HashSet<(i64, i64)>, swaps: &Swaps) -> Option<usize> {
     let position = session.position;
-    // When each row starts, from now.
-    let mut start = -position;
-    for row in session.index..session.queue.len() {
+    for (row, start) in (session.index..session.queue.len()).zip(session.row_starts(position)) {
         if start > STEER_AHEAD {
             break;
         }
-        start += session.length(row).unwrap_or(UNKNOWN_LENGTH);
         // Past the lock row, held by nobody, and not a mix segment's own
         // while nothing would lay it out again.
         if session.is_locked(row, position) || session.holds_mix(row) {

@@ -30,7 +30,6 @@ use std::collections::HashSet;
 use std::future::Future;
 use stelly_core::api::{GenerateRequest, Recipe};
 use stelly_core::catalogue::RemoteTrack;
-use stelly_core::mixing::UNKNOWN_LENGTH;
 use stelly_core::session::{Op, Session, Steer, STEER_AHEAD};
 
 /// The artist penalty, the app's default, as the endless keeper uses.
@@ -166,13 +165,11 @@ fn next_run(session: &Session, tried: &HashSet<(i64, i64)>, replaced: &HashSet<i
     // Past the window's last row: the first that starts beyond
     // `STEER_AHEAD` from now.
     let mut end = session.index;
-    let mut start = -position;
-    for row in session.index..=last {
+    for (row, start) in (session.index..=last).zip(session.row_starts(position)) {
         if start > STEER_AHEAD {
             break;
         }
         end = row + 1;
-        start += session.length(row).unwrap_or(UNKNOWN_LENGTH);
     }
     // The queue's last row is kept: a fill needs a row either side.
     let end = end.min(last);

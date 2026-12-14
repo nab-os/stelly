@@ -1397,15 +1397,31 @@ impl Session {
     pub fn lock_row(&self, position: f64) -> usize {
         let last = self.queue.len().saturating_sub(1);
         let mut row = self.index + if self.mixing_out() { 2 } else { 1 };
-        let mut start = -position;
-        for at in self.index..=last {
+        for (at, start) in (self.index..=last).zip(self.row_starts(position)) {
             if start > LOCK_AHEAD {
                 break;
             }
             row = row.max(at);
-            start += self.length(at).unwrap_or(UNKNOWN_LENGTH);
         }
         row.min(last)
+    }
+
+    /// When each row from the one playing starts, in seconds from now, at
+    /// `position` seconds into it, and last when the queue ends: each row
+    /// played for its length, see `length`, one of unknown length counting
+    /// for `UNKNOWN_LENGTH`. What the keepers' windows, the lock row and a
+    /// request's gaps are measured by. Empty for an empty queue.
+    pub fn row_starts(&self, position: f64) -> Vec<f64> {
+        if self.index >= self.queue.len() {
+            return Vec::new();
+        }
+        let mut start = -position;
+        let mut starts = vec![start];
+        for row in self.index..self.queue.len() {
+            start += self.length(row).unwrap_or(UNKNOWN_LENGTH);
+            starts.push(start);
+        }
+        starts
     }
 
     /// Whether the row is one a keeper must not change: locked by time, see
@@ -3642,6 +3658,16 @@ mod tests {
         // Rows start at 0, 240 and 480 s, within ten minutes, the fourth at 720.
         assert_eq!(session.lock_row(0.0), 2);
         assert!(!session.is_locked(3, 0.0));
+    }
+
+    #[test]
+    fn rows_start_one_after_another_from_now_and_the_queue_ends_last() {
+        let mut session = timed_queue(&[1, 2, 3, 4], 300, 1);
+        session.queue[2].duration = None;
+        // From the row playing, 100 s into it: the next, of unknown length,
+        // at 200, counting four minutes, the last at 440, then the end.
+        assert_eq!(session.row_starts(100.0), vec![-100.0, 200.0, 440.0, 740.0]);
+        assert_eq!(Session::default().row_starts(0.0), Vec::<f64>::new());
     }
 
     #[test]
