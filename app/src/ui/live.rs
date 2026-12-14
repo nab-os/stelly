@@ -145,10 +145,12 @@ pub fn next_state(session: &Session, rendered: Option<f64>) -> NextState {
     }
 }
 
-/// Whether nothing mixes the queue where it plays: it is not mixed, and the
-/// row playing is not in a mix segment.
+/// Whether nothing mixes the queue where it plays: it is not mixed, the
+/// row playing is not in a mix segment, and no set started here is playing,
+/// whose rows are as it was prepared, a cut included.
 pub fn needs_mixing(session: &Session) -> bool {
-    !session.mixed && session.mixed(session.index).is_none()
+    let set_on = session.set.as_ref().is_some_and(|set| !set.ended);
+    !session.mixed && !set_on && session.mixed(session.index).is_none()
 }
 
 /// What a control of Live sends for `op`: lighting Auto or a steer, or
@@ -853,6 +855,27 @@ mod tests {
         assert!(needs_mixing(&session), "a plain track of a queue not mixed");
         session.mixed = true;
         assert!(!needs_mixing(&session));
+    }
+
+    #[test]
+    fn a_started_sets_cut_row_does_not_turn_live_to_mix_this_queue() {
+        // A set's one-track piece, 5 cut into: a plain row of a queue not
+        // mixed, playing while the set is.
+        let mix = stream(&[11, 12], &[way(12, 0.7)]);
+        let mut session = Session {
+            queue: queue([11, 12, 5]),
+            groups: vec![
+                Group { id: 1, kind: GroupKind::Mix(mix), tracks: vec![11, 12], continued: false },
+                Group { id: 2, kind: GroupKind::Added, tracks: vec![5], continued: false },
+            ],
+            index: 2,
+            set: Some(Playing { id: 3, name: "Friday".into(), ..Playing::default() }),
+            ..Session::default()
+        };
+        assert!(!needs_mixing(&session));
+        // Once it has ended, the queue is as any other.
+        session.set.as_mut().unwrap().ended = true;
+        assert!(needs_mixing(&session));
     }
 
     /// Six tracks of 300 seconds from the start of the first: rows up to 2

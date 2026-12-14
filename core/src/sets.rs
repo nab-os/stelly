@@ -476,27 +476,31 @@ pub fn render_runs(doc: &SetDoc) -> Vec<MixPlan> {
     runs
 }
 
-/// What *Start set* loads: the row of the set it starts at, the pieces from
-/// there on, see `render_runs`, and the tracks among them that are not open,
-/// which are locked.
+/// What *Start set* loads: the row of the set it starts at, the pieces
+/// from the one holding it on, each whole as `render_runs` gives it, so the
+/// render made ahead is what streams, the row of those pieces to play
+/// from, and the tracks from there on that are not open, which are locked.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Starting {
     pub from: usize,
     pub runs: Vec<MixPlan>,
+    /// The row of the pieces' rows that `from` is: the rows of its piece
+    /// before it are loaded, behind the one playing.
+    pub at: usize,
     pub locked: Vec<i64>,
 }
 
 /// What starting `doc` at the unix time `unix` loads. Inside its slot it
 /// starts at the track that should be playing by then, see `starts`, from
-/// that track's beginning, and the rows before it are left out; the piece
-/// it starts in is cut there, the rest are as rendered ahead. Outside the
-/// slot, or without one, it starts at its first track.
+/// that track's beginning; the pieces before the one holding it are left
+/// out. Outside the slot, or without one, it starts at its first track.
 pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
     let from = doc.slot.as_ref().and_then(|slot| slot.minute_now(unix)).map_or(0, |minute| {
         let now = f64::from(minute) * 60.0;
         starts(doc).iter().rposition(|&start| start <= now).unwrap_or(0)
     });
     let mut runs = Vec::new();
+    let mut at = 0;
     let mut row = 0;
     for run in render_runs(doc) {
         let (first, length) = (row, run.tracks.len());
@@ -504,11 +508,13 @@ pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
         if first + length <= from {
             continue;
         }
-        let skip = from.saturating_sub(first);
-        runs.push(MixPlan { tracks: run.tracks[skip..].to_vec(), ways: run.ways[skip..].to_vec(), ..MixPlan::default() });
+        if runs.is_empty() {
+            at = from - first;
+        }
+        runs.push(run);
     }
     let locked = doc.tracks.iter().skip(from).filter(|row| !row.open).map(|row| row.id).collect();
-    Starting { from, runs, locked }
+    Starting { from, runs, at, locked }
 }
 
 /// Each track's start in seconds from the slot's start, on the DJ view's

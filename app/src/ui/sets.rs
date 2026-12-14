@@ -154,15 +154,15 @@ pub fn open_in_prep(id: i64) {
 
 /// Start a set in Live: the set as saved now becomes the queue, one mix
 /// segment for each of its pieces, back to back, see `sets::starting`,
-/// started where the clock says inside its slot, its tracks not marked
+/// played from where the clock says inside its slot, its tracks not marked
 /// open locked; then Live is shown. `then` hears why not, when it can't.
 pub fn start_set(id: i64, then: impl FnOnce(Option<String>) + 'static) {
     let player = consume_context::<Player>();
     let library = consume_context::<Library>();
     spawn_forever(async move {
         match loaded(id).await {
-            Ok((playing, pieces, locked)) => {
-                super::player::start_set(player, playing, pieces, locked);
+            Ok((playing, pieces, at, locked)) => {
+                super::player::start_set(player, playing, pieces, at, locked);
                 *super::dj::TAB.write() = super::dj::Tab::Live;
                 library.go(View::Dj);
                 then(None);
@@ -174,8 +174,10 @@ pub fn start_set(id: i64, then: impl FnOnce(Option<String>) + 'static) {
 
 /// What starting set `id` now loads: the set as started, its pieces, each
 /// of more than one track rendered as a mix, which finds the render made
-/// ahead of time for the same plan, and the tracks to lock.
-async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, Vec<i64>)> {
+/// ahead of time for the same plan, the row to play from, and the tracks
+/// to lock. A piece whose render is refused plays as plain rows rather
+/// than the set not starting.
+async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i64>)> {
     let doc = backend().set(id).await?;
     if doc.tracks.is_empty() {
         anyhow::bail!("the set has no tracks yet");
@@ -186,9 +188,9 @@ async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, Vec<i64>)> {
     let mut pieces = Vec::with_capacity(starting.runs.len());
     for run in starting.runs {
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
-        let kind = if run.tracks.len() > 1 {
-            let render = backend().mix_render(&run).await?;
-            Some(GroupKind::Mix(MixSegment {
+        let render = if run.tracks.len() > 1 { backend().mix_render(&run).await.ok() } else { None };
+        let kind = render.map(|render| {
+            GroupKind::Mix(MixSegment {
                 from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
                 like: None,
                 key: render.key,
@@ -196,13 +198,11 @@ async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, Vec<i64>)> {
                 seconds: render.seconds,
                 cues: render.tracks,
                 ways: run.ways,
-            }))
-        } else {
-            None
-        };
+            })
+        });
         pieces.push(SetPiece { tracks, kind });
     }
-    Ok((Playing::of(&doc), pieces, starting.locked))
+    Ok((Playing::of(&doc), pieces, starting.at, starting.locked))
 }
 
 /// The set kept of what played: `made`, the new set as the server made it,

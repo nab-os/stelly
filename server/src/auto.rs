@@ -483,7 +483,7 @@ mod tests {
             };
             let pieces = (1..=7).map(|id| SetPiece { tracks: vec![track(id)], kind: None }).collect();
             // Open: 4 and 5.
-            send(&playback, Op::StartSet { playing, pieces, locked: vec![1, 2, 3, 6, 7] });
+            send(&playback, Op::StartSet { playing, pieces, at: 0, locked: vec![1, 2, 3, 6, 7] });
             send(&playback, Op::Pause);
             send(&playback, Op::Mixed { on: true });
             cuts(&playback, &[(3, CutWhy::Tempo)]);

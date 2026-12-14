@@ -870,9 +870,16 @@ pub enum Op {
     /// ops is refused, else nothing changes. `Session::undone` says which.
     Undo,
     /// Start a saved set: its pieces, back to back, become the queue,
-    /// played from the first, and `playing` the session's `set`. `locked`
-    /// are its tracks not marked open, locked as a device's own are.
-    StartSet { playing: Playing, pieces: Vec<SetPiece>, locked: Vec<i64> },
+    /// played from row `at`, and `playing` the session's `set`, which leads
+    /// with its curve: a steer lit is put out. `locked` are its tracks not
+    /// marked open, locked as a device's own are.
+    StartSet {
+        playing: Playing,
+        pieces: Vec<SetPiece>,
+        #[serde(default)]
+        at: usize,
+        locked: Vec<i64>,
+    },
     /// Stop the set playing, see `Playing::ended`: the queue plays on.
     EndSet,
 }
@@ -1358,7 +1365,7 @@ impl Session {
                 self.undo_last(from);
                 self.undone_at = self.version;
             }
-            Op::StartSet { playing, pieces, locked } => self.start_set(playing, pieces, locked, from),
+            Op::StartSet { playing, pieces, at, locked } => self.start_set(playing, pieces, at, locked, from),
             Op::EndSet => {
                 if let Some(set) = self.set_on() {
                     set.ended = true;
@@ -1474,7 +1481,7 @@ impl Session {
     }
 
     /// See `Op::StartSet`.
-    fn start_set(&mut self, mut playing: Playing, pieces: Vec<SetPiece>, locked: Vec<i64>, from: i64) {
+    fn start_set(&mut self, mut playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>, from: i64) {
         let mut seen = HashSet::new();
         self.groups.clear();
         let mut queue = Vec::new();
@@ -1496,11 +1503,13 @@ impl Session {
         // Locked as what a device puts in by hand is: never by the server.
         self.locked = if from != 0 { locked.into_iter().filter(|&id| self.holds(id)).collect() } else { Vec::new() };
         self.set = Some(playing);
+        self.steer = None;
+        self.steered_to = None;
         if self.queue.is_empty() {
             self.index = 0;
             self.stop();
         } else {
-            self.jump(0, from);
+            self.jump(at.min(self.queue.len() - 1), from);
         }
     }
 
@@ -4632,7 +4641,7 @@ mod tests {
 
     fn start(session: &mut Session, doc: &SetDoc, unix: i64) -> Starting {
         let starting = starting(doc, unix);
-        let op = Op::StartSet { playing: Playing::of(doc), pieces: pieces(&starting), locked: starting.locked.clone() };
+        let op = Op::StartSet { playing: Playing::of(doc), pieces: pieces(&starting), at: starting.at, locked: starting.locked.clone() };
         apply(session, op);
         starting
     }
@@ -4645,6 +4654,7 @@ mod tests {
         doc.plan.ways.retain(|way| way.to != 5);
         let mut session = loaded(&[40, 41], 1);
         apply(&mut session, Op::Pin { track: 41, on: true });
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
         // 20:00, before the slot: from its first track.
         let starting = start(&mut session, &doc, clock(20, 0));
         assert_eq!(starting.from, 0);
@@ -4662,6 +4672,7 @@ mod tests {
         assert!(session.mixed(0).is_some() && session.mixed(4).is_some(), "each run plays from its stream");
         assert_eq!(session.locked, vec![1, 3, 4, 6]);
         assert!(session.pins.is_empty(), "the old queue is gone");
+        assert_eq!(session.steer, None, "the set's curve leads");
         let set = session.set.clone().unwrap();
         assert_eq!((set.id, set.name.as_str(), set.revision, set.last, set.played), (9, "Friday", 4, Some(6), vec![1]));
         // Locked as a device's own: a keeper may not change them.
@@ -4679,11 +4690,22 @@ mod tests {
         let mut session = Session::default();
         // 00:20 is 80 minutes in: the third track started at 00:00.
         let starting = start(&mut session, &doc, clock(0, 20));
-        assert_eq!(starting.from, 2);
-        assert_eq!(ids(&session), vec![3, 4, 5, 6], "the rows before it are not loaded");
-        assert_eq!((session.index, session.position), (0, 0.0), "from its beginning");
-        assert_eq!(starting.runs[0].ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![4, 5, 6]);
+        assert_eq!((starting.from, starting.at), (2, 2));
+        // Its piece is loaded whole, as rendered ahead, the rows before it
+        // behind the one playing.
+        assert_eq!(starting.runs, crate::sets::render_runs(&doc));
+        assert_eq!(ids(&session), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!((session.index, session.position), (2, 0.0), "from its beginning");
+        assert!(session.mixed(2).is_some(), "played from the stream made for it");
         assert_eq!(starting.locked, vec![3, 4, 5, 6]);
+        assert_eq!(session.locked, vec![3, 4, 5, 6]);
+        assert_eq!(session.set.as_ref().unwrap().played, vec![3]);
+        // A piece before the one it starts in is not loaded.
+        let mut seamed = doc.clone();
+        seamed.seams = vec![1];
+        let late = crate::sets::starting(&seamed, clock(0, 20));
+        assert_eq!((late.at, late.runs.len()), (1, 1));
+        assert_eq!(late.runs[0], crate::sets::render_runs(&seamed)[1]);
         // Dated, the 14th's slot: 00:20 on the 15th is still in it.
         let dated = SetDoc { slot: Some(Slot { date: Some("2026-12-14".into()), ..doc.slot.clone().unwrap() }), ..doc.clone() };
         assert_eq!(starting_from(&dated, clock(0, 20)), 2);

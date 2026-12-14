@@ -1663,10 +1663,10 @@ pub fn set_steer(player: Player, steer: Option<Steer>) {
     }
 }
 
-/// Start a saved set: `pieces` become the queue, played from the first,
+/// Start a saved set: `pieces` become the queue, played from row `at`,
 /// and `locked` its tracks not marked open, see `Op::StartSet`.
-pub fn start_set(player: Player, playing: Playing, pieces: Vec<SetPiece>, locked: Vec<i64>) {
-    commit(player, Op::StartSet { playing, pieces, locked });
+pub fn start_set(player: Player, playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>) {
+    commit(player, Op::StartSet { playing, pieces, at, locked });
 }
 
 /// Stop the set playing, the queue playing on, see `Op::EndSet`.

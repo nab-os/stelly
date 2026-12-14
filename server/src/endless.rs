@@ -17,9 +17,10 @@
 //! the time the queue reaches the end, so a new mix starts after the queue's
 //! last track instead, planned on from it.
 //!
-//! While a started set's curve leads, see `Session::curve_energy`, what
-//! carries the queue on is a list that holds the energy the curve asks for
-//! where the new tracks will play, mix or not; a lit steer leads instead.
+//! While a started set's curve leads, see `Session::curve_energy`, a list
+//! generated to carry the queue on, a mix's when it cannot be planned on
+//! among them, holds the energy the curve asks for where the new tracks
+//! will play; a lit steer leads instead. A mix still goes on mixing first.
 
 use crate::playback::Playback;
 use crate::routes::{generate_for, on_space, plan_set, render_plan};
@@ -150,20 +151,20 @@ async fn run(playback: &Playback, hands: &impl Hands) {
 /// cannot be planned on, its last track never analysed for mixing, say, or
 /// whose render is refused, goes on as radio rather than run dry.
 async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, onward: Onward) -> bool {
-    // The set's curve where the queue now ends, which is where the new
-    // tracks start.
-    let ends_in = session.row_starts(session.position).last().copied().unwrap_or(0.0);
-    let curve = session.curve_energy(hands.now(), ends_in);
-    let mixed = match (&onward.carry, curve) {
-        (Carry::Generate(_), _) | (_, Some(_)) => None,
-        (Carry::JoinMix, None) => Some(join_mix(playback, hands, session, &onward).await),
-        (Carry::NewMix { like }, None) => Some(new_mix(playback, hands, session, onward.from, like.clone()).await),
+    let mixed = match &onward.carry {
+        Carry::Generate(_) => None,
+        Carry::JoinMix => Some(join_mix(playback, hands, session, &onward).await),
+        Carry::NewMix { like } => Some(new_mix(playback, hands, session, onward.from, like.clone()).await),
     };
     match mixed {
         Some(Ok(landed)) => return landed,
         Some(Err(why)) => eprintln!("endless: carrying a mix on from track {} failed, radio instead: {why}", onward.from),
         None => {}
     }
+    // The set's curve where the queue now ends, which is where the new
+    // tracks start.
+    let ends_in = session.row_starts(session.position).last().copied().unwrap_or(0.0);
+    let curve = session.curve_energy(hands.now(), ends_in);
     let recipe = match (session.steer, curve, onward.carry) {
         // Steered, what is generated goes on the same way, from the last track.
         (Some(steer), _, _) => Recipe::Steer { seed: onward.from, steer, from_energy: None },
@@ -597,7 +598,7 @@ mod tests {
             SetPiece { tracks: vec![timed(2)], kind: None },
             SetPiece { tracks: vec![timed(11), timed(12)], kind: Some(GroupKind::Mix(mix_of(&[11, 12]))) },
         ];
-        send(&playback, Op::StartSet { playing, pieces, locked: vec![1, 2, 11, 12] });
+        send(&playback, Op::StartSet { playing, pieces, at: 0, locked: vec![1, 2, 11, 12] });
         send(&playback, Op::Pause);
         playback
     }
@@ -609,13 +610,23 @@ mod tests {
         // The queue ends 300 + 300 + 400 seconds on: 1000 seconds before
         // 00:30, half way through the slot.
         let now = SLOT_START + 5400 - 1000;
+        // The set ends in a mix: it goes on mixing, joined onto.
         let playback = started(true);
         let fake = Arc::new(Fake { now: Some(now), sets: [(12, vec![12, 13, 14])].into(), ..Fake::default() });
         let keeper = kept(&playback, &fake).await;
+        assert_eq!(fake.planned.lock().unwrap()[0].first, Some(12));
+        let session = playback.snapshot();
+        assert!(matches!(session.group_of(13).unwrap().kind, GroupKind::Mix(_)), "a mix, not a plain list");
+        assert_eq!(session.group_of(13).unwrap().id, session.group_of(11).unwrap().id);
+        stop(&playback, keeper).await;
+
+        // A mix that cannot be planned on goes on as a list held on the
+        // curve.
+        let playback = started(true);
+        let fake = Arc::new(Fake { now: Some(now), ..Fake::default() });
+        let keeper = kept(&playback, &fake).await;
         let asked = fake.generated.lock().unwrap().clone();
-        assert_eq!(asked.len(), 1);
         assert_eq!(asked[0].recipe, Recipe::Steer { seed: 12, steer: Steer::Hold, from_energy: Some(curve.at(0.5)) });
-        assert!(fake.planned.lock().unwrap().is_empty(), "the curve leads, not the mix's own carrying on");
         stop(&playback, keeper).await;
 
         // A lit steer leads instead.
