@@ -123,6 +123,11 @@ pub struct Session {
     /// leave in place. Only tracks the queue holds.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub pins: Vec<i64>,
+    /// The tracks a device put in by hand, a `Place` or a single track
+    /// played next or appended, which the server's keepers leave alone, see
+    /// `Session::is_locked`. Only tracks the queue holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<i64>,
     /// The last edits that can be undone, the latest last, at most
     /// `UNDO_KEPT` of them. The server's own: never sent, as every device
     /// needs only `undo_top` and `undo_len`, and never read, so a device's
@@ -158,6 +163,13 @@ pub const CRATE_KEPT: usize = 50;
 
 /// How many edits the session keeps to undo.
 pub const UNDO_KEPT: usize = 10;
+
+/// How many seconds ahead of the position the queue is locked, see
+/// `Session::lock_row`.
+pub const LOCK_AHEAD: f64 = 600.0;
+
+/// How many seconds ahead of the position Auto and Steer look.
+pub const STEER_AHEAD: f64 = 1200.0;
 
 /// The way the listener picked from track `from` into track `to` in a
 /// mixed queue, or a cut between them when there is none.
@@ -984,6 +996,7 @@ impl Session {
                     if let Some(kind) = group {
                         self.group(kind, None, ids(&tracks));
                     }
+                    self.lock_by_hand(&tracks, from);
                     self.queue.extend(tracks);
                     self.queue_changed();
                     if start == 0 {
@@ -1005,6 +1018,7 @@ impl Session {
                         }
                     }
                     let at = if length == 0 { 0 } else { (self.index + 1).min(length) };
+                    self.lock_by_hand(&tracks, from);
                     self.queue.splice(at..at, tracks);
                     self.queue_changed();
                     if length == 0 {
@@ -1066,7 +1080,13 @@ impl Session {
                 self.stop();
             }
             Op::Remove { at } => self.remove(at),
-            Op::Place { track, at, replace } => self.place(track, at, replace),
+            Op::Place { track, at, replace } => {
+                let id = track.id;
+                self.place(track, at, replace);
+                if from != 0 && self.queue.get(at).is_some_and(|placed| placed.id == id) {
+                    self.lock(id);
+                }
+            }
             Op::Fill { from: row, to, tracks, kind } => self.fill(row, to, tracks, kind),
             Op::Move { from: at, to } => {
                 let length = self.queue.len();
@@ -1252,6 +1272,56 @@ impl Session {
         let queued: HashSet<i64> = self.queue.iter().map(|track| track.id).collect();
         self.picks.retain(|pick| queued.contains(&pick.from) && queued.contains(&pick.to));
         self.pins.retain(|track| queued.contains(track));
+        self.locked.retain(|track| queued.contains(track));
+    }
+
+    /// Lock the track, see `Session::locked`.
+    fn lock(&mut self, track: i64) {
+        if !self.locked.contains(&track) {
+            self.locked.push(track);
+        }
+    }
+
+    /// Lock what a device adds when it is exactly one track.
+    fn lock_by_hand(&mut self, added: &[RemoteTrack], from: i64) {
+        if let [only] = added {
+            if from != 0 {
+                self.lock(only.id);
+            }
+        }
+    }
+
+    /// The last row that is locked by time at `position` seconds into the
+    /// current track: the next one, or the one after while the next is being
+    /// mixed into, or the last that starts within `LOCK_AHEAD` seconds.
+    pub fn lock_row(&self, position: f64) -> usize {
+        let last = self.queue.len().saturating_sub(1);
+        let mut row = self.index + if self.mixing_out() { 2 } else { 1 };
+        let mut start = -position;
+        for at in self.index..=last {
+            if start > LOCK_AHEAD {
+                break;
+            }
+            row = row.max(at);
+            start += self.length(at).unwrap_or(0.0);
+        }
+        row.min(last)
+    }
+
+    /// Whether the row is one a keeper must not change: locked by time, see
+    /// `lock_row`, or held by hand.
+    pub fn is_locked(&self, row: usize, position: f64) -> bool {
+        row <= self.lock_row(position) || self.held_by_hand(row)
+    }
+
+    /// Whether the row's track was put in by hand: locked, pinned, or the
+    /// start or end of a way picked.
+    pub fn held_by_hand(&self, row: usize) -> bool {
+        self.queue.get(row).is_some_and(|track| {
+            self.locked.contains(&track.id)
+                || self.pins.contains(&track.id)
+                || self.picks.iter().any(|pick| pick.from == track.id || pick.to == track.id)
+        })
     }
 
     /// See `Op::Undo`. The entry's ops are tried on a copy, each against the
@@ -3165,6 +3235,98 @@ mod tests {
         apply(session, Op::Edit { edit: Box::new(Op::Pin { track, on }), undo });
         assert_eq!(session.undo.len(), (kept + 1).min(UNDO_KEPT), "kept");
         apply(session, Op::Pin { track, on: !on });
+    }
+
+    fn timed_queue(ids: &[i64], seconds: i64, index: usize) -> Session {
+        let mut session = loaded(ids, index);
+        for track in &mut session.queue {
+            track.duration = Some(seconds);
+        }
+        session
+    }
+
+    #[test]
+    fn a_track_placed_by_a_device_is_locked() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        let version = session.queue_version;
+        session.apply(Op::Place { track: track(9), at: 2, replace: false }, version, 7).unwrap();
+        assert_eq!(session.locked, vec![9]);
+        let version = session.queue_version;
+        session.apply(Op::Place { track: track(8), at: 3, replace: false }, version, 0).unwrap();
+        assert_eq!(session.locked, vec![9]);
+    }
+
+    #[test]
+    fn play_next_of_one_track_locks_it_but_an_album_does_not() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[5]), group: None });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(session.locked, vec![5, 6]);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[7, 8]), group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[9, 10]), group: None });
+        assert_eq!(session.locked, vec![5, 6]);
+    }
+
+    #[test]
+    fn the_lock_row_reaches_ten_minutes_ahead() {
+        let session = timed_queue(&[1, 2, 3, 4, 5, 6], 240, 0);
+        assert_eq!(session.lock_row(0.0), 2);
+        assert_eq!(session.lock_row(200.0), 3);
+        assert!(session.is_locked(2, 0.0) && !session.is_locked(3, 0.0));
+    }
+
+    #[test]
+    fn the_lock_row_is_never_before_next() {
+        let session = timed_queue(&[1, 2, 3, 4], 1000, 1);
+        assert_eq!(session.lock_row(0.0), 2);
+        // Clamped to the queue.
+        let session = timed_queue(&[1, 2], 1000, 1);
+        assert_eq!(session.lock_row(0.0), 1);
+    }
+
+    #[test]
+    fn the_lock_row_covers_the_track_being_mixed_into() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
+        // 1 mixes out into 2 from 90: before that 2 is only next.
+        session.position = 50.0;
+        assert!(!session.mixing_out());
+        assert!(session.lock_row(50.0) >= 1);
+        // After it 2 is being heard, so 3 is the first a keeper may change.
+        session.position = 95.0;
+        assert!(session.mixing_out());
+        assert!(session.lock_row(95.0) >= 2);
+    }
+
+    #[test]
+    fn pins_and_picks_lock_their_tracks() {
+        let mut session = timed_queue(&[1, 2, 3, 4, 5], 1000, 0);
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        apply(&mut session, Op::Pick { pick: pick(4, 5, None) });
+        assert_eq!(session.lock_row(0.0), 1);
+        assert!(session.is_locked(2, 0.0));
+        assert!(session.is_locked(3, 0.0) && session.is_locked(4, 0.0));
+    }
+
+    #[test]
+    fn held_by_hand_counts_pinned_picked_and_placed_tracks() {
+        let mut session = timed_queue(&[1, 2, 3, 4, 5], 1000, 0);
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
+        apply(&mut session, Op::Place { track: track(9), at: 5, replace: false });
+        let held: Vec<bool> = (0..6).map(|row| session.held_by_hand(row)).collect();
+        assert_eq!(held, vec![false, true, true, true, false, true]);
+        assert!(!session.held_by_hand(6));
+    }
+
+    #[test]
+    fn a_locked_track_that_leaves_the_queue_is_forgotten() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Place { track: track(9), at: 2, replace: false });
+        assert_eq!(session.locked, vec![9]);
+        apply(&mut session, Op::Remove { at: 2 });
+        assert!(session.locked.is_empty());
     }
 
     #[test]
