@@ -70,7 +70,7 @@ use crate::catalogue::RemoteTrack;
 use crate::session::{Gap, GroupKind, Op, Pick, Session};
 use dioxus::prelude::*;
 use std::ops::Range;
-use stelly_core::mixing::{level, CutWhy};
+use stelly_core::mixing::{level, CutWhy, UNKNOWN_LENGTH};
 
 /// How many tracks after the one playing the timeline shows, and how many
 /// when it is folded.
@@ -392,12 +392,12 @@ pub fn countdown(out: &Outgoing, position: f64, length: Option<f64>, last: bool)
 /// transition starts in the stream; a row cut or played whole into it mixes
 /// at its end. Rows follow one another by their lengths, the one playing
 /// having `position` seconds of its own behind it. Ends at the first row
-/// whose length is not known.
-fn row_times(session: &Session, position: f64, end: usize) -> Vec<(f64, f64)> {
+/// whose length is not known, unless `unknown` says what one counts for.
+fn row_times(session: &Session, position: f64, end: usize, unknown: Option<f64>) -> Vec<(f64, f64)> {
     let mut start = -position;
     let mut times = Vec::new();
     for row in session.index..end.min(session.queue.len()) {
-        let Some(length) = session.length(row) else { break };
+        let Some(length) = session.length(row).or(unknown) else { break };
         let mixes = match (link(session, row), session.streamed(row)) {
             (Some(Link::Mixed(_)), Some(streamed)) => streamed
                 .render
@@ -418,7 +418,18 @@ fn row_times(session: &Session, position: f64, end: usize) -> Vec<(f64, f64)> {
 /// come or playing, or whose length, or one before it, is not known. One
 /// already mixing, or past its time, is now.
 pub fn mix_times(session: &Session, position: f64, rows: Range<usize>) -> Vec<Option<f64>> {
-    let times = row_times(session, position, rows.end);
+    mix_times_counting(session, position, rows, None)
+}
+
+/// `mix_times`, a row of unknown length counted as `UNKNOWN_LENGTH`, as the
+/// keepers count it: for Live, which says roughly when a gap comes rather
+/// than nothing, the tracks the server puts in carrying no length.
+pub fn mix_times_guessed(session: &Session, position: f64, rows: Range<usize>) -> Vec<Option<f64>> {
+    mix_times_counting(session, position, rows, Some(UNKNOWN_LENGTH))
+}
+
+fn mix_times_counting(session: &Session, position: f64, rows: Range<usize>, unknown: Option<f64>) -> Vec<Option<f64>> {
+    let times = row_times(session, position, rows.end, unknown);
     rows.map(|row| {
         let (mixes, _) = *times.get(row.checked_sub(session.index)?)?;
         (row + 1 < session.queue.len()).then(|| mixes.max(0.0))
@@ -429,7 +440,7 @@ pub fn mix_times(session: &Session, position: f64, rows: Range<usize>) -> Vec<Op
 /// Seconds from now until the plan ends: the last of the rows up to `end`
 /// has played out. `None` when a length on the way is not known.
 pub fn plan_ends(session: &Session, position: f64, end: usize) -> Option<f64> {
-    let times = row_times(session, position, end);
+    let times = row_times(session, position, end, None);
     let wanted = end.min(session.queue.len()).saturating_sub(session.index);
     (wanted > 0 && times.len() == wanted).then(|| times[wanted - 1].1.max(0.0))
 }

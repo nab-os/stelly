@@ -16,7 +16,7 @@
 //! see `lit`. Lighting either, or requesting, turns mixing on first, see
 //! `mixed_first`.
 
-use super::dj::{clock_at, local_seconds, mix_times, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
+use super::dj::{clock_at, local_seconds, mix_times, mix_times_guessed, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
 use super::player::{request, set_auto, set_mixed, set_steer, undo_edit, Player};
 use super::{icons, Cover};
 use crate::api::SpaceSort;
@@ -68,8 +68,9 @@ pub fn gap_level(gap: Option<Gap>) -> (Option<Level>, Option<String>) {
 pub fn coming_up(session: &Session, position: f64, n: usize) -> Vec<ComingUp> {
     let first = session.index + 2;
     let rows = first..(first + n).min(session.queue.len()).max(first);
-    // Each comes in as the gap after the row before it mixes.
-    let times = mix_times(session, position, first - 1..rows.end - 1);
+    // Each comes in as the gap after the row before it mixes, a length not
+    // known counted as the keepers count it.
+    let times = mix_times_guessed(session, position, first - 1..rows.end - 1);
     rows.enumerate()
         .map(|(at, row)| {
             let (level, why) = gap_level(session.gap(row - 1));
@@ -83,6 +84,20 @@ pub fn coming_up(session: &Session, position: f64, n: usize) -> Vec<ComingUp> {
             }
         })
         .collect()
+}
+
+/// A *Coming up* line's words: "Silence → Spirit Estuary", " · 23:13" when
+/// the clock `now` and its time are known, and " · risky: key clash", or
+/// what is known instead of a level.
+pub fn coming_words(up: &ComingUp, now: Option<f64>) -> (String, Option<String>, String) {
+    let tracks = format!("{} \u{2192} {}", up.from.title, up.to.title);
+    let at = now.zip(up.at).map(|(now, at)| format!(" \u{b7} {}", clock_at(now, at)));
+    let level = match (up.level, &up.why) {
+        (Some(level), Some(why)) => format!(" \u{b7} {}: {why}", level_words(level)),
+        (Some(level), None) => format!(" \u{b7} {}", level_words(level)),
+        (None, why) => format!(" \u{b7} {}", why.as_deref().unwrap_or_default()),
+    };
+    (tracks, at, level)
 }
 
 /// Whether the way from Now into Next is ready to be heard.
@@ -337,7 +352,7 @@ fn ComingUpList() -> Element {
         section { class: "live-coming",
             span { class: "card-label", "coming up" }
             ul {
-                for up in lines {
+                for (up, (tracks, at, level)) in lines.iter().map(|up| (up, coming_words(up, now))) {
                     li { key: "{up.row}-{up.to.id}",
                         button {
                             class: "live-coming-line",
@@ -349,15 +364,11 @@ fn ComingUpList() -> Element {
                                     *TAB.write() = Tab::Prep;
                                 }
                             },
-                            span { class: "ellipsis", "{up.from.title} \u{2192} {up.to.title}" }
-                            if let Some(at) = now.zip(up.at).map(|(now, at)| clock_at(now, at)) {
+                            span { class: "ellipsis", "{tracks}" }
+                            if let Some(at) = at {
                                 span { class: "muted live-at", "{at}" }
                             }
-                            match (up.level, &up.why) {
-                                (Some(level), Some(why)) => rsx! { span { class: "live-level {level_words(level)}", "{level_words(level)}: {why}" } },
-                                (Some(level), None) => rsx! { span { class: "live-level {level_words(level)}", "{level_words(level)}" } },
-                                (None, why) => rsx! { span { class: "live-level muted", "{why.clone().unwrap_or_default()}" } },
-                            }
+                            span { class: if let Some(level) = up.level { "live-level {level_words(level)}" } else { "live-level muted" }, "{level}" }
                         }
                     }
                 }
@@ -586,6 +597,34 @@ mod tests {
         // Fewer near the queue's end.
         assert_eq!(coming_up(&Session { index: 3, ..session.clone() }, 10.0, 3).len(), 1);
         assert!(coming_up(&Session { index: 5, ..session }, 10.0, 3).is_empty());
+    }
+
+    #[test]
+    fn coming_up_has_a_time_even_when_lengths_are_not_known() {
+        // Tracks from the space carry no length: each counts four minutes.
+        let mut session = Session { queue: queue(1..=6), mixed: true, position: 3.0, ..Session::default() };
+        for track in &mut session.queue {
+            track.duration = None;
+        }
+        let at: Vec<Option<f64>> = coming_up(&session, 3.0, 3).iter().map(|up| up.at).collect();
+        assert_eq!(at, vec![Some(477.0), Some(717.0), Some(957.0)]);
+    }
+
+    #[test]
+    fn a_coming_up_line_reads_its_tracks_its_time_and_its_level() {
+        let line = ComingUp {
+            from: RemoteTrack { title: "Silence".into(), ..track(1) },
+            to: RemoteTrack { title: "Spirit Estuary".into(), ..track(2) },
+            row: 2,
+            at: Some(600.0),
+            level: Some(Level::Risky),
+            why: Some("key clash".into()),
+        };
+        let now = 23.0 * 3600.0 + 3.0 * 60.0;
+        assert_eq!(coming_words(&line, Some(now)), ("Silence \u{2192} Spirit Estuary".to_string(), Some(" \u{b7} 23:13".to_string()), " \u{b7} risky: key clash".to_string()));
+        let waiting = ComingUp { at: None, level: None, why: Some("mixing\u{2026}".into()), ..line };
+        assert_eq!(coming_words(&waiting, Some(now)).1, None);
+        assert_eq!(coming_words(&waiting, Some(now)).2, " \u{b7} mixing\u{2026}");
     }
 
     #[test]

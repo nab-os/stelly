@@ -2451,6 +2451,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-state.rendering, .live-state.mixed { color: var(--accent); }
 .live-state.cuts { color: var(--danger); max-width: 45%; text-align: right; }
 .live-coming { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel); }
+/* A card label is narrow beside a track; here it heads the list on its own. */
+.live-coming > .card-label { width: auto; white-space: nowrap; }
 .live-coming ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
 .live-coming-line {
   display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 8px;
@@ -2481,13 +2483,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-request .mix-pick-search input { font-size: 14px; padding: 6px 10px; }
 
 /* On a phone: the decks stacked, Coming up under them, and the controls a
-   grid of large targets held at the bottom. */
+   grid of large targets at the bottom, after them rather than held over
+   them, so that nothing is covered; the screen's own bottom padding lets
+   the last row scroll clear of the map button. */
 @media (max-width: 900px) {
   .live-decks { grid-template-columns: 1fr; }
-  .live-controls {
-    display: grid; grid-template-columns: repeat(2, 1fr);
-    position: sticky; bottom: 0; z-index: 2; padding: 8px 0; background: var(--bg);
-  }
+  .live-controls { display: grid; grid-template-columns: repeat(2, 1fr); padding: 8px 0; }
   .live-btn { min-height: 48px; width: 100%; border-radius: 12px; }
   .live-mix-now { grid-column: 1 / -1; flex-direction: column; align-items: stretch; }
   .live-why { max-width: none; text-align: center; }
