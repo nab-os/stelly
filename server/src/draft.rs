@@ -218,8 +218,8 @@ fn band(energy: &dyn Fn(i64) -> Option<f32>, pool: &[i64], centre: f32, used: &H
 /// The set drafted again: see the module's comment. A set with no slot or
 /// no curve has nothing to draft towards and comes back as it is. A set
 /// drafted before is drawn again: the tracks its last draft chose and
-/// nobody kept are used only where nothing else mixes. `progress` hears the
-/// fraction of the stretches planned, before each.
+/// nobody kept are used only where nothing else mixes. `progress` hears
+/// how much of the slot is planned, 0..1, as each chunk of it is.
 pub fn draft(
     mix: &Mix,
     energy: &dyn Fn(i64) -> Option<f32>,
@@ -251,6 +251,8 @@ pub fn draft(
         crate_only: doc.crate_only,
         used,
         cancel,
+        progress,
+        told: std::cell::Cell::new(None),
         scale: OnceCell::new(),
         rows: Vec::new(),
         ways: Vec::new(),
@@ -273,10 +275,9 @@ pub fn draft(
             pieces.insert(0, Piece { rows: vec![drafter.row(opener)], ways: vec![None], at: 0.0 });
         }
     }
-    let count = pieces.len() as f32;
     for (i, piece) in pieces.iter().enumerate() {
         check(cancel)?;
-        progress(i as f32 / (count + 1.0));
+        drafter.tell();
         let mut rows = piece.rows.iter().cloned().zip(piece.ways.iter().cloned());
         let Some((first, _)) = rows.next() else { continue };
         let way = if i == 0 { None } else { drafter.stretch(Some(first.id), piece.at)? };
@@ -353,6 +354,9 @@ struct Drafter<'a> {
     /// Every track in the night or kept for it.
     used: HashSet<i64>,
     cancel: &'a AtomicBool,
+    progress: &'a dyn Fn(f32),
+    /// The progress last told, none before the first.
+    told: std::cell::Cell<Option<f32>>,
     /// The pool's sound scale, measured when first wanted.
     scale: OnceCell<SoundScale>,
     rows: Vec<SetTrack>,
@@ -366,6 +370,16 @@ struct Drafter<'a> {
 impl Drafter<'_> {
     fn check(&self) -> Result<(), Drafted> {
         check(self.cancel)
+    }
+
+    /// Tells `progress` how much of the slot is planned, when it is more
+    /// than it was told last: a run tried and taken back is not.
+    fn tell(&self) {
+        let done = (self.clock / (self.minutes * 60.0).max(1.0)).clamp(0.0, 0.99) as f32;
+        if self.told.get().is_none_or(|told| done > told) {
+            self.told.set(Some(done));
+            (self.progress)(done);
+        }
     }
 
     fn length(&self, id: i64) -> Option<f64> {
@@ -618,6 +632,7 @@ impl Drafter<'_> {
         let toward = to.and_then(|to| self.tempo_of(to));
         loop {
             self.check()?;
+            self.tell();
             let Some(from) = self.rows.last().map(|row| row.id) else {
                 return Ok(None);
             };
@@ -1466,6 +1481,20 @@ mod tests {
         let Saved::Done(_) = edit_set(conn, 1, made.id, saved.revision, edit, &NoPlanning).unwrap() else { panic!("stale") };
         let again = get(conn, 1, made.id).unwrap().unwrap().plan.unwrap();
         assert_eq!(again.ways, plan.ways);
+    }
+
+    /// The progress heard moves on as the night is planned, chunk by
+    /// chunk, never back, not only once a stretch to a kept track is done.
+    #[test]
+    fn progress_moves_on_chunk_by_chunk() {
+        let (mix, ids) = library(400);
+        let heard = std::cell::RefCell::new(Vec::new());
+        draft(&mix, &energy, &ids, &set(60, Shape::Steady), &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
+        let heard = heard.into_inner();
+        assert!(heard.len() >= 4, "{heard:?}");
+        assert!(heard.windows(2).all(|pair| pair[0] <= pair[1]), "{heard:?}");
+        assert!(heard.iter().all(|done| (0.0..1.0).contains(done)), "{heard:?}");
+        assert!(*heard.last().unwrap() > 0.5, "{heard:?}");
     }
 
     #[test]
