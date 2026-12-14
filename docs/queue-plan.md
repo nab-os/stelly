@@ -762,7 +762,8 @@ keeps its meaning.
   are kept in step on every save, so `/api/mixes` lists, plays and renames a
   set as a saved mix as before, and a mix saved before sets reads as a set
   with no slot and no curve, every track its own and locked. `/api/sets`
-  lists them, those with a day soonest first, then the rest newest first,
+  lists them, those with a day earliest first, past days included, then
+  the rest newest first,
   each as a `SetSummary` (slot, track count, seconds, risky count, how much
   is rendered, `short_by`).
 - **Edits.** `POST /api/sets/{id}/edit` takes a revision and one `SetEdit`:
@@ -847,8 +848,8 @@ yet.
   lighter. The energy and key come from `/api/mix/briefs`. An anchor shows
   the time asked for beside where the track starts.
 - **Transitions.** A thin bar between two blocks, coloured by level, *smooth*,
-  *ok* or *risky* as in Live, a cut being risky, with the reason on hover or
-  tap. A dashed line marks a seam. While the set plays, a line at the clock
+  *ok* or *risky* as in Live, a cut being risky, with the reason the
+  transition carries on hover or tap ("key clash", "no way to mix"). A dashed line marks a seam. While the set plays, a line at the clock
   time.
 - **The curve.** Drawn over the blocks with its handles; releasing one saves
   the curve and drafts the set again as one undo step. The shape select in
@@ -887,7 +888,8 @@ yet.
 ### Readiness
 
 The server renders sets in the background (`set_renders.rs`) so they are
-ready for the gig: one set at a time, the soonest first, those with a day by
+ready for the gig: one set at a time, the soonest first (the order of renders, not of the
+list), those with a day by
 their day and start in the slot's own time, undated ones after, the one
 opened last first. A set is rendered piece by piece, the pieces of
 `render_runs` as *Start set* loads them, so what was rendered is what
@@ -909,20 +911,40 @@ sets that are stale are not rendered at all.
 
 ### Start set
 
-Intended behaviour, as the spec's ninth goal and the plan's ruling have
-it: the step is still in review and this is adjusted if the review changes
-it. *Start set* loads the set into the play
-session: one mix segment for each piece of `render_runs`, back to back, a
-piece of one track a plain row, every track locked except those marked
-open, from the first track or, when started late, from the track that
-should be playing at the clock time (`minute_now`, 02:00 on a 23:00 slot
-being the next day), at its beginning. The segments stream the renders made
-ahead. Open tracks follow the curve at that clock time when Auto or endless
-fills them, unless a steer is lit, which wins for as long as it is. The
-session holds its own copy: editing the set in Prep changes the saved
-document and nothing heard, and Live says the set was edited since it
-started. *Stop set* ends it. When a started set ends or is stopped, Live
-offers to keep what played as a new set, "<set name> as played", with no slot.
+*Start set*, on a set's line in Library → Sets, loads the set as it is saved
+now into the play session and shows Live (`Op::StartSet`, `ui/sets.rs`). It
+loads one segment for each piece of `render_runs`, back to back: a piece of
+more than one track is a mix segment with the render made ahead for its
+plan, which is found by the plan; a piece of one track, or one whose render
+is refused, is plain rows, so the set still starts. Every track not marked
+open is locked as a device's own are, so the keepers never touch it. The
+session keeps its own copy of the set (`Session::set`: its id, slot, curve
+and the revision it was at), so editing the set in Prep changes the saved
+document and nothing heard; Live looks at the saved revision every half
+minute and says "this set was edited since it started". Starting clears a
+lit steer.
+
+- **Starting late.** Inside the slot, `starting` begins at the last track
+  whose start (`starts`) is not after `Slot::minute_now`, 02:00 being the
+  next day on a 23:00 slot, and the pieces before the one holding it are left
+  out. That piece is loaded whole and the session jumps to the track in it,
+  at its beginning, not mid-track. Outside the slot, or with none, it starts
+  at the first track.
+- **The curve in Live.** While a set plays with a slot and a curve and no
+  steer is lit, `Session::curve_energy` says the energy the curve asks for
+  where a row will play. The endless keeper still carries a mix on first,
+  by joining or making one, and the curve shapes only the list it falls back
+  to when that cannot be done, a `Recipe::Steer` held at that energy: mix
+  planning cannot take an energy yet (`MixSetRequest` has only `like`). Auto
+  looks for the track that replaces a risky one among those near the curve's
+  energy where the row plays, and only when none bridges its neighbours
+  among all tracks. A lit steer leads over the curve for as long as it is
+  lit.
+- **Ending.** *Stop set* (`Op::EndSet`) ends the set and the queue plays on;
+  a set also ends when its last row has played. Once it has ended, *Keep as
+  played* saves the tracks that played, in the order they did, with the ways
+  they were mixed by where the queue says them, as a new set "<set name> as
+  played" with no slot and no curve.
 
 ## Steps
 
@@ -949,7 +971,7 @@ offers to keep what played as a new set, "<set name> as played", with no slot.
 | 19 | Artist radio: `Recipe::Artist`, radio kept to one artist's tracks in the space, albums alternating, from a track or from the middle of their catalogue, carried on as itself; the chip on an artist's page and the start and row menus | M | artist-radio |
 | 20 | The Set screen's Live tab: Now and Next, the next three transitions as smooth, ok or risky, locks, the Auto and Steer keepers, request and undo; the DJ view's controls moved to Live, kept in Prep or gone; Mix now's lead measured | L | set-live |
 | 21 | Sets and Prep: the set document in the `mixes` table, drafted by the server as a cancellable job from a slot, a curve and a crate, Library → Sets, Prep's timeline of the night with its editor, crate and undo, sets rendered ahead in the background | L | set-live |
-| 22 | *Start set*: a set loaded into Live piece by piece, the curve followed by open tracks, kept as played | M | set-live |
+| 22 | *Start set*: a set loaded into Live piece by piece, the curve leading what Auto and endless add, stop set and kept as played | M | set-live |
 
 ## Open questions
 
