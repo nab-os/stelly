@@ -15,7 +15,7 @@
 
 use super::editor::at_words;
 use super::Prepping;
-use crate::api::{MixBridge, MixSpot, SpaceSort, TrackMeta};
+use crate::api::{MixBridge, MixBrief, MixSpot, SpaceSort, TrackMeta};
 use crate::backend::backend;
 use crate::ui::{icons, Cover};
 use dioxus::prelude::*;
@@ -250,21 +250,21 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
             tokio::time::sleep(crate::ui::DEBOUNCE).await;
             let found = backend().space_search(&text, SpaceSort::Rank, false, FOUND).await.map_err(|err| format!("{err:#}"))?;
             crate::ui::remember(&found.tracks);
-            Ok::<_, String>(found.tracks)
+            let tracks = found_once(found.tracks);
+            let briefs = backend().mix_briefs(tracks.iter().map(|track| track.track_id).collect()).await.unwrap_or_default();
+            let briefs: HashMap<i64, MixBrief> = briefs.into_iter().map(|brief| (brief.track_id, brief)).collect();
+            Ok::<_, String>(tracks.into_iter().map(|track| {
+                let brief = briefs.get(&track.track_id).cloned();
+                (track, brief)
+            }).collect::<Vec<_>>())
         }
     });
     let in_crate: Vec<i64> = doc.crate_tracks.iter().map(|entry| entry.track).collect();
 
     rsx! {
         h4 { class: "muted", "Crate · drag onto the night" }
-        if rows.is_empty() {
-            p { class: "muted", "Nothing in the crate yet: search below, or “Add to set …” from a track's menu." }
-        }
-        ul {
-            for (entry, said) in rows {
-                CrateRow { key: "{entry.track}", entry: entry.clone(), said, meta: titles.get(&entry.track).cloned(), doc: doc.clone(), starts: starts.clone() }
-            }
-        }
+        // The search first, its results above the crate, so adding one
+        // grows the crate below them rather than moving them.
         div { class: "prep-crate-search",
             span { class: "mix-pick-search-icon", {icons::search()} }
             input {
@@ -277,13 +277,21 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
         match &*found.read() {
             Some(Err(err)) => rsx! { p { class: "muted", "{err}" } },
             Some(Ok(tracks)) if !tracks.is_empty() => rsx! {
-                ul {
-                    for track in tracks.clone() {
+                ul { class: "prep-crate-found",
+                    for (track, brief) in tracks.clone() {
                         li { key: "found-{track.track_id}", class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track.track_id}",
                             title: "drag it onto the night, or add it to the crate",
                             span { class: "prep-crate-name",
                                 span { class: "title ellipsis", "{track.title}" }
                                 span { class: "muted ellipsis", "{track.artist}" }
+                                span { class: "prep-crate-where muted",
+                                    "{found_facts(brief.as_ref())}"
+                                    if let Some(energy) = brief.as_ref().and_then(|brief| brief.energy) {
+                                        span { class: "prep-energy", title: "its energy among the space's tracks",
+                                            span { class: "prep-energy-bar", span { style: "width: {energy.clamp(0.0, 1.0) * 100.0:.0}%" } }
+                                        }
+                                    }
+                                }
                             }
                             if in_crate.contains(&track.track_id) {
                                 span { class: "muted", "in the crate" }
@@ -301,7 +309,28 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
             },
             _ => rsx! {},
         }
+        if rows.is_empty() {
+            p { class: "muted", "Nothing in the crate yet: search above, or “Add to set …” from a track's menu." }
+        }
+        ul {
+            for (entry, said) in rows {
+                CrateRow { key: "{entry.track}", entry: entry.clone(), said, meta: titles.get(&entry.track).cloned(), doc: doc.clone(), starts: starts.clone() }
+            }
+        }
     }
+}
+
+/// What a search found, each song once: the first release of it, as a
+/// draft never plays two of one song either.
+pub fn found_once(tracks: Vec<TrackMeta>) -> Vec<TrackMeta> {
+    stelly_core::recording::first_of_each(tracks, |track| track)
+}
+
+/// A found track's tempo and key, as its card says them: "124 BPM · 8A".
+pub fn found_facts(brief: Option<&MixBrief>) -> String {
+    let bpm = brief.and_then(|brief| brief.bpm).map(|bpm| format!("{bpm:.0} BPM"));
+    let key = brief.and_then(|brief| brief.camelot.clone());
+    [bpm, key].into_iter().flatten().collect::<Vec<_>>().join(" · ")
 }
 
 /// The minute a crate track is pinned to at the clock time `text`, or why
@@ -483,6 +512,19 @@ mod tests {
         for text in ["24:00", "12:60", "13:00 PM", "0:30 AM", "", "1230", "00:45:99", "00:4"] {
             assert!(pin_minute(&doc, text).is_err(), "{text}");
         }
+    }
+
+    /// A search lists each song once, the first release of it found, and
+    /// says each one's tempo and key where they are known.
+    #[test]
+    fn a_crate_search_lists_each_song_once_with_its_tempo_and_key() {
+        let meta = |id: i64, title: &str| TrackMeta { track_id: id, title: title.into(), artist: "A".into(), artist_id: 1, ..TrackMeta::default() };
+        let found = vec![meta(1, "Song"), meta(2, "Song (Remastered 2011)"), meta(3, "Other"), meta(4, "Song - Single Version")];
+        assert_eq!(found_once(found).iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![1, 3]);
+        let brief = |bpm: Option<f64>, camelot: Option<&str>| MixBrief { track_id: 1, bpm, camelot: camelot.map(String::from), energy: None };
+        assert_eq!(found_facts(Some(&brief(Some(123.6), Some("8A")))), "124 BPM · 8A");
+        assert_eq!(found_facts(Some(&brief(None, Some("8A")))), "8A");
+        assert_eq!(found_facts(None), "");
     }
 
     #[test]

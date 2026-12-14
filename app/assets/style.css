@@ -2373,7 +2373,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-where { font-size: 11px; }
 .prep-crate-where.risky { color: var(--danger); }
 .prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
-.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.prep-crate .prep-crate-found { margin-bottom: 10px; }
+.prep-crate-found .prep-energy { margin-left: 6px; }
+.prep-crate-found .prep-energy-bar { width: 40px; height: 4px; }
 .prep-crate-search .icon { width: 14px; height: 14px; }
 .prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
 .prep-undo { margin-left: auto; }
