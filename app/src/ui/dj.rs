@@ -932,7 +932,8 @@ fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Elemen
 /// `mix_edit::mix_now`. Greyed out, saying why, when it cannot, reckoned as
 /// the position moves against the ways out weighed when it was drawn; not
 /// shown when the track plays whole into the next. With `said`, why it
-/// cannot is written beside it too, not only in its tooltip. Keyed by the
+/// cannot, or that an edit is under way, is written beside it too, not only
+/// in its tooltip. Keyed by the
 /// next track.
 #[component]
 pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
@@ -956,13 +957,10 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
         _ => Ok(()),
     });
     let busy = *generator.busy.read() || pressing();
-    let title = match &verdict {
-        Err(why) => why.clone(),
-        Ok(()) if busy => "an edit is under way".into(),
-        Ok(()) => "bring the next track in at the soonest way out that can still be rendered in time".into(),
-    };
+    let why_not = mix_now_why(&verdict, busy);
+    let title = why_not.clone().unwrap_or_else(|| "bring the next track in at the soonest way out that can still be rendered in time".into());
     let near = session.group_of(from).map_or(0, |group| group.id);
-    let why = verdict.as_ref().err().filter(|_| said).cloned();
+    let why = why_not.filter(|_| said);
     rsx! {
         button {
             class: if said { "live-btn dj-mix-now" } else { "chip dj-mix-now" },
@@ -982,6 +980,16 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
         if let Some(why) = why {
             span { class: "live-why muted", "{why}" }
         }
+    }
+}
+
+/// Why *mix now* is greyed out, when it is: why it cannot, or an edit
+/// being under way.
+fn mix_now_why(verdict: &Result<(), String>, busy: bool) -> Option<String> {
+    match verdict {
+        Err(why) => Some(why.clone()),
+        Ok(()) if busy => Some("an edit is under way".into()),
+        Ok(()) => None,
     }
 }
 
@@ -1326,6 +1334,13 @@ mod tests {
     /// Dioxus starts a keyed component afresh only among a list's children,
     /// which is why the deck, the shelf and the others that hold one
     /// track's hooks are each put in a list of one.
+    #[test]
+    fn mix_now_says_why_it_cannot_or_that_an_edit_is_under_way() {
+        assert_eq!(mix_now_why(&Err("too late".into()), true).as_deref(), Some("too late"));
+        assert_eq!(mix_now_why(&Ok(()), true).as_deref(), Some("an edit is under way"));
+        assert_eq!(mix_now_why(&Ok(()), false), None);
+    }
+
     #[test]
     fn a_keyed_component_starts_afresh_only_in_a_list() {
         use std::sync::atomic::{AtomicI64, Ordering};
