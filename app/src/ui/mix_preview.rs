@@ -105,18 +105,6 @@ pub fn use_previews() {
     });
 }
 
-/// Whether the transition of `way` is the one being heard, for its gap to
-/// show it.
-pub fn is_heard(previewing: Previewing, way: &MixWay) -> bool {
-    let heard = previewing.0.read().as_ref().is_some_and(|p| p.to == way.to && p.out_at == way.out_at);
-    heard
-}
-
-/// The previews shared by the rows, taken in a component as it renders.
-pub fn use_shared() -> Previewing {
-    use_context::<Previewing>()
-}
-
 /// Whether a rehearsal is going.
 #[allow(dead_code)] // kept for Prep, part 2
 pub fn is_rehearsing(previewing: Previewing) -> bool {

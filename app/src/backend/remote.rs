@@ -6,7 +6,7 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixOnward, MixOnwardRequest, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetEditRequest, SetSummary, SpaceIndex,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetSummary, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -103,10 +103,10 @@ struct Following {
 }
 
 pub struct Remote {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     /// No trailing slash.
     base: String,
-    token: String,
+    pub(super) token: String,
     log: Arc<LogBuffer>,
     /// The SSE task and how many views show the log. Open only while one
     /// does: every client holding a socket for its whole life adds up.
@@ -147,13 +147,13 @@ impl Remote {
         &self.token
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
     }
 
     /// Turn a non-2xx into the message the server would have logged.
     /// Deliberately not sanitised, a family's server on a private network.
-    async fn check(response: reqwest::Response) -> Result<reqwest::Response> {
+    pub(super) async fn check(response: reqwest::Response) -> Result<reqwest::Response> {
         if response.status().is_success() {
             return Ok(response);
         }
@@ -191,7 +191,7 @@ impl Remote {
         anyhow::bail!("server returned {status}: {message}")
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub(super) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.get_within(path, REQUEST_TIMEOUT).await
     }
 
@@ -202,7 +202,7 @@ impl Remote {
         Ok(serde_json::from_slice(body.as_ref())?)
     }
 
-    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+    pub(super) async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
         self.post_within(path, body, REQUEST_TIMEOUT).await
     }
 
@@ -221,7 +221,7 @@ impl Remote {
     /// Send a request and read all of the answer, or say what the server
     /// refused it with. Everything but the session command and the two
     /// streams comes through here, which is where `timings` sees it.
-    async fn exchange(
+    pub(super) async fn exchange(
         &self,
         method: &str,
         path: &str,
@@ -943,12 +943,6 @@ impl Remote {
         self.post("/api/sets", set).await
     }
 
-    /// One edit of a set, made against the revision last seen. A set that
-    /// has moved on since answers with an error, and the caller loads it again.
-    pub async fn edit_set(&self, id: i64, request: &SetEditRequest) -> Result<SetDoc> {
-        self.post(&format!("/api/sets/{id}/edit"), request).await
-    }
-
     /// A copy of a set under a name of its own.
     pub async fn duplicate_set(&self, id: i64) -> Result<SetDoc> {
         self.post(&format!("/api/sets/{id}/duplicate"), &serde_json::json!({})).await
@@ -1183,7 +1177,7 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 /// then waits on the OS to give up, minutes, with a button stuck on
 /// "working…" all along. Generous, since a long favourites list is paged
 /// through Qobuz behind one request.
-const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A session command is small and the server applies it at once, so this
 /// long means the connection is gone, not that the server is busy.

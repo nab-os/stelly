@@ -1,0 +1,438 @@
+//! Where everything on Prep's timeline of the night goes, worked out apart
+//! from drawing it so it can be tested: each track a block along the clock,
+//! as wide as it plays and as tall as its energy, coloured by its key; each
+//! transition a thin bar between two blocks, coloured by its level; the
+//! curve's handles; and the clock under it all. A set with a slot counts
+//! from its start time; one without, a former saved mix, from 0:00.
+
+use stelly_core::mixing::{level, level_why, CutWhy, Level, UNKNOWN_LENGTH};
+use stelly_core::sets::{Curve, SetDoc, Shape};
+
+/// How tall a block of the highest energy is, and where the blocks stand.
+pub const PLOT_H: f32 = 120.0;
+/// The clock's strip under the blocks.
+pub const AXIS_H: f32 = 18.0;
+/// The whole drawing's height.
+pub const HEIGHT: f32 = PLOT_H + AXIS_H;
+/// How wide a transition's bar is drawn, whatever the zoom.
+pub const BAR_W: f32 = 6.0;
+/// How far apart the clock's labels are at least.
+const TICK_APART: f32 = 64.0;
+/// The tick steps offered, in minutes.
+const TICK_STEPS: [u32; 9] = [1, 2, 5, 10, 15, 30, 60, 120, 240];
+/// How tall a block whose energy is not known yet is drawn.
+const UNKNOWN_ENERGY: f32 = 0.15;
+/// How many points the curve is drawn through.
+const CURVE_SAMPLES: usize = 96;
+/// How opaque a track Stelly put there is drawn; one of the person's is solid.
+const STELLYS: f32 = 0.5;
+
+/// How much of the night the timeline shows across its width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Zoom {
+    /// All of it, without scrolling sideways.
+    Night,
+    /// About this many minutes, scrolling sideways for the rest.
+    Minutes(u32),
+}
+
+/// A track of the set, along the clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Block {
+    pub track: i64,
+    pub x: f32,
+    pub w: f32,
+    /// As tall as its energy, out of `PLOT_H`.
+    pub h: f32,
+    /// Its key's colour, see `key_colour`.
+    pub key_colour: String,
+    /// The person's own, drawn solid; Stelly's are lighter.
+    pub mine: bool,
+    /// A new draft may swap it.
+    pub open: bool,
+    /// Whether its energy is known; if not it is drawn low and outlined.
+    pub known: bool,
+    /// Where it was asked to play, for an anchor.
+    pub asked_x: Option<f32>,
+}
+
+impl Block {
+    /// How opaque it is drawn: the person's solid, Stelly's lighter.
+    pub fn opacity(&self) -> f32 {
+        if self.mine {
+            1.0
+        } else {
+            STELLYS
+        }
+    }
+}
+
+/// A transition, between the block of `from` and the one of `to`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Bar {
+    pub from: i64,
+    pub to: i64,
+    /// Its left edge; it is `BAR_W` wide, centred where `to` comes in.
+    pub x: f32,
+    pub level: Level,
+    /// Why it is only ok or risky, when something says.
+    pub why: Option<String>,
+    /// A new run starts at `to`: the set is split here.
+    pub seam: bool,
+}
+
+/// One of the curve's handles, `i` in its points.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handle {
+    pub i: usize,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// A label on the clock.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Tick {
+    pub x: f32,
+    pub label: String,
+}
+
+/// The timeline, laid out.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Layout {
+    /// How wide the drawing is: the width given at the whole-night zoom.
+    pub width: f32,
+    /// Pixels a second of the night takes.
+    pub per_second: f32,
+    /// The slot's length in seconds, when the set has one.
+    pub slot_seconds: Option<f64>,
+    pub blocks: Vec<Block>,
+    pub bars: Vec<Bar>,
+    /// Empty without a slot or a curve, which are drafted to.
+    pub handles: Vec<Handle>,
+    /// The curve as an SVG path, empty when there is none to draw.
+    pub curve: String,
+    pub ticks: Vec<Tick>,
+}
+
+impl Layout {
+    /// Where `seconds` into the set is drawn.
+    pub fn x_at(&self, seconds: f64) -> f32 {
+        (seconds * f64::from(self.per_second)) as f32
+    }
+
+    /// The place in the slot (0..1) and the energy (0..1) a point of the
+    /// drawing stands for, for dragging a handle; `None` without a slot.
+    pub fn curve_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
+        let slot = self.slot_seconds?;
+        let along = f64::from(x) / f64::from(self.per_second) / slot;
+        Some(((along as f32).clamp(0.0, 1.0), ((PLOT_H - y) / PLOT_H).clamp(0.0, 1.0)))
+    }
+}
+
+/// The colour of a Camelot key: round a wheel of twelve hues by its
+/// number, the minor keys (A) darker than the major ones (B). Grey when it
+/// is not known.
+pub fn key_colour(camelot: Option<&str>) -> String {
+    let parsed = camelot.and_then(|key| {
+        let key = key.trim();
+        let (number, letter) = key.split_at(key.len().checked_sub(1)?);
+        let number: u32 = number.parse().ok()?;
+        let minor = match letter {
+            "A" | "a" => true,
+            "B" | "b" => false,
+            _ => return None,
+        };
+        (1..=12).contains(&number).then_some((number, minor))
+    });
+    match parsed {
+        Some((number, minor)) => {
+            let hue = (number - 1) * 30;
+            let lightness = if minor { 52 } else { 70 };
+            format!("hsl({hue}, 55%, {lightness}%)")
+        }
+        None => "hsl(225, 8%, 55%)".into(),
+    }
+}
+
+/// Lays the set out: `starts` from `sets::starts`, `energy` and `key` each
+/// track's, when known, across `width` pixels at the whole-night zoom.
+pub fn layout(
+    doc: &SetDoc,
+    starts: &[f64],
+    energy: &dyn Fn(i64) -> Option<f32>,
+    key: &dyn Fn(i64) -> Option<String>,
+    zoom: Zoom,
+    width: f32,
+) -> Layout {
+    let count = doc.tracks.len().min(starts.len());
+    let length = |i: usize| match doc.lengths.get(i) {
+        Some(Some(seconds)) if doc.lengths.len() == doc.tracks.len() => *seconds,
+        _ => UNKNOWN_LENGTH,
+    };
+    let end_of = |i: usize| starts.get(i + 1).copied().unwrap_or_else(|| starts[i] + length(i));
+    let played = if count == 0 { 0.0 } else { end_of(count - 1) };
+    let slot_seconds = doc.slot.as_ref().map(|slot| f64::from(slot.length()) * 60.0);
+    // The night is the slot, or the set's own length without one; a set
+    // running past its slot widens it, so the whole of it still fits.
+    let night = slot_seconds.unwrap_or(0.0).max(played).max(60.0);
+    let width = width.max(1.0);
+    let fit = f64::from(width) / night;
+    let per_second = match zoom {
+        Zoom::Night => fit,
+        Zoom::Minutes(minutes) => (f64::from(width) / (f64::from(minutes.max(1)) * 60.0)).max(fit),
+    };
+    let x = |seconds: f64| (seconds * per_second) as f32;
+
+    let blocks = (0..count)
+        .map(|i| {
+            let row = &doc.tracks[i];
+            let known = energy(row.id);
+            Block {
+                track: row.id,
+                x: x(starts[i]),
+                w: (x(end_of(i)) - x(starts[i]) - 1.0).max(1.0),
+                h: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0) * PLOT_H,
+                key_colour: key_colour(key(row.id).as_deref()),
+                mine: row.mine,
+                open: row.open,
+                known: known.is_some(),
+                asked_x: row.asked_at.map(|minute| x(f64::from(minute) * 60.0)),
+            }
+        })
+        .collect();
+
+    let bars = (1..count)
+        .map(|i| {
+            let (from, to) = (doc.tracks[i - 1].id, doc.tracks[i].id);
+            let way = doc.plan.ways.iter().find(|way| way.to == to);
+            // Without a way the two are cut into each other.
+            let cut = way.is_none().then_some(CutWhy::Unknown);
+            Bar {
+                from,
+                to,
+                x: (x(starts[i]) - BAR_W / 2.0).max(0.0),
+                level: level(way, cut),
+                why: level_why(way, cut),
+                seam: doc.seams.contains(&i),
+            }
+        })
+        .collect();
+
+    let (handles, curve) = match (slot_seconds, &doc.curve) {
+        (Some(slot), Some(curve)) => curve_marks(curve, slot, per_second as f32),
+        _ => (Vec::new(), String::new()),
+    };
+
+    Layout {
+        width: x(night),
+        per_second: per_second as f32,
+        slot_seconds,
+        blocks,
+        bars,
+        handles,
+        curve,
+        ticks: ticks(doc.slot.as_ref().map(|slot| u32::from(slot.start)), night, per_second),
+    }
+}
+
+/// A curve's handles and its line as an SVG path, over a slot of
+/// `slot` seconds at `per_second` pixels a second.
+pub fn curve_marks(curve: &Curve, slot: f64, per_second: f32) -> (Vec<Handle>, String) {
+    let x = |along: f32| (f64::from(along) * slot * f64::from(per_second)) as f32;
+    let y = |energy: f32| PLOT_H - energy.clamp(0.0, 1.0) * PLOT_H;
+    let handles = curve.points.iter().enumerate().map(|(i, &(along, energy))| Handle { i, x: x(along), y: y(energy) }).collect();
+    let path = (0..=CURVE_SAMPLES)
+        .map(|step| {
+            let along = step as f32 / CURVE_SAMPLES as f32;
+            let command = if step == 0 { 'M' } else { 'L' };
+            format!("{command}{:.1},{:.1}", x(along), y(curve.at(along)))
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    (handles, path)
+}
+
+/// The clock under the night, a label at least `TICK_APART` from the next:
+/// clock times from `start` (minutes after midnight), or the time into the
+/// set from 0:00 without one. Ticks fall on round times of the clock.
+fn ticks(start: Option<u32>, night: f64, per_second: f64) -> Vec<Tick> {
+    let step = TICK_STEPS
+        .into_iter()
+        .find(|&step| f64::from(step) * 60.0 * per_second >= f64::from(TICK_APART))
+        .unwrap_or(TICK_STEPS[TICK_STEPS.len() - 1]);
+    let offset = start.unwrap_or(0);
+    let first = (step - offset % step) % step;
+    let minutes = (night / 60.0).floor() as u32;
+    (first..=minutes)
+        .step_by(step as usize)
+        .map(|minute| Tick {
+            x: (f64::from(minute) * 60.0 * per_second) as f32,
+            label: match start {
+                Some(start) => clock((start + minute) % (24 * 60)),
+                None => format!("{}:{:02}", minute / 60, minute % 60),
+            },
+        })
+        .collect()
+}
+
+/// A time of day, minutes after midnight, as "23:00".
+pub fn clock(minute: u32) -> String {
+    let minute = minute % (24 * 60);
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+/// The shape a curve is, when it is still one of the presets.
+pub fn shape_of(curve: &Curve) -> Option<Shape> {
+    [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks]
+        .into_iter()
+        .find(|&shape| Curve::preset(shape) == *curve)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stelly_core::api::{MixPlan, MixWay};
+    use stelly_core::sets::{starts, SetTrack, Slot};
+
+    /// A set of `count` tracks of four minutes each, mixed into each other
+    /// a minute before the end, the even ones the person's.
+    fn set(count: usize, slot: Option<Slot>) -> SetDoc {
+        let ids: Vec<i64> = (1..=count as i64).collect();
+        let tracks = ids.iter().map(|&id| SetTrack { id, mine: id % 2 == 0, open: id % 2 == 1, asked_at: None }).collect();
+        let ways = ids[1..].iter().map(|&to| way(to, 0.7)).collect();
+        SetDoc {
+            id: 1,
+            name: "Saturday".into(),
+            curve: slot.as_ref().map(|_| Curve::preset(Shape::WarmUpPeakClose)),
+            slot,
+            plan: MixPlan { tracks: ids.clone(), ways, ..MixPlan::default() },
+            lengths: vec![Some(240.0); count],
+            tracks,
+            ..SetDoc::default()
+        }
+    }
+
+    fn way(to: i64, score: f64) -> MixWay {
+        MixWay { to, score, ratio: 1.0, out_at: (180.0, 210.0), into_at: (0.0, 30.0), ..MixWay::default() }
+    }
+
+    fn night() -> Option<Slot> {
+        Some(Slot { date: Some("2026-12-19".into()), start: 23 * 60, end: 2 * 60, utc_offset: 60 })
+    }
+
+    fn laid(doc: &SetDoc, zoom: Zoom, width: f32) -> Layout {
+        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), &|_| Some("8A".into()), zoom, width)
+    }
+
+    #[test]
+    fn the_night_fits_the_width() {
+        // Three hours, 41 tracks of three minutes each: all of it in 1600 px.
+        let doc = set(41, night());
+        let night = laid(&doc, Zoom::Night, 1600.0);
+        assert_eq!(night.blocks.len(), 41);
+        assert!(night.width <= 1600.0);
+        assert!(night.blocks.iter().all(|block| block.x >= 0.0 && block.x + block.w <= 1600.0));
+        // The slot is the night: three hours across the width.
+        assert!((night.x_at(3.0 * 3600.0) - 1600.0).abs() < 0.5);
+        assert_eq!(night.ticks.first().map(|tick| tick.label.as_str()), Some("23:00"));
+        assert!(night.ticks.iter().any(|tick| tick.label == "00:00"), "the clock goes past midnight");
+        assert!(night.ticks.windows(2).all(|pair| pair[1].x - pair[0].x >= TICK_APART));
+        // Twenty minutes across the width: the night scrolls sideways.
+        let close = laid(&doc, Zoom::Minutes(20), 1600.0);
+        assert!((close.x_at(20.0 * 60.0) - 1600.0).abs() < 0.5);
+        assert!(close.width > 1600.0 * 8.0);
+        // Blocks follow each other without overlapping.
+        assert!(night.blocks.windows(2).all(|pair| pair[0].x + pair[0].w <= pair[1].x + 0.01));
+    }
+
+    #[test]
+    fn block_height_follows_energy_and_mine_is_solid() {
+        let doc = set(4, night());
+        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), &|id| (id == 1).then(|| "8A".into()), Zoom::Night, 1600.0);
+        let [one, two, three, four] = &night.blocks[..] else { panic!("four blocks") };
+        assert!((one.h - PLOT_H / 4.0).abs() < 0.01);
+        assert!((four.h - PLOT_H).abs() < 0.01);
+        assert!(two.h < four.h);
+        assert!(!three.known && three.h < one.h, "an unknown energy is drawn low");
+        assert!(two.mine && two.opacity() == 1.0);
+        assert!(!one.mine && one.opacity() < 1.0, "Stelly's are lighter");
+        assert!(one.open && !two.open);
+        assert_eq!(one.key_colour, key_colour(Some("8A")));
+        assert_eq!(two.key_colour, key_colour(None));
+        // A wider block plays longer.
+        assert!((one.w - night.x_at(180.0)).abs() < 1.5);
+    }
+
+    #[test]
+    fn keys_take_a_hue_by_number_and_minor_is_darker() {
+        assert_eq!(key_colour(Some("1A")), "hsl(0, 55%, 52%)");
+        assert_eq!(key_colour(Some("1B")), "hsl(0, 55%, 70%)");
+        assert_eq!(key_colour(Some("12B")), "hsl(330, 55%, 70%)");
+        assert_eq!(key_colour(Some("13A")), key_colour(None));
+        assert_eq!(key_colour(Some("C")), key_colour(None));
+    }
+
+    #[test]
+    fn bars_take_their_level() {
+        let mut doc = set(4, night());
+        doc.plan.ways = vec![way(2, 0.8), MixWay { key_steps: Some(5), ..way(3, 0.2) }];
+        let night = laid(&doc, Zoom::Night, 1600.0);
+        let [two, three, four] = &night.bars[..] else { panic!("three bars") };
+        assert_eq!((two.from, two.to, two.level, two.why.as_deref()), (1, 2, Level::Smooth, None));
+        assert_eq!((three.level, three.why.as_deref()), (Level::Risky, Some("key clash")));
+        // No way into it: a cut, risky, saying so.
+        assert_eq!((four.level, four.why.as_deref()), (Level::Risky, Some("no way to mix")));
+        // Each bar is centred where its track comes in.
+        let block = &night.blocks[1];
+        assert!((two.x + BAR_W / 2.0 - block.x).abs() < 0.01);
+    }
+
+    #[test]
+    fn a_seam_is_drawn_where_a_long_set_splits() {
+        let mut doc = set(70, night());
+        doc.seams = vec![35];
+        let night = laid(&doc, Zoom::Night, 1600.0);
+        let seams: Vec<i64> = night.bars.iter().filter(|bar| bar.seam).map(|bar| bar.to).collect();
+        assert_eq!(seams, vec![doc.tracks[35].id]);
+        // Seventy tracks run past the slot: the night widens to hold them,
+        // and still fits.
+        assert!(night.blocks.iter().all(|block| block.x + block.w <= 1600.0 + 0.01));
+    }
+
+    #[test]
+    fn a_set_without_a_slot_lays_out_from_zero() {
+        let doc = set(5, None);
+        let night = laid(&doc, Zoom::Night, 1000.0);
+        assert_eq!(night.blocks[0].x, 0.0);
+        assert_eq!(night.ticks.first().map(|tick| tick.label.as_str()), Some("0:00"));
+        assert!(night.handles.is_empty() && night.curve.is_empty(), "no curve to draw or drag");
+        assert_eq!(night.slot_seconds, None);
+        assert_eq!(night.curve_point(10.0, 10.0), None);
+        // The set's own length is the night.
+        let end = night.blocks.last().map(|block| block.x + block.w).unwrap();
+        assert!(end > 990.0 && end <= 1000.0);
+    }
+
+    #[test]
+    fn handles_sit_on_the_curve_and_map_back() {
+        let doc = set(41, night());
+        let night = laid(&doc, Zoom::Night, 1600.0);
+        let curve = doc.curve.clone().unwrap();
+        assert_eq!(night.handles.len(), curve.points.len());
+        for (handle, &(at, energy)) in night.handles.iter().zip(&curve.points) {
+            let (back_at, back_energy) = night.curve_point(handle.x, handle.y).unwrap();
+            assert!((back_at - at).abs() < 1e-3 && (back_energy - energy).abs() < 1e-3);
+        }
+        assert!(night.curve.starts_with('M'));
+        assert_eq!(shape_of(&curve), Some(Shape::WarmUpPeakClose));
+    }
+
+    #[test]
+    fn an_anchor_shows_where_it_was_asked_to_play() {
+        let mut doc = set(6, night());
+        doc.tracks[3].asked_at = Some(30);
+        let night = laid(&doc, Zoom::Night, 1600.0);
+        assert_eq!(night.blocks[3].asked_x, Some(night.x_at(30.0 * 60.0)));
+        assert_eq!(night.blocks[2].asked_x, None);
+    }
+}

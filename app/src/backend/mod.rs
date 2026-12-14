@@ -2,6 +2,7 @@
 //! pipeline and the space, all through the server over HTTP.
 
 pub mod remote;
+pub mod sets_client;
 
 pub use crate::logbuffer::LogBuffer;
 pub use remote::{is_bad_address, is_unauthorised, is_unreachable, Remote, Sent, SessionFeed};

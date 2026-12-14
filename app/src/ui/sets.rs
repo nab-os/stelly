@@ -144,8 +144,7 @@ fn now_unix() -> i64 {
 
 /// Open a set in Prep.
 pub fn open_in_prep(id: i64) {
-    // wired at merge: sets OPEN_SET and opens the Set screen on Prep
-    let _ = id;
+    *super::prep::OPEN_SET.write() = Some(id);
     let library = consume_context::<Library>();
     *super::dj::TAB.write() = super::dj::Tab::Prep;
     library.go(View::Dj);
@@ -211,7 +210,7 @@ enum Asking {
 /// Rename a set: the edit is made against the revision it has now.
 async fn rename(id: i64, name: String) -> anyhow::Result<()> {
     let doc = backend().set(id).await?;
-    backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::Rename { name } }).await?;
+    backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::Rename { name } }).await?.done()?;
     Ok(())
 }
 
@@ -328,7 +327,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
 /// *New set*: a name, an optional day, a start and an end, and a shape.
 /// Makes the set and opens it in Prep.
 #[component]
-fn NewSetForm(done: EventHandler<()>) -> Element {
+pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     let mut name = use_signal(String::new);
     let mut date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
@@ -417,7 +416,7 @@ pub fn AddToSet(track_id: i64) -> Element {
         spawn_forever(async move {
             let result = async {
                 let doc = backend().set(id).await?;
-                backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::CrateAdd { track: track_id, anchor: None } }).await
+                backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::CrateAdd { track: track_id, anchor: None } }).await?.done()
             }
             .await;
             let note = match result {

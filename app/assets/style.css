@@ -1396,10 +1396,6 @@ span.path-end {
 .pin-btn.pinned .icon { fill: currentColor; }
 .queue-row .pin-btn { width: 28px; height: 28px; }
 .queue-row .pin-btn .icon { width: 14px; height: 14px; }
-/* Without a pointer to hover with, the timeline's pins always show; the
-   queue's rows have theirs in the row's menu. */
-@media (hover: none) { .dj-track .pin-btn { visibility: visible; } }
-
 /* Under a row of a mix, how it goes on into the next: a short faint line
    under the row's text, which the row wraps onto. The DJ view has the
    rest. */
@@ -1457,7 +1453,7 @@ span.path-end {
 
 @media (hover: hover) and (pointer: fine) {
   .queue-row:hover { background: var(--row-hover); }
-  .queue-row:hover .queue-remove, .queue-row:hover .pin-btn, .dj-track:hover .pin-btn { visibility: visible; }
+  .queue-row:hover .queue-remove, .queue-row:hover .pin-btn { visibility: visible; }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2237,17 +2233,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .mix-wave-legend i.mix-out { height: 8px; background: rgba(122, 162, 247, 0.5); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
-/* The DJ view: a page of the main area, the controls, the track playing,
-   the timeline of what comes, then the shelf of candidates. */
-.dj { display: flex; flex-direction: column; gap: 18px; padding: 4px 0 28px; min-width: 0; }
+/* The Set screen's Live page: the track playing and what comes. */
 .dj-empty { margin: 12px 0; }
-.dj-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.dj-controls-label { margin-left: 10px; }
-.dj-section-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-bottom: 8px; }
-.dj-section-head h3 { flex: none; margin: 0; font-size: 14px; font-weight: 600; }
-.dj-section-head h3 .title { color: var(--accent); }
-.dj .mix-pick { margin: -8px 0 0; }
-.dj .section-status { margin: -8px 0 0; border-radius: 8px; }
 
 .dj-now { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--panel); }
 .dj-now-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -2261,180 +2248,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-countdown-time { font-size: 18px; color: var(--accent); font-variant-numeric: tabular-nums; }
 .dj-mix-now { flex: none; }
 
-/* The timeline: a track, the gap into the next, a track, across the page,
-   scrolled sideways when it does not fit. A gap's line says how the two
-   join: the accent where they are mixed, dashed where cut, faint where
-   played whole, dotted while the server has not said. */
-.dj-timeline {
-  display: flex;
-  align-items: stretch;
-  margin: 0;
-  padding: 0 0 8px;
-  list-style: none;
-}
-.dj-timeline-scroll { overflow-x: auto; padding-bottom: 8px; }
-.dj-track {
-  flex: none;
-  width: 148px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 10px;
-  background: var(--row);
-  min-width: 0;
-}
-.dj-track.playing { box-shadow: inset 0 0 0 1px var(--accent); }
-.dj-track-cover { width: 100%; aspect-ratio: 1; border-radius: 6px; }
-.dj-track-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
-.dj-track-actions { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: auto; }
-.dj-track-actions .link { font-size: 11px; }
-.dj-track-actions .icon-btn { width: 26px; height: 26px; }
-.dj-track-actions .icon-btn .icon { width: 14px; height: 14px; }
-.dj-track > .card-label { margin-top: auto; }
-.dj-track > .dj-fill { font-size: 11px; align-self: flex-start; }
-.dj-gap {
-  position: relative;
-  flex: none;
-  width: 124px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  cursor: pointer;
-}
-.dj-gap:hover, .dj-gap.aimed { background: var(--panel); }
-.dj-gap.aimed { box-shadow: inset 0 0 0 1px var(--row-hover); }
-.dj-gap.hearing { background: var(--panel); box-shadow: inset 2px 0 0 var(--accent, var(--row-hover)); }
-.dj-gap-line { display: block; height: 0; border-top: 2px solid var(--row-hover); }
-.dj-gap.mixed .dj-gap-line { border-top-color: var(--accent); }
-.dj-gap.cut .dj-gap-line { border-top: 1px dashed var(--muted); }
-.dj-gap.waiting .dj-gap-line { border-top: 2px dotted var(--muted); }
-.dj-gap.end .dj-gap-line { border-top-color: transparent; }
-.dj-gap-body { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; }
-.dj-gap-words { max-width: 100%; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.dj-gap-dot { display: inline-block; width: 7px; height: 7px; margin-right: 5px; border-radius: 50%; vertical-align: middle; }
-.dj-gap-dot.rendered { background: var(--accent); }
-.dj-gap-dot.rendering { border: 1px solid var(--accent); }
-.dj-gap-dot.unknown { border: 1px dotted var(--muted); }
-.dj-gap-dot.cut { background: var(--muted); }
-.dj-gap-why { max-width: 100%; font-size: 11px; }
-.dj-gap-plan { font-size: 10px; color: var(--muted); letter-spacing: 0.02em; }
-.dj-gap-plan.plan-yours { color: var(--accent); }
-.dj-gap-plan.plan-server { opacity: 0.7; }
-.dj-section-head .dj-rehearse, .dj-section-head .dj-keep { font-size: 12px; }
-.dj-gap-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
-.dj-gap-actions .link { font-size: 11px; }
-.dj-gap-actions .icon-btn { width: 26px; height: 26px; }
-.dj-gap-actions .icon-btn .icon { width: 14px; height: 14px; }
-.dj-gap .mix-hear { flex-basis: 100%; font-size: 10px; }
-/* A dragged track's marker sits at the top of the gap, not at a row's foot,
-   and the gap it would drop in is outlined. */
-.dj-gap .drop-gap { top: 2px; bottom: auto; right: auto; left: 50%; transform: translateX(-50%); }
-.dj-gap .drop-gap.target { transform: translateX(-50%) scale(1.25); }
-.dj-gap .drop-gap.target::before { display: none; }
-.dj-gap:has(.drop-gap.target) { box-shadow: inset 0 0 0 2px var(--accent); }
-.dj-more { flex: none; align-self: center; padding: 0 12px; }
-/* The shape strip: under each track of the timeline its tempo as it
-   plays, its key and its energy as a bar, the gaps left as wide as the
-   timeline's so that each cell sits under its track, in the timeline's
-   scroller. Above it, how far the track playing is off its own tempo, held
-   at the left as the two scroll. */
-.dj-shape { width: max-content; min-width: 100%; display: flex; flex-direction: column; gap: 6px; }
-.dj-drift { position: sticky; left: 0; width: max-content; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
-.dj-shape-strip { display: flex; gap: 124px; margin: 0; padding: 0; list-style: none; }
-.dj-shape-cell {
-  flex: none;
-  width: 148px;
-  display: grid;
-  grid-template-columns: auto 1fr;
-  align-items: center;
-  gap: 2px 8px;
-  padding: 0 8px;
-  font-size: 11px;
-  font-variant-numeric: tabular-nums;
-}
-.dj-shape-bpm { font-weight: 600; }
-.dj-shape-key { color: var(--muted); text-align: right; }
-.dj-shape-energy { grid-column: 1 / -1; height: 4px; border-radius: 2px; background: var(--row-hover); overflow: hidden; }
-.dj-shape-energy-fill { display: block; height: 100%; background: var(--accent); }
-
-/* The shelf of candidates: tiles a little larger than a list's rows, as
-   many to a line as fit. */
-.dj-shelf-note { margin: 0; }
-.dj-shelf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
-.dj-tile {
-  display: grid;
-  grid-template-columns: 56px 1fr;
-  gap: 6px 10px;
-  padding: 8px;
-  border-radius: 10px;
-  background: var(--row);
-  min-width: 0;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.dj-tile-cover { width: 56px; height: 56px; border-radius: 6px; }
-.dj-tile-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
-.dj-tile-detail { font-size: 11px; font-variant-numeric: tabular-nums; }
-.dj-tile-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }
-.dj-tile-foot .mix-next-score { margin-right: auto; }
-.dj-tile-foot .icon-btn { width: 28px; height: 28px; }
-.dj-tile-foot .icon-btn .icon { width: 15px; height: 15px; }
-@media (hover: hover) and (pointer: fine) {
-  .dj-tile { cursor: grab; }
-  .dj-tile:hover { background: var(--row-hover); }
-}
-
-/* The crate: the shelf's tiles, its fold at the end of its head, and a
-   tile's buttons at the end of its foot when it has no score to show. */
-.dj-crate .dj-section-head .link { flex: none; margin-left: auto; font-size: 12px; }
-.dj-crate .dj-tile-foot { justify-content: flex-end; }
-
-/* On a phone the timeline runs down the page: a track a row, the gap into
-   the next an indented line under it with the join's line beside it. */
 @media (max-width: 900px) {
-  .dj-timeline { flex-direction: column; overflow-x: visible; }
-  .dj-track { width: auto; flex-direction: row; align-items: center; gap: 10px; }
-  .dj-track-cover { flex: none; width: 44px; height: 44px; }
-  .dj-track-text { flex: 1; }
-  .dj-track-actions, .dj-track > .card-label { margin-top: 0; }
-  .dj-gap { width: auto; flex-direction: row; align-items: center; padding: 4px 8px 4px 28px; }
-  .dj-gap-line { align-self: stretch; height: auto; min-height: 28px; border-top: none; border-left: 2px solid var(--row-hover); }
-  .dj-gap.mixed .dj-gap-line { border-top: none; border-left-color: var(--accent); }
-  .dj-gap.cut .dj-gap-line { border-top: none; border-left: 1px dashed var(--muted); }
-  .dj-gap.waiting .dj-gap-line { border-top: none; border-left: 2px dotted var(--muted); }
-  .dj-gap.end .dj-gap-line { border-left-color: transparent; }
-  .dj-gap-body { flex: 1; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; text-align: left; }
-  .dj-gap .drop-gap { top: 50%; left: auto; right: 8px; transform: translateY(-50%); }
-  .dj-gap .drop-gap.target { transform: translateY(-50%) scale(1.25); }
-  .dj-more { align-self: flex-start; padding: 6px 28px; }
-  .dj-shape { width: auto; }
-  .dj-drift { width: auto; }
-  .dj-shape-strip { flex-wrap: wrap; gap: 6px; }
-  .dj-shape-cell { width: 96px; padding: 0; }
   .dj-countdown-time { font-size: 15px; }
-  .dj-shelf-list { grid-template-columns: 1fr; }
 }
-
-/* A gap's way chooser, under the timeline as the picker is: its ways, the
-   one mixed by now marked, the one clicked lit, and how it is blended. */
-.dj-gap-score { min-width: 0; padding: 1px 6px; border: none; border-radius: 6px; background: none; text-align: center; cursor: pointer; }
-.dj-gap-score.open { box-shadow: 0 0 0 1px var(--accent); }
-.dj .dj-ways { margin: -8px 0 0; }
-.dj-way { cursor: pointer; }
-.dj-way.current { box-shadow: inset 2px 0 0 var(--accent); }
-.dj-way.selected { background: var(--panel); }
-.dj-ways-blend { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: 12px; }
-.dj-ways-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-
-/* When the plan ends, and when each gap mixes. */
-.dj-section-head .dj-ends { flex: none; font-size: 12px; font-variant-numeric: tabular-nums; }
-.dj-section-head .dj-end-at { flex: none; font-size: 12px; }
-.dj-end-at input { font: inherit; color: inherit; background: transparent; border: 1px solid var(--row-hover); border-radius: 4px; padding: 0 2px; }
-.dj-gap-at { font-size: 11px; font-variant-numeric: tabular-nums; }
 
 /* The Set screen: its Prep and Live tabs over the page. */
 .set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -2494,6 +2310,64 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .live-why { max-width: none; text-align: center; }
   .live-coming-line { min-height: 48px; }
   .set-tab { min-height: 44px; flex: 1; }
+}
+
+/* Prep: a set's night against the clock. The header sums it up; under it
+   the timeline, the transition chosen on it below, and the crate beside. */
+.prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 28px; min-width: 0; }
+.prep-empty { margin: 12px 0; }
+.prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
+.prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
+.prep-summary { font-variant-numeric: tabular-nums; }
+.prep-shape { width: auto; }
+.prep-zoom { margin-left: auto; }
+.prep .section-status { margin: 0; border-radius: 8px; }
+.prep-body { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 10px; align-items: start; }
+.prep-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
+.prep-scroll.fit { overflow-x: hidden; }
+
+/* The night: blocks as tall as their energy, coloured by key; Stelly's
+   lighter, one whose energy is not known outlined; the transitions' bars
+   by level; the orange curve and its handles over them. */
+.prep-night { display: block; user-select: none; -webkit-user-select: none; }
+.prep-night.dragging { cursor: grabbing; }
+.prep-axis { stroke: var(--row-hover); stroke-width: 1; }
+.prep-tick { stroke: var(--muted); stroke-width: 1; }
+.prep-clock { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+.prep-block { stroke: none; }
+.prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.25; }
+.prep-block-title { fill: #12131a; font-size: 10px; pointer-events: none; }
+.prep-asked { fill: var(--text); }
+.prep-seam { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
+.prep-bar { cursor: pointer; }
+.prep-bar-hit { fill: transparent; }
+.prep-bar-line { fill: var(--muted); }
+.prep-bar-line.high, .prep-dot.high { fill: var(--path-a); background: var(--path-a); }
+.prep-bar-line.mid, .prep-dot.mid { fill: #e0af68; background: #e0af68; }
+.prep-bar-line.low, .prep-dot.low { fill: var(--danger); background: var(--danger); }
+.prep-bar:hover .prep-bar-line, .prep-bar.chosen .prep-bar-line { stroke: var(--text); stroke-width: 1.5; }
+.prep-curve { fill: none; stroke: #ffb347; stroke-width: 2; pointer-events: none; }
+.prep-handle { fill: #ffb347; stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
+.prep-handle:hover { stroke: var(--text); }
+.prep-now { stroke: var(--accent); stroke-width: 2; }
+
+/* Under the timeline, the transition chosen; beside it, the crate. */
+.prep-editor { padding: 10px 12px; border-radius: 10px; background: var(--panel); }
+.prep-editor p { margin: 0; }
+.prep-editor-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.prep-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.prep-crate { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.prep-crate p { margin: 0; }
+.prep-crate ul { margin: 0; padding: 0; list-style: none; }
+.prep-crate-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--row); font-size: 12px; }
+
+@media (max-width: 900px) {
+  .prep-body { grid-template-columns: minmax(0, 1fr); }
+  .prep-name { max-width: 100%; }
+  .prep-zoom { margin-left: 0; }
+  .prep-handle { r: 8px; }
 }
 
 /* Library, Sets: a set's line over its actions. */
