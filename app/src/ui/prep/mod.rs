@@ -186,7 +186,8 @@ pub fn shape_words(shape: Shape) -> &'static str {
     }
 }
 
-const SHAPES: [Shape; 4] = [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
+/// The shapes a curve starts from, in the order they are offered.
+pub const SHAPES: [Shape; 4] = [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
 /// A length of time, "1 h 10 min" or "40 min".
 fn span_words(seconds: f64) -> String {

@@ -10,6 +10,7 @@ use super::generate::{failure, mix_rows};
 use super::library::{Library, View};
 use super::mixes::length;
 use super::player::Player;
+use super::prep::{shape_words, SHAPES};
 use crate::backend::backend;
 use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
@@ -75,14 +76,6 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
     }
     parts.join(" · ")
 }
-
-/// The shapes a new set can start from, with what each is called.
-const SHAPES: [(Shape, &str, &str); 4] = [
-    (Shape::WarmUpPeakClose, "warm-up-peak-close", "warm-up → peak → close"),
-    (Shape::Steady, "steady", "steady"),
-    (Shape::BuildAllNight, "build-all-night", "build all night"),
-    (Shape::TwoPeaks, "two-peaks", "two peaks"),
-];
 
 /// Minutes of the day in "HH:MM", as a time input gives it.
 fn minutes_of(text: &str) -> Option<u16> {
@@ -164,9 +157,10 @@ pub(super) fn slot_from_form(date: &str, start: &str, end: &str) -> Result<Slot,
     Ok(Slot { date, start, end, utc_offset })
 }
 
-/// The shape a form's choice names, the first when it names none.
-fn shape_of(key: &str) -> Shape {
-    SHAPES.iter().find(|(_, each, _)| *each == key).map_or_else(Shape::default, |(shape, ..)| *shape)
+/// The shape a form's choice names, by its words, the first when it names
+/// none.
+fn shape_of(words: &str) -> Shape {
+    SHAPES.into_iter().find(|&shape| shape_words(shape) == words).unwrap_or_default()
 }
 
 /// Why a new set can't be made yet, if it can't.
@@ -481,7 +475,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     let mut date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
     let mut end = use_signal(|| "02:00".to_string());
-    let mut shape = use_signal(|| "warm-up-peak-close".to_string());
+    let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
     let mut failed = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
 
@@ -534,8 +528,8 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
             label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
             select { value: "{shape}", onchange: move |event| shape.set(event.value()),
-                for (_, key, label) in SHAPES {
-                    option { value: key, "{label}" }
+                for each in SHAPES {
+                    option { value: shape_words(each), "{shape_words(each)}" }
                 }
             }
             button { class: "chip active", disabled: busy(), onclick: make, "Create" }
@@ -555,7 +549,7 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
     let mut date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
     let mut end = use_signal(|| "02:00".to_string());
-    let mut shape = use_signal(|| "warm-up-peak-close".to_string());
+    let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
     let mut failed = use_signal(|| None::<&'static str>);
     let give = move |_| match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
         Ok(slot) => {
@@ -570,8 +564,8 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
             label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
             label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
             select { value: "{shape}", onchange: move |event| shape.set(event.value()),
-                for (_, key, label) in SHAPES {
-                    option { value: key, "{label}" }
+                for each in SHAPES {
+                    option { value: shape_words(each), "{shape_words(each)}" }
                 }
             }
             button { class: "chip active", onclick: give, "Give it this slot" }
@@ -746,7 +740,8 @@ mod tests {
         assert_eq!(slot_from_form(" ", "22:00", "02:00").unwrap().date, None);
         assert_eq!(slot_from_form("", "22:00", "22:00"), Err("start and end are the same time"));
         assert_eq!(slot_from_form("", "", "22:00"), Err("give a start and an end"));
-        assert_eq!(shape_of("two-peaks"), Shape::TwoPeaks);
+        assert_eq!(shape_of("two peaks"), Shape::TwoPeaks);
+        assert_eq!(shape_of("nonsense"), Shape::WarmUpPeakClose);
         std::env::remove_var("TZ");
     }
 
