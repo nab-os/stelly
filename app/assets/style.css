@@ -2328,6 +2328,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
 .prep-scroll.fit { overflow-x: hidden; }
+/* Zoomed in, it scrolls: room under the clock for the scrollbar, which
+   would otherwise sit over the bottom of its labels. */
+.prep-scroll:not(.fit) { padding-bottom: 10px; }
 
 /* The night: blocks as tall as their energy, coloured by key; Stelly's
    lighter, one whose energy is not known outlined; the transitions' bars
