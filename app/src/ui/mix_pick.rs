@@ -18,6 +18,10 @@
 //!
 //! One picker is open at a time, `PICKING`, by segment and by the track it
 //! is under, so it stays with its row while rows move.
+//!
+//! Prep's transition editor opens the same picker for a set, see
+//! `SetPick`: weighed as a spot outside a mix is, any track not in the set
+//! chosen, handed back to the editor to put in.
 
 use super::generate::Generator;
 use super::dj_ways::tempo_track;
@@ -31,6 +35,14 @@ use crate::api::{MixBrief, MixBridge, MixWay, SpaceSort, TrackMeta};
 use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
+
+/// Where a track picked goes: into the queue at a spot of a segment, or
+/// handed to whoever opened the picker, Prep's editor.
+#[derive(Clone, PartialEq)]
+enum Put {
+    Queue { group: u64, spot: Spot },
+    Chosen(EventHandler<i64>),
+}
 
 /// The spot a track is being picked for, and its segment: one at a time.
 pub static PICKING: GlobalSignal<Option<(u64, Spot)>> = Signal::global(|| None);
@@ -89,51 +101,7 @@ pub fn PickUnder(group: u64, track_id: i64) -> Element {
 #[component]
 fn Picker(group: u64, spot: Spot) -> Element {
     let player = use_context::<Player>();
-    let generator = use_context::<Generator>();
-    use_previews();
     let opened = use_hook(move || opening(player, group, spot));
-    let mut query = use_signal(String::new);
-
-    let asked = opened.clone();
-    let ranked = use_resource(move || {
-        let asked = asked.clone();
-        async move {
-            match asked {
-                Some(asked) => ranked(&asked).await,
-                None => Ok((Vec::new(), Ends::default())),
-            }
-        }
-    });
-    let asked = opened.clone();
-    let found = use_resource(move || {
-        let text = query.read().trim().to_string();
-        let asked = asked.clone();
-        async move {
-            let Some(asked) = asked.filter(|_| text.chars().count() >= 2) else {
-                return Ok(None);
-            };
-            tokio::time::sleep(super::DEBOUNCE).await;
-            searched(&asked, &text).await.map(Some)
-        }
-    });
-
-    // How many ways lead on from each candidate listed, at the tempo of the
-    // run the track before the spot is in, asked for those listed only.
-    let session = player.session();
-    let anchor = opened
-        .as_ref()
-        .and_then(|opened| opened.from)
-        .and_then(|from| session.queue.iter().position(|track| track.id == from))
-        .and_then(|row| tempo_track(&session, row));
-    let mut listed: Vec<i64> = Vec::new();
-    if let Some(Ok((list, _))) = &*ranked.read() {
-        listed.extend(list.iter().map(|candidate| candidate.id));
-    }
-    if let Some(Ok(Some((list, _)))) = &*found.read() {
-        listed.extend(list.iter().map(|candidate| candidate.id));
-    }
-    let onward = use_onward_at(listed, anchor);
-
     let close = move |event: Event<MouseData>| {
         event.stop_propagation();
         close_pickers();
@@ -148,9 +116,65 @@ fn Picker(group: u64, spot: Spot) -> Element {
             }
         };
     };
+    // How many ways lead on from each candidate listed, at the tempo of the
+    // run the track before the spot is in.
+    let session = player.session();
+    let anchor = opened
+        .from
+        .and_then(|from| session.queue.iter().position(|track| track.id == from))
+        .and_then(|row| tempo_track(&session, row));
     let title = |id: i64| known_title(player, id);
     let (heading, place) = headings(spot, &opened, title);
+    rsx! {
+        PickBody { opened, heading, place, anchor, put: Put::Queue { group, spot }, close: move |_| close_pickers() }
+    }
+}
+
+/// The picker for a spot of a set, Prep's: the bridges ranked between
+/// `opened`'s two tracks, and a search, any track not in `opened.except`
+/// handed to `chosen`. `anchor` is the track whose tempo the run plays at.
+#[component]
+pub fn SetPick(opened: Opening, heading: String, place: String, anchor: Option<i64>, chosen: EventHandler<i64>, close: EventHandler<()>) -> Element {
+    rsx! {
+        PickBody { opened, heading, place, anchor, put: Put::Chosen(chosen), close }
+    }
+}
+
+/// The list and search of a picker for `opened`, under `heading` and
+/// `place`, each track picked going where `put` says.
+#[component]
+fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>, put: Put, close: EventHandler<()>) -> Element {
+    let generator = use_context::<Generator>();
+    use_previews();
+    let mut query = use_signal(String::new);
+
+    let asked = opened.clone();
+    let ranked = use_resource(use_reactive!(|asked| async move { ranked(&asked).await }));
+    let asked = opened.clone();
+    let found = use_resource(use_reactive!(|asked| {
+        let text = query.read().trim().to_string();
+        async move {
+            if text.chars().count() < 2 {
+                return Ok(None);
+            }
+            tokio::time::sleep(super::DEBOUNCE).await;
+            searched(&asked, &text).await.map(Some)
+        }
+    }));
+
+    // How many ways lead on from each candidate listed, asked for those
+    // listed only.
+    let mut listed: Vec<i64> = Vec::new();
+    if let Some(Ok((list, _))) = &*ranked.read() {
+        listed.extend(list.iter().map(|candidate| candidate.id));
+    }
+    if let Some(Ok(Some((list, _)))) = &*found.read() {
+        listed.extend(list.iter().map(|candidate| candidate.id));
+    }
+    let onward = use_onward_at(listed, anchor);
     let busy = *generator.busy.read();
+    let set = matches!(put, Put::Chosen(_));
+    let row = |candidate: Candidate| if set { in_the_set(candidate) } else { candidate };
 
     rsx! {
         div {
@@ -162,7 +186,15 @@ fn Picker(group: u64, spot: Spot) -> Element {
                     span { class: "title ellipsis", "{heading}" }
                     span { class: "muted ellipsis", "{place}" }
                 }
-                button { class: "icon-btn", title: "close", onclick: close, {icons::close()} }
+                button {
+                    class: "icon-btn",
+                    title: "close",
+                    onclick: move |event: Event<MouseData>| {
+                        event.stop_propagation();
+                        close.call(());
+                    },
+                    {icons::close()}
+                }
             }
             match &*ranked.read() {
                 None => rsx! { p { class: "muted mix-pick-note", "weighing what goes here…" } },
@@ -175,8 +207,8 @@ fn Picker(group: u64, spot: Spot) -> Element {
                 },
                 Some(Ok((list, ends))) => rsx! {
                     ul { class: "mix-pick-list",
-                        for candidate in list.iter().cloned() {
-                            CandidateRow { key: "{candidate.id}", group, spot, opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
+                        for candidate in list.iter().cloned().map(row) {
+                            CandidateRow { key: "{candidate.id}", put: put.clone(), opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
                         }
                     }
                 },
@@ -196,8 +228,8 @@ fn Picker(group: u64, spot: Spot) -> Element {
                 Some(Ok(Some((list, _)))) if list.is_empty() => rsx! { p { class: "muted mix-pick-note", "no title in the space has that" } },
                 Some(Ok(Some((list, ends)))) => rsx! {
                     ul { class: "mix-pick-list",
-                        for candidate in list.iter().cloned() {
-                            CandidateRow { key: "found-{candidate.id}", group, spot, opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
+                        for candidate in list.iter().cloned().map(row) {
+                            CandidateRow { key: "found-{candidate.id}", put: put.clone(), opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
                         }
                     }
                 },
@@ -206,11 +238,23 @@ fn Picker(group: u64, spot: Spot) -> Element {
     }
 }
 
+/// A candidate as a set's picker says it: one of the queue's tracks there
+/// is one of the set's.
+fn in_the_set(candidate: Candidate) -> Candidate {
+    let refused = candidate.refused.map(|refused| if refused == QUEUED { IN_THE_SET.to_string() } else { refused });
+    Candidate { refused, ..candidate }
+}
+
+/// Why a track already queued cannot be picked, outside a mix.
+const QUEUED: &str = "in the queue already";
+/// Why a track already in the set cannot be picked for it.
+const IN_THE_SET: &str = "in the set already";
+
 /// One track offered: its cover, title and artist, how it goes in and out,
 /// and its score, or why it does not go there; the way in to hear, and a
 /// button to put it in.
 #[component]
-fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: Candidate, busy: bool, onward: Option<u32>) -> Element {
+fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, busy: bool, onward: Option<u32>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let Candidate { id, track, camelot, bridge, refused } = candidate;
@@ -221,6 +265,10 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
     let fits = refused.is_none() && bridge.is_some();
     // Outside a mix any track not queued goes in, mixing there or not.
     let plain = opened.gap.is_none();
+    let (queue, handed) = match put {
+        Put::Queue { group, spot } => (Some((group, spot)), None),
+        Put::Chosen(chosen) => (None, Some(chosen)),
+    };
     let choosable = if plain { !opened.except.contains(&id) } else { fits };
     let chosen = track.as_ref().map(super::generate::as_remote).or_else(|| super::space_track(id));
     let into = bridge.as_ref().and_then(|bridge| bridge.into.clone());
@@ -269,7 +317,18 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                 if let (Some(from), Some(way)) = (from, into.clone().filter(|_| fits)) {
                     Hear { from, way }
                 }
-                if let (false, Some(bridge)) = (plain, bridge.filter(|_| fits)) {
+                if let (Some(chosen), true) = (handed, choosable) {
+                    button {
+                        class: "mix-pick-choose",
+                        title: if fits { "put it in the set here" } else { "put it in the set here, cut rather than mixed" },
+                        onclick: move |event: Event<MouseData>| {
+                            event.stop_propagation();
+                            chosen.call(id);
+                        },
+                        "choose"
+                    }
+                }
+                if let (Some((group, spot)), false, Some(bridge)) = (queue, plain, bridge.filter(|_| fits)) {
                     button {
                         class: "mix-pick-choose",
                         title: "put it in the mix here",
@@ -285,7 +344,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                         "choose"
                     }
                 }
-                if let (true, Some(chosen)) = (plain && choosable, chosen) {
+                if let (Some((group, spot)), true, Some(chosen)) = (queue, plain && choosable, chosen) {
                     button {
                         class: "mix-pick-choose",
                         title: if fits { "put it in the queue here" } else { "put it in the queue here, cut rather than mixed" },
@@ -457,7 +516,7 @@ fn candidates(
 /// when it can.
 fn refusal(id: i64, bridge: Option<&MixBridge>, opened: &Opening) -> Option<String> {
     if opened.except.contains(&id) {
-        return Some(if opened.gap.is_some() { "in the mix already, or played" } else { "in the queue already" }.into());
+        return Some(if opened.gap.is_some() { "in the mix already, or played" } else { QUEUED }.into());
     }
     let Some(bridge) = bridge else {
         return Some("not analysed for mixing".into());

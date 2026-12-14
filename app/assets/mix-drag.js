@@ -9,7 +9,7 @@
 // follows the pointer and `{type: "start"}` goes to Rust, which opens the
 // queue unless the DJ view is showing, asks the server once how the track
 // would go in at every gap still to come, and draws a marker on each, see
-// `mix_drag.rs`. Over the queue or the timeline, the marker nearest the
+// `mix_drag.rs`. Over the queue or a timeline, the marker nearest the
 // pointer is the one it would land at; let go there, its row (`data-at`, the
 // row it goes in before) goes to Rust as `{type: "drop"}`, anywhere else
 // `{type: "cancel"}`.
@@ -74,10 +74,10 @@ if (!window.stellyMixDragInstalled) {
     ghost.style.transform = `translate(${x + 14}px, ${y + 10}px)`;
   };
 
-  // Where markers are dropped on: the queue's list, and the DJ view's
+  // Where markers are dropped on: the queue's list, the DJ view's
   // timeline, which runs across the page on a wide screen and down it on a
-  // phone.
-  const ZONES = [".queue-drawer.open .queue-list", ".dj-timeline"];
+  // phone, and Prep's night, whose drops go into the set.
+  const ZONES = [".queue-drawer.open .queue-list", ".dj-timeline", ".prep-scroll"];
 
   // The marker the pointer would drop at: over a zone, the nearest among
   // those in view of it.
@@ -151,7 +151,8 @@ if (!window.stellyMixDragInstalled) {
     document.body.classList.remove("mix-dragging");
     if (target) target.classList.remove("target");
     const at = target ? Number(target.dataset.at) : NaN;
-    if (dropped && Number.isFinite(at)) send({ type: "drop", at });
+    const prep = !!(target && target.closest(".prep-scroll"));
+    if (dropped && Number.isFinite(at)) send({ type: "drop", at, prep });
     else send({ type: "cancel" });
   }
 

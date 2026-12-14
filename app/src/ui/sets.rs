@@ -420,7 +420,10 @@ pub fn AddToSet(track_id: i64) -> Element {
             }
             .await;
             let note = match result {
-                Ok(_) => (format!("in the crate of {name}"), false),
+                Ok(_) => {
+                    super::prep::reload_if_open(id);
+                    (format!("in the crate of {name}"), false)
+                }
                 Err(err) => (failure(&err), true),
             };
             let _ = said.try_write().map(|mut said| *said = Some(note));

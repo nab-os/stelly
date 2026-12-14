@@ -2361,13 +2361,62 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .prep-crate p { margin: 0; }
 .prep-crate ul { margin: 0; padding: 0; list-style: none; }
-.prep-crate-row { display: flex; justify-content: space-between; gap: 8px; padding: 3px 0; border-bottom: 1px solid var(--row); font-size: 12px; }
+.prep-crate-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--row); font-size: 12px; min-width: 0; }
+.prep-crate-row[data-mix-drag] { cursor: grab; }
+.prep-crate-cover { flex: none; width: 28px; height: 28px; border-radius: 4px; object-fit: cover; }
+.prep-crate-name { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.prep-crate-where { font-size: 11px; }
+.prep-crate-where.risky { color: var(--danger); }
+.prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
+.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-top: 8px; }
+.prep-crate-search .icon { width: 14px; height: 14px; }
+.prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
+.prep-undo { margin-left: auto; }
+.prep-undo + .prep-zoom { margin-left: 0; }
+
+/* The transition editor: the two waveforms with the ways as mix points on
+   them, a colour a way, the chosen one bolder; the blend, hearing, swapping
+   and locking under them. */
+.prep-editor { display: flex; flex-direction: column; gap: 8px; }
+.prep-editor-note { font-size: 12px; }
+.prep-waves .mix-wave { height: 72px; }
+.prep-waves .mix-wave-in { height: 40px; }
+.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.prep-hear { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
+.mix-wave .mix-point { cursor: pointer; }
+.mix-wave .mix-point-hit { fill: transparent; stroke: none; pointer-events: all; }
+.mix-wave .mix-point line { stroke-width: 2; stroke-opacity: 0.75; pointer-events: none; }
+.mix-wave .mix-point.chosen line { stroke-width: 4; stroke-opacity: 1; }
+.mix-wave .mix-point:hover line { stroke-opacity: 1; stroke-width: 3; }
+.mix-wave .mix-point.c0 line { stroke: #e0af68; }
+.mix-wave .mix-point.c1 line { stroke: #7dcfff; }
+.mix-wave .mix-point.c2 line { stroke: #bb9af7; }
+.mix-wave .mix-point.c3 line { stroke: #ff9e64; }
+
+/* A track's card, clicked on the timeline. */
+.prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.prep-card-cover { flex: none; width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
+.prep-card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; }
+.prep-card-actions { display: flex; gap: 6px; flex: none; }
+.prep-energy { display: inline-flex; align-items: center; gap: 6px; }
+.prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
+.prep-energy-bar span { display: block; height: 100%; background: #ffb347; }
+
+/* Blocks drag along the night; the one whose card shows is outlined. While
+   a track is dragged over the night, each gap glows by how it fits. */
+.prep-block-g { cursor: grab; }
+.prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
+.prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }
+.prep-gap rect { fill: currentColor; fill-opacity: 0.3; stroke: currentColor; stroke-width: 1; }
+.prep-gap.drop-gap.target { transform: none; }
+.prep-gap.target rect { fill-opacity: 0.85; }
 
 @media (max-width: 900px) {
   .prep-body { grid-template-columns: minmax(0, 1fr); }
   .prep-name { max-width: 100%; }
   .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
+  .prep-card { flex-wrap: wrap; }
 }
 
 /* Library, Sets: a set's line over its actions. */

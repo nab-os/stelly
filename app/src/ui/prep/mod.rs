@@ -8,12 +8,17 @@
 //!
 //! Prep edits the saved set, never what is playing: every change is one
 //! `SetEdit` sent with the revision the set was read at, and a set changed
-//! elsewhere meanwhile is reloaded rather than merged. A draft is a job on
-//! the server, followed until it is done. All of it goes through a
-//! `SetStore`, the server's sets in the app and a fake in the tests.
+//! elsewhere meanwhile is reloaded rather than merged. Edits go one at a
+//! time, each against the set as the one before left it, and each can be
+//! undone, see `undo`. A draft is a job on the server, followed until it
+//! is done. All of it goes through a `SetStore`, the server's sets in the
+//! app and a fake in the tests.
 
+mod crate_panel;
+mod editor;
 pub mod layout;
 mod timeline;
+pub mod undo;
 
 use super::dj_shape::briefs_of;
 use super::player::Player;
@@ -27,6 +32,7 @@ use std::collections::HashMap;
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape};
 use timeline::Timeline;
+use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
 /// The set Prep shows, by its id; Library → Sets opens one here.
 pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
@@ -34,6 +40,28 @@ pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 /// The transition chosen on the timeline, by the track it goes into; the
 /// editor under the timeline works on it.
 pub static CHOSEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
+
+/// The track whose card shows under the timeline, clicked on it.
+pub static BLOCK: GlobalSignal<Option<i64>> = Signal::global(|| None);
+
+/// A track dragged from a list and let go on a gap of the timeline: the
+/// track, and the row it goes in before. Prep puts it there.
+pub static DROPPED: GlobalSignal<Option<(i64, usize)>> = Signal::global(|| None);
+
+/// Counted up when the open set was changed from elsewhere in the app, a
+/// track's menu putting a track in its crate, to read it again.
+pub static RELOAD: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// Has Prep read the set again if it is the one open.
+pub fn reload_if_open(id: i64) {
+    if *OPEN_SET.peek() == Some(id) {
+        *RELOAD.write() += 1;
+    }
+}
+
+/// Held while an edit is sent, so edits go one at a time, each against the
+/// set as the one before left it.
+static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What Prep says when an edit was refused because the set had changed.
 pub const CHANGED_ELSEWHERE: &str = "changed elsewhere — reloaded";
@@ -181,48 +209,104 @@ pub struct Prepping {
     pub drafting: Signal<Option<f32>>,
 }
 
+/// The open set's undo, taken out to be changed across an edit.
+fn undo_of(id: i64) -> PrepUndo {
+    UNDO.peek().get(&id).cloned().unwrap_or_default()
+}
+
+fn keep_undo(id: i64, undo: PrepUndo) {
+    UNDO.write().insert(id, undo);
+}
+
+/// Notes the revision of the set as Prep shows it; `own` when Prep's own
+/// edit or draft made it, else read, which forgets the undo of a set
+/// changed elsewhere.
+fn note_revision(doc: &SetDoc, own: bool) {
+    let mut undo = undo_of(doc.id);
+    if own {
+        undo.shown_at(doc.revision);
+    } else {
+        undo.read_at(doc.revision);
+    }
+    keep_undo(doc.id, undo);
+}
+
 impl Prepping {
     /// Makes an edit to the open set, reloading it if it changed elsewhere.
     pub fn edit(self, edit: SetEdit) {
-        let Some(doc) = self.doc.peek().clone() else { return };
+        self.edits(vec![edit]);
+    }
+
+    /// Makes edits to the open set one after the other as one undo step,
+    /// reloading it if it changed elsewhere.
+    pub fn edits(self, edits: Vec<SetEdit>) {
         let mut this = self;
         spawn(async move {
-            match send(backend(), &doc, edit).await {
-                Ok((doc, said)) => {
-                    this.doc.set(Some(doc));
-                    this.said.set(said.map(str::to_string));
-                }
-                Err(err) => this.said.set(Some(format!("{err:#}"))),
+            let _saving = SAVING.lock().await;
+            let Some(doc) = this.doc.peek().clone() else { return };
+            let mut undo = undo_of(doc.id);
+            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, edits).await;
+            keep_undo(doc.id, undo);
+            this.settle(now, said);
+        });
+    }
+
+    /// Undoes the last edit to the open set.
+    pub fn undo(self) {
+        let mut this = self;
+        spawn(async move {
+            let _saving = SAVING.lock().await;
+            let Some(doc) = this.doc.peek().clone() else { return };
+            let mut undo = undo_of(doc.id);
+            let undone = undo_last(backend(), &mut undo, &doc).await;
+            keep_undo(doc.id, undo);
+            if let Some((now, said)) = undone {
+                this.settle(now, said);
             }
         });
     }
 
-    /// Drafts the open set again, following the draft until it is done.
+    /// Shows the set as an edit left it, when it is still the one open.
+    fn settle(&mut self, doc: SetDoc, said: Option<String>) {
+        note_revision(&doc, true);
+        if *OPEN_SET.peek() == Some(doc.id) {
+            self.doc.set(Some(doc));
+            self.said.set(said);
+        }
+    }
+
+    /// Drafts the open set again, following the draft until it is done; the
+    /// set before it is one undo step.
     pub fn draft(self) {
-        let Some(doc) = self.doc.peek().clone() else { return };
         spawn(async move {
+            let Some(doc) = self.doc.peek().clone() else { return };
             let started = backend().draft(doc.id, doc.revision).await;
+            if started.is_ok() {
+                let mut undo = undo_of(doc.id);
+                undo.push(doc.clone());
+                keep_undo(doc.id, undo);
+            }
             self.follow(doc.id, started).await;
         });
     }
 
-    /// Gives the open set a new curve, then drafts it to follow it.
+    /// Gives the open set a new curve, then drafts it to follow it, the two
+    /// one undo step.
     pub fn reshape(self, curve: Curve) {
-        let Some(doc) = self.doc.peek().clone() else { return };
         let mut this = self;
         spawn(async move {
-            match reshape(backend(), &doc, curve).await {
-                Ok((doc, None)) => {
-                    let id = doc.id;
-                    this.doc.set(Some(doc));
-                    this.said.set(None);
-                    this.follow(id, Ok(())).await;
-                }
-                Ok((doc, Some(said))) => {
-                    this.doc.set(Some(doc));
-                    this.said.set(Some(said.into()));
-                }
-                Err(err) => this.said.set(Some(format!("{err:#}"))),
+            let saving = SAVING.lock().await;
+            let Some(doc) = this.doc.peek().clone() else { return };
+            let mut undo = undo_of(doc.id);
+            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![SetEdit::Curve { curve: Some(curve) }]).await;
+            keep_undo(doc.id, undo);
+            let reshaped = said.is_none();
+            let (id, revision) = (now.id, now.revision);
+            this.settle(now, said);
+            drop(saving);
+            if reshaped {
+                let started = backend().draft(id, revision).await;
+                this.follow(id, started).await;
             }
         });
     }
@@ -243,7 +327,10 @@ impl Prepping {
             other => other,
         };
         match drafted {
-            Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => self.doc.set(Some(doc)),
+            Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => {
+                note_revision(&doc, true);
+                self.doc.set(Some(doc));
+            }
             Ok(_) => {}
             Err(err) => self.said.set(Some(format!("{err:#}"))),
         }
@@ -260,11 +347,14 @@ pub fn Prep() -> Element {
     let open = OPEN_SET();
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
+        let _ = RELOAD();
         let mut prepping = prepping;
         *CHOSEN.write() = None;
+        *BLOCK.write() = None;
         spawn(async move {
             match backend().load(id).await {
                 Ok(loaded) if *OPEN_SET.peek() == Some(id) => {
+                    note_revision(&loaded, false);
                     prepping.doc.set(Some(loaded));
                     prepping.said.set(None);
                 }
@@ -272,6 +362,15 @@ pub fn Prep() -> Element {
                 Err(err) => prepping.said.set(Some(format!("{err:#}"))),
             }
         });
+    });
+    // A track let go on a gap of the timeline goes in there.
+    use_effect(move || {
+        if let Some((track, at)) = DROPPED() {
+            *DROPPED.write() = None;
+            if prepping.doc.peek().is_some() {
+                prepping.edit(SetEdit::Place { track, at });
+            }
+        }
     });
     let mut creating = use_signal(|| false);
     let Some(_) = open else {
@@ -356,23 +455,15 @@ fn Night(doc: SetDoc) -> Element {
     let crate_only = doc.crate_only;
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let title = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into());
-    let chosen_words = chosen.as_ref().map(|bar| {
-        let level = super::mix_next::level_words(bar.level);
-        let why = bar.why.as_ref().map(|why| format!(": {why}")).unwrap_or_default();
-        (format!("{} → {}", title(bar.from), title(bar.to)), format!("{level}{why}"), super::mix_next::level_class(bar.level))
-    });
     let names: HashMap<i64, String> = titles.iter().map(|(id, meta)| (*id, meta.title.clone())).collect();
-    let crate_rows: Vec<(i64, String, Option<String>)> = doc
-        .crate_tracks
-        .iter()
-        .map(|entry| {
-            let at = entry.anchor.map(|minute| match &doc.slot {
-                Some(slot) => clock(u32::from(slot.start) + minute),
-                None => format!("{}:{:02}", minute / 60, minute % 60),
-            });
-            (entry.track, title(entry.track), at)
-        })
-        .collect();
+    // The card of the track clicked, while it is still in the set.
+    let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
+    let card = picked.and_then(|id| {
+        let row = doc.tracks.iter().position(|row| row.id == id)?;
+        let at = editor::at_words(&doc, (starts.get(row).copied().unwrap_or(0.0) / 60.0).round() as u32);
+        Some((id, doc.tracks[row].open, at, titles.get(&id).cloned(), brief(id).cloned()))
+    });
+    let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
 
     rsx! {
         div { class: "prep",
@@ -416,6 +507,13 @@ fn Night(doc: SetDoc) -> Element {
                 } else {
                     span { class: "muted prep-no-slot", "Give it a slot to draft" }
                 }
+                button {
+                    class: "chip prep-undo",
+                    disabled: !undoable || drafting.is_some(),
+                    title: "undo the last edit",
+                    onclick: move |_| prepping.undo(),
+                    "undo"
+                }
                 div { class: "segmented prep-zoom",
                     for (each, name) in ZOOMS {
                         button {
@@ -440,36 +538,29 @@ fn Night(doc: SetDoc) -> Element {
                                 }
                             }
                         },
-                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), curve: doc.curve.clone() }
+                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone() }
                     }
-                    // The editor of the chosen transition.
+                    // The editor of the chosen transition, or the card of
+                    // the track clicked.
                     div { class: "prep-editor",
-                        if let Some((pair, level, band)) = chosen_words {
-                            div { class: "prep-editor-head",
-                                span { class: "prep-dot {band}" }
-                                b { "{pair}" }
-                                span { class: "muted", "{level}" }
+                        if let Some((track, open, at, meta, brief)) = card {
+                            editor::BlockCard { key: "{track}", track, open, at, meta, brief }
+                        } else if let Some(bar) = chosen {
+                            editor::Editor {
+                                key: "{bar.from}-{bar.to}",
+                                from_title: title(bar.from),
+                                to_title: title(bar.to),
+                                next_title: doc.tracks.iter().position(|row| row.id == bar.to).and_then(|at| doc.tracks.get(at + 1)).map(|row| title(row.id)),
+                                bar,
+                                doc: doc.clone(),
                             }
                         } else {
-                            p { class: "muted", "Click a transition to see how it goes." }
+                            p { class: "muted", "Click a transition to edit how it goes, or a track for its card." }
                         }
                     }
                 }
                 aside { class: "prep-crate",
-                    h4 { class: "muted", "Crate" }
-                    if crate_rows.is_empty() {
-                        p { class: "muted", "Nothing in the crate yet." }
-                    }
-                    ul {
-                        for (track, name, at) in crate_rows {
-                            li { key: "{track}", class: "prep-crate-row",
-                                span { class: "ellipsis", "{name}" }
-                                if let Some(at) = at {
-                                    span { class: "muted", "{at}" }
-                                }
-                            }
-                        }
-                    }
+                    crate_panel::CratePanel { doc: doc.clone(), starts: starts.clone(), titles: titles.clone() }
                 }
             }
         }
@@ -477,22 +568,24 @@ fn Night(doc: SetDoc) -> Element {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use std::cell::RefCell;
     use stelly_core::sets::{SetTrack, Slot};
 
     /// A store holding one set, refusing edits made against an older
     /// revision as the server does, and noting what it was asked.
-    struct Fake {
-        doc: RefCell<SetDoc>,
-        asked: RefCell<Vec<String>>,
-        drafts: RefCell<Vec<DraftStatus>>,
+    pub(in crate::ui::prep) struct Fake {
+        pub doc: RefCell<SetDoc>,
+        pub asked: RefCell<Vec<String>>,
+        /// The edits made, in order.
+        pub edits: RefCell<Vec<SetEdit>>,
+        pub drafts: RefCell<Vec<DraftStatus>>,
     }
 
     impl Fake {
-        fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), drafts: RefCell::default() }
+        pub fn new(doc: SetDoc) -> Self {
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default() }
         }
     }
 
@@ -508,6 +601,7 @@ mod tests {
                 return Ok(Edited::Stale(doc.clone()));
             }
             doc.apply(edit.clone()).map_err(anyhow::Error::msg)?;
+            self.edits.borrow_mut().push(edit.clone());
             Ok(Edited::Done(doc.clone()))
         }
 
@@ -521,7 +615,7 @@ mod tests {
         }
     }
 
-    fn set() -> SetDoc {
+    pub(in crate::ui::prep) fn set() -> SetDoc {
         SetDoc {
             id: 3,
             name: "Saturday".into(),

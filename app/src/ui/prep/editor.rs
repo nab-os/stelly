@@ -1,0 +1,353 @@
+//! Under Prep's timeline, what was chosen on it: a transition, edited on
+//! its two waveforms, or a track's card.
+//!
+//! A transition shows the track going out over its whole length and,
+//! under it, the one coming in, lined up where the chosen way mixes them,
+//! both at the run's tempo. The ways between the two, the chosen one and
+//! the best few others, are mix points on the waveforms: where each mixes
+//! out of the first, and where it comes into the second, the two marks of
+//! a way in one colour and the chosen one drawn bolder. A click on one
+//! chooses it. Under the waveforms, the blend, to hear the transition, to
+//! swap the track coming in for another that goes between its neighbours,
+//! see `mix_pick`, and to lock it or leave it open to a new draft.
+//!
+//! A track's card shows its cover, title and artist, its tempo, key and
+//! energy and when it plays, to remove it or lock it.
+
+use super::layout::{clock, Bar};
+use super::Prepping;
+use crate::api::{Blend, MixBrief, MixState, MixWay, TrackMeta};
+use crate::ui::dj_ways::ranked;
+use crate::ui::mix_edit::Opening;
+use crate::ui::mix_next::{level_class, level_words};
+use crate::ui::mix_pick::SetPick;
+use crate::ui::mix_preview::{use_previews, Hear, HearLine};
+use crate::ui::screens::use_mix_state;
+use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
+use crate::ui::Cover;
+use dioxus::prelude::*;
+use stelly_core::sets::{SetDoc, SetEdit};
+
+/// How many ways besides the chosen one are offered as mix points.
+const POINTS: usize = 3;
+
+/// The blends offered, in words.
+const BLENDS: [(Blend, &str); 3] = [(Blend::BassSwap, "bass swap"), (Blend::Crossfade, "crossfade"), (Blend::Cut, "cut")];
+
+/// A way offered as a mix point, and whether it is the one chosen.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Point {
+    pub way: MixWay,
+    pub chosen: bool,
+}
+
+/// Two ways that mix at the same places, one point.
+fn same(a: &MixWay, b: &MixWay) -> bool {
+    a.out_at == b.out_at && a.into_at == b.into_at
+}
+
+/// The mix points of a transition: the way chosen, when there is one,
+/// then the best of `ranked` that mix elsewhere, `POINTS` of them.
+pub fn points(chosen: Option<&MixWay>, ranked: &[MixWay]) -> Vec<Point> {
+    let mut points: Vec<Point> = chosen.map(|way| Point { way: way.clone(), chosen: true }).into_iter().collect();
+    for way in ranked {
+        if points.len() > POINTS {
+            break;
+        }
+        if !points.iter().any(|point| same(&point.way, way)) {
+            points.push(Point { way: way.clone(), chosen: false });
+        }
+    }
+    points
+}
+
+/// The edit choosing the way `picked` out of `from`, keeping the blend
+/// chosen for the transition, if one was.
+pub fn choose_point(from: i64, chosen: Option<&MixWay>, picked: &MixWay) -> SetEdit {
+    let way = MixWay { blend: chosen.and_then(|way| way.blend), ..picked.clone() };
+    SetEdit::Way { from, to: way.to, way }
+}
+
+/// The edit blending the chosen way out of `from` by `blend`.
+pub fn blend_edit(from: i64, way: &MixWay, blend: Blend) -> SetEdit {
+    SetEdit::Way { from, to: way.to, way: MixWay { blend: Some(blend), ..way.clone() } }
+}
+
+/// The first track of the run the row `row` is in, whose tempo the run
+/// plays at: back from the row while a way leads into it and no seam
+/// splits the set there.
+pub fn run_first(doc: &SetDoc, row: usize) -> Option<i64> {
+    let mut at = row.min(doc.tracks.len().checked_sub(1)?);
+    while at > 0 && !doc.seams.contains(&at) && doc.plan.ways.iter().any(|way| way.to == doc.tracks[at].id) {
+        at -= 1;
+    }
+    Some(doc.tracks[at].id)
+}
+
+/// A time into the set, as a clock time with a slot, else from 0:00.
+pub fn at_words(doc: &SetDoc, minute: u32) -> String {
+    match &doc.slot {
+        Some(slot) => clock(u32::from(slot.start) + minute),
+        None => format!("{}:{:02}", minute / 60, minute % 60),
+    }
+}
+
+/// The transition `bar` of `doc`, with its two waveforms, blend, hearing,
+/// swapping and locking.
+#[component]
+pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String, next_title: Option<String>) -> Element {
+    let prepping = use_context::<Prepping>();
+    use_previews();
+    let Bar { from, to, level, why, .. } = bar;
+    let row = doc.tracks.iter().position(|row| row.id == from).unwrap_or(0);
+    let tempo = run_first(&doc, row).filter(|first| *first != from);
+    let chosen = doc.plan.ways.iter().find(|way| way.to == to).cloned();
+    let ways = use_resource(use_reactive!(|from, to, tempo| async move { ranked(from, to, tempo, None, false, POINTS + 1).await.map(|(ways, _)| ways) }));
+    let offered = match &*ways.read() {
+        Some(Ok(ways)) => points(chosen.as_ref(), ways),
+        _ => points(chosen.as_ref(), &[]),
+    };
+    let asking = match &*ways.read() {
+        None => Some("finding other mix points…".to_string()),
+        Some(Err(err)) => Some(err.clone()),
+        Some(Ok(_)) => None,
+    };
+    let open = doc.tracks.iter().find(|row| row.id == to).is_some_and(|row| row.open);
+    let mut swapping = use_signal(|| false);
+    let why = why.map(|why| format!(": {why}")).unwrap_or_default();
+
+    // The picker for the track coming in: between the one before it and
+    // the one after, none of the set's tracks.
+    let after = doc.tracks.iter().position(|row| row.id == to).and_then(|at| doc.tracks.get(at + 1)).map(|row| row.id);
+    let opened = Opening { gap: None, from: Some(from), to: after, except: doc.tracks.iter().map(|row| row.id).collect() };
+    let at = doc.tracks.iter().position(|row| row.id == to).unwrap_or(0);
+    let place = match next_title {
+        Some(next) => format!("between {from_title} and {next}"),
+        None => format!("after {from_title}, at the end of the set"),
+    };
+    let anchor = run_first(&doc, row);
+
+    rsx! {
+        div { class: "prep-editor-head",
+            span { class: "prep-dot {level_class(level)}" }
+            b { class: "ellipsis", "{from_title} → {to_title}" }
+            span { class: "muted", "{level_words(level)}{why}" }
+        }
+        Waves { from, to, points: offered.clone() }
+        if let Some(asking) = asking {
+            p { class: "muted prep-editor-note", "{asking}" }
+        } else if offered.len() > 1 {
+            p { class: "muted prep-editor-note", "Each colour is a way to mix them: click one to mix there." }
+        }
+        div { class: "prep-editor-actions",
+            for (blend, words) in BLENDS {
+                button {
+                    class: if chosen.as_ref().and_then(|way| way.blend) == Some(blend) { "chip active" } else { "chip" },
+                    disabled: chosen.is_none(),
+                    title: if chosen.is_none() { "a cut has no blend: choose a mix point first" } else { "blend the two this way" },
+                    onclick: {
+                        let chosen = chosen.clone();
+                        move |_| {
+                            if let Some(way) = &chosen {
+                                prepping.edit(blend_edit(from, way, blend));
+                            }
+                        }
+                    },
+                    "{words}"
+                }
+            }
+            if let Some(way) = chosen.clone() {
+                span { class: "prep-hear", title: "hear the transition, about thirty seconds", Hear { from, way } "hear 30 s" }
+            }
+            button {
+                class: if swapping() { "chip active" } else { "chip" },
+                title: "put another track in its place, one that goes between its neighbours",
+                onclick: move |_| swapping.toggle(),
+                "swap the track…"
+            }
+            button {
+                class: if open { "chip" } else { "chip active" },
+                title: if open { "open: a new draft may swap it. Click to lock it" } else { "locked: a new draft keeps it. Click to leave it open" },
+                onclick: move |_| prepping.edit(SetEdit::Lock { track: to, open: !open }),
+                if open { "open" } else { "locked" }
+            }
+        }
+        HearLine { to }
+        if swapping() {
+            SetPick {
+                opened,
+                heading: format!("In place of {to_title}"),
+                place,
+                anchor,
+                chosen: move |track: i64| {
+                    swapping.set(false);
+                    prepping.edits(vec![SetEdit::Place { track, at }, SetEdit::Remove { track: to }]);
+                },
+                close: move |_| swapping.set(false),
+            }
+        }
+    }
+}
+
+/// The two waveforms of a transition, lined up by the chosen way, or by
+/// the first offered while there is none, with the mix points on them.
+#[component]
+fn Waves(from: i64, to: i64, points: Vec<Point>) -> Element {
+    let prepping = use_context::<Prepping>();
+    let out = use_mix_state(from);
+    let into = use_mix_state(to);
+    let lined = points.first().map(|point| point.way.clone());
+    let incoming_seconds = match &*into.read() {
+        Some(Ok(MixState::Analysed { summary })) => Some(summary.seconds),
+        _ => None,
+    };
+    let marks: Vec<WavePoint> = points.iter().map(|point| WavePoint { out: point.way.out_at.0, into: point.way.into_at.0, chosen: point.chosen }).collect();
+    let chosen = points.iter().find(|point| point.chosen).map(|point| point.way.clone());
+    let picked = points.clone();
+    let choose = move |i: usize| {
+        if let Some(point) = picked.get(i).filter(|point| !point.chosen) {
+            prepping.edit(choose_point(from, chosen.as_ref(), &point.way));
+        }
+    };
+    let state = out.read().clone();
+    match state {
+        Some(Ok(MixState::Analysed { summary })) => {
+            let coming = lined.as_ref().map(|way| Coming { window: Some(way.out_at), swap: None, came: None });
+            let incoming = lined
+                .as_ref()
+                .zip(incoming_seconds)
+                .map(|(way, seconds)| Incoming { track_id: to, into_at: way.into_at, ratio: way.ratio, out_at: way.out_at, seconds });
+            rsx! {
+                div { class: "prep-waves",
+                    MixWave { track_id: from, summary: *summary, coming, incoming, points: marks, on_point: choose }
+                }
+            }
+        }
+        Some(Ok(_)) => rsx! { p { class: "muted prep-editor-note", "not analysed for mixing yet: its waveform comes once it is" } },
+        Some(Err(err)) => rsx! { p { class: "muted prep-editor-note", "{err}" } },
+        None => rsx! { p { class: "muted prep-editor-note", "…" } },
+    }
+}
+
+/// A track's card: cover, title and artist, tempo, key and energy, when it
+/// plays, and to remove it or lock it.
+#[component]
+pub(super) fn BlockCard(track: i64, open: bool, at: String, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
+    let prepping = use_context::<Prepping>();
+    let (title, artist, image) = match &meta {
+        Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
+        None => ("…".to_string(), String::new(), None),
+    };
+    let bpm = brief.as_ref().and_then(|brief| brief.bpm).map(|bpm| format!("{bpm:.0} BPM"));
+    let key = brief.as_ref().and_then(|brief| brief.camelot.clone());
+    let facts = [bpm, key].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+    let energy = brief.as_ref().and_then(|brief| brief.energy);
+    rsx! {
+        div { class: "prep-card",
+            Cover { url: image, class: "prep-card-cover" }
+            div { class: "prep-card-text",
+                span { class: "title ellipsis", "{title}" }
+                span { class: "muted ellipsis", "{artist}" }
+                span { class: "muted", "plays {at}" if !facts.is_empty() { " · {facts}" } }
+                if let Some(energy) = energy {
+                    span { class: "prep-energy", title: "its energy among the space's tracks",
+                        span { class: "muted", "energy" }
+                        span { class: "prep-energy-bar", span { style: "width: {energy.clamp(0.0, 1.0) * 100.0:.0}%" } }
+                    }
+                }
+            }
+            div { class: "prep-card-actions",
+                button {
+                    class: if open { "chip" } else { "chip active" },
+                    title: if open { "open: a new draft may swap it. Click to lock it" } else { "locked: a new draft keeps it. Click to leave it open" },
+                    onclick: move |_| prepping.edit(SetEdit::Lock { track, open: !open }),
+                    if open { "open" } else { "locked" }
+                }
+                button {
+                    class: "chip",
+                    title: "take it out of the set",
+                    onclick: move |_| {
+                        *super::BLOCK.write() = None;
+                        prepping.edit(SetEdit::Remove { track });
+                    },
+                    "remove"
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{set, Fake};
+    use super::super::undo::{edit_with_undo, PrepUndo};
+    use super::super::CHANGED_ELSEWHERE;
+    use super::*;
+    use crate::api::MixPlan;
+    use stelly_core::sets::SetTrack;
+
+    fn way(to: i64, out: f64, into: f64, score: f64) -> MixWay {
+        MixWay { to, score, ratio: 1.0, out_at: (out, out + 30.0), into_at: (into, into + 30.0), ..MixWay::default() }
+    }
+
+    fn three() -> SetDoc {
+        let tracks = (1..=3).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+        let mut chosen = way(2, 180.0, 0.0, 0.6);
+        chosen.blend = Some(Blend::Crossfade);
+        SetDoc { tracks, plan: MixPlan { tracks: vec![1, 2, 3], ways: vec![chosen, way(3, 200.0, 16.0, 0.7)], ..MixPlan::default() }, ..set() }
+    }
+
+    #[tokio::test]
+    async fn choosing_a_mix_point_sends_the_way() {
+        let doc = three();
+        let chosen = doc.plan.ways[0].clone();
+        // The ranked ways: the chosen one again, and three that mix elsewhere.
+        let ranked = vec![way(2, 150.0, 32.0, 0.8), way(2, 180.0, 0.0, 0.6), way(2, 120.0, 0.0, 0.5), way(2, 210.0, 64.0, 0.4), way(2, 60.0, 0.0, 0.3)];
+        let offered = points(Some(&chosen), &ranked);
+        assert_eq!(offered.len(), 1 + POINTS);
+        assert!(offered[0].chosen && offered[0].way == chosen);
+        assert_eq!(offered.iter().filter(|point| same(&point.way, &chosen)).count(), 1, "the chosen way is one point");
+        assert_eq!(offered[1].way.out_at.0, 150.0);
+
+        // Clicking the second point sends that way, the blend kept.
+        let store = Fake::new(doc.clone());
+        let edit = choose_point(1, Some(&chosen), &offered[1].way);
+        let (edited, said) = edit_with_undo(&store, &mut PrepUndo::default(), &doc, vec![edit]).await;
+        assert_eq!(said, None);
+        let sent = MixWay { blend: Some(Blend::Crossfade), ..offered[1].way.clone() };
+        assert_eq!(*store.edits.borrow(), vec![SetEdit::Way { from: 1, to: 2, way: sent.clone() }]);
+        assert_eq!(edited.plan.ways.iter().find(|way| way.to == 2), Some(&sent));
+        // A blend chip sends the chosen way blended so.
+        assert_eq!(blend_edit(1, &sent, Blend::Cut), SetEdit::Way { from: 1, to: 2, way: MixWay { blend: Some(Blend::Cut), ..sent } });
+        // Without a way, a cut, the points are the ranked ones alone.
+        assert!(points(None, &ranked).iter().all(|point| !point.chosen));
+    }
+
+    #[tokio::test]
+    async fn a_refused_edit_reloads_and_says_so() {
+        let doc = three();
+        // Another device has edited the set meanwhile.
+        let elsewhere = SetDoc { revision: doc.revision + 2, name: "Saturday, moved".into(), ..doc.clone() };
+        let store = Fake::new(elsewhere.clone());
+        let mut undo = PrepUndo::default();
+        undo.push(set());
+        let (now, said) = edit_with_undo(&store, &mut undo, &doc, vec![SetEdit::Lock { track: 2, open: false }]).await;
+        assert_eq!(said.as_deref(), Some(CHANGED_ELSEWHERE));
+        assert_eq!(now, elsewhere, "the set as it is now, nothing merged");
+        assert!(store.edits.borrow().is_empty());
+        assert!(undo.is_empty(), "what came before the other edit is not restored");
+    }
+
+    #[test]
+    fn a_run_plays_at_its_first_tracks_tempo() {
+        let mut doc = three();
+        assert_eq!(run_first(&doc, 2), Some(1));
+        doc.plan.ways.retain(|way| way.to != 2);
+        assert_eq!(run_first(&doc, 2), Some(2), "a cut starts a run");
+        doc.seams = vec![2];
+        assert_eq!(run_first(&doc, 2), Some(3));
+        assert_eq!(run_first(&SetDoc::default(), 0), None);
+        assert_eq!(at_words(&doc, 75), "00:15");
+        assert_eq!(at_words(&SetDoc::default(), 75), "1:15");
+    }
+}
