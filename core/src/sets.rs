@@ -38,12 +38,30 @@ impl Slot {
     }
 
     /// Minutes into the slot at the unix time `unix` (seconds), or `None`
-    /// before it starts, or when the slot has no valid day to count from.
+    /// before it starts, after it ends, or when the slot has no valid day
+    /// to count from.
     pub fn minute_at(&self, unix: i64) -> Option<u32> {
         let days = days_from_date(self.date.as_deref()?)?;
+        self.minute_from(days, unix)
+    }
+
+    /// Minutes into the slot at `unix` for a slot starting on day `days`.
+    fn minute_from(&self, days: i64, unix: i64) -> Option<u32> {
         let start = days * 86_400 + i64::from(self.start) * 60 - i64::from(self.utc_offset) * 60;
-        let since = unix - start;
-        (since >= 0).then_some((since / 60) as u32)
+        let minute = (unix - start).div_euclid(60);
+        (minute >= 0 && minute < i64::from(self.length())).then_some(minute as u32)
+    }
+
+    /// Where `unix` is in the slot when the slot may have no day: with one
+    /// it is `minute_at`; without, the slot is taken to start on the local
+    /// day of `unix` or the one before, whichever holds it. So a slot of
+    /// 23:00 to 02:00 is at minute 90 at 00:30, and `None` at 22:00.
+    pub fn minute_now(&self, unix: i64) -> Option<u32> {
+        if self.date.is_some() {
+            return self.minute_at(unix);
+        }
+        let today = (unix + i64::from(self.utc_offset) * 60).div_euclid(86_400);
+        [today - 1, today].into_iter().find_map(|days| self.minute_from(days, unix))
     }
 }
 
@@ -419,22 +437,34 @@ impl SetDoc {
     }
 }
 
-/// Each track's start in seconds from the slot's start (the first at 0,
-/// slot or none). A track with a way into the next starts the next where
-/// the way's mix-out point is, less how far into the next track the mix
-/// comes in; one without, a cut or the last, plays for its length in the
+/// Each track's start in seconds from the slot's start, on the DJ view's
+/// clock (`MixSegment::spans`): a track mixed into starts where it takes
+/// over, the middle of the transition into it, and a cut starts at the end
+/// of the track before. The first is at 0, slot or none. The way's own
+/// seconds place the transition: the track before is mixed out at
+/// `out_at`, and the way comes in at the new track's `into_at`, so the new
+/// track's own second 0 lies at `out_at.0 - into_at.0` from the old's. A
+/// track without a way into it follows the previous for its length in the
 /// document, or `UNKNOWN_LENGTH`.
 pub fn starts(doc: &SetDoc) -> Vec<f64> {
     let mut starts = Vec::with_capacity(doc.tracks.len());
+    // Where each track's own second 0 lies, which the way is read against.
+    let mut zero = 0.0;
     let mut start = 0.0;
     for i in 0..doc.tracks.len() {
         starts.push(start);
-        let way_out = doc.tracks.get(i + 1).and_then(|next| doc.plan.ways.iter().find(|way| way.to == next.id));
-        start += match way_out {
-            Some(way) => (way.out_at.0 - way.into_at.0).max(0.0),
-            None if doc.lengths.len() == doc.tracks.len() => doc.lengths[i].unwrap_or(UNKNOWN_LENGTH),
-            None => UNKNOWN_LENGTH,
-        };
+        let way = doc.tracks.get(i + 1).and_then(|next| doc.plan.ways.iter().find(|way| way.to == next.id));
+        match way {
+            Some(way) => {
+                start = zero + (way.out_at.0 + way.out_at.1) / 2.0;
+                zero += way.out_at.0 - way.into_at.0;
+            }
+            None => {
+                let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths[i] } else { None };
+                zero += length.unwrap_or(UNKNOWN_LENGTH);
+                start = zero;
+            }
+        }
     }
     starts
 }
@@ -468,8 +498,15 @@ mod tests {
         let half_past = midnight + 30 * 60 - 60 * 60;
         assert_eq!(slot.minute_at(half_past), Some(90));
         assert_eq!(slot.minute_at(half_past - 3 * 3600), None);
-        let undated = Slot { date: None, ..slot };
+        assert_eq!(slot.minute_at(half_past + 90 * 60), None, "past the end");
+        let undated = Slot { date: None, ..slot.clone() };
         assert_eq!(undated.minute_at(half_past), None);
+        // Without a day, now is placed on tonight's slot or last night's.
+        assert_eq!(undated.minute_now(half_past), Some(90));
+        assert_eq!(undated.minute_now(half_past - 2 * 3600 - 30 * 60), None, "22:00");
+        assert_eq!(undated.minute_now(half_past + 2 * 3600), None, "02:30");
+        assert_eq!(undated.minute_now(half_past - 90 * 60), Some(0), "23:00");
+        assert_eq!(slot.minute_now(half_past), Some(90));
     }
 
     #[test]
@@ -556,7 +593,8 @@ mod tests {
     fn starts_follow_the_mix_out_points() {
         let mut set = doc(&[1, 2, 3]);
         set.plan.ways = vec![way(2, 200.0, 20.0), way(3, 180.0, 0.0)];
-        assert_eq!(starts(&set), vec![0.0, 180.0, 360.0]);
+        // Each track starts at the middle of the transition into it.
+        assert_eq!(starts(&set), vec![0.0, 207.5, 180.0 + 187.5]);
         // A cut has no way: the track's own length, else the unknown one.
         set.plan.ways.remove(0);
         set.lengths = vec![Some(100.0), None, None];
@@ -564,7 +602,30 @@ mod tests {
         set.plan.ways.clear();
         assert_eq!(starts(&set), vec![0.0, 100.0, 100.0 + UNKNOWN_LENGTH]);
         set.plan.ways = vec![way(3, 180.0, 0.0)];
-        assert_eq!(starts(&set), vec![0.0, 100.0, 280.0]);
+        assert_eq!(starts(&set), vec![0.0, 100.0, 100.0 + 187.5]);
+    }
+
+    #[test]
+    fn starts_agree_with_the_dj_views_spans() {
+        use crate::api::MixCue;
+        use crate::session::MixSegment;
+        let mut set = doc(&[1, 2, 3]);
+        set.plan.ways = vec![way(2, 200.0, 20.0), way(3, 180.0, 5.0)];
+        // The stream as a render lays it out: transitions at the way's seconds from each track's own zero.
+        let mut cues = Vec::new();
+        let mut zero = 0.0;
+        for (i, row) in set.tracks.iter().enumerate() {
+            let way = set.plan.ways.get(i);
+            let transition = way.map(|w| (zero + w.out_at.0, zero + w.out_at.1));
+            let enters = if i == 0 { 0.0 } else { cues.last().and_then(|c: &MixCue| c.transition).unwrap().0 };
+            cues.push(MixCue { track_id: row.id, enters, leaves: 0.0, transition, swap: None, own: None });
+            if let Some(w) = way {
+                zero += w.out_at.0 - w.into_at.0;
+            }
+        }
+        let segment = MixSegment { seconds: 10_000.0, cues, ..MixSegment::default() };
+        let spans: Vec<f64> = segment.spans().iter().map(|span| span.0).collect();
+        assert_eq!(starts(&set), spans);
     }
 
     #[test]
