@@ -1,8 +1,7 @@
 //! Picking a track for a spot of the queue: in place of a track still to
 //! come, or after one, between it and the next. In the queue it opens under
 //! a row of an opened card, from the row's menu, *Replace…* and *Insert
-//! after…*; in the DJ view, from a track or a gap of its timeline, under the
-//! timeline, see `dj`.
+//! after…*.
 //!
 //! The picker lists the tracks the server finds going best between the
 //! spot's neighbours, `/api/mix/between`: each with its cover, its title and
@@ -17,11 +16,8 @@
 //! not: it goes in as a plain row and joins the segment where it lands, see
 //! `mix_edit::place`, and a mixed queue mixes it in where it can.
 //!
-//! One picker is open at a time in the queue, `PICKING`, by segment and by
-//! the track it is under, so it stays with its row while rows move; and one
-//! in the DJ view, `DJ_PICKING`, apart, so that the queue beside the view
-//! does not open the same picker a second time. Choosing in either closes
-//! both.
+//! One picker is open at a time, `PICKING`, by segment and by the track it
+//! is under, so it stays with its row while rows move.
 
 use super::generate::Generator;
 use super::dj_ways::tempo_track;
@@ -39,13 +35,9 @@ use std::collections::HashMap;
 /// The spot a track is being picked for, and its segment: one at a time.
 pub static PICKING: GlobalSignal<Option<(u64, Spot)>> = Signal::global(|| None);
 
-/// The spot a track is being picked for in the DJ view, and its segment.
-pub static DJ_PICKING: GlobalSignal<Option<(u64, Spot)>> = Signal::global(|| None);
-
-/// Close whichever picker is open.
+/// Close the picker.
 fn close_pickers() {
     *PICKING.write() = None;
-    *DJ_PICKING.write() = None;
 }
 
 /// How many of the best bridges are listed: enough to choose from, few
@@ -74,37 +66,6 @@ struct Ends {
     from: Option<String>,
     to: Option<String>,
     unweighed: bool,
-}
-
-/// A link of the DJ view that opens its picker for `spot`, or closes it
-/// when it is open.
-#[component]
-pub fn PickLink(group: u64, spot: Spot, label: &'static str, hint: &'static str) -> Element {
-    let open = *DJ_PICKING.read() == Some((group, spot));
-    rsx! {
-        button {
-            class: if open { "link picking" } else { "link" },
-            title: "{hint}",
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                *DJ_PICKING.write() = if open { None } else { Some((group, spot)) };
-            },
-            "{label}"
-        }
-    }
-}
-
-/// The DJ view's picker, when one is open there; nothing otherwise.
-#[component]
-pub fn DjPick() -> Element {
-    match *DJ_PICKING.read() {
-        Some((group, spot)) => rsx! {
-            for (group, spot) in std::iter::once((group, spot)) {
-                Picker { key: "dj-{group}-{spot:?}", group, spot }
-            }
-        },
-        None => rsx! {},
-    }
 }
 
 /// The picker, under the row of `track_id` in mix `group`, when it is the

@@ -1,9 +1,7 @@
 //! Dragging a track onto the queue, from any list of tracks: search results,
-//! album and playlist pages, favourites, the DJ view's shelf of candidates
-//! and crate, the track page. While it is dragged, every gap still to come in the
-//! queue, and in the DJ view's timeline when it is showing, shows whether
-//! the track would mix in there: a marker, green, amber
-//! or red, with the score of the way in from the row before and the way out
+//! album and playlist pages, favourites, the track page. While it is
+//! dragged, every gap still to come in the queue shows whether the track
+//! would mix in there: a marker, green, amber or red, with the score of the way in from the row before and the way out
 //! into the row after as one, see `bridges::combined` on the server. Let go
 //! on a gap, it goes in there: into a mix by those ways when the row before
 //! is a track of one, see `mix_edit::drop_at`, else as a plain row, which
