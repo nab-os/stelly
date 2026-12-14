@@ -48,6 +48,7 @@ mod routes;
 mod space;
 use stelly_core::schema;
 mod stages;
+mod steer;
 mod text;
 mod tuning;
 

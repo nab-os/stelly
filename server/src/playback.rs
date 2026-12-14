@@ -71,6 +71,8 @@ struct Inner {
     mixed: bool,
     /// Auto's keeper is running for this session, see `auto`.
     auto: bool,
+    /// Steer's keeper is running for this session, see `steer`.
+    steered: bool,
 }
 
 impl Inner {
@@ -233,6 +235,30 @@ impl Playback {
 
     pub fn release_auto(&self) {
         self.inner.lock().unwrap().auto = false;
+    }
+
+    /// Become this session's Steer keeper, unless one already is.
+    pub fn claim_steer(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.steered, true)
+    }
+
+    pub fn release_steer(&self) {
+        self.inner.lock().unwrap().steered = false;
+    }
+
+    /// Record that steering `steer` has got as far as track `to`, see
+    /// `Op::Steered`, unless another steer is lit by now. Not an edit:
+    /// nothing to undo.
+    pub fn steered(&self, steer: stelly_core::session::Steer, to: i64) {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.clocked.session.queue_version;
+        if inner.clocked.session.steer != Some(steer) {
+            return;
+        }
+        if self.apply(&mut inner, Op::Steered { to }, before, 0).is_ok() {
+            self.publish(&mut inner);
+        }
     }
 
     /// Lay a mixed queue's runs, its cuts and why, and the tracks whose pick

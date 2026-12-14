@@ -395,7 +395,11 @@ async fn session_command(
     let endless = matches!(op, Op::Endless { on: true } | Op::Auto { on: true });
     let mixed = matches!(op, Op::Mixed { on: true });
     let auto = matches!(op, Op::Auto { on: true });
+    let steer = matches!(op, Op::Steer { steer: Some(_) });
     // The server's own, which no device sends.
+    if matches!(op, Op::Steered { .. }) {
+        return Err(Failure::unprocessable("how far steering has got is the server's to say"));
+    }
     if matches!(op, Op::Mixing { .. }) {
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
@@ -412,6 +416,9 @@ async fn session_command(
     }
     if auto {
         crate::auto::keep(state.clone(), device.user_id);
+    }
+    if steer {
+        crate::steer::keep(state.clone(), device.user_id);
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
