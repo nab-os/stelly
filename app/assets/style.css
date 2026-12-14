@@ -2294,6 +2294,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-mix-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .live-why { max-width: 260px; }
 .live-said { margin: 0; }
+.live-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-set .live-said { flex-basis: 100%; }
 .live-unmixed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
 .live-request { padding: 10px; border-radius: 12px; background: var(--panel); }
 .live-request .mix-pick-search input { font-size: 14px; padding: 6px 10px; }
