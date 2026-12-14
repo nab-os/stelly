@@ -566,7 +566,8 @@ impl Drafter<'_> {
     /// is a bridge into `to` or a run on and a cut into it, whichever lands
     /// it nearer its time, a way winning a near thing and any within
     /// `NEAR_ENOUGH`. A cut that would come
-    /// early walks on from a fresh track instead, so `to` keeps its time.
+    /// early walks on from a fresh track instead, so `to` keeps its time;
+    /// with the crate alone, it stays one cut, the crate never padded.
     ///
     /// With no `to`, fills the night until a track starts at or past
     /// `until`, or nothing mixes on: with the crate alone the set then stops
@@ -603,7 +604,8 @@ impl Drafter<'_> {
                     Some(plan) => {
                         self.take(plan, false);
                     }
-                    None if self.restart(now, toward) => tempo = self.rows.last().and_then(|row| self.tempo_of(row.id)),
+                    // With the crate alone the stretch is one cut, never padded.
+                    None if !self.crate_only && self.restart(now, toward) => tempo = self.rows.last().and_then(|row| self.tempo_of(row.id)),
                     None => return Ok(None),
                 }
                 continue;
@@ -632,7 +634,7 @@ impl Drafter<'_> {
             // Nothing lands it yet: from where the walk got to, or a fresh
             // track, the stretch goes on.
             if !walked {
-                if !self.restart(now, toward) {
+                if self.crate_only || !self.restart(now, toward) {
                     return Ok(None);
                 }
                 tempo = self.rows.last().and_then(|row| self.tempo_of(row.id));
@@ -1043,6 +1045,72 @@ mod tests {
             assert_eq!(running.join().unwrap(), Err(Drafted::Cancelled));
             println!("cancelled {:?} after asked ({:?} in)", asked.elapsed(), started.elapsed());
         });
+    }
+
+    #[test]
+    fn crate_only_stops_short_and_says_how_short() {
+        let (mix, ids) = library(300);
+        let crate_ids: Vec<i64> = ids.iter().copied().filter(|&id| (0.45..=0.75).contains(&energy(id).unwrap())).take(8).collect();
+        let mut doc = set(120, Shape::Steady);
+        doc.crate_only = true;
+        doc.crate_tracks = crate_ids.iter().map(|&track| CrateEntry { track, anchor: None }).collect();
+        let out = drafted(&mix, &ids, &doc);
+        assert!(!out.tracks.is_empty());
+        assert!(out.tracks.iter().all(|row| crate_ids.contains(&row.id) && row.mine));
+        let end = zeros(&out).last().unwrap() + out.lengths.last().unwrap().unwrap();
+        let short = ((120.0 * 60.0 - end) / 60.0).round() as u32;
+        assert!(short > 60);
+        assert_eq!(out.short_by, Some(short));
+        // A cut into a track would be padding.
+        assert!((1..out.tracks.len()).all(|row| way_into(&out, row).is_some()));
+    }
+
+    #[test]
+    fn the_draft_ends_at_the_first_transition_after_the_end() {
+        let (mix, ids) = library(400);
+        let out = drafted(&mix, &ids, &set(30, Shape::WarmUpPeakClose));
+        let zeros = zeros(&out);
+        let last = out.tracks.len() - 1;
+        // A transition begins where the track it leaves reaches its out point.
+        let begins = |row: usize| zeros[row - 1] + way_into(&out, row).unwrap().out_at.0;
+        assert!(begins(last) >= 30.0 * 60.0, "the last comes in at or past the end");
+        assert!(begins(last - 1) < 30.0 * 60.0, "the one before came in before it");
+        assert_eq!(out.short_by, None);
+        assert!(out.seams.is_empty());
+    }
+
+    #[test]
+    fn crate_only_never_pads_a_stretch_to_an_anchor_with_cuts() {
+        // One sound and one tempo, so the crate mixes among itself.
+        let (mix, ids) = library(600);
+        let crate_ids: Vec<i64> = ids
+            .iter()
+            .copied()
+            .filter(|id| id % 6 == 1 && (0.4..=0.8).contains(&energy(*id).unwrap()))
+            .filter(|id| mix.track(*id).and_then(|t| t.bpm()).is_some_and(|bpm| (121.0..127.0).contains(&bpm)))
+            .collect();
+        let anchor = crate_ids[0];
+        let mut doc = set(60, Shape::Steady);
+        doc.crate_only = true;
+        doc.crate_tracks = crate_ids.iter().map(|&track| CrateEntry { track, anchor: (track == anchor).then_some(20) }).collect();
+        let out = drafted(&mix, &ids, &doc);
+        let row = out.tracks.iter().position(|row| row.id == anchor).unwrap();
+        let cuts = |rows: std::ops::Range<usize>| rows.filter(|&row| way_into(&out, row).is_none()).count();
+        assert!(cuts(1..row + 1) <= 1, "the stretch to the anchor is one cut at most");
+        assert!(cuts(row + 1..out.tracks.len()) <= 1);
+        assert!(out.tracks.iter().all(|row| crate_ids.contains(&row.id)));
+        let starts = starts(&out);
+        assert!(starts[row] >= 20.0 * 60.0 - EARLY, "{} crate tracks, the anchor at {} s", crate_ids.len(), starts[row]);
+        // A crate of all sorts runs out long before an anchor at 90: the
+        // stretch to it is still one cut, not cut after cut.
+        let crate_ids: Vec<i64> = ids.iter().copied().filter(|&id| (0.4..=0.8).contains(&energy(id).unwrap())).take(12).collect();
+        let mut doc = set(120, Shape::Steady);
+        doc.crate_only = true;
+        doc.crate_tracks = crate_ids.iter().map(|&track| CrateEntry { track, anchor: (track == crate_ids[11]).then_some(90) }).collect();
+        let out = drafted(&mix, &ids, &doc);
+        let row = out.tracks.iter().position(|row| row.id == crate_ids[11]).unwrap();
+        let cuts = (1..=row).filter(|&row| way_into(&out, row).is_none()).count();
+        assert!(cuts <= 1, "{cuts} cuts on the way to the anchor");
     }
 
     #[test]
