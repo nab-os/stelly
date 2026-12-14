@@ -491,9 +491,9 @@ fn Night(doc: SetDoc) -> Element {
     let starts = starts(&doc);
     let laid = layout(&doc, &starts, &|id| brief(id).and_then(|brief| brief.energy), &|id| brief(id).and_then(|brief| brief.camelot.clone()), zoom(), width());
 
-    // A line at the clock time, while the night is on and one of its tracks
-    // is playing.
-    let playing = player.session().current().map(|track| track.id);
+    // A line at the clock time, while the night is on and this set is the
+    // one started and playing.
+    let started = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
     let mut now = use_signal(|| None::<i64>);
     use_future(move || async move {
         loop {
@@ -513,7 +513,7 @@ fn Night(doc: SetDoc) -> Element {
         .as_ref()
         .zip(now())
         .and_then(|(slot, now)| slot.minute_now(now))
-        .filter(|_| playing.is_some_and(|id| doc.tracks.iter().any(|row| row.id == id)))
+        .filter(|_| started)
         .map(|minute| laid.x_at(f64::from(minute) * 60.0));
 
     let shape = doc.curve.as_ref().and_then(shape_of);
