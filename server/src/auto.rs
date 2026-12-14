@@ -5,21 +5,26 @@
 //! when one turns it off, as the endless keeper and the mixer are. Every
 //! time the session changes it looks at the rows past the lock row, see
 //! `Session::lock_row`, that start within `STEER_AHEAD`, earliest first. A
-//! row whose way in is risky, see `mixing::level`, and that nobody holds,
-//! see `Session::is_locked`, is replaced by the track that goes best
-//! between its neighbours, when that goes at least ok, as an edit of the
-//! server's own the listener can undo, see `Playback::edit`. One row per
-//! change: the queue changed is looked at again.
+//! row whose way in is risky, see `mixing::level`, that nobody holds, see
+//! `Session::is_locked`, and that is not a mix segment's while the queue is
+//! not mixed, see `Session::holds_mix`, is replaced by the track that goes
+//! best between its neighbours, when that goes at least ok, as an edit of
+//! the server's own the listener can undo, see `Playback::edit`. One row
+//! per change: the queue changed is looked at again.
 //!
-//! A cut the listener picked, or one out of a track playing whole, is left
-//! as it is: no other track would mix there. A pair that found nothing, or
-//! whose edit was refused, is not asked about again until the queue or the
-//! track playing moves. What the mixer says of a gap is taken only from a
-//! layout of the queue as it is, see `Session::laid_for`: after an edit,
-//! Auto's own too, its cuts say how the old queue joined until it lays the
-//! queue out again. The swap lands only while the row is still unlocked and
-//! Auto still on, see `Playback::edit_if`, the listener having maybe played
-//! on while the track was being found.
+//! A cut no swap can fix is left as it is: one the listener picked, out of
+//! a track playing whole, of a run full, or for the analysis of a track
+//! other than the one coming in. A pair that found nothing, or whose edit
+//! was refused, is not asked about again until the queue or the track
+//! playing moves. A gap Auto swapped a track into, or a track it put in, is
+//! not swapped again until the track playing moves, the mixer maybe
+//! cutting into its pick too, and a track it took out is never offered
+//! again while it is on. What the mixer says of a gap is taken only from a
+//! layout of the queue as it is, see `Session::gap`: after an edit, Auto's
+//! own too, its cuts say how the old queue joined until it lays the queue
+//! out again. The swap lands only while the row is still unlocked and Auto
+//! still on, see `Playback::edit_if`, the listener having maybe played on
+//! while the track was being found.
 
 use crate::playback::Playback;
 use crate::AppState;
@@ -108,6 +113,7 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
     // playing they were tried at.
     let mut tried: HashSet<(i64, i64)> = HashSet::new();
     let mut tried_at: Option<(u64, usize)> = None;
+    let mut swaps = Swaps::default();
     loop {
         let session = playback.snapshot();
         if !session.auto {
@@ -118,18 +124,25 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
             tried.clear();
             tried_at = Some(at);
         }
-        if let Some(row) = risky(&session, &tried) {
+        swaps.playing(session.index);
+        if let Some(row) = risky(&session, &tried, &swaps) {
             let (before, old) = (&session.queue[row - 1], &session.queue[row]);
             let after = session.queue.get(row + 1).map(|track| track.id);
-            let exclude = session.queue.iter().map(|track| track.id).collect();
+            let mut exclude: Vec<i64> = session.queue.iter().map(|track| track.id).collect();
+            exclude.extend(swaps.removed.iter().filter(|id| !exclude.contains(id)).collect::<Vec<_>>());
             let found = hands.bridge(before.id, after, exclude).await;
             let landed = match found {
                 Some((track, score)) if score >= OK_FROM => {
+                    let new = track.id;
                     let op = Op::Place { track, at: row, replace: true };
                     // Still on, the same track playing, and the row not
                     // locked since: played on, it may be Next now.
                     let still = |now: &Session| now.auto && now.index == session.index && !now.is_locked(row, now.position);
-                    playback.edit_if(op, format!("Auto replaced {}", old.title), session.queue_version, still)
+                    let landed = playback.edit_if(op, format!("Auto replaced {}", old.title), session.queue_version, still);
+                    if landed {
+                        swaps.swapped(before.id, after, old.id, new);
+                    }
+                    landed
                 }
                 _ => false,
             };
@@ -145,11 +158,50 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
     }
 }
 
+/// What Auto swapped, so that it never swaps a gap back and forth: the
+/// mixer may well cut into its pick too.
+#[derive(Default)]
+struct Swaps {
+    /// The row playing the rest is of.
+    index: Option<usize>,
+    /// The gaps swapped into, by the tracks either side, and the tracks put
+    /// in: each left until the track playing moves.
+    gaps: HashSet<(i64, Option<i64>)>,
+    put_in: HashSet<i64>,
+    /// The tracks taken out, never offered again while Auto is on.
+    removed: Vec<i64>,
+}
+
+impl Swaps {
+    /// Forget the gaps swapped once another track plays.
+    fn playing(&mut self, index: usize) {
+        if self.index != Some(index) {
+            self.gaps.clear();
+            self.put_in.clear();
+            self.index = Some(index);
+        }
+    }
+
+    fn swapped(&mut self, before: i64, after: Option<i64>, old: i64, new: i64) {
+        self.gaps.insert((before, after));
+        self.put_in.insert(new);
+        if !self.removed.contains(&old) {
+            self.removed.push(old);
+        }
+    }
+
+    /// Whether the row was swapped into already, or holds Auto's pick.
+    fn done(&self, session: &Session, row: usize) -> bool {
+        let after = session.queue.get(row + 1).map(|track| track.id);
+        self.gaps.contains(&(session.queue[row - 1].id, after)) || self.put_in.contains(&session.queue[row].id)
+    }
+}
+
 /// The earliest row Auto may fix: past the lock row, starting within
-/// `STEER_AHEAD`, held by nobody, and mixed into riskily, as far as is
-/// known of the queue as it is, by a cut that is not the listener's or out
-/// of a track playing whole, the pair not tried already.
-fn risky(session: &Session, tried: &HashSet<(i64, i64)>) -> Option<usize> {
+/// `STEER_AHEAD`, held by nobody, not swapped into already while this
+/// track plays, see `Swaps`, and mixed into riskily, see `risky_gap`, the
+/// pair not tried already.
+fn risky(session: &Session, tried: &HashSet<(i64, i64)>, swaps: &Swaps) -> Option<usize> {
     let position = session.position;
     // When each row starts, from now.
     let mut start = -position;
@@ -164,24 +216,27 @@ fn risky(session: &Session, tried: &HashSet<(i64, i64)>) -> Option<usize> {
             continue;
         }
         let (before, track) = (&session.queue[row - 1], &session.queue[row]);
-        if tried.contains(&(before.id, track.id)) {
+        if tried.contains(&(before.id, track.id)) || swaps.done(session, row) {
             continue;
         }
-        if risky_gap(session.gap(row - 1)) {
+        if risky_gap(session.gap(row - 1), track.id) {
             return Some(row);
         }
     }
     None
 }
 
-/// Whether Auto takes a gap for risky, as the mixer says of the queue as it
-/// is, see `Session::gap`: a cut that is not the listener's or out of a
-/// track playing whole, or a way scored risky. A way the stream does not
-/// say goes ok, nothing saying it will go badly; a gap not laid out yet, or
-/// played whole, is not known to go badly either.
-fn risky_gap(gap: Option<Gap>) -> bool {
+/// Whether Auto takes the gap into track `into` for risky, as the mixer
+/// says of the queue as it is, see `Session::gap`: a cut a swap could fix,
+/// or a way scored risky. A cut the listener picked, out of a track playing
+/// whole, of a run full, or for another track's analysis would stand
+/// whatever went in. A way the stream does not say goes ok, nothing saying
+/// it will go badly; a gap not laid out yet, or played whole, is not known
+/// to go badly either.
+fn risky_gap(gap: Option<Gap>, into: i64) -> bool {
     match gap {
-        Some(Gap::Cut(CutWhy::Picked | CutWhy::Playing)) => false,
+        Some(Gap::Cut(CutWhy::Picked | CutWhy::Playing | CutWhy::RunFull)) => false,
+        Some(Gap::Cut(CutWhy::NotAnalysed(id))) if id != into => false,
         Some(Gap::Cut(why)) => level(None, Some(why)) == Level::Risky,
         Some(Gap::Mixed(way)) => level(way, None) == Level::Risky,
         Some(Gap::Waiting | Gap::Whole) | None => false,
@@ -494,17 +549,46 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_track_auto_put_in_that_is_still_cut_into_is_replaced() {
-        let playback = queued(7, &[(3, CutWhy::Tempo)]);
+    async fn auto_swaps_a_gap_once_for_each_track_played() {
+        // 4 cuts into 5, row 4: the last row within reach.
+        let playback = queued(7, &[(4, CutWhy::Tempo)]);
         let fake = Arc::new(Fake::scoring(0.6));
         let _keeper = auto(&playback, &fake).await;
-        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 5, 6, 7]);
-        // Laid out again, 3 still does not mix into Auto's pick.
-        cuts(&playback, &[(3, CutWhy::Tempo)]);
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 101, 6, 7]);
+        // Laid out again, and again, 4 still does not mix into Auto's pick:
+        // it is left, not swapped back and forth.
+        for _ in 0..3 {
+            cuts(&playback, &[(4, CutWhy::Tempo)]);
+            send(&playback, Op::Seek { position: 1.0 });
+            settle().await;
+        }
+        assert_eq!(fake.asked().len(), 1);
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 101, 6, 7]);
+
+        // Played on into the next track: tried once more, never offering
+        // the track it took out.
+        send(&playback, Op::Jump { index: 1 });
+        cuts(&playback, &[(4, CutWhy::Tempo)]);
         settle().await;
-        assert_eq!(fake.asked().len(), 2);
-        assert_eq!(ids(&playback), vec![1, 2, 3, 102, 5, 6, 7]);
+        let asked = fake.asked();
+        assert_eq!(asked.len(), 2);
+        assert_eq!(asked[1].2, vec![1, 2, 3, 4, 101, 6, 7, 5]);
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 102, 6, 7]);
         assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced t101"));
+    }
+
+    #[tokio::test]
+    async fn auto_leaves_cuts_no_swap_can_fix() {
+        // A run full, and a cut for another track's analysis: swapping row
+        // 3 or 4 would not mix them.
+        let playback = queued(7, &[(3, CutWhy::RunFull), (4, CutWhy::NotAnalysed(4))]);
+        let fake = Arc::new(Fake::scoring(0.6));
+        let _keeper = auto(&playback, &fake).await;
+        assert!(fake.asked().is_empty());
+        // A cut for the track itself not being analysed is swapped.
+        cuts(&playback, &[(3, CutWhy::NotAnalysed(4))]);
+        settle().await;
+        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 5, 6, 7]);
     }
 
     #[tokio::test]
