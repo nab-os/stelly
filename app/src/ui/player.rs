@@ -54,6 +54,10 @@ pub struct Player {
     /// aside, see `Session::cut_why` and `Session::unfit`.
     pub cut_why: Signal<Vec<(i64, CutWhy)>>,
     pub unfit: Signal<Vec<i64>>,
+    /// The queue's version, and the one the mixer laid `mixing` and `cuts`
+    /// out for, see `Session::laid_for`: a gap laid out for an older queue
+    /// is not taken at its word, see `Session::gap`.
+    pub laid: Signal<(u64, u64)>,
     /// The label of the edit an undo would undo, the top of the session's
     /// undo stack, see `Session::undo_top`.
     pub undo: Signal<Option<String>>,
@@ -112,7 +116,8 @@ impl Player {
     /// The session the app's edits and the DJ view reason about, as this
     /// device has it: the queue, its groups, the mixed queue's runs, cuts
     /// and why, the picks set aside, the picks, pins and crate, whether it is
-    /// mixed, the row playing, and its position. Read, so a component that
+    /// mixed, the row playing, and its position, with the queue's version and
+    /// the one its layout was laid out for. Read, so a component that
     /// asks for it is drawn again when any of it changes, but the position,
     /// peeked: it need not redraw as the track plays.
     pub fn session(&self) -> Session {
@@ -132,6 +137,8 @@ impl Player {
             steer: *self.steer.read(),
             index: *self.index.read(),
             position: self.position.peek().0,
+            queue_version: self.laid.read().0,
+            laid_for: self.laid.read().1,
             ..Session::default()
         }
     }
@@ -155,6 +162,8 @@ impl Player {
             steer: *self.steer.peek(),
             index: *self.index.peek(),
             position: self.position.peek().0,
+            queue_version: self.laid.peek().0,
+            laid_for: self.laid.peek().1,
             ..Session::default()
         }
     }
@@ -605,6 +614,7 @@ fn show(mut player: Player) {
     set_if_changed(player.plan_until, session.plan_until);
     set_if_changed(player.cut_why, session.cut_why.clone());
     set_if_changed(player.unfit, session.unfit.clone());
+    set_if_changed(player.laid, (session.queue_version, session.laid_for));
     set_if_changed(player.undo, session.undo_top.clone());
     set_if_changed(player.undone, session.undone.clone().map(|said| (session.undone_at, said)));
     set_if_changed(player.index, session.index);

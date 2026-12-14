@@ -361,6 +361,7 @@ fn Shell() -> Element {
         plan_until: Signal::new(None),
         cut_why: Signal::new(Vec::new()),
         unfit: Signal::new(Vec::new()),
+        laid: Signal::new((0, 0)),
         undo: Signal::new(None),
         undone: Signal::new(None),
         index: Signal::new(0),
