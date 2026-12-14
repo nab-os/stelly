@@ -508,9 +508,9 @@ undo would undo and how many there are.
   at (`tempo=`); where they do not it is set aside, kept but not used, and
   the gap says "your pick does not fit here". It is never a render failure.
 - **Mix now.** On the track playing, it brings the next track in at the
-  soonest of the ways out of it that is still `MIX_NOW_LEAD` away, 20
-  seconds, ahead of the playhead so there is time to render. That lead is
-  a guess, not yet measured against how fast the server renders. It is
+  soonest of the ways out of it that is still `MIX_NOW_LEAD` away, 17
+  seconds, ahead of the playhead so there is time to render, measured
+  against how fast the server renders. It is
   refused, with the reason and nothing changed, when the track is already
   mixing out or no way is soon enough.
 - **The incoming lane.** Under the waveform of the track playing, the next
@@ -613,6 +613,88 @@ after `queue`, each with a serde default and left out when empty).
   or when its track leaves the queue, and the mixer falls back to ten
   minutes.
 
+## Set screen: Live
+
+The DJ view is now the Set screen (`View::Dj`, reached from the queue head's
+*Set ▸* chip), with two tabs, *Prep* and *Live*. Prep keeps the planning
+tools above; Live is for playing a night without looking at it much
+(`ui/live.rs`). While the Set screen shows, the queue panel steps aside. A
+queue that is not mixed offers one button, *Mix this queue*; Live assumes
+mixing.
+
+- **Now and Next.** The track playing with its waveform and how long until it
+  mixes out, and the track after it with how it comes in. Next reads *mixed*
+  on a remote, which does not know whether the render is done, rather than
+  ready.
+- **Three transitions.** The next three gaps, each *smooth* (0.5 or better),
+  *ok* (0.35, `MIN_TRANSITION`, or better) or *risky* (below that, a cut, or
+  a failed render), with a reason in words for ok and risky: key clash,
+  tempo, not analysed, no phrases fit. A gap the mixer has not yet spoken of
+  reads ok, not risky. Scores read as these three words everywhere now (the
+  ways, the picker, saved mixes, the track page), through one helper in
+  core; a zero onward count shows only as a *dead end* warning.
+- **Locks.** Nobody presses lock. A track put in by hand (request, picker,
+  drag, play next, add to queue), a transition picked, and a pinned track are
+  locked (`locked`, `picks`, `pins`), and so is everything up to
+  `LOCK_AHEAD`, 600 seconds of play, from the one playing: the track playing,
+  the next, and what is already rendered. While a track mixes out, the row
+  after it counts as playing too. A track of unknown length counts as four
+  minutes. Albums, generated lists and mixes are not locked as a whole.
+  Auto and steer never touch a locked row.
+- **Auto.** One switch in the session, shared by every device. On, the
+  endless keeper carries the night on, and the `auto` keeper replaces an
+  unlocked track whose way in is risky with the best track that bridges, via
+  `Playback::edit` under a label, so the undo button names it. It judges only
+  a gap of a layout made for the queue as it is (`laid_for`), so it waits for
+  a fresh layout after each edit. When nothing better is found it leaves the
+  cut standing and does not ask again until the queue or the row playing
+  moves. A queue that is not mixed is left alone. An edit that lands after
+  the listener's own edit of the same rows is refused as stale and tried
+  again on the next change.
+- **Steer.** *calmer*, *hold*, *more energy*, one lit or none, in the session
+  (`steer`). The `steer` keeper reshapes the unlocked stretch within
+  `STEER_AHEAD`, 1200 seconds, by a walk of the energy percentile, 0.1 a
+  track down or up (kept within 0.02 to 0.98), or within 0.05 of the start's
+  energy for hold, swapping tracks for ones from the library of about the
+  same length. Each run starts from its seed track's own energy. What the
+  endless keeper adds follows the steer too. Steer works with Auto off, and
+  then never adds tracks past the queue's end. Progress (`steered_to`)
+  follows a steered track that is swapped or dropped, so a stretch is not
+  walked twice; a track a lit steer replaced is not steered out again when an
+  undo brings it back, and `Op::Steered` is the server's own, refused from a
+  device.
+- **Mix now** brings Next in at the soonest way out `MIX_NOW_LEAD` ahead,
+  17 seconds, measured against the server's renders (see the constant); when
+  it cannot, it says why beside the button.
+- **Request…** Searches for a track and puts it in the best gap after the
+  lock horizon within about twenty minutes, by `/api/mix/fits`, and locks it;
+  Live says where it landed. When nothing fits it goes in at the first gap
+  after the horizon with a cut, and says so. The `Place` carries the queue
+  version it was scored against, and is refused with "the queue changed while
+  asking, try again" if the queue moved.
+- **Undo** is the server's stack in one button, with the label of what it
+  undoes. A keeper's edit is undone first, labelled; the listener's earlier
+  edit is then undone or refused with its reason.
+
+Sessions with `auto`, `steer`, `locked` and `steered_to` (each with a serde
+default, skipped when empty) and `Recipe::Steer` groups read on older builds,
+the recipe as `Other`.
+
+What the DJ view had, and where it went:
+
+| Control | Now |
+|---|---|
+| The `mixed` chip | gone; *Mix this queue* when the queue is not mixed |
+| The cut style chips | gone from the screen; Settings keeps it for the plain queue, Live cuts *like a DJ* |
+| Mix now | moved to Live |
+| Candidates shelf (*Out of X*) | gone; the picker and *Request…* find the next track |
+| Yours / mix / pinned / server marks, *keep N as planned*, *rehearse* | gone |
+| Render ahead | gone as a control; always on, up to the furthest locked track |
+| *Back to native* | gone |
+| *End at* | gone; belongs to sets |
+| Raw scores | gone; smooth / ok / risky |
+| Timeline, ways and blends, picker, pins, fill between, crate, undo | stay in Prep (undo also in Live) |
+
 ## Steps
 
 | # | Step | Cost | PR |
@@ -636,6 +718,7 @@ after `queue`, each with a serde default and left out when empty).
 | 17 | The DJ view: the track playing's waveform with its transition and a countdown, a timeline of the next tracks and how each goes into the next with replace, drop and insert, the shelf of candidates out of a chosen gap's track, the mixed and cut controls; the queue calm again, a track put next joining the segment playing | L | dj-view |
 | 18 | Favourites radio: `Recipe::Favourites`, radio kept to liked tracks and liked albums' tracks, from a track or from the newest likes, carried on as itself; the chip on Favourites and the start and row menus | M | favourites-radio |
 | 19 | Artist radio: `Recipe::Artist`, radio kept to one artist's tracks in the space, albums alternating, from a track or from the middle of their catalogue, carried on as itself; the chip on an artist's page and the start and row menus | M | artist-radio |
+| 20 | The Set screen's Live tab: Now and Next, the next three transitions as smooth, ok or risky, locks, the Auto and Steer keepers, request and undo; the DJ view's controls moved to Live, kept in Prep or gone; Mix now's lead measured | L | set-live |
 
 ## Open questions
 

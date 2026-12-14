@@ -511,7 +511,15 @@ pub(super) async fn local_seconds() -> Option<f64> {
 /// How far ahead of the playing track's position, in its own seconds, a way
 /// out must start for Mix now: time to render the edit and land it before
 /// the stream gets there.
-pub const MIX_NOW_LEAD: f64 = 20.0;
+///
+/// Measured on 2026-12-14 against the trial server: ten two-track plans, each
+/// a best way from `/api/mix/next`, asked of `/api/mix/render` and polled
+/// until the render covered the end of the transition's window. Asking to
+/// covered took a median of 9.8 s and a 90th percentile of 12.0 s (n = 10,
+/// 7.3 to 14.8 s; done, 11.3 s and 14.1 s). Those renders start at the top of
+/// the first track, so they are an upper bound for one that starts at the
+/// position. The lead is the 90th percentile plus 5 s.
+pub const MIX_NOW_LEAD: f64 = 17.0;
 
 /// Why Mix now cannot bring the next track in.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
