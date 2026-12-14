@@ -10,6 +10,11 @@ use crate::api::{MixPlan, MixWay};
 use crate::mixing::UNKNOWN_LENGTH;
 
 const DAY_MINUTES: u32 = 24 * 60;
+/// Minutes past a slot's end an anchor may still be asked for: a track
+/// that starts as the slot ends.
+const ANCHOR_SLACK: u32 = 5;
+/// Why an anchor is refused when it is past the slot.
+pub const OUTSIDE_THE_SLOT: &str = "that time is outside the slot";
 
 /// The part of a night a set is played in. Times are minutes after local
 /// midnight on `date`, so an `end` at or before `start` is the next day.
@@ -294,6 +299,14 @@ impl SetDoc {
     /// Makes the edit, or says why it can't be made and leaves the document
     /// as it was. A successful edit bumps `revision`.
     pub fn apply(&mut self, edit: SetEdit) -> Result<(), &'static str> {
+        let anchor = match &edit {
+            SetEdit::CrateAdd { anchor, .. } | SetEdit::CratePin { anchor, .. } => *anchor,
+            SetEdit::Move { to_minute, .. } => Some(*to_minute),
+            _ => None,
+        };
+        if anchor.is_some_and(|minute| !self.holds(minute)) {
+            return Err(OUTSIDE_THE_SLOT);
+        }
         match edit {
             SetEdit::Rename { name } => {
                 let name = name.trim();
@@ -419,6 +432,12 @@ impl SetDoc {
             .map(|pair| (pair[0].id, pair[1].id))
             .filter(|&(a, b)| !has_way(self, b) && !was_cut(a, b))
             .collect()
+    }
+
+    /// Whether an anchor may be asked for at `minute` into the slot: within
+    /// it, or a few minutes past its end; any minute without a slot.
+    pub fn holds(&self, minute: u32) -> bool {
+        self.slot.as_ref().is_none_or(|slot| minute <= slot.length() + ANCHOR_SLACK)
     }
 
     fn row_of(&self, track: i64) -> Option<usize> {
@@ -598,6 +617,25 @@ mod tests {
         let ways: Vec<Vec<i64>> = runs.iter().map(|run| run.ways.iter().map(|way| way.to).collect()).collect();
         assert_eq!(ways, vec![vec![2, 3], vec![], vec![6]]);
         assert!(render_runs(&SetDoc::default()).is_empty());
+    }
+
+    #[test]
+    fn an_anchor_past_the_slot_is_refused() {
+        let mut set = doc(&[1, 2]);
+        set.slot = Some(Slot { date: None, start: 22 * 60, end: 2 * 60, utc_offset: 0 });
+        set.crate_tracks = vec![CrateEntry { track: 1, anchor: None }];
+        // 21:50 read as a minute of the night is nearly a day in.
+        let before = set.clone();
+        assert_eq!(set.apply(SetEdit::CratePin { track: 1, anchor: Some(23 * 60 + 50) }), Err(OUTSIDE_THE_SLOT));
+        assert_eq!(set.apply(SetEdit::Move { track: 2, to_minute: 300 }), Err(OUTSIDE_THE_SLOT));
+        assert_eq!(set.apply(SetEdit::CrateAdd { track: 3, anchor: Some(246) }), Err(OUTSIDE_THE_SLOT));
+        assert_eq!(set, before, "nothing changed");
+        set.apply(SetEdit::CratePin { track: 1, anchor: Some(245) }).unwrap();
+        set.apply(SetEdit::Move { track: 2, to_minute: 0 }).unwrap();
+        set.apply(SetEdit::CratePin { track: 1, anchor: None }).unwrap();
+        // Without a slot, any time.
+        set.slot = None;
+        set.apply(SetEdit::Move { track: 2, to_minute: 600 }).unwrap();
     }
 
     #[test]

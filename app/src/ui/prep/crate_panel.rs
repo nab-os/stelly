@@ -275,6 +275,16 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
     }
 }
 
+/// The minute a crate track is pinned to at the clock time `text`, or why
+/// not: a time that doesn't read, or one outside the slot.
+pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, &'static str> {
+    let minute = minute_of_clock(doc, text).ok_or("give a time as HH:MM")?;
+    match &doc.slot {
+        Some(slot) if minute > slot.length() => Err("outside the slot"),
+        _ => Ok(minute),
+    }
+}
+
 /// One crate track: its cover, title and where it is in the night, to pin
 /// it to a time or let it loose, and to take it out. It drags onto the
 /// timeline.
@@ -308,8 +318,12 @@ fn CrateRow(entry: CrateEntry, said: String, meta: Option<TrackMeta>, doc: SetDo
                         let doc = doc.clone();
                         move |event: Event<FormData>| {
                             pinning.set(false);
-                            if let Some(minute) = minute_of_clock(&doc, &event.value()) {
-                                prepping.edit(SetEdit::CratePin { track, anchor: Some(minute) });
+                            match pin_minute(&doc, &event.value()) {
+                                Ok(minute) => prepping.edit(SetEdit::CratePin { track, anchor: Some(minute) }),
+                                Err(why) => {
+                                    let mut said = prepping.said;
+                                    said.set(Some(why.to_string()));
+                                }
                             }
                         }
                     },
@@ -391,8 +405,13 @@ mod tests {
         assert_eq!(minute_of_clock(&doc, "23:30"), Some(30));
         assert_eq!(minute_of_clock(&doc, "00:50"), Some(110));
         assert_eq!(minute_of_clock(&doc, "nonsense"), None);
+        // Before the start is nearly a day in: outside the slot.
+        assert_eq!(pin_minute(&doc, "22:50"), Err("outside the slot"));
+        assert_eq!(pin_minute(&doc, "01:30"), Ok(150));
+        assert_eq!(pin_minute(&doc, "nonsense"), Err("give a time as HH:MM"));
         let unslotted = SetDoc { slot: None, ..doc };
         assert_eq!(minute_of_clock(&unslotted, "01:10"), Some(70));
+        assert_eq!(pin_minute(&unslotted, "22:50"), Ok(22 * 60 + 50));
     }
 
     #[test]
