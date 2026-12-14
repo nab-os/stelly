@@ -14,14 +14,18 @@
 //! A cut the listener picked, or one out of a track playing whole, is left
 //! as it is: no other track would mix there. A pair that found nothing, or
 //! whose edit was refused, is not asked about again until the queue or the
-//! track playing moves; a track Auto put in is not replaced by Auto again,
-//! the mixer not having laid the queue out with it yet when it is first
-//! looked at, which would otherwise swap it straight back out.
+//! track playing moves. What the mixer says of a gap is taken only from a
+//! layout of the queue as it is, see `Session::laid_for`: after an edit,
+//! Auto's own too, its cuts say how the old queue joined until it lays the
+//! queue out again. The swap lands only while the row is still unlocked and
+//! Auto still on, see `Playback::edit_if`, the listener having maybe played
+//! on while the track was being found.
 
 use crate::playback::Playback;
 use crate::AppState;
 use std::collections::HashSet;
 use std::future::Future;
+use stelly_core::api::MixWay;
 use stelly_core::catalogue::RemoteTrack;
 use stelly_core::mixing::{level, CutWhy, Level, OK_FROM, UNKNOWN_LENGTH};
 use stelly_core::session::{Op, Session, STEER_AHEAD};
@@ -105,8 +109,6 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
     // playing they were tried at.
     let mut tried: HashSet<(i64, i64)> = HashSet::new();
     let mut tried_at: Option<(u64, usize)> = None;
-    // The tracks Auto put in, never swapped out again by it.
-    let mut placed: HashSet<i64> = HashSet::new();
     loop {
         let session = playback.snapshot();
         if !session.auto {
@@ -117,20 +119,18 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
             tried.clear();
             tried_at = Some(at);
         }
-        if let Some(row) = risky(&session, &tried, &placed) {
+        if let Some(row) = risky(&session, &tried) {
             let (before, old) = (&session.queue[row - 1], &session.queue[row]);
             let after = session.queue.get(row + 1).map(|track| track.id);
             let exclude = session.queue.iter().map(|track| track.id).collect();
             let found = hands.bridge(before.id, after, exclude).await;
             let landed = match found {
                 Some((track, score)) if score >= OK_FROM => {
-                    let id = track.id;
                     let op = Op::Place { track, at: row, replace: true };
-                    let landed = playback.edit(op, format!("Auto replaced {}", old.title), session.queue_version);
-                    if landed {
-                        placed.insert(id);
-                    }
-                    landed
+                    // Still on, the same track playing, and the row not
+                    // locked since: played on, it may be Next now.
+                    let still = |now: &Session| now.auto && now.index == session.index && !now.is_locked(row, now.position);
+                    playback.edit_if(op, format!("Auto replaced {}", old.title), session.queue_version, still)
                 }
                 _ => false,
             };
@@ -147,10 +147,10 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
 }
 
 /// The earliest row Auto may fix: past the lock row, starting within
-/// `STEER_AHEAD`, held by nobody, put in by someone other than Auto, and
-/// mixed into riskily, by a cut that is not the listener's or out of a
-/// track playing whole, the pair not tried already.
-fn risky(session: &Session, tried: &HashSet<(i64, i64)>, placed: &HashSet<i64>) -> Option<usize> {
+/// `STEER_AHEAD`, held by nobody, and mixed into riskily, as far as is
+/// known of the queue as it is, by a cut that is not the listener's or out
+/// of a track playing whole, the pair not tried already.
+fn risky(session: &Session, tried: &HashSet<(i64, i64)>) -> Option<usize> {
     let position = session.position;
     // When each row starts, from now.
     let mut start = -position;
@@ -164,10 +164,10 @@ fn risky(session: &Session, tried: &HashSet<(i64, i64)>, placed: &HashSet<i64>) 
             continue;
         }
         let (before, track) = (&session.queue[row - 1], &session.queue[row]);
-        if placed.contains(&track.id) || tried.contains(&(before.id, track.id)) {
+        if tried.contains(&(before.id, track.id)) {
             continue;
         }
-        let (way, cut) = session.way_into(row);
+        let Some((way, cut)) = known_way_into(session, row) else { continue };
         if matches!(cut, Some(CutWhy::Picked | CutWhy::Playing)) {
             continue;
         }
@@ -178,12 +178,23 @@ fn risky(session: &Session, tried: &HashSet<(i64, i64)>, placed: &HashSet<i64>) 
     None
 }
 
+/// How the queue goes into the row at `row`, see `Session::way_into`, when
+/// that is known of the queue as it is: a mix segment's plan always is, the
+/// mixer's runs and cuts only when laid out for this queue.
+fn known_way_into(session: &Session, row: usize) -> Option<(Option<&MixWay>, Option<CutWhy>)> {
+    let (way, cut) = session.way_into(row);
+    if session.laid_for == session.queue_version {
+        return Some((way, cut));
+    }
+    let from_run = session.streamed(row - 1).is_some_and(|streamed| session.mixing.iter().any(|run| std::ptr::eq(run, streamed.render)));
+    (cut.is_none() && !from_run).then_some((way, cut))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
-    use stelly_core::api::MixWay;
     use stelly_core::session::{Command, MixSegment};
 
     fn track(id: i64) -> RemoteTrack {
@@ -297,8 +308,8 @@ mod tests {
         assert_eq!(session.undo_top.as_deref(), Some("Auto replaced t4"));
         assert!(!session.locked.contains(&101), "the server's, not put in by hand");
 
-        // The mixer has not laid the new track out yet, the old cut still
-        // standing: Auto leaves its own track be.
+        // The mixer has not laid the new queue out yet, the old cut out of
+        // 3 still standing: Auto waits for it.
         send(&playback, Op::Seek { position: 1.0 });
         settle().await;
         assert_eq!(fake.asked().len(), 1);
@@ -366,18 +377,18 @@ mod tests {
         assert_eq!(before(&fake), vec![3], "the earliest first");
         assert_eq!(ids(&playback), vec![1, 2, 3, 101, 5, 6, 7]);
 
-        // The mixer lays the new queue out, 101 cut into 5 too: the next
-        // row is fixed, 101 left as Auto put it in.
-        let all: Vec<(i64, CutWhy)> = [1, 2, 3, 101, 5, 6].iter().map(|&id| (id, CutWhy::NoPhrases)).collect();
+        // The mixer lays the new queue out, 3 mixing into 101, 101 cut into
+        // 5: the next row is fixed.
+        let all: Vec<(i64, CutWhy)> = [1, 2, 101, 5, 6].iter().map(|&id| (id, CutWhy::NoPhrases)).collect();
         cuts(&playback, &all);
         settle().await;
         assert_eq!(before(&fake), vec![3, 101]);
         assert_eq!(ids(&playback), vec![1, 2, 3, 101, 102, 6, 7]);
         assert_eq!(playback.snapshot().undo_len, 2);
 
-        // The mixer finds every way in cut still; the row after Auto's two,
-        // too far ahead, is left.
-        let all: Vec<(i64, CutWhy)> = [1, 2, 3, 101, 102, 6].iter().map(|&id| (id, CutWhy::NoPhrases)).collect();
+        // Laid out again, 101 mixes into 102, but 102 is cut into 6: that
+        // row, too far ahead, is left.
+        let all: Vec<(i64, CutWhy)> = [1, 2, 102, 6].iter().map(|&id| (id, CutWhy::NoPhrases)).collect();
         cuts(&playback, &all);
         settle().await;
         assert_eq!(fake.asked().len(), 2);
@@ -407,8 +418,11 @@ mod tests {
         settle().await;
         assert_eq!(fake.asked().len(), 1);
 
-        // The queue moved: asked again.
+        // The queue moved, and laid out again: asked again.
         send(&playback, Op::Append { tracks: vec![track(8)], group: None });
+        settle().await;
+        assert_eq!(fake.asked().len(), 1, "not before the mixer has looked at the new queue");
+        cuts(&playback, &[(3, CutWhy::Tempo)]);
         settle().await;
         assert_eq!(fake.asked().len(), 2);
     }
@@ -423,13 +437,75 @@ mod tests {
             Some(Box::new(move || send(&playback, Op::Append { tracks: vec![track(8)], group: None })))
         };
         let _keeper = auto(&playback, &fake).await;
+        assert_eq!(fake.asked().len(), 1, "refused as stale");
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7, 8], "nothing lost, nothing swapped");
+        // Tried again once the mixer has laid the new queue out.
+        cuts(&playback, &[(3, CutWhy::Tempo)]);
+        settle().await;
         let asked = fake.asked();
-        assert_eq!(asked.len(), 2, "refused as stale, then tried again on the queue changed");
+        assert_eq!(asked.len(), 2);
         assert_eq!(asked[1].2, vec![1, 2, 3, 4, 5, 6, 7, 8]);
         // Nothing lost: the listener's track, and Auto's, the second time.
         assert_eq!(ids(&playback), vec![1, 2, 3, 102, 5, 6, 7, 8]);
         assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced t4"));
         assert_eq!(playback.snapshot().undo_len, 1);
+    }
+
+    #[tokio::test]
+    async fn a_listeners_edit_after_a_layout_makes_auto_wait_for_the_next() {
+        let playback = queued(7, &[(3, CutWhy::Tempo)]);
+        send(&playback, Op::Append { tracks: vec![track(8)], group: None });
+        let fake = Arc::new(Fake::scoring(0.6));
+        let _keeper = auto(&playback, &fake).await;
+        assert!(fake.asked().is_empty(), "the cut was laid out for the queue before");
+        cuts(&playback, &[(3, CutWhy::Tempo)]);
+        settle().await;
+        assert_eq!(fake.asked().len(), 1);
+        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 5, 6, 7, 8]);
+    }
+
+    #[tokio::test]
+    async fn a_track_auto_put_in_that_is_still_cut_into_is_replaced() {
+        let playback = queued(7, &[(3, CutWhy::Tempo)]);
+        let fake = Arc::new(Fake::scoring(0.6));
+        let _keeper = auto(&playback, &fake).await;
+        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 5, 6, 7]);
+        // Laid out again, 3 still does not mix into Auto's pick.
+        cuts(&playback, &[(3, CutWhy::Tempo)]);
+        settle().await;
+        assert_eq!(fake.asked().len(), 2);
+        assert_eq!(ids(&playback), vec![1, 2, 3, 102, 5, 6, 7]);
+        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced t101"));
+    }
+
+    #[tokio::test]
+    async fn a_row_locked_while_its_bridge_is_found_is_left() {
+        let playback = queued(7, &[(3, CutWhy::Tempo)]);
+        let fake = Arc::new(Fake::scoring(0.6));
+        // Played on meanwhile: row 3 is the lock row now.
+        *fake.meanwhile.lock().unwrap() = {
+            let playback = playback.clone();
+            Some(Box::new(move || send(&playback, Op::Jump { index: 1 })))
+        };
+        let _keeper = auto(&playback, &fake).await;
+        assert_eq!(fake.asked().len(), 1);
+        let session = playback.snapshot();
+        assert!(session.is_locked(3, session.position));
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7]);
+        assert_eq!(session.undo_len, 0);
+    }
+
+    #[tokio::test]
+    async fn auto_turned_off_while_a_bridge_is_found_changes_nothing() {
+        let playback = queued(7, &[(3, CutWhy::Tempo)]);
+        let fake = Arc::new(Fake::scoring(0.6));
+        *fake.meanwhile.lock().unwrap() = {
+            let playback = playback.clone();
+            Some(Box::new(move || send(&playback, Op::Auto { on: false })))
+        };
+        let keeper = auto(&playback, &fake).await;
+        tokio::time::timeout(Duration::from_secs(1), keeper).await.expect("it stops").unwrap();
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[tokio::test]

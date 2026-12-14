@@ -114,6 +114,12 @@ pub struct Session {
     /// aside, see `Session::picks`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub unfit: Vec<i64>,
+    /// The server's own, while `mixed` is on: the `queue_version` the
+    /// mixer's layout, `mixing`, `cuts` and `cut_why`, was laid out for. An
+    /// edit since leaves them saying how the old queue joined until the
+    /// mixer lays it out again. `0` when nothing is laid out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub laid_for: u64,
     /// The ways the listener picked between two tracks of a mixed queue, at
     /// most one for each two, kept while both are queued however far apart
     /// they are moved.
@@ -1091,6 +1097,7 @@ impl Session {
                     self.cuts.clear();
                     self.cut_why.clear();
                     self.unfit.clear();
+                    self.laid_for = 0;
                 }
             }
             Op::Cut { cut } => self.cut = cut,
@@ -1100,6 +1107,9 @@ impl Session {
                     self.cuts = cuts;
                     self.cut_why = why;
                     self.unfit = unfit;
+                    // The server lays it over the queue it was laid out
+                    // from, see `Playback::mix`.
+                    self.laid_for = queue_version;
                 }
             }
             Op::Carry { tracks, kind } => {
@@ -3113,6 +3123,27 @@ mod tests {
         // Not mixed, nothing is known.
         apply(&mut session, Op::Mixed { on: false });
         assert_eq!(session.way_into(3), (None, None));
+    }
+
+    #[test]
+    fn a_layout_says_which_queue_it_was_laid_for() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        assert_eq!(session.laid_for, 0);
+        apply(&mut session, Op::Mixed { on: true });
+        let version = session.queue_version;
+        apply(&mut session, Op::Mixing { runs: Vec::new(), cuts: vec![2], why: Vec::new(), unfit: Vec::new() });
+        assert_eq!(session.laid_for, version);
+        // An edit leaves it behind, until the next layout.
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_ne!(session.laid_for, session.queue_version);
+        // Read back, and left out when never laid.
+        let read: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(read.laid_for, version);
+        let never = serde_json::to_value(loaded(&[1], 0)).unwrap();
+        assert!(never.get("laid_for").is_none());
+        // Off, it goes with the rest of the layout.
+        apply(&mut session, Op::Mixed { on: false });
+        assert_eq!(session.laid_for, 0);
     }
 
     #[test]

@@ -266,7 +266,10 @@ impl Playback {
             }
         }
         let cuts: Vec<i64> = why.iter().map(|(track, _)| *track).collect();
-        if session.mixing == runs && session.cuts == cuts && session.cut_why == why && session.unfit == unfit {
+        // The same layout again is still said to be for this queue, see
+        // `Session::laid_for`.
+        let same = session.mixing == runs && session.cuts == cuts && session.cut_why == why && session.unfit == unfit;
+        if same && session.laid_for == queue_version {
             return true;
         }
         if self.apply(&mut inner, Op::Mixing { runs, cuts, why, unfit }, queue_version, 0).is_err() {
@@ -296,8 +299,19 @@ impl Playback {
     /// the edit was worked out against. Whether the queue changed: not when it
     /// is stale, or the edit would change nothing.
     pub fn edit(&self, op: Op, label: String, queue_version: u64) -> bool {
+        self.edit_if(op, label, queue_version, |_| true)
+    }
+
+    /// `edit`, made only when `still` holds of the session as it is when the
+    /// edit lands: a keeper's check that what it worked the edit out for
+    /// still stands, the track playing not having moved on, say, which
+    /// leaves `queue_version` as it was.
+    pub fn edit_if(&self, op: Op, label: String, queue_version: u64, still: impl FnOnce(&Session) -> bool) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let session = inner.clocked.snapshot();
+        if !still(&session) {
+            return false;
+        }
         let Some(undo) = stelly_core::mix_edit::undo_of(&session, &op, label) else { return false };
         let before = session.queue_version;
         if self.apply(&mut inner, Op::Edit { edit: Box::new(op), undo }, queue_version, 0).is_err() {
@@ -502,6 +516,17 @@ mod tests {
         command(&playback, Op::Undo);
         assert_eq!(ids(&playback), vec![0, 1, 2, 3, 5]);
         assert_eq!(playback.snapshot().undo_top.as_deref(), Some("drop 4"));
+    }
+
+    #[tokio::test]
+    async fn a_server_edit_whose_check_fails_changes_nothing() {
+        let playback = Playback::new();
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        let before = playback.snapshot();
+        assert!(!playback.edit_if(Op::Remove { at: 4 }, "drop 4".into(), before.queue_version, |now| now.index == 1));
+        assert_eq!((playback.snapshot().queue, playback.snapshot().undo_len), (before.queue.clone(), 0));
+        assert!(playback.edit_if(Op::Remove { at: 4 }, "drop 4".into(), before.queue_version, |now| now.index == 0));
+        assert_eq!(playback.snapshot().queue.len(), 5);
     }
 
     #[tokio::test]
