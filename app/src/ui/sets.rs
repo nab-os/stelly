@@ -305,6 +305,19 @@ pub fn SetsScreen() -> Element {
 enum Asking {
     Rename(String),
     Delete,
+    /// Starting it would replace the queue there is.
+    Start,
+}
+
+/// Whether *Start set* asks first: `queued` tracks are in the queue, playing
+/// or paused, which the set would replace.
+fn asks_before_starting(queued: usize) -> bool {
+    queued > 0
+}
+
+/// What *Start set* asks when it would replace the queue.
+fn replace_words(name: &str) -> String {
+    format!("Replace what's playing with “{name}”?")
 }
 
 /// Rename a set: the edit is made against the revision it has now.
@@ -339,6 +352,13 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
         }
     };
 
+    let start_now = move || {
+        let mut note = note;
+        note.set(Some((id, ("starting…".into(), false))));
+        start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+    };
+    let replace = replace_words(&set.name);
+
     rsx! {
         li { class: "set-item",
             div { class: "row", onclick: move |_| open_in_prep(library, id),
@@ -350,9 +370,11 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     class: "chip",
                     title: "play the set in Live, from where the clock says",
                     onclick: move |_| {
-                        let mut note = note;
-                        note.set(Some((id, ("starting…".into(), false))));
-                        start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+                        if asks_before_starting(player.queue.peek().len()) {
+                            asking.set(Some(Asking::Start));
+                        } else {
+                            start_now();
+                        }
                     },
                     "Start set"
                 }
@@ -402,6 +424,20 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                                 }
                             },
                             "rename"
+                        }
+                        button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
+                    }
+                },
+                Some(Asking::Start) => rsx! {
+                    div { class: "actions",
+                        span { class: "muted", "{replace}" }
+                        button {
+                            class: "chip",
+                            onclick: move |_| {
+                                asking.set(None);
+                                start_now();
+                            },
+                            "replace and start"
                         }
                         button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
                     }
@@ -651,6 +687,13 @@ mod tests {
         assert_eq!(at(saturday_2330), "Tonight 23:00–02:00 · 3 tracks");
         assert_eq!(at(saturday_2330 + 3600), "Tonight 23:00–02:00 · 3 tracks");
         assert_eq!(at(saturday_2330 - 86_400), "Sat 23:00–02:00 · 3 tracks");
+    }
+
+    #[test]
+    fn starting_over_a_queue_asks_first() {
+        assert!(!asks_before_starting(0));
+        assert!(asks_before_starting(3));
+        assert_eq!(replace_words("Friday"), "Replace what's playing with “Friday”?");
     }
 
     #[test]

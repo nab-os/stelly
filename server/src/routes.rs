@@ -400,7 +400,8 @@ async fn session_command(
     let op = sent(&command.op);
     // Auto makes the queue endless too.
     let endless = matches!(op, Op::Endless { on: true } | Op::Auto { on: true });
-    let mixed = matches!(op, Op::Mixed { on: true });
+    // A set started plays mixed, see `Op::StartSet`.
+    let mixed = matches!(op, Op::Mixed { on: true } | Op::StartSet { .. });
     let auto = matches!(op, Op::Auto { on: true });
     let steer = matches!(op, Op::Steer { steer: Some(_) });
     // The server's own, which no device sends.

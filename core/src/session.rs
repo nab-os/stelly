@@ -871,7 +871,7 @@ pub enum Op {
     Undo,
     /// Start a saved set: its pieces, back to back, become the queue,
     /// played from row `at`, and `playing` the session's `set`, which leads
-    /// with its curve: a steer lit is put out. `locked` are its tracks not
+    /// with its curve: a steer lit is put out. The queue is mixed from then. `locked` are its tracks not
     /// marked open, locked as a device's own are.
     StartSet {
         playing: Playing,
@@ -1505,6 +1505,9 @@ impl Session {
         self.set = Some(playing);
         self.steer = None;
         self.steered_to = None;
+        // A set plays mixed, whatever the queue before it did: the server's
+        // mixer keeps it so, carrying its runs' plans on.
+        self.mixed = true;
         if self.queue.is_empty() {
             self.index = 0;
             self.stop();
@@ -4673,6 +4676,7 @@ mod tests {
         assert_eq!(session.locked, vec![1, 3, 4, 6]);
         assert!(session.pins.is_empty(), "the old queue is gone");
         assert_eq!(session.steer, None, "the set's curve leads");
+        assert!(session.mixed, "a set plays mixed, whatever the queue did");
         let set = session.set.clone().unwrap();
         assert_eq!((set.id, set.name.as_str(), set.revision, set.last, set.played), (9, "Friday", 4, Some(6), vec![1]));
         // Locked as a device's own: a keeper may not change them.
