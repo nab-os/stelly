@@ -33,7 +33,10 @@ const RETRY_LAST: i64 = 2 * 3600;
 
 /// How much of each set the keeper has rendered, 0..1, for the sets it has
 /// asked a render of, and why a piece of it can't be, when one can't.
-static PROGRESS: Mutex<Option<HashMap<i64, (f32, Option<String>)>>> = Mutex::new(None);
+static PROGRESS: Mutex<Option<HashMap<i64, Readiness>>> = Mutex::new(None);
+
+/// How much of a set is ready, 0..1, and why a piece can't be rendered.
+type Readiness = (f32, Option<String>);
 
 /// How much of set `id` is rendered, none while nothing has been asked.
 pub fn progress(id: i64) -> Option<f32> {
