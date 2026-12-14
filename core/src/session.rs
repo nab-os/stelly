@@ -13,7 +13,7 @@
 use crate::api::{MixCue, MixWay, Recipe};
 use crate::catalogue::{RemoteAlbum, RemoteTrack, TrackIdentity};
 use crate::mix_edit::first_change;
-use crate::mixing::CutWhy;
+use crate::mixing::{CutWhy, UNKNOWN_LENGTH};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -1293,7 +1293,8 @@ impl Session {
 
     /// The last row that is locked by time at `position` seconds into the
     /// current track: the next one, or the one after while the next is being
-    /// mixed into, or the last that starts within `LOCK_AHEAD` seconds.
+    /// mixed into, or the last that starts within `LOCK_AHEAD` seconds. A
+    /// row of unknown length counts for `UNKNOWN_LENGTH`.
     pub fn lock_row(&self, position: f64) -> usize {
         let last = self.queue.len().saturating_sub(1);
         let mut row = self.index + if self.mixing_out() { 2 } else { 1 };
@@ -1303,7 +1304,7 @@ impl Session {
                 break;
             }
             row = row.max(at);
-            start += self.length(at).unwrap_or(0.0);
+            start += self.length(at).unwrap_or(UNKNOWN_LENGTH);
         }
         row.min(last)
     }
@@ -3286,17 +3287,60 @@ mod tests {
 
     #[test]
     fn the_lock_row_covers_the_track_being_mixed_into() {
-        let mut session = loaded(&[1, 2, 3, 4], 0);
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
         apply(&mut session, Op::Mixed { on: true });
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
-        // 1 mixes out into 2 from 90: before that 2 is only next.
-        session.position = 50.0;
+        // 1 plays for 950 s and mixes out into 2 from 900, 2 playing on for
+        // a thousand: by time alone only the next row is locked.
+        let cue = |track_id, enters, leaves, transition| MixCue { own: None, track_id, enters, leaves, transition, swap: None };
+        let long = MixSegment {
+            key: "long".into(),
+            seconds: 1900.0,
+            cues: vec![cue(1, 0.0, 950.0, Some((900.0, 950.0))), cue(2, 900.0, 1900.0, None)],
+            ways: vec![MixWay::default()],
+            ..MixSegment::default()
+        };
+        apply(&mut session, Op::Mixing { runs: vec![long], cuts: vec![], why: Vec::new(), unfit: Vec::new() });
+        session.position = 100.0;
         assert!(!session.mixing_out());
-        assert!(session.lock_row(50.0) >= 1);
-        // After it 2 is being heard, so 3 is the first a keeper may change.
-        session.position = 95.0;
+        assert_eq!(session.lock_row(100.0), 1);
+        session.position = 920.0;
         assert!(session.mixing_out());
-        assert!(session.lock_row(95.0) >= 2);
+        assert_eq!(session.lock_row(920.0), 2);
+    }
+
+    #[test]
+    fn rows_of_unknown_length_count_for_four_minutes() {
+        let session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        assert!(session.queue.iter().all(|track| track.duration.is_none()));
+        // Rows start at 0, 240 and 480 s, within ten minutes, the fourth at 720.
+        assert_eq!(session.lock_row(0.0), 2);
+        assert!(!session.is_locked(3, 0.0));
+    }
+
+    #[test]
+    fn single_tracks_from_a_device_stay_locked_once_landed() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[5]), group: None });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(ids(&session), vec![1, 5, 2, 6]);
+        assert_eq!(session.locked, vec![5, 6]);
+        // Not added a second time, nor when it does not land.
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[5]), group: None });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(session.locked, vec![5, 6]);
+        session.lock(5);
+        assert_eq!(session.locked, vec![5, 6]);
+    }
+
+    #[test]
+    fn a_place_past_the_end_locks_only_a_track_that_landed() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Place { track: track(9), at: 7, replace: false });
+        assert_eq!(ids(&session), vec![1, 2]);
+        assert!(session.locked.is_empty());
+        apply(&mut session, Op::Place { track: track(8), at: 2, replace: false });
+        assert_eq!(ids(&session), vec![1, 2, 8]);
+        assert_eq!(session.locked, vec![8]);
     }
 
     #[test]
