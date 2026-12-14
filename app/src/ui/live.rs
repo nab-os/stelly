@@ -11,18 +11,23 @@
 //!   which puts a track where it mixes best after the lock row, see
 //!   `request_spot`, and *undo*.
 //!
+//! - **The set**: while a saved set started here plays, its name and *Stop
+//!   set*, with a line when the saved set has been edited since it started,
+//!   which changes nothing heard; once it ends, *Keep as played*, see
+//!   `SetBar`.
+//!
 //! A queue that nothing mixes shows only the decks and *Mix this queue*,
 //! see `needs_mixing`, with Auto or a steer still lit beside it, to put out,
 //! see `lit`. Lighting either, or requesting, turns mixing on first, see
 //! `mixed_first`.
 
 use super::dj::{clock_at, local_seconds, mix_times, mix_times_guessed, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
-use super::player::{request, set_auto, set_mixed, set_steer, undo_edit, Player};
+use super::player::{end_set, request, set_auto, set_mixed, set_steer, undo_edit, Player};
 use super::{icons, Cover};
 use crate::api::SpaceSort;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Command, Gap, Op, Session, Steer, STEER_AHEAD};
+use crate::session::{Command, Gap, Op, Playing, Session, Steer, STEER_AHEAD};
 use dioxus::prelude::*;
 use super::mix_next::level_words;
 use stelly_core::mixing::{level, level_why, Level, OK_FROM};
@@ -32,6 +37,15 @@ const COMING: usize = 3;
 
 /// How many tracks a request's search lists.
 const FOUND: usize = 8;
+
+/// How often the saved set is looked at for edits while it plays.
+const SET_LOOKED_AT: std::time::Duration = std::time::Duration::from_secs(30);
+
+/// The line Live shows when the saved set, at revision `saved` when last
+/// looked at, was edited since `set` started from it.
+pub fn edited_line(set: &Playing, saved: Option<u64>) -> Option<&'static str> {
+    saved.filter(|&saved| set.edited_since(saved)).map(|_| "this set was edited since it started")
+}
 
 /// One transition still to come: from a track into the next, at row `row`.
 #[derive(Clone, Debug, PartialEq)]
@@ -131,10 +145,12 @@ pub fn next_state(session: &Session, rendered: Option<f64>) -> NextState {
     }
 }
 
-/// Whether nothing mixes the queue where it plays: it is not mixed, and the
-/// row playing is not in a mix segment.
+/// Whether nothing mixes the queue where it plays: it is not mixed, the
+/// row playing is not in a mix segment, and no set started here is playing,
+/// whose rows are as it was prepared, a cut included.
 pub fn needs_mixing(session: &Session) -> bool {
-    !session.mixed && session.mixed(session.index).is_none()
+    let set_on = session.set.as_ref().is_some_and(|set| !set.ended);
+    !session.mixed && !set_on && session.mixed(session.index).is_none()
 }
 
 /// What a control of Live sends for `op`: lighting Auto or a steer, or
@@ -251,6 +267,9 @@ pub fn Live() -> Element {
 
     rsx! {
         div { class: "live",
+            if player.set.read().is_some() {
+                SetBar {}
+            }
             div { class: "live-decks",
                 // In lists of one: a deck's hooks are its track's.
                 for track in std::iter::once(playing) {
@@ -282,6 +301,76 @@ pub fn Live() -> Element {
             } else {
                 ComingUpList {}
                 LiveControls {}
+            }
+        }
+    }
+}
+
+/// The set started here: its name and *Stop set* while it plays, with a
+/// line when the saved set was edited since, looked at every half minute;
+/// once it has ended, *Keep as played*, which saves what played as a new
+/// set with no slot.
+#[component]
+fn SetBar() -> Element {
+    let player = use_context::<Player>();
+    // The saved set's revision when last looked at, by set.
+    let mut saved = use_signal(|| None::<(i64, u64)>);
+    // What keeping what played came to, by set.
+    let mut kept = use_signal(|| None::<(i64, Result<String, String>)>);
+    let mut keeping = use_signal(|| false);
+    use_future(move || async move {
+        loop {
+            let playing = player.set.peek().clone().filter(|set| !set.ended);
+            if let Some(set) = playing {
+                if let Ok(doc) = backend().set(set.id).await {
+                    saved.set(Some((set.id, doc.revision)));
+                }
+            }
+            tokio::time::sleep(SET_LOOKED_AT).await;
+        }
+    });
+    let Some(set) = player.set.read().clone() else { return rsx! {} };
+    let revision = saved().filter(|(id, _)| *id == set.id).map(|(_, revision)| revision);
+    let edited = edited_line(&set, revision);
+    let said = kept().filter(|(id, _)| *id == set.id).map(|(_, said)| said);
+    let keep = move |_| {
+        let Some((name, plan)) = player.peek_session().as_played() else { return };
+        let id = player.set.peek().as_ref().map_or(0, |set| set.id);
+        keeping.set(true);
+        spawn(async move {
+            let said = super::sets::keep_as_played(name, plan).await.map_err(|err| super::generate::failure(&err));
+            kept.set(Some((id, said)));
+            keeping.set(false);
+        });
+    };
+
+    rsx! {
+        section { class: "live-set",
+            span { class: "card-label", if set.ended { "set ended" } else { "set" } }
+            span { class: "title ellipsis", "{set.name}" }
+            if !set.ended {
+                button {
+                    class: "live-btn",
+                    title: "stop the set: the queue plays on",
+                    onclick: move |_| end_set(player),
+                    "Stop set"
+                }
+            } else if said.is_none() {
+                button {
+                    class: "live-btn primary",
+                    title: "save what played as a new set",
+                    disabled: keeping(),
+                    onclick: keep,
+                    if keeping() { "keeping\u{2026}" } else { "Keep as played" }
+                }
+            }
+            if let Some(edited) = edited {
+                p { class: "muted live-said", "{edited}" }
+            }
+            match said {
+                Some(Ok(name)) => rsx! { p { class: "live-said notice", "kept as \u{201c}{name}\u{201d}" } },
+                Some(Err(err)) => rsx! { p { class: "live-said error", "{err}" } },
+                None => rsx! {},
             }
         }
     }
@@ -531,6 +620,15 @@ fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn editing_the_saved_set_changes_nothing_heard() {
+        // Live says so, and only of a newer revision than the one started.
+        let set = Playing { id: 3, name: "Friday".into(), revision: 4, ..Playing::default() };
+        assert_eq!(edited_line(&set, None), None, "not looked at yet");
+        assert_eq!(edited_line(&set, Some(4)), None);
+        assert_eq!(edited_line(&set, Some(5)), Some("this set was edited since it started"));
+    }
     use crate::api::{MixCue, MixWay};
     use crate::session::{Group, GroupKind, MixSegment};
     use stelly_core::mixing::CutWhy;
@@ -757,6 +855,27 @@ mod tests {
         assert!(needs_mixing(&session), "a plain track of a queue not mixed");
         session.mixed = true;
         assert!(!needs_mixing(&session));
+    }
+
+    #[test]
+    fn a_started_sets_cut_row_does_not_turn_live_to_mix_this_queue() {
+        // A set's one-track piece, 5 cut into: a plain row of a queue not
+        // mixed, playing while the set is.
+        let mix = stream(&[11, 12], &[way(12, 0.7)]);
+        let mut session = Session {
+            queue: queue([11, 12, 5]),
+            groups: vec![
+                Group { id: 1, kind: GroupKind::Mix(mix), tracks: vec![11, 12], continued: false },
+                Group { id: 2, kind: GroupKind::Added, tracks: vec![5], continued: false },
+            ],
+            index: 2,
+            set: Some(Playing { id: 3, name: "Friday".into(), ..Playing::default() }),
+            ..Session::default()
+        };
+        assert!(!needs_mixing(&session));
+        // Once it has ended, the queue is as any other.
+        session.set.as_mut().unwrap().ended = true;
+        assert!(needs_mixing(&session));
     }
 
     /// Six tracks of 300 seconds from the start of the first: rows up to 2
