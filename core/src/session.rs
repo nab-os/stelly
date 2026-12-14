@@ -1397,11 +1397,11 @@ impl Session {
 
     /// The last row that is locked by time at `position` seconds into the
     /// current track: the next one, or the one after while the next is being
-    /// mixed into, or the last that starts within `LOCK_AHEAD` seconds. A
+    /// mixed into at that moment, or the last that starts within `LOCK_AHEAD` seconds. A
     /// row of unknown length counts for `UNKNOWN_LENGTH`.
     pub fn lock_row(&self, position: f64) -> usize {
         let last = self.queue.len().saturating_sub(1);
-        let mut row = self.index + if self.mixing_out() { 2 } else { 1 };
+        let mut row = self.index + if self.mixing_out_at(position) { 2 } else { 1 };
         for (at, start) in (self.index..=last).zip(self.row_starts(position)) {
             if start > LOCK_AHEAD {
                 break;
@@ -1541,8 +1541,13 @@ impl Session {
     /// Whether the stream the track playing plays from is mixing it out
     /// into the next row, whose way in is then being heard.
     fn mixing_out(&self) -> bool {
+        self.mixing_out_at(self.position)
+    }
+
+    /// `mixing_out`, at `position` seconds into the track playing.
+    fn mixing_out_at(&self, position: f64) -> bool {
         self.streamed(self.index).is_some_and(|streamed| {
-            let at = streamed.start + self.position.clamp(0.0, streamed.length());
+            let at = streamed.start + position.clamp(0.0, streamed.length());
             streamed.render.open_from(at) > streamed.cue
         })
     }
@@ -3661,6 +3666,11 @@ mod tests {
         session.position = 920.0;
         assert!(session.mixing_out());
         assert_eq!(session.lock_row(920.0), 2);
+        // Asked of another moment than the session's, it reads that one.
+        session.position = 100.0;
+        assert_eq!(session.lock_row(920.0), 2);
+        session.position = 920.0;
+        assert_eq!(session.lock_row(100.0), 1);
     }
 
     #[test]
