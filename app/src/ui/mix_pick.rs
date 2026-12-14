@@ -77,6 +77,8 @@ struct Candidate {
     camelot: Option<String>,
     bridge: Option<MixBridge>,
     refused: Option<String>,
+    /// Where its energy sits among the space's, 0..1, when known.
+    energy: Option<f32>,
 }
 
 /// The keys of the spot's neighbours, for the key moves, and whether
@@ -135,24 +137,35 @@ fn Picker(group: u64, spot: Spot) -> Element {
     let title = |id: i64| known_title(player, id);
     let (heading, place) = headings(spot, &opened, title);
     rsx! {
-        PickBody { opened, heading, place, anchor, put: Put::Queue { group, spot }, close: move |_| close_pickers() }
+        PickBody { opened, heading, place, anchor, curve: None, put: Put::Queue { group, spot }, close: move |_| close_pickers() }
     }
 }
 
 /// The picker for a spot of a set, Prep's: the bridges ranked between
 /// `opened`'s two tracks, and a search, any track not in `opened.except`
 /// handed to `chosen`. `anchor` is the track whose tempo the run plays at.
+/// `curve` is the set's energy curve at the spot: each candidate says where
+/// it sits against it, those near it first.
 #[component]
-pub fn SetPick(opened: Opening, heading: String, place: String, anchor: Option<i64>, chosen: EventHandler<Picked>, close: EventHandler<()>) -> Element {
+pub fn SetPick(
+    opened: Opening,
+    heading: String,
+    place: String,
+    anchor: Option<i64>,
+    curve: Option<f32>,
+    chosen: EventHandler<Picked>,
+    close: EventHandler<()>,
+) -> Element {
     rsx! {
-        PickBody { opened, heading, place, anchor, put: Put::Chosen(chosen), close }
+        PickBody { opened, heading, place, anchor, curve, put: Put::Chosen(chosen), close }
     }
 }
 
 /// The list and search of a picker for `opened`, under `heading` and
-/// `place`, each track picked going where `put` says.
+/// `place`, each track picked going where `put` says; in a set, ranked
+/// against the `curve` there.
 #[component]
-fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>, put: Put, close: EventHandler<()>) -> Element {
+fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>, curve: Option<f32>, put: Put, close: EventHandler<()>) -> Element {
     let generator = use_context::<Generator>();
     use_previews();
     let mut query = use_signal(String::new);
@@ -214,13 +227,19 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
                 Some(Ok((list, _))) if list.is_empty() => rsx! {
                     p { class: "muted mix-pick-note", "nothing analysed for mixing goes well here: search for one below" }
                 },
-                Some(Ok((list, ends))) => rsx! {
-                    ul { class: "mix-pick-list",
-                        for candidate in list.iter().cloned().map(row) {
-                            CandidateRow { key: "{candidate.id}", put: put.clone(), opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
+                Some(Ok((list, ends))) => {
+                    let mut list: Vec<Candidate> = list.iter().cloned().map(row).collect();
+                    if let Some(curve) = curve {
+                        by_curve(&mut list, curve);
+                    }
+                    rsx! {
+                        ul { class: "mix-pick-list",
+                            for candidate in list {
+                                CandidateRow { key: "{candidate.id}", put: put.clone(), opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), curve, candidate, busy }
+                            }
                         }
                     }
-                },
+                }
             }
             div { class: "mix-pick-search",
                 span { class: "mix-pick-search-icon", {icons::search()} }
@@ -238,7 +257,7 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
                 Some(Ok(Some((list, ends)))) => rsx! {
                     ul { class: "mix-pick-list",
                         for candidate in list.iter().cloned().map(row) {
-                            CandidateRow { key: "found-{candidate.id}", put: put.clone(), opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), candidate, busy }
+                            CandidateRow { key: "found-{candidate.id}", put: put.clone(), opened: opened.clone(), ends: ends.clone(), onward: onward.get(&candidate.id).copied().flatten(), curve, candidate, busy }
                         }
                     }
                 },
@@ -263,10 +282,11 @@ const IN_THE_SET: &str = "in the set already";
 /// and its score, or why it does not go there; the way in to hear, and a
 /// button to put it in.
 #[component]
-fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, busy: bool, onward: Option<u32>) -> Element {
+fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, busy: bool, onward: Option<u32>, curve: Option<f32>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
-    let Candidate { id, track, camelot, bridge, refused } = candidate;
+    let Candidate { id, track, camelot, bridge, refused, energy } = candidate;
+    let against = curve.and_then(|curve| against_curve(energy, curve));
     let (title, artist, image) = match &track {
         Some(track) => (track.title.clone(), track.artist.clone(), track.image.clone()),
         None => (super::side::title_for(id), String::new(), super::side::cover_for(id)),
@@ -310,6 +330,9 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                     }
                     if !onward.is_empty() {
                         span { class: "mix-pick-detail muted", title: "how many tracks mix well out of it", "{onward}" }
+                    }
+                    if let Some(against) = against {
+                        span { class: "mix-pick-detail muted", title: "its energy against the set's curve here", "{against}" }
                     }
                     if lost {
                         span { class: "mix-pick-detail mix-next-drop lost", "mixes over a drop" }
@@ -466,6 +489,7 @@ async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends)
                 camelot: None,
                 bridge: None,
                 refused: opened.except.contains(&id).then(|| "in the queue already".to_string()),
+                energy: None,
             })
             .collect();
         return Ok((unweighed, Ends { unweighed: true, ..Ends::default() }));
@@ -480,7 +504,7 @@ async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends)
 
 /// The rows of `ids` in the space, remembered, and the keys of those and of
 /// the spot's neighbours, asked at once.
-async fn described(opened: &Opening, ids: Vec<i64>) -> (Vec<TrackMeta>, HashMap<i64, Option<String>>) {
+async fn described(opened: &Opening, ids: Vec<i64>) -> (Vec<TrackMeta>, HashMap<i64, MixBrief>) {
     let (rows, keys) = futures_util::future::join(backend().space_tracks(ids.clone()), briefs(opened, ids)).await;
     let rows = rows.unwrap_or_default();
     super::remember(&rows);
@@ -493,12 +517,13 @@ async fn briefs(opened: &Opening, mut ids: Vec<i64>) -> anyhow::Result<Vec<MixBr
     backend().mix_briefs(ids).await
 }
 
-fn keyed(briefs: anyhow::Result<Vec<MixBrief>>) -> HashMap<i64, Option<String>> {
-    briefs.unwrap_or_default().into_iter().map(|brief| (brief.track_id, brief.camelot)).collect()
+/// The briefs asked for, by track.
+fn keyed(briefs: anyhow::Result<Vec<MixBrief>>) -> HashMap<i64, MixBrief> {
+    briefs.unwrap_or_default().into_iter().map(|brief| (brief.track_id, brief)).collect()
 }
 
-fn ends(opened: &Opening, keys: &HashMap<i64, Option<String>>) -> Ends {
-    let key = |id: Option<i64>| id.and_then(|id| keys.get(&id).cloned().flatten());
+fn ends(opened: &Opening, keys: &HashMap<i64, MixBrief>) -> Ends {
+    let key = |id: Option<i64>| id.and_then(|id| keys.get(&id)?.camelot.clone());
     Ends { from: key(opened.from), to: key(opened.to), unweighed: false }
 }
 
@@ -508,7 +533,7 @@ fn ends(opened: &Opening, keys: &HashMap<i64, Option<String>>) -> Ends {
 fn candidates(
     ids: &[i64],
     rows: Vec<TrackMeta>,
-    keys: &HashMap<i64, Option<String>>,
+    keys: &HashMap<i64, MixBrief>,
     mut bridges: HashMap<i64, MixBridge>,
     opened: &Opening,
 ) -> Vec<Candidate> {
@@ -517,9 +542,34 @@ fn candidates(
         .map(|&id| {
             let bridge = bridges.remove(&id);
             let refused = refusal(id, bridge.as_ref(), opened);
-            Candidate { id, track: rows.remove(&id), camelot: keys.get(&id).cloned().flatten(), bridge, refused }
+            let brief = keys.get(&id);
+            let (camelot, energy) = (brief.and_then(|brief| brief.camelot.clone()), brief.and_then(|brief| brief.energy));
+            Candidate { id, track: rows.remove(&id), camelot, bridge, refused, energy }
         })
         .collect()
+}
+
+/// How far either side of the curve a track's energy is near it, as a
+/// set's draft takes tracks from (`draft::BAND`).
+const NEAR_CURVE: f32 = 0.08;
+
+/// Where a track's `energy` sits against the curve's there, `curve`, in
+/// words; none when its energy is not known.
+fn against_curve(energy: Option<f32>, curve: f32) -> Option<&'static str> {
+    let energy = energy?;
+    Some(if (energy - curve).abs() <= NEAR_CURVE {
+        "near the curve"
+    } else if energy > curve {
+        "above the curve"
+    } else {
+        "below the curve"
+    })
+}
+
+/// `list` with the tracks near the curve's energy `curve` first, each
+/// part in the order it was in, which is how well they mix.
+fn by_curve(list: &mut [Candidate], curve: f32) {
+    list.sort_by_key(|candidate| against_curve(candidate.energy, curve) != Some("near the curve"));
 }
 
 /// Why track `id` cannot go in the spot, weighed there as `bridge`; `None`
@@ -579,14 +629,30 @@ mod tests {
         let row = |id: i64| TrackMeta { track_id: id, title: format!("t{id}"), ..TrackMeta::default() };
         let bridges: HashMap<i64, MixBridge> =
             [(9, MixBridge { track_id: 9, into: Some(way(9)), out: Some(way(2)), score: 0.6 })].into();
-        let keys: HashMap<i64, Option<String>> = [(9, Some("6A".to_string())), (1, Some("5A".to_string()))].into();
+        let brief = |id: i64, camelot: &str, energy: Option<f32>| MixBrief { track_id: id, bpm: None, camelot: Some(camelot.into()), energy };
+        let keys = keyed(Ok(vec![brief(9, "6A", Some(0.7)), brief(1, "5A", None)]));
         let asked = opened(Some(1), Some(2));
         let got = candidates(&[8, 9], vec![row(9)], &keys, bridges, &asked);
         assert_eq!(got.iter().map(|c| c.id).collect::<Vec<_>>(), vec![8, 9]);
         assert_eq!(got[0].refused.as_deref(), Some("not analysed for mixing"));
         assert!(got[0].track.is_none());
-        assert_eq!((got[1].refused.clone(), got[1].camelot.as_deref()), (None, Some("6A")));
+        assert_eq!((got[1].refused.clone(), got[1].camelot.as_deref(), got[1].energy), (None, Some("6A"), Some(0.7)));
         assert_eq!(ends(&asked, &keys), Ends { from: Some("5A".into()), to: None, unweighed: false });
+    }
+
+    /// In a set, each candidate says where its energy sits against the
+    /// curve's there, and those near it come first, the rest in the order
+    /// they mix.
+    #[test]
+    fn a_sets_candidates_rank_near_the_curve_first() {
+        assert_eq!(against_curve(Some(0.6), 0.55), Some("near the curve"));
+        assert_eq!(against_curve(Some(0.8), 0.55), Some("above the curve"));
+        assert_eq!(against_curve(Some(0.3), 0.55), Some("below the curve"));
+        assert_eq!(against_curve(None, 0.55), None);
+        let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: None, refused: None, energy };
+        let mut list = vec![candidate(1, Some(0.9)), candidate(2, Some(0.55)), candidate(3, None), candidate(4, Some(0.45))];
+        by_curve(&mut list, 0.5);
+        assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 4, 1, 3]);
     }
 
     #[test]

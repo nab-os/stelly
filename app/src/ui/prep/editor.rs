@@ -104,6 +104,15 @@ pub fn at_words(doc: &SetDoc, minute: u32) -> String {
     }
 }
 
+/// The set's curve where row `at` of `doc` starts, by its clock over the
+/// slot; none without a slot or a curve.
+pub fn curve_at_row(doc: &SetDoc, at: usize) -> Option<f32> {
+    let (slot, curve) = (doc.slot.as_ref()?, doc.curve.as_ref()?);
+    let start = *stelly_core::sets::starts(doc).get(at)?;
+    let length = f64::from(slot.length()).max(1.0) * 60.0;
+    Some(curve.at((start / length).clamp(0.0, 1.0) as f32))
+}
+
 /// The swap picker's heading for the track `to` of `doc`, called
 /// `title`: one of the person's own picks says it is theirs and where it
 /// goes when swapped out, back to the crate or out of the set.
@@ -204,6 +213,7 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 heading: swap_heading(&doc, to, &to_title),
                 place,
                 anchor,
+                curve: curve_at_row(&doc, at),
                 chosen: move |picked: Picked| {
                     swapping.set(false);
                     prepping.edits(swap_edits(from, to, at, after, picked));
@@ -339,6 +349,25 @@ mod tests {
         assert_eq!(swap_heading(&doc, 1, "Intro"), "In place of Intro");
         assert_eq!(swap_heading(&doc, 2, "Tune"), "Replacing your pick Tune — it stays in the crate");
         assert_eq!(swap_heading(&doc, 3, "Other"), "Replacing your pick Other — it leaves the set");
+    }
+
+    /// The curve's energy where row `at` starts, what the swap picker
+    /// weighs its candidates against.
+    #[test]
+    fn the_curve_is_read_where_the_swapped_track_starts() {
+        use stelly_core::sets::{Curve, SetTrack, Shape, Slot};
+        let doc = SetDoc {
+            tracks: (1..=3).map(|id| SetTrack { id, ..SetTrack::default() }).collect(),
+            lengths: vec![Some(1800.0); 3],
+            slot: Some(Slot { start: 22 * 60, end: 23 * 60 + 30, ..Slot::default() }),
+            curve: Some(Curve::preset(Shape::BuildAllNight)),
+            ..SetDoc::default()
+        };
+        let curve = doc.curve.clone().unwrap();
+        // Rows start at 0, 30 and 60 minutes of 90, cut into each other.
+        assert_eq!(curve_at_row(&doc, 1), Some(curve.at(1.0 / 3.0)));
+        assert_eq!(curve_at_row(&doc, 2), Some(curve.at(2.0 / 3.0)));
+        assert_eq!(curve_at_row(&SetDoc { curve: None, ..doc }, 1), None);
     }
 
     #[test]
