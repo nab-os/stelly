@@ -108,27 +108,65 @@ fn minutes_of(text: &str) -> Option<u16> {
     (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
 }
 
-/// The script giving local time minus UTC, in minutes, where the webview
-/// is at `minute` of the day `date` (`YYYY-MM-DD`), or of today when there
-/// is none: the offset of the slot's own day, not of now, which differs
-/// across a clock change.
-fn offset_script(date: Option<&str>, minute: u16) -> String {
-    let (hours, minutes) = (minute / 60, minute % 60);
-    match date {
-        Some(date) => format!("return -new Date('{date}T{hours:02}:{minutes:02}').getTimezoneOffset();"),
-        None => format!("const at = new Date(); at.setHours({hours}, {minutes}, 0, 0); return -at.getTimezoneOffset();"),
+/// The device's offset from UTC, minutes, at the slot's date and start in
+/// its own time zone, read from the system's zone rules; at that time
+/// today when the slot has no day. `None` when it can't be read.
+fn local_offset(date: Option<&str>, start: u16) -> Option<i32> {
+    zone::offset_at(date.and_then(date_parts), start)
+}
+
+/// Year, month and day of a `YYYY-MM-DD` date.
+fn date_parts(date: &str) -> Option<(i32, u32, u32)> {
+    days_of(date)?;
+    let mut parts = date.split('-');
+    Some((parts.next()?.parse().ok()?, parts.next()?.parse().ok()?, parts.next()?.parse().ok()?))
+}
+
+#[cfg(unix)]
+mod zone {
+    extern "C" {
+        /// Reads `TZ` and the zone files again, POSIX's; not in `libc`.
+        fn tzset();
+    }
+
+    /// The offset at `start` on `date`, or today when none, as `mktime`
+    /// settles it in the local zone, summer time and all.
+    pub(super) fn offset_at(date: Option<(i32, u32, u32)>, start: u16) -> Option<i32> {
+        // SAFETY: `tzset`, `time`, `localtime_r` and `mktime` are given
+        // valid pointers to values on this stack, and `tm` is plain data.
+        unsafe {
+            tzset();
+            let mut tm: libc::tm = std::mem::zeroed();
+            let (year, month, day) = match date {
+                Some(date) => date,
+                None => {
+                    let now = libc::time(std::ptr::null_mut());
+                    if libc::localtime_r(&now, &mut tm).is_null() {
+                        return None;
+                    }
+                    (tm.tm_year + 1900, tm.tm_mon as u32 + 1, tm.tm_mday as u32)
+                }
+            };
+            let mut at: libc::tm = std::mem::zeroed();
+            at.tm_year = year - 1900;
+            at.tm_mon = month as i32 - 1;
+            at.tm_mday = day as i32;
+            at.tm_hour = i32::from(start / 60);
+            at.tm_min = i32::from(start % 60);
+            at.tm_isdst = -1;
+            if libc::mktime(&mut at) == -1 {
+                return None;
+            }
+            i32::try_from(at.tm_gmtoff / 60).ok()
+        }
     }
 }
 
-/// The offset at the slot's date and start, falling back to today's at that
-/// time when the date can't be read; `None` when the webview can't say.
-async fn local_offset(date: Option<&str>, start: u16) -> Option<i32> {
-    if date.is_some() {
-        if let Ok(offset) = document::eval(&offset_script(date, start)).join::<i32>().await {
-            return Some(offset);
-        }
+#[cfg(not(unix))]
+mod zone {
+    pub(super) fn offset_at(_date: Option<(i32, u32, u32)>, _start: u16) -> Option<i32> {
+        None
     }
-    document::eval(&offset_script(None, start)).join::<i32>().await.ok()
 }
 
 /// Why a new set can't be made yet, if it can't.
@@ -424,7 +462,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             let day = date.peek().trim().to_string();
             let date = (!day.is_empty()).then_some(day);
             let (start, end) = (minutes_of(&start.peek()).unwrap_or(0), minutes_of(&end.peek()).unwrap_or(0));
-            let Some(utc_offset) = local_offset(date.as_deref(), start).await else {
+            let Some(utc_offset) = local_offset(date.as_deref(), start) else {
                 let _ = busy.try_write().map(|mut busy| *busy = false);
                 let _ = failed.try_write().map(|mut failed| *failed = Some("couldn't read this device's time zone".into()));
                 return;
@@ -535,6 +573,21 @@ mod tests {
     use super::*;
     use stelly_core::sets::Slot;
 
+    /// The offset is read from the zone's rules for the slot's own day,
+    /// summer time included, with no webview to ask.
+    #[cfg(unix)]
+    #[test]
+    fn the_offset_is_the_zones_on_the_slots_day() {
+        std::env::set_var("TZ", "Europe/Paris");
+        assert_eq!(local_offset(Some("2027-01-16"), 22 * 60), Some(60));
+        assert_eq!(local_offset(Some("2027-07-16"), 22 * 60), Some(120));
+        assert!(matches!(local_offset(None, 22 * 60), Some(60 | 120)));
+        assert!(matches!(local_offset(Some("not a day"), 22 * 60), Some(60 | 120)), "today's, then");
+        std::env::set_var("TZ", "America/New_York");
+        assert_eq!(local_offset(Some("2027-01-16"), 22 * 60), Some(-300));
+        std::env::remove_var("TZ");
+    }
+
     fn slot(date: Option<&str>, start: &str, end: &str) -> Slot {
         let minutes = |text: &str| {
             let (h, m) = text.split_once(':').unwrap();
@@ -595,13 +648,6 @@ mod tests {
         assert_eq!(at(saturday_2330), "Tonight 23:00–02:00 · 3 tracks");
         assert_eq!(at(saturday_2330 + 3600), "Tonight 23:00–02:00 · 3 tracks");
         assert_eq!(at(saturday_2330 - 86_400), "Sat 23:00–02:00 · 3 tracks");
-    }
-
-    #[test]
-    fn the_offset_is_asked_at_the_slots_own_day_and_start() {
-        assert_eq!(offset_script(Some("2027-03-28"), 23 * 60 + 5), "return -new Date('2027-03-28T23:05').getTimezoneOffset();");
-        let today = offset_script(None, 90);
-        assert!(today.contains("setHours(1, 30, 0, 0)") && today.contains("getTimezoneOffset"));
     }
 
     #[test]

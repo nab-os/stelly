@@ -61,6 +61,12 @@ optional = true
 # dialog. Already in every desktop build, as dioxus-desktop's file inputs,
 # with the same features, so it costs nothing new; never on Android, which
 # has no folder to hand.
+# The device's time zone, for a new set's slot: `mktime` and `tm_gmtoff`,
+# which a webview's eval can't be relied on for. Already in every build,
+# through GTK on the desktop and the NDK on Android.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"], optional = true }
 
