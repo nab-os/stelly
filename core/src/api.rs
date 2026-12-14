@@ -810,6 +810,42 @@ impl MixSetRequest {
     }
 }
 
+/// A saved set as listed under Library, Sets: a line, not the document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetSummary {
+    pub id: i64,
+    pub name: String,
+    pub slot: Option<crate::sets::Slot>,
+    pub tracks: usize,
+    /// The set's length in seconds, as far as the server knows it.
+    pub seconds: f64,
+    /// Transitions that are risky, a cut among them.
+    pub risky: usize,
+    /// How much of the set is rendered, 0..1; none while nothing is.
+    pub render: Option<f32>,
+    /// Minutes the set falls short of its slot, when it does.
+    pub short_by: Option<u32>,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+/// A new set: its name, and optionally the slot and the shape of its curve.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewSet {
+    pub name: String,
+    pub slot: Option<crate::sets::Slot>,
+    pub shape: crate::sets::Shape,
+}
+
+/// One edit asked of a set, made against the revision the asker last saw.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetEditRequest {
+    pub revision: u64,
+    pub edit: crate::sets::SetEdit,
+}
+
 /// A set planned by `/api/mix/set`: its tracks in order, and the way from
 /// each into the next, which `/api/mix/render` takes as it is.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]

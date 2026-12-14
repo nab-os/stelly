@@ -8,13 +8,22 @@
 //! made from, with the tracks' own analyses.
 //!
 //! A plan names the phrases it mixes at by their place in each track's
+//! A set is a saved mix that also keeps its whole document (`set_json`, see
+//! `stelly_core::sets`): its slot, curve, crate and the edits' revision. The
+//! mix's own columns are kept in step with it on every save, so the old
+//! `/api/mixes` still lists and plays a set, and a mix saved before sets
+//! reads as a set with no slot and no curve.
+//!
+//! A plan names the phrases it mixes at by their place in each track's
 //! analysis, so one saved before a track was analysed again may no longer
 //! render: the render says so, and the app offers to plan it again from its
 //! first track. Nobody sees anyone else's mixes.
 
 use anyhow::{Context, Result};
 use diesel::prelude::*;
-use stelly_core::api::{MixPlan, SaveMix, SavedMix};
+use stelly_core::api::{MixPlan, SaveMix, SavedMix, SetSummary};
+use stelly_core::mixing::{level_of_score, Level, UNKNOWN_LENGTH};
+use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -28,6 +37,10 @@ diesel::table! {
         track_count -> BigInt,
         seconds -> Double,
         created_at -> BigInt,
+        set_json -> Nullable<Text>,
+        revision -> Nullable<BigInt>,
+        opened_at -> Nullable<BigInt>,
+        set_date -> Nullable<Text>,
     }
 }
 
@@ -183,9 +196,268 @@ pub fn delete(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<bool
     Ok(gone > 0)
 }
 
+// ------------------------------------------------------------------- sets
+
+/// What an edit or a save of a set can be refused for, besides the
+/// database failing.
+#[derive(Debug)]
+pub enum SetError {
+    /// The user has no such set.
+    NoSuchSet,
+    /// The edit can't be made to the set, and why.
+    Refused(&'static str),
+}
+
+impl std::fmt::Display for SetError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            SetError::NoSuchSet => write!(f, "no such set"),
+            SetError::Refused(why) => write!(f, "{why}"),
+        }
+    }
+}
+
+impl std::error::Error for SetError {}
+
+/// The outcome of saving or editing a set against a revision.
+#[derive(Debug, PartialEq)]
+pub enum Saved {
+    /// Kept: the set as it now is, one revision on.
+    Done(SetDoc),
+    /// Not kept, the set had moved on: the set as it now is.
+    Stale(SetDoc),
+}
+
+/// A row of `mixes`, all of it but the name's search text.
+#[derive(Queryable)]
+struct SetRow {
+    id: i64,
+    name: String,
+    plan_json: String,
+    created_at: i64,
+    set_json: Option<String>,
+    revision: Option<i64>,
+    opened_at: Option<i64>,
+}
+
+macro_rules! set_rows {
+    () => {
+        mixes::table.select((
+            mixes::id,
+            mixes::name,
+            mixes::plan_json,
+            mixes::created_at,
+            mixes::set_json,
+            mixes::revision,
+            mixes::opened_at,
+        ))
+    };
+}
+
+impl SetRow {
+    /// The set the row is: its document, with the row's own id, name,
+    /// revision and times; or, for a mix saved as a plain mix, one built from
+    /// its plan with every track the user's own and locked.
+    fn doc(self) -> Result<SetDoc> {
+        let mut doc = match &self.set_json {
+            Some(json) => serde_json::from_str(json).with_context(|| format!("reading set {}", self.id))?,
+            None => {
+                let plan: MixPlan =
+                    serde_json::from_str(&self.plan_json).with_context(|| format!("reading saved mix {}'s plan", self.id))?;
+                SetDoc {
+                    tracks: plan.tracks.iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect(),
+                    plan,
+                    ..SetDoc::default()
+                }
+            }
+        };
+        doc.id = self.id;
+        doc.name = self.name;
+        doc.revision = self.revision.unwrap_or(0).max(0) as u64;
+        doc.opened_at = self.opened_at.unwrap_or(0);
+        doc.created_at = self.created_at;
+        Ok(doc)
+    }
+}
+
+/// How long the set plays, in seconds: to the last track's start, and the
+/// last track's own length, or the unknown one.
+fn seconds_of(doc: &SetDoc) -> f64 {
+    let Some(&start) = starts(doc).last() else { return 0.0 };
+    let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
+    start + length.unwrap_or(UNKNOWN_LENGTH)
+}
+
+/// How many transitions are risky: a way scoring low, or a cut, which is
+/// where a way is missing.
+fn risky_of(doc: &SetDoc) -> usize {
+    doc.tracks
+        .windows(2)
+        .filter(|pair| match doc.plan.ways.iter().find(|way| way.to == pair[1].id) {
+            Some(way) => level_of_score(way.score) == Level::Risky,
+            None => true,
+        })
+        .count()
+}
+
+fn summary(doc: &SetDoc) -> SetSummary {
+    SetSummary {
+        id: doc.id,
+        name: doc.name.clone(),
+        slot: doc.slot.clone(),
+        tracks: doc.tracks.len(),
+        seconds: seconds_of(doc),
+        risky: risky_of(doc),
+        render: None,
+        short_by: doc.short_by,
+        created_at: doc.created_at,
+    }
+}
+
+/// Every set of `user_id`'s, old saved mixes among them: those with a day
+/// soonest first, then the rest, the newest first.
+pub fn sets(conn: &mut SqliteConnection, user_id: i64) -> Result<Vec<SetSummary>> {
+    let rows: Vec<SetRow> = set_rows!().filter(mixes::user_id.eq(user_id)).load(conn)?;
+    let mut docs = rows.into_iter().map(SetRow::doc).collect::<Result<Vec<_>>>()?;
+    // A day and a start, which sort as text; no day goes after every day.
+    let when = |doc: &SetDoc| doc.slot.as_ref().and_then(|slot| slot.date.clone().map(|date| (date, slot.start)));
+    docs.sort_by(|a, b| match (when(a), when(b)) {
+        (Some(a), Some(b)) => a.cmp(&b),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => (b.created_at, b.id).cmp(&(a.created_at, a.id)),
+    });
+    Ok(docs.iter().map(summary).collect())
+}
+
+/// One of `user_id`'s sets, `None` when they have no such one. A saved mix is
+/// a set with no slot, no curve, and every track its own and locked.
+pub fn set(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<Option<SetDoc>> {
+    let row: Option<SetRow> = set_rows!().filter(mixes::id.eq(id).and(mixes::user_id.eq(user_id))).first(conn).optional()?;
+    row.map(SetRow::doc).transpose()
+}
+
+/// Write `doc` over set `id` as revision `revision`, with the mix columns
+/// old apps read kept in step.
+fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64) -> Result<SetDoc> {
+    let mut doc = doc.clone();
+    doc.id = id;
+    doc.revision = revision;
+    // The plan mirrors the tracks, as the document says.
+    doc.plan.tracks = doc.tracks.iter().map(|track| track.id).collect();
+    let plan = MixPlan { tracks: doc.plan.tracks.clone(), ways: doc.plan.ways.clone(), ..Default::default() };
+    let date = doc.slot.as_ref().and_then(|slot| slot.date.clone());
+    diesel::update(mixes::table.filter(mixes::id.eq(id)))
+        .set((
+            mixes::name.eq(&doc.name),
+            mixes::plan_json.eq(serde_json::to_string(&plan)?),
+            mixes::first_track.eq(doc.tracks.first().map_or(0, |track| track.id)),
+            mixes::track_count.eq(doc.tracks.len() as i64),
+            mixes::seconds.eq(seconds_of(&doc)),
+            mixes::set_json.eq(serde_json::to_string(&doc)?),
+            mixes::revision.eq(revision as i64),
+            mixes::set_date.eq(date),
+        ))
+        .execute(conn)?;
+    Ok(doc)
+}
+
+/// Start a set for `user_id` at `now` (Unix seconds): no tracks yet, a curve
+/// of `shape`, in `slot` if one is given.
+pub fn new_set(conn: &mut SqliteConnection, user_id: i64, name: &str, slot: Option<Slot>, shape: Shape, now: i64) -> Result<SetDoc> {
+    let name = name_of(name).context("a set wants a name")?;
+    let doc = SetDoc { name, slot, curve: Some(Curve::preset(shape)), ..SetDoc::default() };
+    let id = diesel::insert_into(mixes::table)
+        .values((
+            mixes::user_id.eq(user_id),
+            mixes::name.eq(&doc.name),
+            mixes::plan_json.eq(serde_json::to_string(&MixPlan::default())?),
+            mixes::first_track.eq(0),
+            mixes::track_count.eq(0),
+            mixes::seconds.eq(0.0),
+            mixes::created_at.eq(now),
+            mixes::opened_at.eq(now),
+        ))
+        .returning(mixes::id)
+        .get_result(conn)?;
+    let mut saved = write(conn, id, &doc, 0)?;
+    saved.created_at = now;
+    saved.opened_at = now;
+    Ok(saved)
+}
+
+/// Keep `doc` as `user_id`'s set `doc.id` if it is still at
+/// `expected_revision`, one revision on; else the set as it is now. A set
+/// the user does not have is `SetError::NoSuchSet`.
+// Drafts save whole documents through it.
+#[allow(dead_code)]
+pub fn save_set(conn: &mut SqliteConnection, user_id: i64, doc: &SetDoc, expected_revision: u64) -> Result<Saved> {
+    conn.immediate_transaction(|conn| {
+        let current = set(conn, user_id, doc.id)?.ok_or(SetError::NoSuchSet)?;
+        if current.revision != expected_revision {
+            return Ok(Saved::Stale(current));
+        }
+        let mut saved = write(conn, doc.id, doc, expected_revision + 1)?;
+        saved.created_at = current.created_at;
+        saved.opened_at = current.opened_at;
+        Ok(Saved::Done(saved))
+    })
+}
+
+/// Make `edit` to `user_id`'s set `id` if it is still at `revision`; else the
+/// set as it is now, and nothing is merged. An edit the document refuses is
+/// `SetError::Refused`.
+pub fn edit_set(conn: &mut SqliteConnection, user_id: i64, id: i64, revision: u64, edit: SetEdit) -> Result<Saved> {
+    conn.immediate_transaction(|conn| {
+        let mut doc = set(conn, user_id, id)?.ok_or(SetError::NoSuchSet)?;
+        if doc.revision != revision {
+            return Ok(Saved::Stale(doc));
+        }
+        doc.apply(edit).map_err(SetError::Refused)?;
+        let mut saved = write(conn, id, &doc, revision + 1)?;
+        saved.created_at = doc.created_at;
+        saved.opened_at = doc.opened_at;
+        Ok(Saved::Done(saved))
+    })
+}
+
+/// Copy `user_id`'s set `id` under a new name, "<name> copy", at `now`.
+/// `None` when they have no such set. The copy starts again at revision 0.
+pub fn duplicate(conn: &mut SqliteConnection, user_id: i64, id: i64, now: i64) -> Result<Option<SetDoc>> {
+    let Some(source) = set(conn, user_id, id)? else { return Ok(None) };
+    let name = name_of(&format!("{} copy", source.name)).context("a set wants a name")?;
+    let id = diesel::insert_into(mixes::table)
+        .values((
+            mixes::user_id.eq(user_id),
+            mixes::name.eq(&name),
+            mixes::plan_json.eq(serde_json::to_string(&MixPlan::default())?),
+            mixes::first_track.eq(0),
+            mixes::track_count.eq(0),
+            mixes::seconds.eq(0.0),
+            mixes::created_at.eq(now),
+            mixes::opened_at.eq(now),
+        ))
+        .returning(mixes::id)
+        .get_result(conn)?;
+    let copy = SetDoc { name, ..source };
+    let mut saved = write(conn, id, &copy, 0)?;
+    saved.created_at = now;
+    saved.opened_at = now;
+    Ok(Some(saved))
+}
+
+/// Note that `user_id` opened set `id` at `now`. Whether they had it.
+pub fn opened(conn: &mut SqliteConnection, user_id: i64, id: i64, now: i64) -> Result<bool> {
+    let changed = diesel::update(mixes::table.filter(mixes::id.eq(id).and(mixes::user_id.eq(user_id))))
+        .set(mixes::opened_at.eq(now))
+        .execute(conn)?;
+    Ok(changed > 0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use diesel::connection::SimpleConnection;
     use stelly_core::api::MixWay;
 
     fn conn() -> SqliteConnection {
@@ -296,5 +568,132 @@ mod tests {
         let conn = &mut conn();
         let saved = save(conn, 1, &mix(&"é".repeat(300), &[1, 2]), 10).unwrap();
         assert_eq!(saved.name.chars().count(), NAME_CHARS);
+    }
+
+    fn set_tracks(conn: &mut SqliteConnection, id: i64, ids: &[i64]) -> SetDoc {
+        let mut doc = set(conn, 1, id).unwrap().unwrap();
+        doc.tracks = ids.iter().map(|&id| SetTrack { id, open: true, ..Default::default() }).collect();
+        doc.plan.ways = ids[1..]
+            .iter()
+            .map(|&to| MixWay { to, score: 0.8, out_at: (120.0, 135.0), into_at: (15.0, 30.0), ..Default::default() })
+            .collect();
+        let Saved::Done(doc) = save_set(conn, 1, &doc, doc.revision).unwrap() else { panic!("stale") };
+        doc
+    }
+
+    fn dated(date: &str) -> Option<Slot> {
+        Some(Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 60 })
+    }
+
+    #[test]
+    fn a_saved_mix_reads_as_a_set_without_a_slot() {
+        let conn = &mut conn();
+        let saved = save(conn, 1, &mix("Old one", &[7, 8, 9]), 1000).unwrap();
+        let doc = set(conn, 1, saved.id).unwrap().unwrap();
+        assert_eq!((doc.name.as_str(), doc.revision, doc.created_at), ("Old one", 0, 1000));
+        assert_eq!((doc.slot, doc.curve), (None, None));
+        assert_eq!(doc.tracks.iter().map(|t| (t.id, t.mine, t.open)).collect::<Vec<_>>(), [(7, true, false), (8, true, false), (9, true, false)]);
+        assert_eq!(doc.plan.ways.len(), 2);
+        assert!(set(conn, 2, saved.id).unwrap().is_none(), "nobody else's");
+        let listed = sets(conn, 1).unwrap();
+        assert_eq!((listed[0].tracks, listed[0].slot.clone()), (3, None));
+    }
+
+    #[test]
+    fn an_edit_on_an_older_revision_is_refused_with_the_current_set() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let Saved::Done(first) = edit_set(conn, 1, made.id, 0, SetEdit::Rename { name: "Friday late".into() }).unwrap() else {
+            panic!("refused")
+        };
+        assert_eq!((first.revision, first.name.as_str()), (1, "Friday late"));
+        // A second device still at revision 0.
+        let Saved::Stale(current) = edit_set(conn, 1, made.id, 0, SetEdit::Rename { name: "Other".into() }).unwrap() else {
+            panic!("took an old revision")
+        };
+        assert_eq!(current, first);
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday late", "nothing merged");
+        // A whole document saved against an old revision is refused too.
+        assert!(matches!(save_set(conn, 1, &made, 0).unwrap(), Saved::Stale(_)));
+        // Refused edits and missing sets are said.
+        let refused = edit_set(conn, 1, made.id, 1, SetEdit::Rename { name: " ".into() }).unwrap_err();
+        assert!(matches!(refused.downcast_ref::<SetError>(), Some(SetError::Refused(_))));
+        let missing = edit_set(conn, 2, made.id, 1, SetEdit::Rename { name: "x".into() }).unwrap_err();
+        assert!(matches!(missing.downcast_ref::<SetError>(), Some(SetError::NoSuchSet)));
+    }
+
+    #[test]
+    fn a_set_is_still_listed_and_planned_as_a_saved_mix() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        assert!(made.curve.is_some());
+        let doc = set_tracks(conn, made.id, &[4, 5, 6]);
+        assert_eq!(doc.revision, 1);
+        let listed = list(conn, 1).unwrap();
+        assert_eq!((listed[0].name.as_str(), listed[0].first, listed[0].tracks), ("Friday", 4, 3));
+        assert!(listed[0].seconds > 0.0);
+        let old = get(conn, 1, made.id).unwrap().unwrap();
+        let plan = old.plan.unwrap();
+        assert_eq!(plan.tracks, vec![4, 5, 6]);
+        assert_eq!(plan.ways.len(), 2);
+        // An edit keeps the columns in step.
+        edit_set(conn, 1, made.id, 1, SetEdit::Remove { track: 4 }).unwrap();
+        let old = get(conn, 1, made.id).unwrap().unwrap();
+        assert_eq!((old.first, old.tracks, old.plan.unwrap().tracks), (5, 2, vec![5, 6]));
+        // And a rename by the old route shows in the set.
+        rename(conn, 1, made.id, "Friday night").unwrap();
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday night");
+    }
+
+    #[test]
+    fn sets_are_listed_soonest_first_then_undated() {
+        let conn = &mut conn();
+        let undated_old = save(conn, 1, &mix("old mix", &[1, 2]), 10).unwrap();
+        let later = new_set(conn, 1, "later", dated("2026-12-20"), Shape::default(), 20).unwrap();
+        let undated_new = new_set(conn, 1, "undated new", None, Shape::default(), 30).unwrap();
+        let sooner = new_set(conn, 1, "sooner", dated("2026-12-18"), Shape::default(), 40).unwrap();
+        let ids: Vec<i64> = sets(conn, 1).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, [sooner.id, later.id, undated_new.id, undated_old.id]);
+        assert!(sets(conn, 2).unwrap().is_empty());
+    }
+
+    #[test]
+    fn duplicate_copies_under_a_new_name() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let doc = set_tracks(conn, made.id, &[4, 5]);
+        let copy = duplicate(conn, 1, made.id, 90).unwrap().unwrap();
+        assert_ne!(copy.id, made.id);
+        assert_eq!((copy.name.as_str(), copy.revision, copy.created_at), ("Friday copy", 0, 90));
+        assert_eq!((copy.tracks.clone(), copy.slot.clone(), copy.curve.clone()), (doc.tracks, doc.slot, doc.curve));
+        assert_eq!(set(conn, 1, copy.id).unwrap().unwrap(), copy);
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday", "the original is as it was");
+        assert!(duplicate(conn, 2, made.id, 90).unwrap().is_none());
+        // Opening notes the time.
+        assert!(opened(conn, 1, made.id, 123).unwrap());
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().opened_at, 123);
+        assert!(!opened(conn, 2, made.id, 124).unwrap());
+    }
+
+    #[test]
+    fn migrate_adds_the_columns_once() {
+        let mut conn = SqliteConnection::establish(":memory:").unwrap();
+        // A database from before sets.
+        conn.batch_execute(
+            "CREATE TABLE mixes (id INTEGER PRIMARY KEY, user_id INTEGER NOT NULL, name TEXT NOT NULL, sounds_like TEXT,
+              plan_json TEXT NOT NULL, first_track INTEGER NOT NULL, track_count INTEGER NOT NULL, seconds REAL NOT NULL,
+              created_at INTEGER NOT NULL);
+             INSERT INTO mixes VALUES (1, 1, 'kept', NULL, '{\"tracks\":[3,4],\"ways\":[]}', 3, 2, 400.0, 5);",
+        )
+        .unwrap();
+        for _ in 0..2 {
+            crate::db::ensure_schema(&mut conn).unwrap();
+            for column in ["set_json", "revision", "opened_at", "set_date"] {
+                assert!(crate::db::has_column(&mut conn, "mixes", column).unwrap(), "{column}");
+            }
+        }
+        let doc = set(&mut conn, 1, 1).unwrap().unwrap();
+        assert_eq!((doc.name.as_str(), doc.tracks.len()), ("kept", 2));
+        assert_eq!(list(&mut conn, 1).unwrap()[0].first, 3);
     }
 }

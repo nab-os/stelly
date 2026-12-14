@@ -55,7 +55,7 @@ struct Found {
 /// described it in `qobuz_json`: that is the provider's own shape, so it
 /// becomes `legacy_json`, for `import` to convert, beside an empty
 /// `meta_json`. Albums gain their cover, and mix analyses their drops'
-/// version and their tempo.
+/// version and their tempo. Saved mixes gain the columns sets are kept in.
 fn migrate(conn: &mut SqliteConnection) -> Result<()> {
     if has_column(conn, "features", "essentia_json")? {
         conn.batch_execute("DROP TABLE features")
@@ -85,6 +85,16 @@ fn migrate(conn: &mut SqliteConnection) -> Result<()> {
              UPDATE mix SET bpm = json_extract(entry_json, '$.analysis.grid.bpm');",
         )
         .context("reading the mix analyses' tempos into their column")?;
+    }
+    // Mixes from before sets: kept as they are, read as sets without a slot.
+    if has_column(conn, "mixes", "plan_json")? && !has_column(conn, "mixes", "set_json")? {
+        conn.batch_execute(
+            "ALTER TABLE mixes ADD COLUMN set_json TEXT;
+             ALTER TABLE mixes ADD COLUMN revision INTEGER;
+             ALTER TABLE mixes ADD COLUMN opened_at INTEGER;
+             ALTER TABLE mixes ADD COLUMN set_date TEXT;",
+        )
+        .context("adding sets' columns to the saved mixes")?;
     }
     Ok(())
 }
