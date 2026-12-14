@@ -1438,10 +1438,17 @@ impl RenderService {
                 job.asked(mode);
                 return Ok(job.status(None));
             }
-            // Failed: rendered again, from the top. Whoever still reads the
-            // old one keeps the file they opened.
+            // Failed: rendered again, from the top, the next time it is
+            // asked for. Whoever still reads the old one keeps the file they
+            // opened. Asked for ahead, the failure is said first, so the
+            // keeper of set renders holds off and goes on to another set
+            // rather than starting it over and over, never told.
+            let failed = job.status(None);
             remove(&self.dir, &key, &job.meta.secret);
             live.remove(&key);
+            if mode == Mode::Whole {
+                return Ok(failed);
+            }
         }
         if let Some((_, meta)) = self.finished(&key) {
             return Ok(status(&key, &meta, &Progress { written: vec![(0, meta.audio_bytes)], done: true, failed: None }, None));
@@ -2601,13 +2608,49 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// The keeper of set renders over the real renderer: a set longer than
-    /// `AHEAD` is rendered whole, and the next set after it.
-    #[tokio::test(flavor = "multi_thread")]
-    async fn the_keeper_renders_a_long_set_whole_and_goes_on_to_the_next() {
-        use crate::set_renders::{Asked, Keeper, Renders};
-        use stelly_core::sets::{SetDoc, SetTrack, Slot};
+    /// The keeper's renderer, the real one, planning from `1`'s tracks.
+    struct Real<'a>(&'a RenderService, &'a HashMap<i64, Track>);
 
+    impl Real<'_> {
+        fn plan(&self, request: &RenderRequest) -> Result<Plan, String> {
+            let tracks = request.tracks.iter().map(|id| self.1.get(id).cloned().ok_or("no such track".to_string())).collect::<Result<Vec<_>, _>>()?;
+            Plan::new(request.tracks.clone(), tracks, &request.ways).map_err(|err| format!("{err:#}"))
+        }
+    }
+
+    impl crate::set_renders::Renders for Real<'_> {
+        async fn key(&self, request: &RenderRequest) -> Result<String, String> {
+            Ok(self.plan(request)?.key)
+        }
+        async fn ask(&self, request: &RenderRequest) -> Result<crate::set_renders::Asked, String> {
+            let render = self.0.start_whole(self.plan(request)?).map_err(|err| format!("{err:#}"))?;
+            Ok(crate::set_renders::Asked { done: render.done, failed: render.failed, rendered: render.rendered, seconds: render.seconds })
+        }
+        fn ready(&self, key: &str) -> bool {
+            self.0.status(key, None).is_some_and(|render| render.done)
+        }
+        fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+            self.0.set_ranks(stale, upcoming);
+        }
+    }
+
+    /// Set `id` of `ids` mixed by `ways`, played on `date`.
+    fn set_doc(id: i64, ids: &[i64], ways: &[Way], date: &str) -> stelly_core::sets::SetDoc {
+        use stelly_core::sets::{SetDoc, SetTrack, Slot};
+        SetDoc {
+            id,
+            tracks: ids.iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect(),
+            plan: serde_json::from_value(serde_json::json!({ "tracks": ids, "ways": ways })).unwrap(),
+            slot: Some(Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 0 }),
+            opened_at: 5,
+            ..Default::default()
+        }
+    }
+
+    /// Two sets, a long one and a short one after it, ids from 21 and from
+    /// 121: their tracks, ways and audio.
+    #[allow(clippy::type_complexity)]
+    fn two_sets() -> ((Vec<i64>, Vec<Way>), (Vec<i64>, Vec<Way>), HashMap<i64, Track>, HashMap<i64, Stereo>) {
         let (long_ids, long_tracks, long_ways, mut audio) = long_set();
         let (short_ids, short_tracks, short_ways, short_audio) = {
             let (ids, tracks, _, audio) = set_of(2, 80.0, 2);
@@ -2617,42 +2660,19 @@ pub(crate) mod tests {
             (ids, tracks, ways, audio)
         };
         audio.extend(short_audio);
+        let library = long_ids.iter().zip(&long_tracks).chain(short_ids.iter().zip(&short_tracks)).map(|(&id, t)| (id, t.clone())).collect();
+        ((long_ids, long_ways), (short_ids, short_ways), library, audio)
+    }
+
+    /// The keeper of set renders over the real renderer: a set longer than
+    /// `AHEAD` is rendered whole, and the next set after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keeper_renders_a_long_set_whole_and_goes_on_to_the_next() {
+        use crate::set_renders::Keeper;
+
+        let ((long_ids, long_ways), (short_ids, short_ways), library, audio) = two_sets();
         let (dir, service) = service("keeper", audio);
-        let library: HashMap<i64, Track> =
-            long_ids.iter().zip(&long_tracks).chain(short_ids.iter().zip(&short_tracks)).map(|(&id, t)| (id, t.clone())).collect();
-
-        struct Real<'a>(&'a RenderService, &'a HashMap<i64, Track>);
-        impl Real<'_> {
-            fn plan(&self, request: &RenderRequest) -> Result<Plan, String> {
-                let tracks = request.tracks.iter().map(|id| self.1.get(id).cloned().ok_or("no such track".to_string())).collect::<Result<Vec<_>, _>>()?;
-                Plan::new(request.tracks.clone(), tracks, &request.ways).map_err(|err| format!("{err:#}"))
-            }
-        }
-        impl Renders for Real<'_> {
-            async fn key(&self, request: &RenderRequest) -> Result<String, String> {
-                Ok(self.plan(request)?.key)
-            }
-            async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
-                let render = self.0.start_whole(self.plan(request)?).map_err(|err| format!("{err:#}"))?;
-                Ok(Asked { done: render.done, failed: render.failed, rendered: render.rendered, seconds: render.seconds })
-            }
-            fn ready(&self, key: &str) -> bool {
-                self.0.status(key, None).is_some_and(|render| render.done)
-            }
-            fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
-                self.0.set_ranks(stale, upcoming);
-            }
-        }
-
-        let doc = |id: i64, ids: &[i64], ways: &[Way], date: &str| SetDoc {
-            id,
-            tracks: ids.iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect(),
-            plan: serde_json::from_value(serde_json::json!({ "tracks": ids, "ways": ways })).unwrap(),
-            slot: Some(Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 0 }),
-            opened_at: 5,
-            ..Default::default()
-        };
-        let sets = vec![doc(1, &long_ids, &long_ways, "2027-01-16"), doc(2, &short_ids, &short_ways, "2027-01-17")];
+        let sets = vec![set_doc(1, &long_ids, &long_ways, "2027-01-16"), set_doc(2, &short_ids, &short_ways, "2027-01-17")];
         let now = 1_800_000_000;
         let renders = Real(&service, &library);
         let mut keeper = Keeper::default();
@@ -2663,6 +2683,58 @@ pub(crate) mod tests {
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         assert_eq!(keeper.progress(1), Some(1.0), "the long set is rendered whole");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A render ahead that failed says so to whoever asks for it next,
+    /// rather than starting over from the top as if nothing had happened;
+    /// asked again after that, it is rendered again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_render_ahead_says_so_before_it_is_rendered_again() {
+        let (ids, tracks, ways, mut audio) = set_of(3, 60.0, 2);
+        // A track the provider no longer has, as one delisted.
+        audio.remove(&ids[2]);
+        let (dir, service) = service("failed-ahead", audio);
+        let plan = || Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let key = plan().key.clone();
+        let first = service.start_whole(plan()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while service.status(&key, None).unwrap().failed.is_none() {
+            assert!(Instant::now() < deadline, "failed in time");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let said = service.start_whole(plan()).unwrap();
+        assert!(said.failed.as_deref().is_some_and(|why| why.contains(&ids[2].to_string())), "{said:?}");
+        assert_eq!(said.stream, first.stream, "the failed render's own status");
+        let again = service.start_whole(plan()).unwrap();
+        assert!(again.failed.is_none(), "{again:?}");
+        assert_ne!(again.stream, first.stream, "rendered again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keeper over the real renderer, a track of the first set gone
+    /// from the provider: the set's render fails, the keeper says why and
+    /// goes on to the next set, rather than rendering the first again and
+    /// again from the top.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keeper_goes_on_past_a_set_whose_render_fails() {
+        use crate::set_renders::Keeper;
+
+        let ((long_ids, long_ways), (short_ids, short_ways), library, mut audio) = two_sets();
+        audio.remove(&long_ids[2]);
+        let (dir, service) = service("keeper-failed", audio);
+        let sets = vec![set_doc(1, &long_ids, &long_ways, "2027-01-16"), set_doc(2, &short_ids, &short_ways, "2027-01-17")];
+        let now = 1_800_000_000;
+        let renders = Real(&service, &library);
+        let mut keeper = Keeper::default();
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while keeper.progress(2) != Some(1.0) {
+            keeper.tick(&renders, &sets, now).await;
+            assert!(Instant::now() < deadline, "the failing set {:?} ({:?}), the next {:?}", keeper.progress(1), keeper.failure(1), keeper.progress(2));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(keeper.failure(1).is_some_and(|why| why.contains(&long_ids[2].to_string())), "{:?}", keeper.failure(1));
+        assert!(keeper.progress(1).is_some_and(|done| done < 1.0));
         let _ = std::fs::remove_dir_all(&dir);
     }
 
