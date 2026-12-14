@@ -580,8 +580,8 @@ mod tests {
             ..Session::default()
         };
         let got = coming_up(&session, 10.0, 3);
-        let rows: Vec<(i64, i64, usize, Option<Level>, Option<&str>)> =
-            got.iter().map(|up| (up.from.id, up.to.id, up.row, up.level, up.why.as_deref())).collect();
+        type Line<'a> = (i64, i64, usize, Option<Level>, Option<&'a str>);
+        let rows: Vec<Line> = got.iter().map(|up| (up.from.id, up.to.id, up.row, up.level, up.why.as_deref())).collect();
         assert_eq!(
             rows,
             vec![
