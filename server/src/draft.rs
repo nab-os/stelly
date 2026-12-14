@@ -752,13 +752,14 @@ pub fn fill_dropped(mix: &Mix, scale: SoundScale, before: &SetDoc, after: &mut S
     }
 }
 
-/// Splits a set of more tracks than a run holds into runs of at most
-/// `RUN_UP_TO`: each window of that many is split at its calmest smooth
-/// transition in its middle half, by the curve's energy where it plays,
-/// the one nearer the middle of two as calm, or, with none there, at the
-/// smooth one nearest the middle, or the middle. The rows where a run
-/// starts go to `seams`; the ways into them stay, for the set's clock, and
-/// `sets::render_runs` starts a run there.
+/// Splits a set of more tracks than a run holds into as few runs as hold
+/// it, each at most `RUN_UP_TO`: each seam goes where the rows left would
+/// split evenly among the runs left, at the calmest smooth transition
+/// within a quarter run of there, by the curve's energy where it plays,
+/// the one nearer of two as calm; with none there, at the smooth one
+/// nearest it that leaves every run within the cap, or there. The rows
+/// where a run starts go to `seams`; the ways into them stay, for the
+/// set's clock, and `sets::render_runs` starts a run there.
 pub fn split_runs(doc: &mut SetDoc) {
     doc.seams.clear();
     let rows = doc.tracks.len();
@@ -773,16 +774,16 @@ pub fn split_runs(doc: &mut SetDoc) {
         doc.plan.ways.iter().any(|way| way.to == into && way.score >= SMOOTH_FROM)
     };
     let mut from = 0;
-    while rows - from > RUN_UP_TO {
-        let middle = from + RUN_UP_TO / 2;
+    for left in (2..=rows.div_ceil(RUN_UP_TO)).rev() {
+        // Where it may go: no run past the cap, this one or those after.
+        let (lowest, highest) = ((from + 1).max(rows - (left - 1) * RUN_UP_TO), from + RUN_UP_TO);
+        let middle = (from + (rows - from) / left).clamp(lowest, highest);
         let quarter = RUN_UP_TO / 4;
         let off = |row: usize| row.abs_diff(middle);
-        let calmest = (middle - quarter..=middle + quarter)
+        let calmest = (middle.saturating_sub(quarter).max(lowest)..=(middle + quarter).min(highest))
             .filter(|&row| smooth(row))
             .min_by(|&a, &b| calm(a).total_cmp(&calm(b)).then(off(a).cmp(&off(b))));
-        let seam = calmest
-            .or_else(|| (from + 1..=from + RUN_UP_TO).filter(|&row| smooth(row)).min_by_key(|&row| off(row)))
-            .unwrap_or(middle);
+        let seam = calmest.or_else(|| (lowest..=highest).filter(|&row| smooth(row)).min_by_key(|&row| off(row))).unwrap_or(middle);
         doc.seams.push(seam);
         from = seam;
     }
@@ -1219,6 +1220,30 @@ mod tests {
         doc.tracks.truncate(60);
         split_runs(&mut doc);
         assert!(doc.seams.is_empty());
+    }
+
+    /// A set a little short of two runs is split once, not at the start
+    /// of every window where the warm-up is calmest.
+    #[test]
+    fn a_set_of_two_runs_is_split_once() {
+        let ids: Vec<i64> = (1..=111).collect();
+        let mut doc = set(240, Shape::WarmUpPeakClose);
+        doc.tracks = ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+        let ways = ids[1..].iter().map(|&to| MixWay { to, score: 0.8, out_at: (110.0, 125.0), into_at: (0.0, 15.0), ..MixWay::default() }).collect();
+        doc.plan = MixPlan { tracks: ids.clone(), ways, ..MixPlan::default() };
+        split_runs(&mut doc);
+        assert_eq!(doc.seams.len(), 1, "{:?}", doc.seams);
+        let runs: Vec<usize> = stelly_core::sets::render_runs(&doc).iter().map(|run| run.tracks.len()).collect();
+        assert!(runs.iter().all(|&run| run <= RUN_UP_TO), "{runs:?}");
+        // Three runs' worth, three runs.
+        let ids: Vec<i64> = (1..=150).collect();
+        doc.tracks = ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+        let ways = ids[1..].iter().map(|&to| MixWay { to, score: 0.8, out_at: (80.0, 95.0), into_at: (0.0, 15.0), ..MixWay::default() }).collect();
+        doc.plan = MixPlan { tracks: ids.clone(), ways, ..MixPlan::default() };
+        split_runs(&mut doc);
+        assert_eq!(doc.seams.len(), 2, "{:?}", doc.seams);
+        let runs: Vec<usize> = stelly_core::sets::render_runs(&doc).iter().map(|run| run.tracks.len()).collect();
+        assert!(runs.iter().all(|&run| run <= RUN_UP_TO), "{runs:?}");
     }
 
     /// Kept rows next to each other with no way between them, one an edit
