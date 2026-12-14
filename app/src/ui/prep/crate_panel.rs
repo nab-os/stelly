@@ -166,15 +166,44 @@ pub fn where_words(place: &Where, doc: &SetDoc) -> String {
     }
 }
 
-/// The minute into the set a clock time "HH:MM" stands for: after the
-/// slot's start, the next day's past midnight; from 0:00 without a slot.
-pub fn minute_of_clock(doc: &SetDoc, text: &str) -> Option<u32> {
-    let (hours, minutes) = text.trim().split_once(':')?;
-    let (hours, minutes): (u32, u32) = (hours.parse().ok()?, minutes.get(..2).unwrap_or(minutes).parse().ok()?);
-    if minutes >= 60 {
+/// The minute of the day a time input's value stands for: "HH:MM", with
+/// seconds ("HH:MM:SS", "HH:MM:SS.sss") when it has them, or the 12-hour
+/// "h:MM AM" / "h:MM:SS PM" a webview may give in some locales.
+fn day_minute(text: &str) -> Option<u32> {
+    let text = text.trim().to_ascii_lowercase();
+    let (time, half) = match text.strip_suffix("am").or_else(|| text.strip_suffix("a.m.")) {
+        Some(time) => (time.trim_end(), Some(0)),
+        None => match text.strip_suffix("pm").or_else(|| text.strip_suffix("p.m.")) {
+            Some(time) => (time.trim_end(), Some(12)),
+            None => (text.as_str(), None),
+        },
+    };
+    let mut parts = time.split(':');
+    let two = |part: &str| (!part.is_empty() && part.len() <= 2 && part.bytes().all(|b| b.is_ascii_digit())).then(|| part.parse::<u32>().ok()).flatten();
+    let hours = two(parts.next()?)?;
+    let minutes = parts.next().filter(|part| part.len() == 2).and_then(two)?;
+    if let Some(seconds) = parts.next() {
+        let whole = seconds.split_once('.').map_or(seconds, |(whole, _)| whole);
+        if whole.len() != 2 || two(whole)? >= 60 {
+            return None;
+        }
+    }
+    if parts.next().is_some() || minutes >= 60 {
         return None;
     }
-    let time = hours * 60 + minutes;
+    let hours = match half {
+        None if hours < 24 => hours,
+        Some(add) if (1..=12).contains(&hours) => hours % 12 + add,
+        _ => return None,
+    };
+    Some(hours * 60 + minutes)
+}
+
+/// The minute into the set a clock time stands for, as `day_minute` reads
+/// it: after the slot's start, the next day's past midnight; from 0:00
+/// without a slot.
+pub fn minute_of_clock(doc: &SetDoc, text: &str) -> Option<u32> {
+    let time = day_minute(text)?;
     Some(match &doc.slot {
         Some(slot) => (time + 24 * 60 - u32::from(slot.start)) % (24 * 60),
         None => time,
@@ -276,11 +305,16 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
 }
 
 /// The minute a crate track is pinned to at the clock time `text`, or why
-/// not: a time that doesn't read, or one outside the slot.
-pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, &'static str> {
+/// not: a time that doesn't read, or one outside the slot, which says
+/// which time and which slot ("22:50 is outside 23:00–02:00").
+pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, String> {
     let minute = minute_of_clock(doc, text).ok_or("give a time as HH:MM")?;
     match &doc.slot {
-        Some(slot) if minute > slot.length() => Err("outside the slot"),
+        Some(slot) if minute > slot.length() => {
+            let clock = super::layout::clock;
+            let asked = day_minute(text).map(clock).unwrap_or_default();
+            Err(format!("{asked} is outside {}–{}", clock(u32::from(slot.start)), clock(u32::from(slot.end))))
+        }
         _ => Ok(minute),
     }
 }
@@ -318,12 +352,14 @@ fn CrateRow(entry: CrateEntry, said: String, meta: Option<TrackMeta>, doc: SetDo
                         let doc = doc.clone();
                         move |event: Event<FormData>| {
                             pinning.set(false);
+                            // What an earlier try said is over, either way.
+                            let mut said = prepping.said;
                             match pin_minute(&doc, &event.value()) {
-                                Ok(minute) => prepping.edit(SetEdit::CratePin { track, anchor: Some(minute) }),
-                                Err(why) => {
-                                    let mut said = prepping.said;
-                                    said.set(Some(why.to_string()));
+                                Ok(minute) => {
+                                    said.set(None);
+                                    prepping.edit(SetEdit::CratePin { track, anchor: Some(minute) });
                                 }
+                                Err(why) => said.set(Some(why)),
                             }
                         }
                     },
@@ -331,7 +367,16 @@ fn CrateRow(entry: CrateEntry, said: String, meta: Option<TrackMeta>, doc: SetDo
             } else if entry.anchor.is_some() {
                 button { class: "chip", title: "let it loose: the draft places it where it fits best", onclick: move |_| prepping.edit(SetEdit::CratePin { track, anchor: None }), "unpin" }
             } else {
-                button { class: "chip", title: "pin it to a time of the night", onclick: move |_| pinning.set(true), "pin" }
+                button {
+                    class: "chip",
+                    title: "pin it to a time of the night",
+                    onclick: move |_| {
+                        let mut said = prepping.said;
+                        said.set(None);
+                        pinning.set(true);
+                    },
+                    "pin"
+                }
             }
             button { class: "icon-btn", title: "take it out of the crate", onclick: move |_| prepping.edit(SetEdit::CrateRemove { track }), {icons::close()} }
         }
@@ -405,13 +450,39 @@ mod tests {
         assert_eq!(minute_of_clock(&doc, "23:30"), Some(30));
         assert_eq!(minute_of_clock(&doc, "00:50"), Some(110));
         assert_eq!(minute_of_clock(&doc, "nonsense"), None);
-        // Before the start is nearly a day in: outside the slot.
-        assert_eq!(pin_minute(&doc, "22:50"), Err("outside the slot"));
+        // Before the start is nearly a day in: outside the slot, which says
+        // which time and which slot.
+        assert_eq!(pin_minute(&doc, "22:50"), Err("22:50 is outside 23:00–02:00".to_string()));
         assert_eq!(pin_minute(&doc, "01:30"), Ok(150));
-        assert_eq!(pin_minute(&doc, "nonsense"), Err("give a time as HH:MM"));
+        assert_eq!(pin_minute(&doc, "nonsense"), Err("give a time as HH:MM".to_string()));
         let unslotted = SetDoc { slot: None, ..doc };
         assert_eq!(minute_of_clock(&unslotted, "01:10"), Some(70));
         assert_eq!(pin_minute(&unslotted, "22:50"), Ok(22 * 60 + 50));
+    }
+
+    /// A time input gives its value as "HH:MM", with seconds when it has
+    /// a step under a minute; a 12-hour form is read too, in case a webview
+    /// gives what it shows.
+    #[test]
+    fn a_pinned_time_reads_in_every_form_a_time_input_gives() {
+        let doc = doc();
+        for (text, minute) in [
+            ("00:45", 105),
+            ("00:45:00", 105),
+            ("00:45:00.000", 105),
+            ("12:45 AM", 105),
+            ("12:45 am", 105),
+            ("12:45:00 AM", 105),
+            ("1:30 AM", 150),
+            ("11:30 PM", 30),
+            ("23:30", 30),
+            (" 23:30 ", 30),
+        ] {
+            assert_eq!(pin_minute(&doc, text), Ok(minute), "{text}");
+        }
+        for text in ["24:00", "12:60", "13:00 PM", "0:30 AM", "", "1230", "00:45:99", "00:4"] {
+            assert!(pin_minute(&doc, text).is_err(), "{text}");
+        }
     }
 
     #[test]
