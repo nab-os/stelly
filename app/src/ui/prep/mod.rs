@@ -320,20 +320,42 @@ impl Prepping {
         let mut drafting = self.drafting;
         let drafted = follow_draft(backend(), id, |done| drafting.set(Some(done))).await;
         self.drafting.set(None);
-        // A draft stopped by a newer edit, here or elsewhere, leaves the set
-        // as that edit made it: read it again.
-        let drafted = match drafted {
-            Ok(None) => backend().load(id).await.map(Some),
-            other => other,
-        };
+        let mut undo = undo_of(id);
+        let drafted = finish_draft(backend(), id, drafted, &mut undo).await;
+        keep_undo(id, undo);
         match drafted {
-            Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => {
-                note_revision(&doc, true);
-                self.doc.set(Some(doc));
-            }
+            Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => self.doc.set(Some(doc)),
             Ok(_) => {}
             Err(err) => self.said.set(Some(format!("{err:#}"))),
         }
+    }
+}
+
+/// The set as a draft left it: as drafted, Prep's own; or, a draft stopped
+/// by a newer edit, here or elsewhere, read again as that edit made it,
+/// which forgets the undo when the edit was not Prep's own.
+pub async fn finish_draft<S: SetStore>(store: &S, id: i64, drafted: Result<Option<SetDoc>>, undo: &mut PrepUndo) -> Result<Option<SetDoc>> {
+    match drafted? {
+        Some(doc) => {
+            undo.shown_at(doc.revision);
+            Ok(Some(doc))
+        }
+        None => {
+            let doc = store.load(id).await?;
+            undo.read_at(doc.revision);
+            Ok(Some(doc))
+        }
+    }
+}
+
+/// The edit a track let go on the gap before row `at` makes: put there, or,
+/// one of the set's already, moved there, counting the gap as it is before
+/// the row is taken out; `None` when it is dropped where it is.
+pub fn drop_edit(doc: &SetDoc, track: i64, at: usize) -> Option<SetEdit> {
+    match doc.tracks.iter().position(|row| row.id == track) {
+        Some(from) if at == from || at == from + 1 => None,
+        Some(from) if from < at => Some(SetEdit::Place { track, at: at - 1 }),
+        _ => Some(SetEdit::Place { track, at }),
     }
 }
 
@@ -367,8 +389,9 @@ pub fn Prep() -> Element {
     use_effect(move || {
         if let Some((track, at)) = DROPPED() {
             *DROPPED.write() = None;
-            if prepping.doc.peek().is_some() {
-                prepping.edit(SetEdit::Place { track, at });
+            let edit = prepping.doc.peek().as_ref().and_then(|doc| drop_edit(doc, track, at));
+            if let Some(edit) = edit {
+                prepping.edit(edit);
             }
         }
     });
@@ -657,6 +680,53 @@ pub(super) mod tests {
         assert_eq!((got, seen), (Some(drafted), vec![0.4]));
         *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Cancelled, ..DraftStatus::default() }];
         assert_eq!(follow_draft(&store, 3, |_| {}).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_draft_cancelled_from_elsewhere_forgets_the_undo() {
+        // Prep showed the set at 6, with an edit to undo; another device's
+        // edit at 9 cancelled the draft.
+        let store = Fake::new(SetDoc { revision: 9, name: "Saturday, moved".into(), ..set() });
+        let mut undo = PrepUndo::default();
+        undo.push(set());
+        undo.shown_at(6);
+        let got = finish_draft(&store, 3, Ok(None), &mut undo).await.unwrap().unwrap();
+        assert_eq!(got.revision, 9);
+        assert!(undo.is_empty(), "undoing would throw the other device's edit away");
+        // A draft cancelled by Prep's own edit keeps it.
+        let mut undo = PrepUndo::default();
+        undo.push(set());
+        undo.shown_at(9);
+        finish_draft(&store, 3, Ok(None), &mut undo).await.unwrap();
+        assert_eq!(undo.len(), 1);
+        // A draft done is Prep's own: kept, and the next read agrees.
+        let drafted = SetDoc { revision: 10, ..set() };
+        finish_draft(&store, 3, Ok(Some(drafted)), &mut undo).await.unwrap();
+        undo.read_at(10);
+        assert_eq!(undo.len(), 1);
+    }
+
+    #[test]
+    fn a_row_dropped_on_a_gap_lands_there() {
+        let mut doc = set();
+        doc.tracks = (1..=5).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+        let order = |doc: &SetDoc| doc.tracks.iter().map(|row| row.id).collect::<Vec<_>>();
+        let dropped = |at: usize, track: i64| {
+            let mut moved = doc.clone();
+            moved.apply(drop_edit(&doc, track, at).unwrap()).unwrap();
+            order(&moved)
+        };
+        // Forward: 2 dropped on the gap before 5.
+        assert_eq!(dropped(4, 2), vec![1, 3, 4, 2, 5]);
+        // To the end, after 5.
+        assert_eq!(dropped(5, 2), vec![1, 3, 4, 5, 2]);
+        // Backward: 4 dropped on the gap before 2.
+        assert_eq!(dropped(1, 4), vec![1, 4, 2, 3, 5]);
+        // Either side of itself: nothing to do.
+        assert_eq!(drop_edit(&doc, 3, 2), None);
+        assert_eq!(drop_edit(&doc, 3, 3), None);
+        // A track from outside goes in at the gap.
+        assert_eq!(dropped(2, 9), vec![1, 2, 9, 3, 4, 5]);
     }
 
     #[test]

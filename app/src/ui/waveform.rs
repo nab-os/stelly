@@ -304,9 +304,6 @@ pub fn MixWave(
     }
 }
 
-/// The incoming track's lane under the outgoing waveform, thinner, on the
-/// outgoing track's time axis: `seconds` long, with the transition `window`
-/// shaded across it as across the lane above.
 /// A mix point's mark at `at` along the drawing, `hit` wide to click.
 #[component]
 fn PointMark(i: usize, at: f64, chosen: bool, hit: f64, on_point: Option<EventHandler<usize>>) -> Element {
@@ -327,6 +324,10 @@ fn PointMark(i: usize, at: f64, chosen: bool, hit: f64, on_point: Option<EventHa
     }
 }
 
+/// The incoming track's lane under the outgoing waveform, thinner, on the
+/// outgoing track's time axis: `seconds` long, with the transition `window`
+/// shaded across it as across the lane above, and the mix points' marks in
+/// its own seconds.
 #[component]
 fn IncomingLane(
     incoming: Incoming,
