@@ -27,6 +27,8 @@ mod cache;
 mod cli;
 mod crawl;
 mod dedupe;
+#[allow(dead_code)] // Until the sets routes run drafts.
+mod draft;
 mod db;
 mod endless;
 mod export;

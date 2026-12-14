@@ -208,7 +208,41 @@ pub fn check_fill(ask: &MixFillRequest) -> Result<(), String> {
 /// likeness to a description in the library's own order when there is one.
 /// `NoWay` when no run gets there within the stretch allowed.
 pub fn fill(mix: &Mix, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
-    let entries = library(mix);
+    fill_over(&library(mix), ask, like)
+}
+
+/// `fill` over `among` alone, with the run's two ends: what a set's draft
+/// plans a stretch from, the tracks whose energy suits it there.
+pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64]) -> Result<MixPlan, Refused> {
+    fill_over(&subset(mix, among, &[ask.from, ask.to]), ask, None)
+}
+
+/// A run from `from` that plays for `seconds`, over `among` alone with
+/// `from`, every transition at its tempo within `stretch` percent and none
+/// into `avoid`: the longest there is when `among` runs out first. It ends
+/// on the first transition at or past `seconds`, as a set does.
+pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[i64], stretch: f64) -> Result<MixPlan, Refused> {
+    let entries = subset(mix, among, &[from]);
+    let place = |id: i64| entries.iter().position(|(other, _)| *other == id);
+    let first = place(from).ok_or(Refused::Unknown(from))?;
+    let tracks: Vec<&Track> = entries.iter().map(|(_, track)| *track).collect();
+    let options = set::Options {
+        seconds,
+        max_stretch: stretch / 100.0,
+        avoid: avoid.iter().filter_map(|&id| place(id)).collect(),
+        ..Default::default()
+    };
+    let plan = set::plan(&tracks, first, &options).ok_or(Refused::NoWay)?;
+    Ok(wired(&entries, &plan))
+}
+
+/// The library's tracks in `among` or `ends`, in the library's own order.
+fn subset<'a>(mix: &'a Mix, among: &[i64], ends: &[i64]) -> Vec<(i64, &'a Track)> {
+    let wanted: HashSet<i64> = among.iter().chain(ends).copied().collect();
+    library(mix).into_iter().filter(|(id, _)| wanted.contains(id)).collect()
+}
+
+fn fill_over(entries: &[(i64, &Track)], ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
     let place = |id: i64| entries.iter().position(|(other, _)| *other == id).ok_or(Refused::Unknown(id));
     let (first, last) = (place(ask.from)?, place(ask.to)?);
     let tracks: Vec<&Track> = entries.iter().map(|(_, track)| *track).collect();
@@ -219,18 +253,23 @@ pub fn fill(mix: &Mix, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<M
         ..Default::default()
     };
     let plan = set::bridge(&tracks, first, last, ask.between, &options).ok_or(Refused::NoWay)?;
+    Ok(wired(entries, &plan))
+}
+
+/// stelly-mix's plan over `entries` as the app reads it, by track id.
+fn wired(entries: &[(i64, &Track)], plan: &set::Plan) -> MixPlan {
     let ways = plan
         .tracks
         .windows(2)
         .zip(&plan.transitions)
-        .map(|(pair, transition)| wire(Way::of(transition, tracks[pair[0]], tracks[pair[1]], entries[pair[1]].0)))
+        .map(|(pair, transition)| wire(Way::of(transition, entries[pair[0]].1, entries[pair[1]].1, entries[pair[1]].0)))
         .collect();
-    Ok(MixPlan {
+    MixPlan {
         tracks: plan.tracks.iter().map(|&i| entries[i].0).collect(),
         ways,
         seconds: plan.seconds,
         mean_score: plan.mean_score(),
-    })
+    }
 }
 
 /// The two ways' scores as one, see the module's comment; a side with no
@@ -403,17 +442,17 @@ pub(crate) mod tests {
     use rand::rngs::StdRng;
     use rand::{Rng, SeedableRng};
 
-    const DIMENSIONS: usize = 512;
+    pub(crate) const DIMENSIONS: usize = 512;
 
     /// A unit vector near `base`, `spread` apart.
-    fn near(base: &[f32], spread: f32, rng: &mut StdRng) -> Vec<f32> {
+    pub(crate) fn near(base: &[f32], spread: f32, rng: &mut StdRng) -> Vec<f32> {
         let v: Vec<f32> = base.iter().map(|x| x + spread * (rng.random::<f32>() - 0.5)).collect();
         let norm = v.iter().map(|x| x * x).sum::<f32>().sqrt();
         v.into_iter().map(|x| x / norm).collect()
     }
 
     /// A track of its own name at `bpm`, its phrases sounding like `genre`.
-    fn track(n: usize, bpm: f64, seconds: f64, genre: &[f32], rng: &mut StdRng) -> Track {
+    pub(crate) fn track(n: usize, bpm: f64, seconds: f64, genre: &[f32], rng: &mut StdRng) -> Track {
         let mut track = crate::render::tests::track(bpm, seconds);
         track.path = format!("/synthetic/{n}-{}.flac", rng.random::<u32>()).into();
         for segment in &mut track.segments {
@@ -599,6 +638,21 @@ pub(crate) mod tests {
         let other = fill(&mix, &ask, None).unwrap();
         assert_eq!((other.tracks[0], other.tracks[4]), (1, 13));
         assert!(!other.tracks.contains(&plan.tracks[2]));
+    }
+
+    #[test]
+    fn a_fill_among_some_tracks_goes_through_them_alone() {
+        let mix = Mix::new(synthetic(400, 2));
+        let ask = MixFillRequest { from: 1, to: 13, between: 3, stretch: 6.0, ..Default::default() };
+        // Without the tracks the whole library's run goes through.
+        let whole = fill(&mix, &ask, None).unwrap();
+        let among: Vec<i64> = (2..=400).filter(|id| !whole.tracks[1..4].contains(id)).collect();
+        let plan = fill_among(&mix, &ask, &among).unwrap();
+        assert_eq!((plan.tracks[0], plan.tracks[4]), (1, 13));
+        assert!(plan.tracks[1..4].iter().all(|id| among.contains(id)));
+        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0).unwrap();
+        assert!(run.seconds >= 600.0 && run.tracks[1..].iter().all(|id| among.contains(id)));
+        assert_eq!(run.ways.len(), run.tracks.len() - 1);
     }
 
     #[test]
