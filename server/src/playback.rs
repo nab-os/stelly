@@ -69,6 +69,8 @@ struct Inner {
     kept: bool,
     /// A mixed queue's mixer is running for this session, see `mixer`.
     mixed: bool,
+    /// Auto's keeper is running for this session, see `auto`.
+    auto: bool,
 }
 
 impl Inner {
@@ -221,6 +223,16 @@ impl Playback {
 
     pub fn release_mixer(&self) {
         self.inner.lock().unwrap().mixed = false;
+    }
+
+    /// Become this session's Auto keeper, unless one already is.
+    pub fn claim_auto(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.auto, true)
+    }
+
+    pub fn release_auto(&self) {
+        self.inner.lock().unwrap().auto = false;
     }
 
     /// Lay a mixed queue's runs, its cuts and why, and the tracks whose pick

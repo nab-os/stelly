@@ -43,7 +43,7 @@ use serde::{Deserialize, Serialize};
 pub const HORIZON: f64 = 10.0 * 60.0;
 
 /// What a track of no known length is counted as, seconds.
-pub(crate) const UNKNOWN_LENGTH: f64 = 240.0;
+pub const UNKNOWN_LENGTH: f64 = 240.0;
 
 /// How many tracks a run holds at most, unless they are a mix segment's own
 /// stretch: a run being heard keeps its first track, which sets its tempo,

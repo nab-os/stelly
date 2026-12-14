@@ -1641,6 +1641,27 @@ impl Session {
         join_at(&self.queue, &self.mixing, &self.cuts, row)
     }
 
+    /// How the queue goes from the row before `row` into it, for `level`:
+    /// the way it is mixed by, when the two play one after the other from
+    /// one stream, a run of the mixed queue or a mix segment that plans
+    /// them so, see `streamed`; else why it is cut, `Unknown` when the
+    /// mixer did not say; `(None, None)` when nothing is known. As the
+    /// app's `dj::link` reads a gap.
+    pub fn way_into(&self, row: usize) -> (Option<&MixWay>, Option<CutWhy>) {
+        let Some(before) = row.checked_sub(1) else { return (None, None) };
+        let (Some(track), Some(_)) = (self.queue.get(before), self.queue.get(row)) else { return (None, None) };
+        if let (Some(here), Some(next)) = (self.streamed(before), self.streamed(row)) {
+            if std::ptr::eq(here.render, next.render) && next.cue == here.cue + 1 {
+                return (here.render.ways.get(here.cue), None);
+            }
+        }
+        if self.cuts.contains(&track.id) {
+            let why = self.cut_why.iter().find(|(id, _)| *id == track.id).map_or(CutWhy::Unknown, |(_, why)| *why);
+            return (None, Some(why));
+        }
+        (None, None)
+    }
+
     /// How long the row at `row` plays for, see `length_at`.
     pub fn length(&self, row: usize) -> Option<f64> {
         length_at(&self.queue, &self.groups, &self.mixing, row)
@@ -3070,6 +3091,40 @@ mod tests {
             ways: vec![MixWay::default(); 2],
             ..MixSegment::default()
         }
+    }
+
+    #[test]
+    fn the_way_into_a_row_is_its_runs_or_its_cut_or_not_known() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        let scored = |score| MixWay { score, ..MixWay::default() };
+        let run = MixSegment { ways: vec![scored(0.6), scored(0.2)], ..run() };
+        apply(&mut session, Op::Mixed { on: true });
+        let why = vec![(3, CutWhy::Tempo)];
+        apply(&mut session, Op::Mixing { runs: vec![run], cuts: vec![3, 4], why, unfit: Vec::new() });
+        // Mixed: the run's way from the row before.
+        assert_eq!(session.way_into(1), (Some(&scored(0.6)), None));
+        assert_eq!(session.way_into(2), (Some(&scored(0.2)), None));
+        // Cut: why, as the mixer said, or unknown when it did not.
+        assert_eq!(session.way_into(3), (None, Some(CutWhy::Tempo)));
+        assert_eq!(session.way_into(4), (None, Some(CutWhy::Unknown)));
+        // Nothing before the first row, nor past the end.
+        assert_eq!(session.way_into(0), (None, None));
+        assert_eq!(session.way_into(5), (None, None));
+        // Not mixed, nothing is known.
+        apply(&mut session, Op::Mixed { on: false });
+        assert_eq!(session.way_into(3), (None, None));
+    }
+
+    #[test]
+    fn the_way_into_a_mix_segments_row_is_its_plan() {
+        let mut session = loaded(&[1], 0);
+        let plan = MixSegment { key: "seg".into(), ..run() };
+        let ways = vec![MixWay { score: 0.4, ..MixWay::default() }, MixWay { score: 0.7, ..MixWay::default() }];
+        let mix = MixSegment { ways: ways.clone(), cues: plan.cues.iter().map(|cue| MixCue { track_id: cue.track_id + 10, ..cue.clone() }).collect(), ..plan };
+        apply(&mut session, Op::Append { tracks: [11, 12, 13].map(|id| RemoteTrack { id, ..Default::default() }).to_vec(), group: Some(GroupKind::Mix(mix)) });
+        assert_eq!(session.way_into(2), (Some(&ways[0]), None));
+        assert_eq!(session.way_into(3), (Some(&ways[1]), None));
+        assert_eq!(session.way_into(1), (None, None), "into the segment from a plain track");
     }
 
     fn streamed_rows(session: &Session) -> Vec<Option<(i64, usize)>> {
