@@ -199,7 +199,7 @@ impl View {
             View::Artist(_) => "artist".into(),
             View::Track(_) => "track".into(),
             View::Settings => "settings".into(),
-            View::Dj => "DJ".into(),
+            View::Dj => "Set".into(),
             View::Releases => "new releases".into(),
         }
     }
@@ -2938,6 +2938,11 @@ mod tests {
 
     fn search(query: &str) -> View {
         View::Search { query: query.into(), scope: Scope::Everything }
+    }
+
+    #[test]
+    fn the_set_screen_is_headed_set() {
+        assert_eq!(View::Dj.label(), "Set");
     }
 
     #[test]
