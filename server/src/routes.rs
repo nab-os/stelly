@@ -124,6 +124,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets", get(sets).post(new_set))
         .route("/api/sets/{id}", get(get_set).delete(delete_set))
         .route("/api/sets/{id}/edit", post(edit_set))
+        .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
         .route("/api/sets/{id}/opened", post(set_opened))
         .route("/api/mix/exports/targets", get(export_targets))
@@ -1541,6 +1542,8 @@ async fn delete_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
     if !state.hub.delete_mix(device.user_id, id).await? {
         return Err(Failure::not_found(format!("you have no saved mix {id}")));
     }
+    // It may be a set, with a draft running.
+    on_set_edited(&state, device.user_id, id);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -1581,9 +1584,72 @@ async fn delete_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
 }
 
 /// Called after a set has been edited or deleted: a draft running for it is
-/// working from a document that no longer holds, so it is cancelled. Task 4
-/// (drafts) fills this in.
-pub fn on_set_edited(_state: &AppState, _user_id: i64, _set_id: i64) {}
+/// working from a document that no longer holds, so it is cancelled.
+pub fn on_set_edited(state: &AppState, user_id: i64, set_id: i64) {
+    state.drafts.cancel(user_id, set_id);
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    revision: u64,
+}
+
+/// Have the server draft a set as it is at `revision`, as a job: 202 with its
+/// number, and `GET` says how far it is. A draft already running for the set
+/// stops. 409 with the set as it is when `revision` is older; 422 for a set
+/// with nothing to draft towards.
+async fn start_draft(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<DraftRequest>,
+) -> Result<Response, Failure> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    if doc.revision != request.revision {
+        return Ok((StatusCode::CONFLICT, Json(doc)).into_response());
+    }
+    if doc.slot.is_none() || doc.curve.is_none() {
+        return Err(Failure::unprocessable("give the set a slot to draft"));
+    }
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    // The energy of what the draft may pick from, as a wave reads it: the
+    // space's tracks, the account's blocked artists already out, and the
+    // set's own.
+    let mut asked: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
+    let handle = tokio::runtime::Handle::current();
+    let axes_state = state.clone();
+    let (space, energies) = on_space(&state, move |space| {
+        let space_ids = space.derived()?.index.ids.clone();
+        asked.extend(space_ids.iter().copied());
+        let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
+        Some((space_ids, energies))
+    })
+    .await?;
+    let (user, revision, hub) = (device.user_id, request.revision, state.hub.clone());
+    let job = state.drafts.start(
+        user,
+        id,
+        move |cancel, progress| {
+            let energy = |track: i64| energies.get(&track).copied();
+            crate::draft::draft(&mix, &energy, &space, &doc, cancel, progress)
+        },
+        move |drafted| async move { hub.save_set(user, drafted, revision).await },
+    );
+    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
+}
+
+/// How the set's draft is getting on; 404 if none was started since the
+/// server did.
+async fn draft_status(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<crate::drafts::Status> {
+    state.drafts.status(device.user_id, id).map(Json).ok_or_else(|| Failure::not_found(format!("set {id} has no draft")))
+}
+
+/// Stop the set's draft, if one runs.
+async fn stop_draft(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    state.drafts.cancel(device.user_id, id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
 
 /// Make one edit to a set against the revision the asker last saw: 200 with
 /// the set as it now is, or 409 with the set as it is when the asker's is

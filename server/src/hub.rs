@@ -665,6 +665,11 @@ impl Hub {
         self.db.write(move |conn| crate::mixes::edit_set(conn, user_id, id, revision, edit)).await
     }
 
+    /// Keep a drafted set if it is still at `revision`, see `mixes::save_set`.
+    pub async fn save_set(&self, user_id: i64, doc: stelly_core::sets::SetDoc, revision: u64) -> Result<crate::mixes::Saved> {
+        self.db.write(move |conn| crate::mixes::save_set(conn, user_id, &doc, revision)).await
+    }
+
     /// Copy a set under a new name, `None` when they have no such one.
     pub async fn duplicate_set(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::sets::SetDoc>> {
         self.db.write(move |conn| crate::mixes::duplicate(conn, user_id, id, likes::now())).await
