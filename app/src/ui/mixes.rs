@@ -13,7 +13,8 @@
 use super::dj_export::{DjExport, DjExports};
 use super::generate::{failure, is_stale_plan, Generator};
 use super::library::{Library, Scope, View};
-use super::mix_next::{detail, drops_note, score_class};
+use stelly_core::mixing::level_of_score;
+use super::mix_next::{detail, drops_note, level_class, level_words};
 use super::player::Player;
 use super::{Cover, Provider, Selection};
 use crate::api::{MixBrief, MixPlan, SaveMix, SavedMix, TrackMeta};
@@ -611,9 +612,9 @@ fn SavedMixRow(index: usize, track_id: i64, track: Option<TrackMeta>, way: Optio
             }
             if let Some(Transition { score, .. }) = way {
                 span {
-                    class: "mix-next-score {score_class(score)}",
-                    title: "how well it mixes in from the one before, from 0 to 1",
-                    "{score:.2}"
+                    class: "mix-next-score {level_class(level_of_score(score))}",
+                    title: "how well it mixes in from the one before",
+                    "{level_words(level_of_score(score))}"
                 }
             }
         }

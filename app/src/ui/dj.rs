@@ -57,7 +57,6 @@ use super::dj_shape::ShapeStrip;
 use super::dj_ways::{follow, heard, how_to_choose, offers, played_to, tell, Choose, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
-use super::prefs::Prefs;
 use super::mix_drag::DropGap;
 use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_row, Spot};
 use super::mix_next::{key_move, level_class, level_words, tempo_change};
@@ -1052,10 +1051,9 @@ fn Timeline() -> Element {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
-    let end_at = Prefs::load().end_at;
     let now = now();
     let times = mix_times(&session, session.position, index..end);
-    let ends = now.zip(plan_ends(&session, session.position, end)).map(|(now, seconds)| ends_words(now, seconds, end_at.as_deref()));
+    let ends = now.zip(plan_ends(&session, session.position, end)).map(|(now, seconds)| ends_words(now, seconds, None)); // no end time until the field returns
 
     rsx! {
         section { class: "dj-timeline-wrap",

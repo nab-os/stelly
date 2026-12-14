@@ -1214,7 +1214,7 @@ fn clock(seconds: f64) -> String {
 }
 
 /// How one of a mix's tracks goes into the next, in a line: out of it at,
-/// into the next at, the tempo change, the key steps and the score.
+/// into the next at, the tempo change, the key steps and the level.
 pub fn way_words(way: &MixWay) -> String {
     let key = match way.key_steps {
         Some(0) => "same key".to_string(),
@@ -1223,11 +1223,11 @@ pub fn way_words(way: &MixWay) -> String {
         None => "key ?".to_string(),
     };
     format!(
-        "{} → {} · {} · {key} · {:.0}%",
+        "{} → {} · {} · {key} · {}",
         clock(way.out_at.0),
         clock(way.into_at.0),
         tempo(way.ratio),
-        (way.score * 100.0).clamp(0.0, 100.0)
+        super::mix_next::level_words(stelly_core::mixing::level_of_score(way.score))
     )
 }
 
@@ -1280,9 +1280,9 @@ mod tests {
     #[test]
     fn a_way_reads_in_one_line() {
         let way = MixWay { to: 2, score: 0.714, ratio: 1.02, key_steps: Some(1), out_at: (252.4, 267.0), into_at: (36.0, 51.0), ..MixWay::default() };
-        assert_eq!(way_words(&way), "4:12 → 0:36 · tempo -2.0% · key 1 step · 71%");
+        assert_eq!(way_words(&way), "4:12 → 0:36 · tempo -2.0% · key 1 step · smooth");
         let same = MixWay { ratio: 1.0, key_steps: Some(0), ..MixWay::default() };
-        assert_eq!(way_words(&same), "0:00 → 0:00 · same tempo · same key · 0%");
+        assert_eq!(way_words(&same), "0:00 → 0:00 · same tempo · same key · risky");
         assert_eq!(tempo(0.0), "tempo ?");
     }
 

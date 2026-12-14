@@ -28,7 +28,7 @@
 use super::dj_ways::tempo_track;
 use super::generate::Generator;
 use super::mix_edit::{drop_at, put_next};
-use super::mix_next::{key_move, score_class, tempo_change};
+use super::mix_next::{key_move, level_class, level_words, tempo_change};
 use super::mix_preview::{Hear, HearLine};
 use super::onward::{onward_words, use_onward_at};
 use super::player::Player;
@@ -254,7 +254,7 @@ fn ShelfTile(from: i64, from_key: Option<String>, choice: Choice, next: bool, on
                 HearLine { to: id }
             }
             div { class: "dj-tile-foot",
-                span { class: "mix-next-score {score_class(way.score)}", title: "how well the two mix, from 0 to 1", "{way.score:.2}" }
+                span { class: "mix-next-score {level_class(stelly_core::mixing::level_of_score(way.score))}", title: "how well the two mix", "{level_words(stelly_core::mixing::level_of_score(way.score))}" }
                 Hear { from, way: way.clone() }
                 button {
                     class: "icon-btn",
