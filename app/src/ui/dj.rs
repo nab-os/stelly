@@ -1,56 +1,51 @@
-//! The DJ view: what is playing as a DJ follows it, a page of the main area
-//! of its own, reached from the queue's "Set ▸" chip and a mix card's
-//! actions. The queue stays the calm list of segments; how the tracks go
-//! into each other, and what to put where, is handled here.
+//! The Set screen: a page of the main area of its own, reached from the
+//! queue head's "Set ▸" chip and a mix card's actions, with two tabs. *Live*
+//! is for playing a night, see `live`; *Prep*, here, for planning what comes.
+//! While it shows, the queue panel steps aside; the queue stays the calm
+//! list of segments, and how the tracks go into each other, and what to put
+//! where, is handled here.
 //!
 //! - **Now**: the track playing, its waveform with the transition out of it
 //!   laid over, where it mixes out, which is where the next track comes in,
 //!   and where the basses swap, a line that follows it, and how long until
 //!   it mixes out. That is so whether it plays from a mix segment's stream or
 //!   a mixed queue's run's, see `Session::streamed`; played plainly, it is
-//!   how long until it ends, and the controls offer turning the queue mixed.
-//!   Beside the countdown, *mix now* brings the next track in at the soonest
-//!   way out that can still be rendered in time, see `soonest`, and says why
-//!   when it cannot. Under the waveform, the next track's, lined up over the
-//!   transition.
+//!   how long until it ends. Beside the countdown, *mix now* brings the next
+//!   track in at the soonest way out that can still be rendered in time, see
+//!   `soonest`, and says why when it cannot. Under the waveform, the next
+//!   track's, lined up over the transition.
 //! - **Timeline**: the track playing and the next twelve in queue order,
-//!   folded to three, and between each two how the one goes into the next:
-//!   mixed, with the tempo change, the key steps and the score, and the way
-//!   to hear, and a dot for whether its transition is rendered yet; cut, and
-//!   why, with a way to analyse a track that is not; or played whole. Each
-//!   track still to come can be replaced or dropped, or pinned, which keeps
-//!   it from both, see `Session::pins`; from a pinned track, or the one
+//!   folded to three, and between each two how the one goes into the next,
+//!   as `Session::gap` reads it: mixed, with the tempo change, the key steps
+//!   and how well, *smooth*, *ok* or *risky*, and the way to hear, and a dot
+//!   for whether its transition is rendered yet; cut, and why, with a way to
+//!   analyse a track that is not; waiting on the mixer; or played whole.
+//!   Each track still to come can be replaced or dropped, or pinned, which
+//!   keeps it from both, see `Session::pins`; from a pinned track, or the one
 //!   playing, the tracks up to the next pin can be planned anew to arrive at
-//!   it, see `mix_edit::fill_between`; and
-//!   a track put into any gap, with the picker, see `mix_pick`: in a mix
-//!   segment through the mix's own edits, elsewhere with `Op::Place`. A
-//!   mixed gap's score, or a cut gap's *mix…*, opens the best few ways
-//!   between its two tracks, to choose one and how it is blended, see
-//!   `dj_ways`, and choosing one moves on to the next gap not planned yet.
-//!   Each gap shows the clock time it mixes, and the head where the planned
-//!   stretch ends, against an *end at* time kept on this device, see
-//!   `against_end_at`. *Rehearse* plays the previews of the next gaps back
-//!   to back. Candidates say how many ways lead on from them, see `onward`,
-//!   and *render ahead* has the server render up to the furthest planned
-//!   gap, see `Session::plan_until`. Under it, each track's tempo as it
-//!   plays, key and energy, and how far the run has pulled the track playing off its own tempo,
-//!   with a way back to it, see `dj_shape`. Filling between two pins works
-//!   across segments too, as `Op::Fill`. Each gap says whose plan it is, see
-//!   `planned`, and *keep the next N as planned* picks the way each of the
-//!   server's gaps that mix by now, see `keep_op`, in one edit.
-//!   Across the page on a wide screen, down it on a phone.
-//! - **Candidates**: the shelf of what mixes best out of the track before
-//!   the gap chosen in the timeline, the gap after the track playing unless
-//!   another is clicked, see `dj_shelf`. Its tracks drag onto any gap of the
-//!   timeline, which shows how well they would go in there as the queue
-//!   does, see `mix_drag`.
+//!   it, see `mix_edit::fill_between`, across segments too, as `Op::Fill`;
+//!   and a track put into any gap, with the picker, see `mix_pick`: in a mix
+//!   segment through the mix's own edits, elsewhere with `Op::Place`. A mixed
+//!   gap's level, or a cut gap's *mix…*, opens the best few ways between its
+//!   two tracks, to choose one and how it is blended, see `dj_ways`, and
+//!   choosing one moves on to the next gap not planned yet. Each gap shows
+//!   the clock time it mixes, and the head when the shown stretch ends.
+//!   Under it, each track's tempo as it plays, key and energy, and how far
+//!   the run has pulled the track playing off its own tempo, with a way back
+//!   to it, see `dj_shape`. Across the page on a wide screen, down it on a
+//!   phone. Tracks dragged onto a gap show how well they would go in there,
+//!   see `mix_drag`.
 //! - **Crate**: tracks kept to play at some point, each with the gap shown
 //!   it fits best and how well, to put there or drag onto a gap, see
 //!   `dj_crate`.
-//! - **Controls**: the mixed queue on or off, and its cut style, which
-//!   Settings has too, and undo, which takes back the last edit made from
-//!   here or the queue, last first, and says for a few seconds what it
-//!   undid or why it could not.
+//! - **Undo**, which takes back the last edit made from here, Live or the
+//!   queue, last first, and says for a few seconds what it undid or why it
+//!   could not.
+//!
+//! The mixed and cut style chips, the candidates shelf, rehearsing, *render
+//! ahead*, *keep the next N as planned*, whose plan each gap is and *end at*
+//! are gone from the screen: Live's *Mix this queue* and Auto take their
+//! place, and what Prep, part 2, may bring back is marked as kept for it.
 
 use super::dj_crate::Crate;
 use super::dj_shape::ShapeStrip;
@@ -652,7 +647,8 @@ pub fn DjScreen() -> Element {
     }
 }
 
-/// The Prep tab: the DJ view's timeline, picker, ways, shelf and crate.
+/// The Prep tab: the Now deck, the timeline, the picker, the ways and the
+/// crate, and undo.
 #[component]
 fn Prep() -> Element {
     let player = use_context::<Player>();

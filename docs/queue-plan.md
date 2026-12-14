@@ -619,18 +619,35 @@ The DJ view is now the Set screen (`View::Dj`, reached from the queue head's
 *Set ▸* chip), with two tabs, *Prep* and *Live*. Prep keeps the planning
 tools above; Live is for playing a night without looking at it much
 (`ui/live.rs`). While the Set screen shows, the queue panel steps aside. A
-queue that is not mixed offers one button, *Mix this queue*; Live assumes
-mixing.
+queue that is not mixed offers one button, *Mix this queue*, with Auto or a
+steer still lit beside it to put out. Live assumes mixing: lighting Auto or a
+steer, or sending a request, on a queue that is not mixed turns mixing on
+first (`live::mixed_first`), and the mixer then lays runs over a mix
+segment's rows, carrying its plan on. Other devices aside, the keepers
+leave a mix segment's rows alone while the queue is not mixed
+(`Session::holds_mix`): a swap inside it would break it into whole plays
+with nothing to lay them out again.
 
 - **Now and Next.** The track playing with its waveform and how long until it
-  mixes out, and the track after it with how it comes in. Next reads *mixed*
-  on a remote, which does not know whether the render is done, rather than
-  ready.
+  mixes out, and the track after it with how it comes in: *✓ ready* once
+  rendered, *rendering…* while it is or while the mixer has not laid the
+  queue out, *mixed* on a remote, which does not know whether the render is
+  done, and *cuts:* with the reason, *not mixed* when it plays whole. This
+  narrows the spec's first goal, acknowledged: Next has no waveform lined up
+  under Now, and Now's tempo and key are as the DJ view's deck shows them.
 - **Three transitions.** The next three gaps, each *smooth* (0.5 or better),
   *ok* (0.35, `MIN_TRANSITION`, or better) or *risky* (below that, a cut, or
-  a failed render), with a reason in words for ok and risky: key clash,
-  tempo, not analysed, no phrases fit. A gap the mixer has not yet spoken of
-  reads ok, not risky. Scores read as these three words everywhere now (the
+  a failed render, or played whole, *not mixed*), with a reason in words
+  for ok and risky: key clash, tempo, not analysed, no phrases fit, or
+  *weak blend* when the way's score alone is to blame. Each line reads
+  "Silence → Spirit Estuary · 23:13 · risky: key clash", a track of unknown
+  length counting four minutes towards the time. A gap the mixer has not
+  laid out for the queue as it is reads *mixing…*, with no level. One core
+  reader, `Session::gap`, says how every gap goes (mixed by a way, cut and
+  why, waiting, or whole) for the timeline, Live and Auto alike, and takes
+  the mixer's runs and cuts only from a layout made for the queue as it is
+  (`laid_for`), but for the way out of the track playing, which the player
+  goes on with meanwhile. Scores read as these three words everywhere now (the
   ways, the picker, saved mixes, the track page), through one helper in
   core; a zero onward count shows only as a *dead end* warning.
 - **Locks.** Nobody presses lock. A track put in by hand (request, picker,
@@ -639,16 +656,24 @@ mixing.
   `LOCK_AHEAD`, 600 seconds of play, from the one playing: the track playing,
   the next, and what is already rendered. While a track mixes out, the row
   after it counts as playing too. A track of unknown length counts as four
-  minutes. Albums, generated lists and mixes are not locked as a whole.
+  minutes, here, in the keepers' window and in a request's
+  (`Session::row_starts`). Albums, generated lists and mixes are not locked as a whole.
   Auto and steer never touch a locked row.
 - **Auto.** One switch in the session, shared by every device. On, the
   endless keeper carries the night on, and the `auto` keeper replaces an
   unlocked track whose way in is risky with the best track that bridges, via
   `Playback::edit` under a label, so the undo button names it. It judges only
-  a gap of a layout made for the queue as it is (`laid_for`), so it waits for
-  a fresh layout after each edit. When nothing better is found it leaves the
-  cut standing and does not ask again until the queue or the row playing
-  moves. A queue that is not mixed is left alone. An edit that lands after
+  a gap of a layout made for the queue as it is (`Session::gap`), so it waits
+  for a fresh layout after each edit; a way the stream does not say counts as
+  ok there, and nowhere else. It leaves cuts no swap can fix: picked, out of
+  a track playing whole, a run full, or for another track's analysis. It
+  swaps a gap at most once for each track played, leaving a gap it swapped
+  into and a track it put in until the row playing moves, and never offers
+  back a track it took out, so it does not swap one gap back and forth while
+  the mixer keeps cutting into its picks. When nothing better is found it
+  leaves the cut standing and does not ask again until the queue or the row
+  playing moves. A queue that is not mixed is left alone. Stopping the
+  endless queue stops Auto too. An edit that lands after
   the listener's own edit of the same rows is refused as stale and tried
   again on the next change.
 - **Steer.** *calmer*, *hold*, *more energy*, one lit or none, in the session
@@ -665,13 +690,15 @@ mixing.
   device.
 - **Mix now** brings Next in at the soonest way out `MIX_NOW_LEAD` ahead,
   17 seconds, measured against the server's renders (see the constant); when
-  it cannot, it says why beside the button.
+  it cannot, or an edit is under way, it says why beside the button.
 - **Request…** Searches for a track and puts it in the best gap after the
   lock horizon within about twenty minutes, by `/api/mix/fits`, and locks it;
   Live says where it landed. When nothing fits it goes in at the first gap
   after the horizon with a cut, and says so. The `Place` carries the queue
   version it was scored against, and is refused with "the queue changed while
-  asking, try again" if the queue moved.
+  asking, try again" if the queue moved. It is sent from the controls, not
+  the search, so closing the search while it is asked (*asking…*) never
+  drops it, and where it went is always said.
 - **Undo** is the server's stack in one button, with the label of what it
   undoes. A keeper's edit is undone first, labelled; the listener's earlier
   edit is then undone or refused with its reason.

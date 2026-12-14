@@ -14,9 +14,10 @@
 //! one line above the playing segment. Segments are the session's, see
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 //!
-//! How the tracks mix into each other, and what to mix where, is the DJ
-//! view's, see `dj`, which the head's "Set ▸" chip and a mix card open: the
-//! queue stays a list of segments. A mix card, opened, still says under each
+//! How the tracks mix into each other, and what to mix where, is the Set
+//! screen's, see `dj` and `live`, which the head's "Set ▸" chip and a mix
+//! card open, and beside which the queue steps aside: the queue stays a list
+//! of segments. A mix card, opened, still says under each
 //! row how it goes into the next, in a short line. Any row still to come can
 //! have a track picked for its place, and any gap after the track playing
 //! one put in it, from the row's menu, see `mix_pick`; a track dragged from
