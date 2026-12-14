@@ -851,11 +851,12 @@ optional day, a start, an end and a shape, and sends the slot and then the
 shape's curve. Opening a set tells the server (`POST /api/sets/{id}/opened`).
 
 - **Library → Sets.** A line a set: name, then "Sat 23:00–02:00 · 41 tracks
-  · 2 risky · rendering 40%", "Tonight" for a slot that is on, "ends 01:20 ·
+  · 2 risky · rendered to 00:04", "Tonight" for a slot that is on, "ends 01:20 ·
   40 min short" when it falls short. Actions: *Start set*, open, rename,
   duplicate (a copy named "<name> copy", starting again at revision 0),
   delete, and the DJ export. *New set* asks for a name, an optional day,
-  start and end, and a shape, and opens the set it makes in Prep. Former
+  start and end, and a shape, and opens the set it makes in Prep (*Create*
+  is off while one is on its way, whichever form asked). Former
   saved mixes are listed too and stay under *mixes*.
 - **Blocks.** Along the clock, a block a track: as wide as it plays, as
   tall as its energy, coloured by its key; the person's solid, Stelly's
@@ -869,10 +870,12 @@ shape's curve. Opening a set tells the server (`POST /api/sets/{id}/opened`).
   the curve and drafts the set again as one undo step. The shape select in
   the header does the same with a preset.
 - **The header.** "23:00–02:00 · 41 tracks · 2 risky · rendered to 23:48",
-  the shape, *Draft the set* or *Draft again* (showing the draft's progress
+  the shape, *Draft the set* or *Draft again* (showing the draft's progress,
+  how much of the slot is planned, chunk by chunk, with *cancel* beside it
   while it runs), *crate only*, undo, and the zoom: the whole night, an
   hour, about 20 minutes. The night fits the width without scrolling
-  sideways; the others scroll.
+  sideways; the others scroll. On a phone, a night whose transition bars
+  would be closer than 8 px opens on the hour until a zoom is chosen.
 - **Undo.** The last 20 edits to the set, kept in the app per open set. A
   swapped track's place and remove, and a draft, are one step. Undoing sends
   the document as it was as a `Replace` against the revision now, so it is
@@ -896,9 +899,14 @@ shape's curve. Opening a set tells the server (`POST /api/sets/{id}/opened`).
   in (`/api/mix/fits`), and goes in where it is let go.
 - **The crate.** Beside the timeline, each crate track says where it is:
   "pinned 23:40", "pinned 23:40 · not in the set" when the draft could not
-  use it, "plays 00:10" when the draft put it in, "fits ~00:30" for a loose
-  one (weighed against the set's gaps for the first few only), *doesn't fit*.
-  Pin a time, unpin, take out, or search under it to add more. Beside the
+  use it, "plays 00:10" when the draft put it in, "not in the set · fits
+  ~00:30" for a loose one (weighed against the set's gaps for the first few
+  only), *doesn't fit*. Pin a time (any form a time input gives; one outside
+  the slot is said as "22:50 is outside 23:00–02:00"), unpin, take out, or
+  search above it to add more, each song once with its tempo, key and
+  energy. Swapping out one of the person's picks says so in the picker,
+  which lists each candidate's energy against the curve there, those near
+  it first. Beside the
   timeline on a wide window, below it on a narrow one.
 
 ### Readiness
@@ -922,7 +930,9 @@ analysed, or analysed again since), is tried again after 10 minutes, then
 20, doubling to two hours, and the set's line says "can't render: …". The
 set list and Prep's header say how far it is ready: the stretch from its
 start that is rendered or plays as plain rows, in seconds, over its length,
-"rendering 40%", "rendered to 23:48".
+both as "rendered to 23:48", "waiting to render" before any of it is or
+when the set changed since the keeper looked, nothing for a set with no
+tracks. What the keeper saw is said only of the set as it is now.
 
 Only sets that have been opened as one are rendered: one made or copied, or
 opened in Prep, which stamps it with `POST /api/sets/{id}/opened`; a former
