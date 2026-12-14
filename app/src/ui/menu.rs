@@ -253,6 +253,9 @@ fn ShelfTrackItems(index: usize) -> Element {
             "Add to queue"
         }
         CrateItem { track: track.clone() }
+        if in_space {
+            super::sets::AddToSet { track_id: track.id }
+        }
         // A click on the row plays it, so the page is reached from here.
         button {
             class: "menu-item",
@@ -929,6 +932,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             "Add to queue"
         }
         CrateItem { track: track.clone() }
+        super::sets::AddToSet { track_id }
 
         // The navigation verbs. These used to fire on their own the moment
         // anything was selected, which is why they are spelled out here:

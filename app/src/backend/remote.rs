@@ -6,10 +6,11 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixOnward, MixOnwardRequest, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetEditRequest, SetSummary, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
+use stelly_core::sets::SetDoc;
 use crate::catalogue::{Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack, SearchResults};
 use crate::logbuffer::LogBuffer;
 use anyhow::{Context, Result};
@@ -921,6 +922,40 @@ impl Remote {
 
     pub async fn delete_mix(&self, id: i64) -> Result<()> {
         let path = format!("/api/mixes/{id}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// Every set of this account's, old saved mixes among them, the next one
+    /// to be played first.
+    pub async fn sets(&self) -> Result<Vec<SetSummary>> {
+        self.get("/api/sets").await
+    }
+
+    /// One set, its whole document.
+    pub async fn set(&self, id: i64) -> Result<SetDoc> {
+        self.get(&format!("/api/sets/{id}")).await
+    }
+
+    /// A new set, drafted from nothing yet: its slot, and its curve from the
+    /// shape.
+    pub async fn new_set(&self, set: &NewSet) -> Result<SetDoc> {
+        self.post("/api/sets", set).await
+    }
+
+    /// One edit of a set, made against the revision last seen. A set that
+    /// has moved on since answers with an error, and the caller loads it again.
+    pub async fn edit_set(&self, id: i64, request: &SetEditRequest) -> Result<SetDoc> {
+        self.post(&format!("/api/sets/{id}/edit"), request).await
+    }
+
+    /// A copy of a set under a name of its own.
+    pub async fn duplicate_set(&self, id: i64) -> Result<SetDoc> {
+        self.post(&format!("/api/sets/{id}/duplicate"), &serde_json::json!({})).await
+    }
+
+    pub async fn delete_set(&self, id: i64) -> Result<()> {
+        let path = format!("/api/sets/{id}");
         self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
         Ok(())
     }
