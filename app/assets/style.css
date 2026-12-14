@@ -2446,7 +2446,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-next .dj-now-head { align-items: flex-start; }
 .live-state { flex: none; font-size: 15px; font-weight: 600; }
 .live-state.ready { color: var(--path-a); }
-.live-state.rendering { color: var(--accent); }
+.live-state.rendering, .live-state.mixed { color: var(--accent); }
 .live-state.cuts { color: var(--danger); max-width: 45%; text-align: right; }
 .live-coming { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel); }
 .live-coming ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }

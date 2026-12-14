@@ -14,13 +14,13 @@
 //! A queue that nothing mixes shows only the decks and *Mix this queue*,
 //! see `needs_mixing`.
 
-use super::dj::{clock_at, local_seconds, mix_times, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
+use super::dj::{clock_at, link, local_seconds, mix_times, plan_ends, ready, use_undone, Link, MixNow, NowDeck, Ready, Tab, AIM, TAB};
 use super::player::{request, set_auto, set_mixed, set_steer, undo_edit, Player};
 use super::{icons, Cover};
 use crate::api::SpaceSort;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Session, Steer, STEER_AHEAD};
+use crate::session::{Command, Op, Session, Steer, STEER_AHEAD};
 use dioxus::prelude::*;
 use stelly_core::mixing::{level, level_why, Level, OK_FROM};
 
@@ -70,6 +70,9 @@ pub fn coming_up(session: &Session, position: f64, n: usize) -> Vec<ComingUp> {
 pub enum NextState {
     Ready,
     Rendering,
+    /// Mixed into it on a stream this device does not follow: whether it
+    /// is ready only the device playing it knows.
+    Mixed,
     /// Cut into it, for this reason.
     Cuts(String),
 }
@@ -79,10 +82,12 @@ pub enum NextState {
 pub fn next_state(session: &Session, rendered: Option<f64>) -> NextState {
     match ready(session, session.index, rendered) {
         Ready::Rendering => NextState::Rendering,
+        Ready::Unknown => NextState::Mixed,
         Ready::Cut(why) => NextState::Cuts(why.words().to_string()),
-        // Rendered, or played whole into it; or mixed on a stream this
-        // device does not follow, which the one playing it keeps ahead of.
-        Ready::Rendered | Ready::Unknown | Ready::Plain => NextState::Ready,
+        // The server has not said how the mixed queue goes on yet.
+        Ready::Plain if link(session, session.index) == Some(Link::Waiting) => NextState::Rendering,
+        // Rendered, or played whole into it.
+        Ready::Rendered | Ready::Plain => NextState::Ready,
     }
 }
 
@@ -128,6 +133,15 @@ pub fn request_rows(session: &Session, position: f64) -> Vec<usize> {
         .zip(times)
         .map_while(|(row, at)| at.filter(|at| *at <= STEER_AHEAD).map(|_| row + 1))
         .collect()
+}
+
+/// The place to send for a request of `track`, weighed by `fits` on
+/// `scored`, the session as the gaps were asked of, and whether it mixes
+/// there. Stamped with that session's queue version, so that a queue
+/// changed since, by Auto, Steer or another device, refuses it as stale.
+pub fn request_command(scored: &Session, position: f64, track: RemoteTrack, fits: &[(usize, f64)]) -> (Command, bool) {
+    let (at, mixes) = request_spot(scored, position, fits);
+    (Command { queue_version: scored.queue_version, op: Op::Place { track, at, replace: false } }, mixes)
 }
 
 /// Where a request went, put in at row `at` of `session` as it was just
@@ -221,6 +235,7 @@ fn NextDeck(track: RemoteTrack) -> Element {
     let (state, class) = match next_state(&session, rendered) {
         NextState::Ready => ("\u{2713} ready".to_string(), "ready"),
         NextState::Rendering => ("rendering\u{2026}".to_string(), "rendering"),
+        NextState::Mixed => ("mixed".to_string(), "mixed"),
         NextState::Cuts(why) => (format!("cuts: {why}"), "cuts"),
     };
     let shape = brief.read().clone().flatten().map(|brief| {
@@ -545,6 +560,38 @@ mod tests {
         };
         assert_eq!(next_state(&session, Some(130.0)), NextState::Ready);
         assert_eq!(next_state(&session, Some(40.0)), NextState::Rendering);
+    }
+
+    #[test]
+    fn next_state_says_rendering_or_mixed_when_it_does_not_know() {
+        // A mixed queue the server has not said of yet.
+        let session = Session { queue: queue(1..=3), mixed: true, ..Session::default() };
+        assert_eq!(next_state(&session, None), NextState::Rendering);
+        // Mixed on a stream this device does not follow: it mixes, but
+        // whether it is ready only the device playing knows.
+        let session = Session {
+            queue: queue(1..=3),
+            mixing: vec![stream(&[1, 2, 3], &[way(2, 0.7), way(3, 0.7)])],
+            mixed: true,
+            ..Session::default()
+        };
+        assert_eq!(next_state(&session, None), NextState::Mixed);
+        // Played whole into it, the queue not mixed: nothing to wait for.
+        let session = Session { queue: queue(1..=3), ..Session::default() };
+        assert_eq!(next_state(&session, None), NextState::Ready);
+    }
+
+    #[test]
+    fn a_request_is_sent_against_the_queue_it_was_weighed_on() {
+        let mut session = six();
+        session.queue_version = 7;
+        let (command, mixes) = request_command(&session, 0.0, track(9), &[(4, 0.6)]);
+        assert_eq!(command.queue_version, 7, "the version scored, not the one current when it is sent");
+        assert_eq!(command.op, Op::Place { track: track(9), at: 4, replace: false });
+        assert!(mixes);
+        let (command, mixes) = request_command(&session, 0.0, track(9), &[]);
+        assert_eq!((command.queue_version, mixes), (7, false));
+        assert_eq!(command.op, Op::Place { track: track(9), at: 3, replace: false });
     }
 
     #[test]

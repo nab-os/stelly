@@ -342,7 +342,14 @@ static MIRROR: LazyLock<Mutex<Mirror>> = LazyLock::new(Default::default);
 
 /// Where commands wait to be sent, one at a time, so they reach the server in
 /// the order they were made.
-static OUTBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Command>>> = Mutex::new(None);
+static OUTBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Sending>>> = Mutex::new(None);
+
+/// A command on its way to the server, and where to say what came of it,
+/// for an edit that waits on that: taken, or why not.
+type Sending = (Command, Option<tokio::sync::oneshot::Sender<Result<(), String>>>);
+
+/// What a refused edit says when the queue it named rows of has changed.
+const QUEUE_CHANGED: &str = "the queue changed while asking, try again";
 
 fn mirror() -> MutexGuard<'static, Mirror> {
     MIRROR.lock().unwrap_or_else(|e| e.into_inner())
@@ -365,17 +372,61 @@ fn commit(player: Player, op: Op) {
     };
 
     if let Some(command) = command {
-        let sent = OUTBOX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|outbox| outbox.send(command).is_ok());
-        if !sent {
-            let mut mirror = mirror();
-            mirror.pending = mirror.pending.saturating_sub(1);
-        }
+        send((command, None));
     }
     show(player);
+}
+
+/// Hand a command to the outbox, `pending` counted back down when there is
+/// none to take it. Whether it was taken.
+fn send(sending: Sending) -> bool {
+    let sent = OUTBOX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|outbox| outbox.send(sending).is_ok());
+    if !sent {
+        let mut mirror = mirror();
+        mirror.pending = mirror.pending.saturating_sub(1);
+    }
+    sent
+}
+
+/// Commit `command`, an edit the listener can undo, called `label`, against
+/// the queue at its own `queue_version` rather than this copy's: refused,
+/// and nothing changed, when the queue has moved on since, here or on the
+/// server, and that said. Waits for the server's answer.
+async fn commit_undoable_at(player: Player, command: Command, label: String) -> Result<(), String> {
+    let Command { queue_version, op } = command;
+    let (sending, answer) = {
+        let mut mirror = mirror();
+        let before = mirror.session().clone();
+        if before.queue_version != queue_version {
+            return Err(QUEUE_CHANGED.into());
+        }
+        let op = match super::mix_edit::undo_of(&before, &op, label).filter(|_| !mirror.edit_refused) {
+            Some(undo) => Op::Edit { edit: Box::new(op), undo },
+            None => op,
+        };
+        let me = mirror.me;
+        mirror.clocked.apply(op.clone(), queue_version, me).map_err(|_| QUEUE_CHANGED.to_string())?;
+        if mirror.shared {
+            mirror.pending += 1;
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            (Some((Command { queue_version, op }, Some(reply))), Some(answer))
+        } else {
+            (None, None)
+        }
+    };
+    let sent = sending.is_none_or(send);
+    show(player);
+    if !sent {
+        return Err("not connected to the server".into());
+    }
+    match answer {
+        Some(answer) => answer.await.unwrap_or(Ok(())),
+        None => Ok(()),
+    }
 }
 
 /// Commit `op` as an edit the listener can undo, called `label` on the undo
@@ -1592,7 +1643,9 @@ pub fn set_steer(player: Player, steer: Option<Steer>) {
 /// put in by hand, it is locked there. Says where it went: "plays at 23:42,
 /// after Silence", `now` being the clock in seconds since midnight.
 pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Result<String, String> {
-    let session = player.peek_session();
+    // The whole session, its queue version with it: the place is sent
+    // against the queue its gaps were weighed on.
+    let session = mirror().session().clone();
     let position = player.position.peek().0;
     let rows = super::live::request_rows(&session, position);
     let spots: Vec<MixSpot> = rows
@@ -1611,14 +1664,11 @@ pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Re
         .zip(&rows)
         .map(|((fit, spot), &row)| (row, if fit.fits(spot.from.is_some(), spot.to.is_some()) { fit.score } else { 0.0 }))
         .collect();
-    // Weighed against the session as it is now: the queue may have moved on
-    // while the server was asked.
-    let session = player.peek_session();
-    let position = player.position.peek().0;
-    let (at, mixes) = super::live::request_spot(&session, position, &scored);
-    let words = super::live::request_words(&session, position, now, at, mixes);
     let label = format!("request {}", track.title);
-    place_at(player, track, at, false, label);
+    let (command, mixes) = super::live::request_command(&session, position, track, &scored);
+    let Op::Place { at, .. } = command.op else { unreachable!("a request is a place") };
+    let words = super::live::request_words(&session, position, now, at, mixes);
+    commit_undoable_at(player, command, label).await?;
     Ok(words)
 }
 
@@ -2309,7 +2359,7 @@ pub fn use_session(player: Player) {
                 ..Mirror::default()
             };
         }
-        let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Command>();
+        let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
         *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()) = Some(outbox);
 
         // Last time's queue and track, so the bar is not empty until the
@@ -2337,7 +2387,7 @@ pub fn use_session(player: Player) {
 
         spawn(async move {
             let mut status = player.status;
-            while let Some(command) = commands.recv().await {
+            while let Some((command, reply)) = commands.recv().await {
                 let mut sent = backend().session_command(&command).await;
                 if let Some(bare) = bare_edit(&command, &sent) {
                     mirror().edit_refused = true;
@@ -2352,6 +2402,12 @@ pub fn use_session(player: Player) {
                     mirror.volume_refused = true;
                 }
                 drop(mirror);
+                let came = match &sent {
+                    Ok(Sent::Applied) => Ok(()),
+                    Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
+                    Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
+                    Err(err) => Err(format!("{err:#}")),
+                };
                 match sent {
                     Ok(Sent::Applied) => {}
                     Ok(Sent::Stale) => catch_up(player).await,
@@ -2364,6 +2420,9 @@ pub fn use_session(player: Player) {
                         status.set(Some(format!("{err:#}")));
                         catch_up(player).await;
                     }
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(came);
                 }
             }
         });
