@@ -823,7 +823,9 @@ pub struct SetSummary {
     /// Transitions that are risky, a cut among them.
     pub risky: usize,
     /// How much of the set is ready to play, 0..1, from its start: what is
-    /// rendered and what plays as plain rows; none while nothing is asked.
+    /// rendered and what plays as plain rows, of the set as it is now: 0
+    /// while it waits for its turn; none for a set with no tracks, or one
+    /// not rendered ahead.
     pub render: Option<f32>,
     /// Why a piece of it can't be rendered, when one can't.
     #[serde(skip_serializing_if = "Option::is_none")]

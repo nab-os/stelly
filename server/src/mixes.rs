@@ -302,6 +302,7 @@ fn risky_of(doc: &SetDoc) -> usize {
 }
 
 fn summary(doc: &SetDoc) -> SetSummary {
+    let (render, render_failed) = crate::set_renders::readiness(doc, crate::likes::now());
     SetSummary {
         id: doc.id,
         name: doc.name.clone(),
@@ -309,8 +310,8 @@ fn summary(doc: &SetDoc) -> SetSummary {
         tracks: doc.tracks.len(),
         seconds: seconds_of(doc),
         risky: risky_of(doc),
-        render: crate::set_renders::progress(doc.id),
-        render_failed: crate::set_renders::failure(doc.id),
+        render,
+        render_failed,
         short_by: doc.short_by,
         created_at: doc.created_at,
     }
