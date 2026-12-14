@@ -25,14 +25,20 @@
 //! out again. The swap lands only while the row is still unlocked and Auto
 //! still on, see `Playback::edit_if`, the listener having maybe played on
 //! while the track was being found.
+//!
+//! While a started set's curve leads, see `Session::curve_energy`, the
+//! track is found among those that hold the energy the curve asks for where
+//! the row plays, `Recipe::Steer` held there; only when none of them goes
+//! between its neighbours is it found among all.
 
 use crate::playback::Playback;
 use crate::AppState;
 use std::collections::HashSet;
 use std::future::Future;
+use stelly_core::api::{GenerateRequest, Recipe};
 use stelly_core::catalogue::RemoteTrack;
 use stelly_core::mixing::{level, CutWhy, Level, OK_FROM};
-use stelly_core::session::{Gap, Op, Session, STEER_AHEAD};
+use stelly_core::session::{Gap, Op, Session, Steer, STEER_AHEAD};
 
 /// How far a tempo may move, in percent, as `/api/mix/between` lets it by
 /// default.
@@ -42,22 +48,64 @@ const STRETCH: f64 = 6.0;
 /// taken.
 const BRIDGES: usize = 10;
 
+/// How many tracks near a set's curve are weighed as bridges.
+const NEAR_THE_CURVE: usize = 40;
+
+/// The artist penalty, the app's default, as the other keepers use.
+const PENALTY: f32 = 0.10;
+
 /// What Auto needs from the rest of the server, which its tests stand in
 /// for.
 pub(crate) trait AutoHands: Sync {
     /// The track that goes best between `before` and `after`, or after
     /// `before` when nothing follows, none of `exclude`, with how well, see
-    /// `bridges::combined`; none when nothing goes there.
-    fn bridge(&self, before: i64, after: Option<i64>, exclude: Vec<i64>) -> impl Future<Output = Option<(RemoteTrack, f64)>> + Send;
+    /// `bridges::combined`; none when nothing goes there. With `near`, one
+    /// of the tracks that recipe walks to when any of them goes there.
+    fn bridge(
+        &self,
+        before: i64,
+        after: Option<i64>,
+        exclude: Vec<i64>,
+        near: Option<Recipe>,
+    ) -> impl Future<Output = Option<(RemoteTrack, f64)>> + Send;
+    /// Unix seconds now, the clock a set's curve is read by.
+    fn now(&self) -> i64 {
+        crate::likes::now()
+    }
 }
 
-/// The server's own hands.
+/// The server's own hands, for one listener.
 struct Server {
     state: AppState,
+    user_id: i64,
 }
 
 impl AutoHands for Server {
-    async fn bridge(&self, before: i64, after: Option<i64>, exclude: Vec<i64>) -> Option<(RemoteTrack, f64)> {
+    async fn bridge(&self, before: i64, after: Option<i64>, exclude: Vec<i64>, near: Option<Recipe>) -> Option<(RemoteTrack, f64)> {
+        if let Some(recipe) = near {
+            let request = GenerateRequest {
+                recipe,
+                count: NEAR_THE_CURVE,
+                penalty: PENALTY,
+                weights: self.state.hub.tuning(self.user_id).await.unwrap_or_default(),
+                exclude: exclude.clone(),
+            };
+            let walked = crate::routes::generate_for(&self.state, self.user_id, request).await;
+            let only: Vec<i64> = walked.map(|steps| steps.iter().map(|step| step.track.track_id).collect()).unwrap_or_default();
+            if !only.is_empty() {
+                if let Some(found) = self.bridged(before, after, exclude.clone(), Some(only)).await {
+                    return Some(found);
+                }
+            }
+        }
+        self.bridged(before, after, exclude, None).await
+    }
+}
+
+impl Server {
+    /// `bridge` among `only`, the best of them, or among all.
+    async fn bridged(&self, before: i64, after: Option<i64>, exclude: Vec<i64>, only: Option<Vec<i64>>) -> Option<(RemoteTrack, f64)> {
+        let among = only.is_some();
         let service = self.state.hub.mix().clone();
         let mix = service.mix().await.ok()?;
         let ask = crate::bridges::Ask {
@@ -66,7 +114,7 @@ impl AutoHands for Server {
             stretch: STRETCH,
             limit: BRIDGES,
             except: exclude.into_iter().collect(),
-            only: None,
+            only,
         };
         let found = tokio::task::spawn_blocking(move || {
             let scale = service.scale(&mix);
@@ -75,7 +123,7 @@ impl AutoHands for Server {
         .await
         .ok()?
         .ok()?;
-        let scored: Vec<(i64, f64)> = found
+        let mut scored: Vec<(i64, f64)> = found
             .iter()
             .filter(|bridge| bridge.fits(true, after.is_some()))
             .map(|bridge| {
@@ -83,6 +131,10 @@ impl AutoHands for Server {
                 (bridge.track_id, score)
             })
             .collect();
+        // Those asked for come in the walk's order, not ranked.
+        if among {
+            scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+        }
         let ids: Vec<i64> = scored.iter().map(|(id, _)| *id).collect();
         let rows = crate::routes::on_space(&self.state, move |space| space.tracks(&ids)).await.ok()?;
         scored.into_iter().find_map(|(id, score)| {
@@ -100,7 +152,7 @@ pub fn keep(state: AppState, user_id: i64) {
         return;
     }
     tokio::spawn(async move {
-        run(&playback, &Server { state }).await;
+        run(&playback, &Server { state, user_id }).await;
         playback.release_auto();
     });
 }
@@ -130,7 +182,11 @@ pub(crate) async fn run(playback: &Playback, hands: &impl AutoHands) {
             let after = session.queue.get(row + 1).map(|track| track.id);
             let mut exclude: Vec<i64> = session.queue.iter().map(|track| track.id).collect();
             exclude.extend(swaps.removed.iter().filter(|id| !exclude.contains(id)).collect::<Vec<_>>());
-            let found = hands.bridge(before.id, after, exclude).await;
+            // A set's curve where the row plays.
+            let starts = session.row_starts(session.position);
+            let energy = session.curve_energy(hands.now(), starts.get(row - session.index).copied().unwrap_or(0.0));
+            let near = energy.map(|energy| Recipe::Steer { seed: before.id, steer: Steer::Hold, from_energy: Some(energy) });
+            let found = hands.bridge(before.id, after, exclude, near).await;
             let landed = match found {
                 Some((track, score)) if score >= OK_FROM => {
                     let new = track.id;
@@ -282,6 +338,10 @@ mod tests {
     struct Fake {
         score: Option<f64>,
         asked: Mutex<Vec<Asked>>,
+        /// What each bridge was asked to be near.
+        near: Mutex<Vec<Option<Recipe>>>,
+        /// The clock, when the test sets it.
+        now: Option<i64>,
         meanwhile: Mutex<Option<Meanwhile>>,
     }
 
@@ -296,7 +356,8 @@ mod tests {
     }
 
     impl AutoHands for Fake {
-        async fn bridge(&self, before: i64, after: Option<i64>, exclude: Vec<i64>) -> Option<(RemoteTrack, f64)> {
+        async fn bridge(&self, before: i64, after: Option<i64>, exclude: Vec<i64>, near: Option<Recipe>) -> Option<(RemoteTrack, f64)> {
+            self.near.lock().unwrap().push(near);
             let n = {
                 let mut asked = self.asked.lock().unwrap();
                 asked.push((before, after, exclude));
@@ -306,6 +367,10 @@ mod tests {
                 meanwhile();
             }
             Some((track(100 + n), self.score?))
+        }
+
+        fn now(&self) -> i64 {
+            self.now.unwrap_or_else(crate::likes::now)
         }
     }
 
@@ -398,6 +463,53 @@ mod tests {
         // Off, it stops.
         send(&playback, Op::Auto { on: false });
         tokio::time::timeout(Duration::from_secs(1), keeper).await.expect("it stops").unwrap();
+    }
+
+    #[tokio::test]
+    async fn auto_swaps_in_tracks_near_the_curve() {
+        use stelly_core::session::{Playing, SetPiece};
+        use stelly_core::sets::{Curve, Shape, Slot};
+        let curve = Curve::preset(Shape::TwoPeaks);
+        // 23:00 on 2026-12-14, UTC, to 02:00.
+        let slot_start = 20_801 * 86_400 + 23 * 3600;
+        let set = |slot: bool| {
+            let playback = Playback::new();
+            let playing = Playing {
+                id: 3,
+                name: "Friday".into(),
+                slot: slot.then(|| Slot { date: Some("2026-12-14".into()), start: 23 * 60, end: 2 * 60, utc_offset: 0 }),
+                curve: Some(curve.clone()),
+                ..Playing::default()
+            };
+            let pieces = (1..=7).map(|id| SetPiece { tracks: vec![track(id)], kind: None }).collect();
+            // Open: 4 and 5.
+            send(&playback, Op::StartSet { playing, pieces, locked: vec![1, 2, 3, 6, 7] });
+            send(&playback, Op::Pause);
+            send(&playback, Op::Mixed { on: true });
+            cuts(&playback, &[(3, CutWhy::Tempo)]);
+            playback
+        };
+        // Row 3 plays 900 seconds on: at 00:30, half way through the slot.
+        let now = slot_start + 5400 - 900;
+        let playback = set(true);
+        let fake = Arc::new(Fake { now: Some(now), ..Fake::scoring(0.6) });
+        let _keeper = auto(&playback, &fake).await;
+        let near = Recipe::Steer { seed: 3, steer: Steer::Hold, from_energy: Some(curve.at(0.5)) };
+        assert_eq!(fake.near.lock().unwrap().clone(), vec![Some(near)]);
+        assert_eq!(ids(&playback), vec![1, 2, 3, 101, 5, 6, 7]);
+
+        // A lit steer leads instead: Auto bridges as it always has.
+        let playback = set(true);
+        send(&playback, Op::Steer { steer: Some(Steer::Calmer) });
+        let fake = Arc::new(Fake { now: Some(now), ..Fake::scoring(0.6) });
+        let _keeper = auto(&playback, &fake).await;
+        assert_eq!(fake.near.lock().unwrap().first(), Some(&None));
+
+        // No slot, no curve to follow.
+        let playback = set(false);
+        let fake = Arc::new(Fake { now: Some(now), ..Fake::scoring(0.6) });
+        let _keeper = auto(&playback, &fake).await;
+        assert_eq!(fake.near.lock().unwrap().clone(), vec![None]);
     }
 
     #[tokio::test]

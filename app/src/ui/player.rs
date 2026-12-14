@@ -12,7 +12,9 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Session, Steer, Update};
+use crate::session::{
+    length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Steer, Update,
+};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -36,6 +38,8 @@ pub struct Player {
     /// energy, see `Session::auto` and `Session::steer`.
     pub auto: Signal<bool>,
     pub steer: Signal<Option<Steer>>,
+    /// The saved set started in Live, see `Session::set`.
+    pub set: Signal<Option<Playing>>,
     /// The runs the server mixed and the tracks it cuts out of, see
     /// `Session::mixing`.
     pub mixing: Signal<Vec<MixRun>>,
@@ -135,6 +139,7 @@ impl Player {
             mixed: *self.mixed.read(),
             auto: *self.auto.read(),
             steer: *self.steer.read(),
+            set: self.set.read().clone(),
             index: *self.index.read(),
             position: self.position.peek().0,
             queue_version: self.laid.read().0,
@@ -160,6 +165,7 @@ impl Player {
             mixed: *self.mixed.peek(),
             auto: *self.auto.peek(),
             steer: *self.steer.peek(),
+            set: self.set.peek().clone(),
             index: *self.index.peek(),
             position: self.position.peek().0,
             queue_version: self.laid.peek().0,
@@ -606,6 +612,7 @@ fn show(mut player: Player) {
     set_if_changed(player.cut, session.cut);
     set_if_changed(player.auto, session.auto);
     set_if_changed(player.steer, session.steer);
+    set_if_changed(player.set, session.set.clone());
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
     set_if_changed(player.picks, session.picks.clone());
@@ -1654,6 +1661,17 @@ pub fn set_steer(player: Player, steer: Option<Steer>) {
     for op in super::live::mixed_first(&session, Op::Steer { steer }) {
         commit(player, op);
     }
+}
+
+/// Start a saved set: `pieces` become the queue, played from the first,
+/// and `locked` its tracks not marked open, see `Op::StartSet`.
+pub fn start_set(player: Player, playing: Playing, pieces: Vec<SetPiece>, locked: Vec<i64>) {
+    commit(player, Op::StartSet { playing, pieces, locked });
+}
+
+/// Stop the set playing, the queue playing on, see `Op::EndSet`.
+pub fn end_set(player: Player) {
+    commit(player, Op::EndSet);
 }
 
 /// Put `track` in where it mixes best among the gaps after the lock row

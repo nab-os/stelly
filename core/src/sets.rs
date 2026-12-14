@@ -63,6 +63,25 @@ impl Slot {
         let today = (unix + i64::from(self.utc_offset) * 60).div_euclid(86_400);
         [today - 1, today].into_iter().find_map(|days| self.minute_from(days, unix))
     }
+
+    /// How far into the slot `unix` is, 0..1: 0 before it starts, 1 after
+    /// it ends. A slot without a day is the night's nearest `unix`, last
+    /// night's or tonight's, so a set running on past 02:00 is at its end
+    /// and one started at 22:00 at its start. `None` when the day can't be
+    /// read.
+    pub fn fraction_at(&self, unix: i64) -> Option<f32> {
+        let starts_of = |days: i64| days * 86_400 + i64::from(self.start) * 60 - i64::from(self.utc_offset) * 60;
+        let length = i64::from(self.length()) * 60;
+        let start = match self.date.as_deref() {
+            Some(date) => starts_of(days_from_date(date)?),
+            None => {
+                let today = (unix + i64::from(self.utc_offset) * 60).div_euclid(86_400);
+                let away = |start: i64| (start - unix).max(unix - start - length).max(0);
+                [today - 1, today].into_iter().map(starts_of).min_by_key(|&start| away(start))?
+            }
+        };
+        Some(((unix - start) as f32 / length as f32).clamp(0.0, 1.0))
+    }
 }
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date, `None` when it is not one.
@@ -455,6 +474,41 @@ pub fn render_runs(doc: &SetDoc) -> Vec<MixPlan> {
         }
     }
     runs
+}
+
+/// What *Start set* loads: the row of the set it starts at, the pieces from
+/// there on, see `render_runs`, and the tracks among them that are not open,
+/// which are locked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Starting {
+    pub from: usize,
+    pub runs: Vec<MixPlan>,
+    pub locked: Vec<i64>,
+}
+
+/// What starting `doc` at the unix time `unix` loads. Inside its slot it
+/// starts at the track that should be playing by then, see `starts`, from
+/// that track's beginning, and the rows before it are left out; the piece
+/// it starts in is cut there, the rest are as rendered ahead. Outside the
+/// slot, or without one, it starts at its first track.
+pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
+    let from = doc.slot.as_ref().and_then(|slot| slot.minute_now(unix)).map_or(0, |minute| {
+        let now = f64::from(minute) * 60.0;
+        starts(doc).iter().rposition(|&start| start <= now).unwrap_or(0)
+    });
+    let mut runs = Vec::new();
+    let mut row = 0;
+    for run in render_runs(doc) {
+        let (first, length) = (row, run.tracks.len());
+        row += length;
+        if first + length <= from {
+            continue;
+        }
+        let skip = from.saturating_sub(first);
+        runs.push(MixPlan { tracks: run.tracks[skip..].to_vec(), ways: run.ways[skip..].to_vec(), ..MixPlan::default() });
+    }
+    let locked = doc.tracks.iter().skip(from).filter(|row| !row.open).map(|row| row.id).collect();
+    Starting { from, runs, locked }
 }
 
 /// Each track's start in seconds from the slot's start, on the DJ view's

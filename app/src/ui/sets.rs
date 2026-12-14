@@ -6,14 +6,16 @@
 //! A saved mix is a set with no slot, so it is listed here too, reading
 //! without one; it also stays under *mixes*, where an older app finds it.
 
-use super::generate::{failure, Generator};
+use super::generate::{failure, mix_rows};
 use super::library::{Library, View};
 use super::mixes::length;
+use super::player::Player;
 use crate::backend::backend;
+use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use stelly_core::api::{NewSet, SetEditRequest, SetSummary};
-use stelly_core::sets::{SetEdit, Shape, Slot};
+use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary};
+use stelly_core::sets::{starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 /// A Sunday to Saturday, by days since 1970-01-01, a Thursday.
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -150,15 +152,75 @@ pub fn open_in_prep(id: i64) {
     library.go(View::Dj);
 }
 
-/// Start a set in Live. For now this plays the set's plan as a saved mix
-/// is played; starting it as a night is the Set screen's own.
-pub fn start_set(id: i64) {
-    let generator = consume_context::<Generator>();
+/// Start a set in Live: the set as saved now becomes the queue, one mix
+/// segment for each of its pieces, back to back, see `sets::starting`,
+/// started where the clock says inside its slot, its tracks not marked
+/// open locked; then Live is shown. `then` hears why not, when it can't.
+pub fn start_set(id: i64, then: impl FnOnce(Option<String>) + 'static) {
+    let player = consume_context::<Player>();
+    let library = consume_context::<Library>();
     spawn_forever(async move {
-        if let Ok(doc) = backend().set(id).await {
-            generator.replay(doc.name.clone(), doc.plan.clone(), None, |_| {});
+        match loaded(id).await {
+            Ok((playing, pieces, locked)) => {
+                super::player::start_set(player, playing, pieces, locked);
+                *super::dj::TAB.write() = super::dj::Tab::Live;
+                library.go(View::Dj);
+                then(None);
+            }
+            Err(err) => then(Some(failure(&err))),
         }
     });
+}
+
+/// What starting set `id` now loads: the set as started, its pieces, each
+/// of more than one track rendered as a mix, which finds the render made
+/// ahead of time for the same plan, and the tracks to lock.
+async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, Vec<i64>)> {
+    let doc = backend().set(id).await?;
+    if doc.tracks.is_empty() {
+        anyhow::bail!("the set has no tracks yet");
+    }
+    let starting = starting(&doc, now_unix());
+    let ids: Vec<i64> = starting.runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
+    let mut rows = mix_rows(&ids, &[]).await.into_iter();
+    let mut pieces = Vec::with_capacity(starting.runs.len());
+    for run in starting.runs {
+        let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
+        let kind = if run.tracks.len() > 1 {
+            let render = backend().mix_render(&run).await?;
+            Some(GroupKind::Mix(MixSegment {
+                from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
+                like: None,
+                key: render.key,
+                stream: render.stream,
+                seconds: render.seconds,
+                cues: render.tracks,
+                ways: run.ways,
+            }))
+        } else {
+            None
+        };
+        pieces.push(SetPiece { tracks, kind });
+    }
+    Ok((Playing::of(&doc), pieces, starting.locked))
+}
+
+/// The set kept of what played: `made`, the new set as the server made it,
+/// holding `plan`'s tracks in order and the ways they were mixed by, with
+/// no slot and no curve.
+fn as_played_doc(made: SetDoc, plan: MixPlan) -> SetDoc {
+    let tracks = plan.tracks.iter().map(|&id| SetTrack { id, ..SetTrack::default() }).collect();
+    SetDoc { slot: None, curve: None, tracks, plan, ..made }
+}
+
+/// Keep what played of a set as a new set called `name`, with no slot.
+/// Says what it was called.
+pub async fn keep_as_played(name: String, plan: MixPlan) -> anyhow::Result<String> {
+    let made = backend().new_set(&NewSet { name, slot: None, ..NewSet::default() }).await?;
+    let (id, revision) = (made.id, made.revision);
+    let doc = as_played_doc(made, plan);
+    let kept = backend().edit_set(id, &SetEditRequest { revision, edit: SetEdit::Replace { doc: Box::new(doc) } }).await?.done()?;
+    Ok(kept.name)
 }
 
 /// What became of the last thing done with a set: what to say, and whether
@@ -244,7 +306,16 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 span { class: "muted", "{words}" }
             }
             div { class: "actions",
-                button { class: "chip", title: "play the set", onclick: move |_| start_set(id), "Start set" }
+                button {
+                    class: "chip",
+                    title: "play the set in Live, from where the clock says",
+                    onclick: move |_| {
+                        let mut note = note;
+                        note.set(Some((id, ("starting…".into(), false))));
+                        start_set(id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+                    },
+                    "Start set"
+                }
                 button { class: "chip", onclick: move |_| open_in_prep(id), "open" }
                 button { class: "chip", onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "rename" }
                 button {
@@ -468,6 +539,32 @@ mod tests {
             h.parse::<u16>().unwrap() * 60 + m.parse::<u16>().unwrap()
         };
         Slot { date: date.map(str::to_string), start: minutes(start), end: minutes(end), utc_offset: 0 }
+    }
+
+    #[test]
+    fn as_played_saves_what_played() {
+        use stelly_core::api::MixWay;
+        // The new set as the server made it, from a shape.
+        let made = SetDoc {
+            id: 12,
+            name: "Friday as played".into(),
+            revision: 0,
+            curve: Some(stelly_core::sets::Curve::preset(Shape::default())),
+            created_at: 7,
+            ..SetDoc::default()
+        };
+        let way = MixWay { to: 2, score: 0.8, ..MixWay::default() };
+        let plan = MixPlan { tracks: vec![1, 2, 4], ways: vec![way], ..MixPlan::default() };
+        let doc = as_played_doc(made, plan.clone());
+        assert_eq!((doc.id, doc.name.as_str(), doc.created_at), (12, "Friday as played", 7));
+        assert!(doc.slot.is_none() && doc.curve.is_none(), "no slot: a record of the night");
+        assert_eq!(doc.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), vec![1, 2, 4]);
+        assert_eq!(doc.plan, plan);
+        // The edit that writes it keeps the plan as it is.
+        let mut saved = SetDoc { id: 12, ..SetDoc::default() };
+        saved.apply(SetEdit::Replace { doc: Box::new(doc) }).unwrap();
+        assert_eq!(saved.plan, plan);
+        assert_eq!(stelly_core::sets::render_runs(&saved).iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), vec![vec![1, 2], vec![4]]);
     }
 
     #[test]
