@@ -5,7 +5,9 @@
 //!
 //! The DJ view draws the track playing with it too, with the transition out
 //! of it laid over, see `Coming`, and, when the track plays from a stream,
-//! its line placed by the stream's seconds, see `Along`.
+//! its line placed by the stream's seconds, see `Along`. Prep's transition
+//! editor draws the ways between two tracks as mix points on both, see
+//! `WavePoint`.
 
 use super::player::Player;
 use crate::api::MixSummary;
@@ -85,6 +87,23 @@ pub fn incoming_start(out_at: (f64, f64), into_at: (f64, f64), ratio: f64) -> f6
     out_at.0 - into_at.0 * ratio
 }
 
+/// A way between the track and the one mixed into, drawn as a mark on
+/// each: where it mixes out of this one, its own seconds, and where it
+/// comes into the next, that one's. The marks of one way share a colour,
+/// and the chosen way's are drawn bolder.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WavePoint {
+    pub out: f64,
+    pub into: f64,
+    pub chosen: bool,
+}
+
+/// How many colours mix points take, `mix-point c0` and on.
+const POINT_COLOURS: usize = 4;
+
+/// How wide a mix point answers a click, of the waveform's width.
+const POINT_HIT: f64 = 0.012;
+
 /// How many tracks' peaks are kept: the track playing, the next and the few
 /// before, with room for the shelf's and the picker's.
 const PEAKS_KEPT: usize = 32;
@@ -160,6 +179,12 @@ pub fn MixWave(
     /// The track mixed into, drawn under it.
     #[props(default)]
     incoming: Option<Incoming>,
+    /// Ways to mix into the incoming track, marked on both.
+    #[props(default)]
+    points: Vec<WavePoint>,
+    /// A click on mix point `i` of `points`.
+    #[props(default)]
+    on_point: Option<EventHandler<usize>>,
 ) -> Element {
     let player = use_context::<Player>();
     let peaks = use_peaks(track_id);
@@ -234,6 +259,9 @@ pub fn MixWave(
                 if let Some(at) = swap {
                     line { class: "swap", x1: "{at}", x2: "{at}", y1: "0", y2: "100" }
                 }
+                for (i, point) in points.iter().enumerate() {
+                    PointMark { key: "{i}", i, at: x(point.out), chosen: point.chosen, hit: columns as f64 * POINT_HIT, on_point }
+                }
             }
             if let Some((left, _)) = came {
                 span { class: "mix-wave-tag came", style: "left: {left / columns as f64 * 100.0:.3}%", "came in" }
@@ -255,7 +283,7 @@ pub fn MixWave(
         }
         if let Some(incoming) = incoming {
             for incoming in std::iter::once(incoming) {
-                IncomingLane { key: "{incoming.track_id}", incoming, seconds, window: coming.window }
+                IncomingLane { key: "{incoming.track_id}", incoming, seconds, window: coming.window, points: points.clone(), on_point }
             }
         }
         div { class: "mix-wave-legend muted",
@@ -276,11 +304,38 @@ pub fn MixWave(
     }
 }
 
+/// A mix point's mark at `at` along the drawing, `hit` wide to click.
+#[component]
+fn PointMark(i: usize, at: f64, chosen: bool, hit: f64, on_point: Option<EventHandler<usize>>) -> Element {
+    let colour = i % POINT_COLOURS;
+    rsx! {
+        g {
+            class: if chosen { "mix-point c{colour} chosen" } else { "mix-point c{colour}" },
+            onclick: move |event: Event<MouseData>| {
+                event.stop_propagation();
+                if let Some(on_point) = on_point {
+                    on_point.call(i);
+                }
+            },
+            title { if chosen { "the mix point chosen" } else { "mix here instead" } }
+            rect { class: "mix-point-hit", x: "{at - hit / 2.0}", y: "0", width: "{hit}", height: "100" }
+            line { x1: "{at}", x2: "{at}", y1: "0", y2: "100" }
+        }
+    }
+}
+
 /// The incoming track's lane under the outgoing waveform, thinner, on the
 /// outgoing track's time axis: `seconds` long, with the transition `window`
-/// shaded across it as across the lane above.
+/// shaded across it as across the lane above, and the mix points' marks in
+/// its own seconds.
 #[component]
-fn IncomingLane(incoming: Incoming, seconds: f64, window: Option<(f64, f64)>) -> Element {
+fn IncomingLane(
+    incoming: Incoming,
+    seconds: f64,
+    window: Option<(f64, f64)>,
+    #[props(default)] points: Vec<WavePoint>,
+    #[props(default)] on_point: Option<EventHandler<usize>>,
+) -> Element {
     let peaks = use_peaks(incoming.track_id);
     let drawn = use_memo(move || match &*peaks.read() {
         Some(Ok(peaks)) => Some(strokes(peaks)),
@@ -304,6 +359,11 @@ fn IncomingLane(incoming: Incoming, seconds: f64, window: Option<(f64, f64)>) ->
                         path { class: "peak", d: "{drawn.peaks}" }
                         path { class: "rms", d: "{drawn.rms}" }
                     }
+                }
+                // Each way's point in this track's own seconds, where it
+                // lies as the lane is lined up.
+                for (i, point) in points.iter().enumerate() {
+                    PointMark { key: "{i}", i, at: start + x(point.into * incoming.ratio), chosen: point.chosen, hit: columns * POINT_HIT, on_point }
                 }
             }
             span { class: "mix-wave-tag", style: "left: {x(shown_from) / columns * 100.0:.3}%", "coming in" }

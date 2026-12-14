@@ -6,14 +6,50 @@
 //! splits into runs; the energy curve over it all with handles to drag,
 //! and releasing one drafts the set again to follow it; and, while the set
 //! plays, a line at the clock time.
+//!
+//! A block dragged along the clock asks its track to play where it is let
+//! go, which makes it an anchor; clicked, it shows its card below. While a
+//! track is dragged from the crate or anywhere else, each gap between two
+//! blocks glows by how well the track goes in there, see `mix_drag`, and
+//! let go on one it goes in there.
 
 use super::layout::{curve_marks, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
-use super::{Prepping, CHOSEN};
+use super::{Prepping, BLOCK, CHOSEN};
+use crate::api::{MixBridge, MixSpot};
+use crate::backend::backend;
+use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
 use crate::ui::mix_next::{level_class, level_words};
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use std::rc::Rc;
-use stelly_core::sets::Curve;
+use stelly_core::sets::{Curve, SetEdit};
+
+/// How far a block is dragged, in pixels, before it moves rather than is
+/// clicked.
+const MOVE_SLOP: f32 = 4.0;
+
+/// The edit a block of `track` dragged to `x` makes: an anchor where it was
+/// let go.
+pub fn moved(laid: &Layout, track: i64, x: f32) -> SetEdit {
+    SetEdit::Move { track, to_minute: laid.minute_at(x) }
+}
+
+/// The set's gaps a dragged track could go in, before each row and after
+/// the last, each named by the tracks either side.
+pub fn drop_spots(tracks: &[i64]) -> Vec<MixSpot> {
+    (0..=tracks.len()).map(|at| MixSpot { from: at.checked_sub(1).map(|before| tracks[before]), to: tracks.get(at).copied() }).collect()
+}
+
+/// The marker on the gap `spot` while `drag` is dragged over the set, its
+/// tracks `tracks`, weighed there as `fits`: a set takes any track not in
+/// it, cut where it does not mix.
+pub fn drop_marker(drag: &Drag, tracks: &[i64], spot: MixSpot, fits: &Fits) -> Marker {
+    if tracks.contains(&drag.track_id) {
+        return Marker { class: "queued", label: "in the set".into(), hint: "in the set already: drag its block to move it".into() };
+    }
+    let weighed = Drag { queued: false, fits: fits.clone(), ..drag.clone() };
+    marker(&weighed, spot, false)
+}
 
 /// How tall a transition's bar is.
 const BAR_H: f32 = 12.0;
@@ -39,7 +75,7 @@ fn fitted(title: &str, width: f32) -> String {
 }
 
 #[component]
-pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<f32>, chosen: Option<i64>, curve: Option<Curve>) -> Element {
+pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<f32>, chosen: Option<i64>, picked: Option<i64>, curve: Option<Curve>) -> Element {
     let prepping = use_context::<Prepping>();
     let mut svg = use_signal(|| None::<Rc<MountedData>>);
     // The handle being dragged and the curve as it is dragged to, with
@@ -53,6 +89,41 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
     };
     let width = laid.width.max(1.0);
     let held = laid.clone();
+    // The block being dragged: its track, where the pointer went down on
+    // screen, and how far it has gone.
+    let mut moving = use_signal(|| None::<(i64, f64, f32)>);
+    let tracks: Vec<i64> = laid.blocks.iter().map(|block| block.track).collect();
+    // A track dragged from elsewhere, weighed at every gap of the set once
+    // a drag, as the queue weighs its own.
+    let dragged = DRAG.read().clone();
+    let weighing = dragged.as_ref().map(|drag| (drag.id, drag.track_id));
+    let spots = drop_spots(&tracks);
+    let asked = spots.clone();
+    let fits = use_resource(use_reactive!(|weighing, asked| async move {
+        let (_, track) = weighing?;
+        Some(match backend().mix_fits(track, asked.clone()).await {
+            Ok(Some(found)) => Fits::Known(asked.into_iter().zip(found).collect::<HashMap<MixSpot, MixBridge>>()),
+            Ok(None) => Fits::Unanalysed,
+            Err(_) => Fits::Failed,
+        })
+    }));
+    let fits = fits.read().clone().flatten().unwrap_or(Fits::Asking);
+    let markers: Vec<(usize, f32, Marker)> = match &dragged {
+        Some(drag) => spots.iter().enumerate().map(|(at, spot)| (at, laid.gap_x(at), drop_marker(drag, &tracks, *spot, &fits))).collect(),
+        None => Vec::new(),
+    };
+    let dropping = held.clone();
+    let mut let_go = move || {
+        let Some((track, _, dx)) = moving.take() else { return };
+        if dx.abs() < MOVE_SLOP {
+            *BLOCK.write() = Some(track);
+            *CHOSEN.write() = None;
+            return;
+        }
+        if let Some(block) = dropping.blocks.iter().find(|block| block.track == track) {
+            prepping.edit(moved(&dropping, track, block.x + dx));
+        }
+    };
     // Letting go of a handle that was not moved changes nothing.
     let mut moved = use_signal(|| false);
     let mut release = move || {
@@ -71,6 +142,11 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
             view_box: "0 0 {width} {HEIGHT}",
             onmounted: move |cx| svg.set(Some(cx.data())),
             onpointermove: move |event| {
+                if let Some((track, from, _)) = moving() {
+                    let dx = (event.client_coordinates().x - from) as f32;
+                    moving.set(Some((track, from, dx)));
+                    return;
+                }
                 let (Some((i, mut curve)), Some((left, top))) = (dragging(), origin()) else { return };
                 let at = event.client_coordinates();
                 if let Some((along, energy)) = held.curve_point((at.x - left) as f32, (at.y - top) as f32) {
@@ -79,8 +155,14 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                     moved.set(true);
                 }
             },
-            onpointerup: move |_| release(),
-            onpointerleave: move |_| release(),
+            onpointerup: move |_| {
+                let_go();
+                release();
+            },
+            onpointerleave: move |_| {
+                moving.set(None);
+                release();
+            },
             // The clock.
             line { class: "prep-axis", x1: "0", x2: "{width}", y1: "{PLOT_H}", y2: "{PLOT_H}" }
             for tick in laid.ticks.iter() {
@@ -89,7 +171,20 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
             }
             // The tracks.
             for block in laid.blocks.iter() {
-                g { key: "{block.track}",
+                g {
+                    key: "{block.track}",
+                    class: if picked == Some(block.track) { "prep-block-g picked" } else { "prep-block-g" },
+                    transform: match moving() {
+                        Some((track, _, dx)) if track == block.track => format!("translate({dx} 0)"),
+                        _ => String::new(),
+                    },
+                    onpointerdown: {
+                        let track = block.track;
+                        move |event: Event<PointerData>| {
+                            event.stop_propagation();
+                            moving.set(Some((track, event.client_coordinates().x, 0.0)));
+                        }
+                    },
                     rect {
                         class: if block.known { "prep-block" } else { "prep-block unknown" },
                         x: "{block.x}",
@@ -100,7 +195,7 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                         fill: "{block.key_colour}",
                         fill_opacity: "{block.opacity()}",
                         title {
-                            {format!("{}{}{}", names.get(&block.track).map(String::as_str).unwrap_or("…"), if block.mine { "" } else { " · Stelly's" }, if block.open { " · open" } else { " · locked" })}
+                            {format!("{}{}{} · drag to move it, click for its card", names.get(&block.track).map(String::as_str).unwrap_or("…"), if block.mine { "" } else { " · Stelly's" }, if block.open { " · open" } else { " · locked" })}
                         }
                     }
                     if let Some(name) = names.get(&block.track) {
@@ -126,7 +221,10 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                     class: if chosen == Some(bar.to) { "prep-bar chosen" } else { "prep-bar" },
                     onclick: {
                         let to = bar.to;
-                        move |_| *CHOSEN.write() = Some(to)
+                        move |_| {
+                            *CHOSEN.write() = Some(to);
+                            *BLOCK.write() = None;
+                        }
                     },
                     title {
                         {match &bar.why {
@@ -168,6 +266,13 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                     }
                 }
             }
+            // While a track is dragged: each gap, glowing by how it fits.
+            for (at, x, mark) in markers {
+                g { key: "gap-{at}", class: "drop-gap prep-gap {mark.class}", "data-at": "{at}",
+                    title { "{mark.label}: {mark.hint}" }
+                    rect { x: "{x - 7.0}", y: "{PLOT_H - 26.0}", width: "14", height: "26", rx: "3" }
+                }
+            }
             if let Some(x) = now_x {
                 line { class: "prep-now", x1: "{x}", x2: "{x}", y1: "0", y2: "{PLOT_H + AXIS_H / 2.0}" }
             }
@@ -177,7 +282,57 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
 
 #[cfg(test)]
 mod tests {
+    use super::super::layout::{layout, Zoom};
+    use super::super::tests::{set, Fake};
+    use super::super::undo::{edit_with_undo, PrepUndo};
     use super::*;
+    use crate::api::MixWay;
+    use stelly_core::sets::{starts, CrateEntry, SetDoc, SetTrack};
+
+    #[tokio::test]
+    async fn dragging_a_block_makes_an_anchor_at_the_new_time() {
+        let ids = [1, 2, 3, 4];
+        let doc = SetDoc {
+            tracks: ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect(),
+            lengths: vec![Some(240.0); 4],
+            ..set()
+        };
+        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), &|_| None, Zoom::Night, 1800.0);
+        // Three hours across 1800 px: ten pixels a minute. Block 3 starts at
+        // minute 8; dragged 300 px on, it is asked for minute 38.
+        let block = &laid.blocks[2];
+        assert!((block.x - 80.0).abs() < 0.01);
+        let edit = moved(&laid, 3, block.x + 300.0);
+        assert_eq!(edit, SetEdit::Move { track: 3, to_minute: 38 });
+        // Dragged before the start, it is asked for the start.
+        assert_eq!(moved(&laid, 3, -50.0), SetEdit::Move { track: 3, to_minute: 0 });
+
+        let store = Fake::new(doc.clone());
+        let (edited, said) = edit_with_undo(&store, &mut PrepUndo::default(), &doc, vec![edit]).await;
+        assert_eq!(said, None);
+        let row = &edited.tracks[2];
+        assert_eq!((row.asked_at, row.mine), (Some(38), true));
+        assert_eq!(edited.crate_tracks, vec![CrateEntry { track: 3, anchor: Some(38) }]);
+        // The block shows where it was asked to play, beside where it starts.
+        let again = layout(&edited, &starts(&edited), &|_| Some(0.5), &|_| None, Zoom::Night, 1800.0);
+        assert_eq!(again.blocks[2].asked_x, Some(again.x_at(38.0 * 60.0)));
+    }
+
+    #[test]
+    fn a_dragged_track_glows_on_the_sets_gaps() {
+        let spots = drop_spots(&[1, 2]);
+        assert_eq!(
+            spots,
+            vec![MixSpot { from: None, to: Some(1) }, MixSpot { from: Some(1), to: Some(2) }, MixSpot { from: Some(2), to: None }]
+        );
+        let drag = Drag { id: 1, track_id: 9, track: None, queued: true, fits: Fits::Asking, opened_queue: false };
+        let way = |score| MixWay { score, ..MixWay::default() };
+        let fits = Fits::Known([(spots[1], MixBridge { track_id: 9, into: Some(way(0.8)), out: Some(way(0.8)), score: 0.8 })].into());
+        // The queue holding it does not matter: the set does not.
+        assert_eq!(drop_marker(&drag, &[1, 2], spots[1], &fits).class, "good");
+        assert_eq!(drop_marker(&drag, &[1, 2], spots[2], &fits).label, "cut");
+        assert_eq!(drop_marker(&drag, &[1, 9], spots[1], &fits).label, "in the set");
+    }
 
     #[test]
     fn a_title_is_cut_to_its_block() {

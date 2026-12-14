@@ -1,5 +1,6 @@
 //! Dragging a track onto the queue, from any list of tracks: search results,
-//! album and playlist pages, favourites, the track page. While it is
+//! album and playlist pages, favourites, the track page; or onto Prep's
+//! night, see `prep::timeline`, which weighs the set's gaps itself. While it is
 //! dragged, every gap still to come in the queue shows whether the track
 //! would mix in there: a marker, green, amber or red, with the score of the way in from the row before and the way out
 //! into the row after as one, see `bridges::combined` on the server. Let go
@@ -198,6 +199,11 @@ pub fn use_mix_drag() {
                 Some("drop") => {
                     let Some(at) = message.get("at").and_then(|v| v.as_u64()) else { continue };
                     let Some(drag) = DRAG.write().take() else { continue };
+                    // Let go on Prep's night: into the set, not the queue.
+                    if message.get("prep").and_then(|v| v.as_bool()) == Some(true) {
+                        *super::prep::DROPPED.write() = Some((drag.track_id, at as usize));
+                        continue;
+                    }
                     dropped(player, generator, drag, at as usize);
                 }
                 Some("cancel") => {

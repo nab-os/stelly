@@ -120,6 +120,22 @@ impl Layout {
         (seconds * f64::from(self.per_second)) as f32
     }
 
+    /// The minute into the set at `x` of the drawing, never before the
+    /// start: where a block dragged there is asked to play.
+    pub fn minute_at(&self, x: f32) -> u32 {
+        (f64::from(x.max(0.0)) / f64::from(self.per_second.max(f32::MIN_POSITIVE)) / 60.0).round() as u32
+    }
+
+    /// Where the gap before row `at` is drawn: the start of the block
+    /// there, or the end of the last after it.
+    pub fn gap_x(&self, at: usize) -> f32 {
+        match (self.blocks.get(at), self.blocks.last()) {
+            (Some(block), _) => block.x,
+            (None, Some(last)) => last.x + last.w,
+            (None, None) => 0.0,
+        }
+    }
+
     /// The place in the slot (0..1) and the energy (0..1) a point of the
     /// drawing stands for, for dragging a handle; `None` without a slot.
     pub fn curve_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
