@@ -421,8 +421,6 @@ impl SpaceService {
             }
             // A mode only a newer build knows: nothing to make here.
             (Recipe::Other, _) => Vec::new(),
-            // Made by the steer keeper, not here.
-            (Recipe::Steer { .. }, _) => Vec::new(),
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
             (Recipe::Path { a, b, even: false }, _) => navigator.graph_path(*a, *b, 16, count, PATH_BUDGET),
             (Recipe::Drift { seed, .. }, Some(embedding)) => {
@@ -436,6 +434,10 @@ impl SpaceService {
             }
             // `embedding` holds CLAP's energy and danceability directions,
             // one after the other, when the text tower gave them.
+            (Recipe::Steer { seed, steer, from_energy }, axes) => {
+                let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
+                navigator.steered(*seed, *steer, *from_energy, count, request.penalty, history, &energy, &constraints)
+            }
             (Recipe::Wave { seed, shape, reach, skip }, axes) => {
                 let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)

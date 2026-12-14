@@ -914,7 +914,7 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
     // trip and 512 floats each way.
     let embedding = match &body.recipe {
         Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
-        Recipe::Wave { .. } => energy_axes(state).await.map(std::sync::Arc::new),
+        Recipe::Wave { .. } | Recipe::Steer { .. } => energy_axes(state).await.map(std::sync::Arc::new),
         _ => None,
     };
     let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
@@ -931,6 +931,7 @@ fn wants_history(recipe: &Recipe) -> bool {
         Recipe::Radio { .. }
             | Recipe::Excursion { .. }
             | Recipe::Wave { .. }
+            | Recipe::Steer { .. }
             | Recipe::Favourites { .. }
             | Recipe::Artist { .. }
     )

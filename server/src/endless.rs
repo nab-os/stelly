@@ -152,9 +152,11 @@ async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, on
         Some(Err(why)) => eprintln!("endless: carrying a mix on from track {} failed, radio instead: {why}", onward.from),
         None => {}
     }
-    let recipe = match onward.carry {
-        Carry::Generate(recipe) => recipe,
-        _ => Recipe::Radio { seed: onward.from },
+    let recipe = match (session.steer, onward.carry) {
+        // Steered, what is generated goes on the same way, from the last track.
+        (Some(steer), _) => Recipe::Steer { seed: onward.from, steer, from_energy: None },
+        (None, Carry::Generate(recipe)) => recipe,
+        (None, _) => Recipe::Radio { seed: onward.from },
     };
     let tracks = hands
         .generate(GenerateRequest {
@@ -253,7 +255,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use stelly_core::api::{MixCue, MixWay};
-    use stelly_core::session::{Command, Op};
+    use stelly_core::session::{Command, Op, Steer};
 
     fn track(id: i64) -> RemoteTrack {
         RemoteTrack { id, title: format!("t{id}"), artist: "a".into(), ..Default::default() }
@@ -398,6 +400,31 @@ mod tests {
             group: Some(GroupKind::Generated { recipe: Recipe::Radio { seed: 1 } }),
         });
         playback
+    }
+
+    #[tokio::test]
+    async fn an_endless_queue_on_steer_asks_for_a_steered_list() {
+        let playback = queued(4);
+        send(&playback, Op::Steer { steer: Some(Steer::More) });
+        let fake = Arc::new(Fake::default());
+        let keeper = kept(&playback, &fake).await;
+        let asked = fake.generated.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].recipe, Recipe::Steer { seed: 4, steer: Steer::More, from_energy: None });
+        assert_eq!(playback.snapshot().queue.len(), 9);
+        stop(&playback, keeper).await;
+    }
+
+    #[tokio::test]
+    async fn without_steer_it_carries_on_as_before() {
+        let playback = queued(4);
+        send(&playback, Op::Steer { steer: Some(Steer::More) });
+        send(&playback, Op::Steer { steer: None });
+        let fake = Arc::new(Fake::default());
+        let keeper = kept(&playback, &fake).await;
+        let asked = fake.generated.lock().unwrap().clone();
+        assert_eq!(asked[0].recipe, Recipe::Radio { seed: 4 });
+        stop(&playback, keeper).await;
     }
 
     #[tokio::test]
