@@ -225,7 +225,7 @@ async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i
     }
     let starting = starting(&doc, now_unix());
     let ids: Vec<i64> = starting.runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
-    let mut rows = mix_rows(&ids, &[]).await.into_iter();
+    let mut rows = with_lengths(mix_rows(&ids, &[]).await, &doc).into_iter();
     let mut pieces = Vec::with_capacity(starting.runs.len());
     for run in starting.runs {
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
@@ -244,6 +244,19 @@ async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i
         pieces.push(SetPiece { tracks, kind });
     }
     Ok((Playing::of(&doc), pieces, starting.at, starting.locked))
+}
+
+/// `rows` with the length `doc` knows of each, where the row has none: a
+/// track from the space comes without one, and the player then could not
+/// say how long it is.
+fn with_lengths(rows: Vec<crate::catalogue::RemoteTrack>, doc: &SetDoc) -> Vec<crate::catalogue::RemoteTrack> {
+    let known = |id: i64| doc.tracks.iter().position(|row| row.id == id).and_then(|at| doc.lengths.get(at).copied().flatten());
+    rows.into_iter()
+        .map(|row| match (row.duration, known(row.id)) {
+            (None, Some(seconds)) => crate::catalogue::RemoteTrack { duration: Some(seconds.round() as _), ..row },
+            _ => row,
+        })
+        .collect()
 }
 
 /// The set kept of what played: `made`, the new set as the server made it,
@@ -665,6 +678,26 @@ pub fn AddToSet(track_id: i64) -> Element {
 mod tests {
     use super::*;
     use stelly_core::sets::Slot;
+
+    /// A set's tracks are queued with the lengths the set knows of them,
+    /// which the space does not give, so the player can say how long each
+    /// is; a length the track has already stays.
+    #[test]
+    fn a_started_sets_rows_know_their_lengths() {
+        use crate::catalogue::RemoteTrack;
+        let doc = SetDoc {
+            tracks: vec![SetTrack { id: 1, ..SetTrack::default() }, SetTrack { id: 2, ..SetTrack::default() }, SetTrack { id: 3, ..SetTrack::default() }],
+            lengths: vec![Some(307.4), None, Some(200.0)],
+            ..SetDoc::default()
+        };
+        let rows = vec![
+            RemoteTrack { id: 1, ..RemoteTrack::default() },
+            RemoteTrack { id: 2, ..RemoteTrack::default() },
+            RemoteTrack { id: 3, duration: Some(199), ..RemoteTrack::default() },
+        ];
+        let rows = with_lengths(rows, &doc);
+        assert_eq!(rows.iter().map(|row| row.duration).collect::<Vec<_>>(), vec![Some(307), None, Some(199)]);
+    }
 
     /// One new set at a time, whichever form asks and however often: a
     /// second Create while the first is on its way makes nothing.

@@ -1854,6 +1854,16 @@ fn timeline(position: f64, duration: f64, listed: f64, held: Option<f64>) -> (f6
     (position, total, progress)
 }
 
+/// Where the track is and, when it is known, how long it is: "5:07 / 7:00",
+/// or "5:07" alone while no length is.
+fn time_words(position: f64, total: f64) -> String {
+    if total > 0.0 {
+        format!("{} / {}", clock(position), clock(total))
+    } else {
+        clock(position)
+    }
+}
+
 /// The thin seek line along the top of the player bar. Its own component,
 /// with `Clock`, so the position updates, twice a second while playing,
 /// redraw these two and not the whole bar.
@@ -1881,7 +1891,7 @@ fn SeekLine(seeking: Signal<Option<f64>>, listed: f64) -> Element {
             value: "{progress}",
             style: "--filled: {filled}%",
             disabled: total <= 0.0,
-            title: "{clock(position)} / {clock(total)}",
+            title: "{time_words(position, total)}",
             oninput: move |event| {
                 if let Ok(value) = event.value().parse::<f64>() {
                     seeking.set(Some(value));
@@ -1904,7 +1914,7 @@ fn Clock(seeking: Signal<Option<f64>>, listed: f64) -> Element {
     let (position, total, _) = timeline(position, duration, listed, seeking());
 
     rsx! {
-        span { class: "time muted", "{clock(position)} / {clock(total)}" }
+        span { class: "time muted", "{time_words(position, total)}" }
     }
 }
 
@@ -2728,6 +2738,13 @@ mod tests {
         assert_eq!(timeline(30.0, 120.0, 100.0, None), (30.0, 120.0, 250.0));
         assert_eq!(timeline(30.0, 0.0, 120.0, None), (30.0, 120.0, 250.0));
         assert_eq!(timeline(30.0, 0.0, 0.0, None), (30.0, 0.0, 0.0));
+    }
+
+    /// A length not known reads as no length, not as 0:00.
+    #[test]
+    fn the_clock_shows_a_length_only_when_it_is_known() {
+        assert_eq!(time_words(307.0, 420.0), "5:07 / 7:00");
+        assert_eq!(time_words(307.0, 0.0), "5:07");
     }
 
     #[test]
