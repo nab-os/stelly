@@ -22,8 +22,8 @@
 //! left out of it as the queue changes, from the same answer. For a track
 //! with no mix analysis the shelf says so.
 
-// Unmounted from Prep for now; kept for Prep, part 2.
-#![allow(dead_code)]
+// Unmounted from Prep for now: what only it uses is marked as kept for
+// Prep, part 2.
 
 use super::dj_ways::tempo_track;
 use super::generate::Generator;
@@ -41,14 +41,17 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 
 /// How many tracks the shelf shows: a page of them, not a list to scroll.
+#[allow(dead_code)] // kept for Prep, part 2
 const SHOWN: usize = 12;
 
 /// How many ways out are asked for, so that what the queue holds can be left
 /// out and the shelf still be full.
+#[allow(dead_code)] // kept for Prep, part 2
 const ASKED: usize = 40;
 
 /// How many tracks' answers are kept: going back and forth between a few
 /// tracks asks nothing again.
+#[allow(dead_code)] // kept for Prep, part 2
 const KEPT: usize = 8;
 
 /// One way out of a track, with what the shelf shows of the track it goes
@@ -63,21 +66,26 @@ pub struct Choice {
 /// What the server said of a track's ways out: its key and the ways, `None`
 /// when it has no mix analysis.
 #[derive(Clone, Debug, PartialEq)]
+#[allow(dead_code)] // kept for Prep, part 2
 struct Ways {
     camelot: Option<String>,
     choices: Vec<Choice>,
 }
 
+#[allow(dead_code)] // kept for Prep, part 2
 type Answer = Result<Option<Ways>, String>;
 
 /// The last few tracks' answers, newest last.
+#[allow(dead_code)] // kept for Prep, part 2
 static CACHE: Mutex<Vec<(i64, Answer)>> = Mutex::new(Vec::new());
 
+#[allow(dead_code)] // kept for Prep, part 2
 fn cached(track_id: i64) -> Option<Answer> {
     let cache = CACHE.lock().unwrap_or_else(|e| e.into_inner());
     cache.iter().find(|(id, _)| *id == track_id).map(|(_, answer)| answer.clone())
 }
 
+#[allow(dead_code)] // kept for Prep, part 2
 fn keep(track_id: i64, answer: &Answer) {
     // A failure is asked again the next time rather than kept.
     if answer.is_err() {
@@ -92,6 +100,7 @@ fn keep(track_id: i64, answer: &Answer) {
 
 /// The ways out of `track_id`, from the cache or the server: the ways, then
 /// the rows and keys of the tracks they go into and its own key, at once.
+#[allow(dead_code)] // kept for Prep, part 2
 async fn ways_out(track_id: i64) -> Answer {
     if let Some(answer) = cached(track_id) {
         return answer;
@@ -101,6 +110,7 @@ async fn ways_out(track_id: i64) -> Answer {
     answer
 }
 
+#[allow(dead_code)] // kept for Prep, part 2
 async fn asked(track_id: i64) -> Answer {
     let Some(ways) = backend().mix_next(track_id, ASKED).await.map_err(|err| format!("{err:#}"))? else {
         return Ok(None);
@@ -117,6 +127,7 @@ async fn asked(track_id: i64) -> Answer {
 }
 
 /// Each way with its track's row and key, in the server's order.
+#[allow(dead_code)] // kept for Prep, part 2
 fn joined(ways: Vec<MixWay>, rows: Vec<TrackMeta>, briefs: Vec<MixBrief>) -> Vec<Choice> {
     let mut rows: HashMap<i64, TrackMeta> = rows.into_iter().map(|row| (row.track_id, row)).collect();
     let mut keys: HashMap<i64, Option<String>> = briefs.into_iter().map(|brief| (brief.track_id, brief.camelot)).collect();
@@ -128,6 +139,7 @@ fn joined(ways: Vec<MixWay>, rows: Vec<TrackMeta>, briefs: Vec<MixBrief>) -> Vec
 /// What the shelf shows of `choices`: in the server's order, the best
 /// `SHOWN` that the queue does not hold, by id or as another release of the
 /// same recording, and that the space can name, so they can be queued.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn shown(choices: &[Choice], queue: &[RemoteTrack]) -> Vec<Choice> {
     let ids: HashSet<i64> = queue.iter().map(|track| track.id).collect();
     let isrcs: HashSet<&str> = queue.iter().filter_map(|track| track.isrc.as_deref()).collect();
