@@ -753,7 +753,8 @@ keeps its meaning.
   start on the clock of a mix segment (`MixSegment::spans`): a track mixed
   into starts in the middle of the transition into it, a cut at the end of
   the track before. The slot's time zone is the device's offset at the slot's
-  own day, today's when it has none. `Slot::minute_now` says where in the slot
+  own day and start, today's when it has none, read from the system's zone
+  rules (`mktime`), not the webview. `Slot::minute_now` says where in the slot
   a unix time is, for a slot with no day on today or yesterday's, so 00:30
   is minute 90 of a 23:00 to 02:00 slot.
 - **Stored in `mixes`.** A set is a row of the `mixes` table with four
@@ -761,15 +762,22 @@ keeps its meaning.
   `opened_at` and `set_date` (`db.rs` `migrate()`). The mix's own columns
   are kept in step on every save, so `/api/mixes` lists, plays and renames a
   set as a saved mix as before, and a mix saved before sets reads as a set
-  with no slot and no curve, every track its own and locked. `/api/sets`
-  lists them, those with a day earliest first, past days included, then
-  the rest newest first,
-  each as a `SetSummary` (slot, track count, seconds, risky count, how much
-  is rendered, `short_by`).
+  with no slot and no curve, every track its own and locked. The mix's plan
+  has a way into every track: at a cut, where the set has none, a way that
+  cuts from the last phrase into the next track's first, so an old app and
+  a DJ export render the set whole. `/api/sets` lists them, those still to
+  come or on soonest first, then those with no day newest first, then
+  those played, the latest first, each as a `SetSummary` (slot, track
+  count, seconds, risky count, how much is ready, why a piece can't be
+  rendered, `short_by`).
 - **Edits.** `POST /api/sets/{id}/edit` takes a revision and one `SetEdit`:
   rename, slot, curve, crate add, remove and pin, crate only, move (which
   makes the track an anchor), place, remove, lock, a way, and `Replace`,
-  which restores a whole document and is what undo sends. An edit made
+  which restores a whole document and is what undo sends. An anchor, by a
+  pin, a crate add or a move, past the slot's end (with five minutes'
+  slack) is refused. A place or a remove plans, in the same edit, the best
+  way between each pair of neighbours it left without one, at the run's
+  tempo, as the editor ranks them; a pair with none stays a cut. An edit made
   against an older revision is answered 409 with the set as it is, and
   nothing is merged; one the document refuses is 422 with the reason. An
   edit, a delete of the set, and the old `DELETE /api/mixes/{id}` all stop a
@@ -819,9 +827,11 @@ discarded. A finished draft is one revision, so one undo step.
   ("ends 01:20 · 40 min short", `short_by`); it never pads with cuts. When
   the crate runs out before an anchor, the anchor plays early after one cut,
   and the short-by says so.
-- **Long sets.** A set over 60 tracks (`RUN_UP_TO`) is split into runs at
-  the calmest *smooth* transition in the middle half of each window, by the
-  curve's energy there. The split is a seam. The way into a seam's track
+- **Long sets.** A set over 60 tracks (`RUN_UP_TO`) is split into as few
+  runs as hold it, each seam near where the rows left split evenly among
+  the runs left, at the calmest *smooth* transition within a quarter run of
+  there, by the curve's energy. A draft also plans a way between kept
+  tracks beside each other that have none. The split is a seam. The way into a seam's track
   stays, which keeps the clock right, but `render_runs` starts a run there.
   A cut starts one too, so a set is rendered and started in the pieces
   `render_runs` gives, each a chain of tracks joined by their ways; a piece
@@ -832,9 +842,9 @@ discarded. A finished draft is one revision, so one undo step.
 Prep (`ui/prep/`) shows the open set; Library → Sets (`ui/sets.rs`, the
 *Sets* chip) opens one, and *Add to set …* in a track's menu puts the track
 in a set's crate. A set with no slot, a former saved mix, counts from 0:00
-and has no curve to draft to; the header says "Give it a slot to draft".
-The document and `SetEdit::Slot` take a slot; Prep has no control for it
-yet.
+and has no curve to draft to; the header's *Give it a slot* asks for an
+optional day, a start, an end and a shape, and sends the slot and then the
+shape's curve. Opening a set tells the server (`POST /api/sets/{id}/opened`).
 
 - **Library → Sets.** A line a set: name, then "Sat 23:00–02:00 · 41 tracks
   · 2 risky · rendering 40%", "Tonight" for a slot that is on, "ends 01:20 ·
@@ -875,7 +885,9 @@ yet.
   or *locked*. A click on a block shows its card: cover, title and artist,
   tempo, key and energy, when it plays, remove, *open* or *locked*.
 - **Editing tracks.** A block dragged along the clock asks its track to play
-  where it is let go, which makes it an anchor. A track dragged from the
+  where it is let go, which makes it an anchor, and drafts the set again
+  around it. A swapped track goes in with the ways the picker weighed it
+  by. A track dragged from the
   crate or search over the timeline makes each gap glow by how well it goes
   in (`/api/mix/fits`), and goes in where it is let go.
 - **The crate.** Beside the timeline, each crate track says where it is:
@@ -888,22 +900,29 @@ yet.
 ### Readiness
 
 The server renders sets in the background (`set_renders.rs`) so they are
-ready for the gig: one set at a time, the soonest first (the order of renders, not of the
-list), those with a day by
-their day and start in the slot's own time, undated ones after, the one
-opened last first. A set is rendered piece by piece, the pieces of
-`render_runs` as *Start set* loads them, so what was rendered is what
-streams; everything renders, open tracks included. The keeper looks every
+ready for the gig: one set at a time, the soonest first, those still to
+come by their day and start in the slot's own time, undated ones after, the
+one opened last first; a set whose slot is over is not rendered. A set is
+rendered piece by piece, the pieces of `render_runs` as *Start set* loads
+them, so what was rendered is what streams; everything renders, open
+tracks included, but a piece of one track plays as a plain row and is not
+rendered. A set's render goes to its end with nobody listening
+(`RenderService::start_whole`), a track at a time when no render a
+listener waits on wants the turn, and does not count against the renders
+kept going for listeners. The keeper looks every
 minute, every few seconds while a render goes, renders a set again when its
 pieces are no longer the ones it asked for (a render takes over from the old
 one what agrees with it), and checks that a render it counted done is still
-there. A piece that fails is tried again after 10 minutes, then 20, doubling
-to two hours. The set list and Prep's header say how far it has got: the
-fraction of pieces rendered, "rendering 40%", "rendered to 23:48".
+there. A piece that fails, or that the render refuses (a track not
+analysed, or analysed again since), is tried again after 10 minutes, then
+20, doubling to two hours, and the set's line says "can't render: …". The
+set list and Prep's header say how far it is ready: the stretch from its
+start that is rendered or plays as plain rows, in seconds, over its length,
+"rendering 40%", "rendered to 23:48".
 
 Only sets that have been opened as one are rendered: one made or copied, or
-stamped by `POST /api/sets/{id}/opened`, which the app does not send yet, so
-a former saved mix is not rendered ahead. The render cache is 5 GB, as
+opened in Prep, which stamps it with `POST /api/sets/{id}/opened`; a former
+saved mix is rendered ahead once it has been opened. The render cache is 5 GB, as
 `STELLY_MIX_CACHE_GB` says. When it is over, the renders of sets dated over
 7 days ago, or undated and not opened for 7 days, are evicted first, oldest
 first, and those of sets starting within the last day or still to come last;
@@ -912,7 +931,9 @@ sets that are stale are not rendered at all.
 ### Start set
 
 *Start set*, on a set's line in Library → Sets, loads the set as it is saved
-now into the play session and shows Live (`Op::StartSet`, `ui/sets.rs`). It
+now into the play session and shows Live (`Op::StartSet`, `ui/sets.rs`).
+With something queued, it first asks "Replace what's playing with
+“<set>”?". A started set plays mixed, whatever the queue before it did. It
 loads one segment for each piece of `render_runs`, back to back: a piece of
 more than one track is a mix segment with the render made ahead for its
 plan, which is found by the plan; a piece of one track, or one whose render
