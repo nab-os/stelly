@@ -106,10 +106,36 @@ fn minutes_of(text: &str) -> Option<u16> {
     (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
 }
 
-/// Local time minus UTC in minutes, from the webview's clock; zero when it
-/// can't say.
-async fn local_offset() -> i32 {
-    document::eval("return -new Date().getTimezoneOffset();").join::<i32>().await.unwrap_or(0)
+/// The script giving local time minus UTC, in minutes, where the webview
+/// is at `minute` of the day `date` (`YYYY-MM-DD`), or of today when there
+/// is none: the offset of the slot's own day, not of now, which differs
+/// across a clock change.
+fn offset_script(date: Option<&str>, minute: u16) -> String {
+    let (hours, minutes) = (minute / 60, minute % 60);
+    match date {
+        Some(date) => format!("return -new Date('{date}T{hours:02}:{minutes:02}').getTimezoneOffset();"),
+        None => format!("const at = new Date(); at.setHours({hours}, {minutes}, 0, 0); return -at.getTimezoneOffset();"),
+    }
+}
+
+/// The offset at the slot's date and start, falling back to today's at that
+/// time when the date can't be read; `None` when the webview can't say.
+async fn local_offset(date: Option<&str>, start: u16) -> Option<i32> {
+    if date.is_some() {
+        if let Ok(offset) = document::eval(&offset_script(date, start)).join::<i32>().await {
+            return Some(offset);
+        }
+    }
+    document::eval(&offset_script(None, start)).join::<i32>().await.ok()
+}
+
+/// Why a new set can't be made yet, if it can't.
+fn refusal(name: &str, start: &str, end: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        return Some("give the set a name");
+    }
+    let (Some(start), Some(end)) = (minutes_of(start), minutes_of(end)) else { return Some("give a start and an end") };
+    (start == end).then_some("start and end are the same time")
 }
 
 fn now_unix() -> i64 {
@@ -311,20 +337,27 @@ fn NewSetForm(done: EventHandler<()>) -> Element {
     let mut failed = use_signal(|| None::<String>);
     let mut busy = use_signal(|| false);
 
-    let ready = !name.read().trim().is_empty() && minutes_of(&start.read()).is_some() && minutes_of(&end.read()).is_some();
+    let reason = refusal(&name.read(), &start.read(), &end.read());
     let make = move |_| {
-        if !ready || busy() {
+        if busy() {
             return;
         }
+        if let Some(reason) = refusal(&name.peek(), &start.peek(), &end.peek()) {
+            failed.set(Some(reason.into()));
+            return;
+        }
+        failed.set(None);
         busy.set(true);
         spawn_forever(async move {
             let day = date.peek().trim().to_string();
-            let slot = Slot {
-                date: (!day.is_empty()).then_some(day),
-                start: minutes_of(&start.peek()).unwrap_or(0),
-                end: minutes_of(&end.peek()).unwrap_or(0),
-                utc_offset: local_offset().await,
+            let date = (!day.is_empty()).then_some(day);
+            let (start, end) = (minutes_of(&start.peek()).unwrap_or(0), minutes_of(&end.peek()).unwrap_or(0));
+            let Some(utc_offset) = local_offset(date.as_deref(), start).await else {
+                let _ = busy.try_write().map(|mut busy| *busy = false);
+                let _ = failed.try_write().map(|mut failed| *failed = Some("couldn't read this device's time zone".into()));
+                return;
             };
+            let slot = Slot { date, start, end, utc_offset };
             let shape = SHAPES.iter().find(|(_, key, _)| *key == *shape.peek()).map_or_else(Shape::default, |(shape, ..)| *shape);
             let made = backend().new_set(&NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape }).await;
             // The form may have been left meanwhile, and its signals with it.
@@ -358,9 +391,9 @@ fn NewSetForm(done: EventHandler<()>) -> Element {
                     option { value: key, "{label}" }
                 }
             }
-            button { class: "chip active", disabled: !ready || busy(), onclick: make, "Make the set" }
+            button { class: "chip active", disabled: busy(), onclick: make, "Create" }
             button { class: "chip", onclick: move |_| done.call(()), "never mind" }
-            if let Some(message) = failed() {
+            if let Some(message) = failed().or(reason.filter(|_| !name.read().is_empty()).map(String::from)) {
                 span { class: "error", "{message}" }
             }
         }
@@ -461,6 +494,21 @@ mod tests {
         assert_eq!(at(saturday_2330), "Tonight 23:00–02:00 · 3 tracks");
         assert_eq!(at(saturday_2330 + 3600), "Tonight 23:00–02:00 · 3 tracks");
         assert_eq!(at(saturday_2330 - 86_400), "Sat 23:00–02:00 · 3 tracks");
+    }
+
+    #[test]
+    fn the_offset_is_asked_at_the_slots_own_day_and_start() {
+        assert_eq!(offset_script(Some("2027-03-28"), 23 * 60 + 5), "return -new Date('2027-03-28T23:05').getTimezoneOffset();");
+        let today = offset_script(None, 90);
+        assert!(today.contains("setHours(1, 30, 0, 0)") && today.contains("getTimezoneOffset"));
+    }
+
+    #[test]
+    fn a_new_set_says_why_it_cannot_be_made() {
+        assert_eq!(refusal("", "22:00", "02:00"), Some("give the set a name"));
+        assert_eq!(refusal("Fri", "22:00", "22:00"), Some("start and end are the same time"));
+        assert_eq!(refusal("Fri", "", "02:00"), Some("give a start and an end"));
+        assert_eq!(refusal("Fri", "22:00", "02:00"), None);
     }
 
     #[test]
