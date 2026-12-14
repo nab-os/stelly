@@ -91,6 +91,11 @@ fn words(steer: Steer) -> &'static str {
     }
 }
 
+/// What a steer's edit is undone as: "Steer: calmer, 2 tracks".
+fn label(steer: Steer, count: usize) -> String {
+    format!("Steer: {}, {count} track{}", words(steer), if count == 1 { "" } else { "s" })
+}
+
 /// The keeper's loop: every time the session changes, steer the earliest
 /// run of the window it may, until the steer is put out.
 pub(crate) async fn run(playback: &Playback, hands: &impl SteerHands) {
@@ -131,8 +136,7 @@ pub(crate) async fn run(playback: &Playback, hands: &impl SteerHands) {
                     let still = |now: &Session| {
                         now.steer == Some(steer) && now.index == session.index && (a + 1..b).all(|row| !now.is_locked(row, now.position))
                     };
-                    let label = format!("Steer: {}, {} tracks", words(steer), count);
-                    let landed = playback.edit_if(op, label, session.queue_version, still);
+                    let landed = playback.edit_if(op, label(steer, count), session.queue_version, still);
                     if landed {
                         replaced.extend(session.queue[a + 1..b].iter().map(|track| track.id));
                         playback.steered(steer, last);
@@ -346,6 +350,12 @@ mod tests {
         assert_eq!(fake.asked().len(), 1);
     }
 
+    #[test]
+    fn a_steers_label_counts_its_tracks() {
+        assert_eq!(label(Steer::Hold, 1), "Steer: hold, 1 track");
+        assert_eq!(label(Steer::More, 3), "Steer: more energy, 3 tracks");
+    }
+
     #[tokio::test]
     async fn steer_leaves_a_mix_segment_whole_while_the_queue_is_not_mixed() {
         // Rows 3 and 4, the window, are the segment's.
@@ -366,7 +376,7 @@ mod tests {
         // Row 3 held: the run is row 4 alone, between 4 and 6.
         assert_eq!(fake.asked(), vec![(walked(4, Steer::More), 1, vec![1, 2, 3, 4, 5, 6, 7, 8])]);
         assert_eq!(ids(&playback), vec![1, 2, 3, 4, 101, 6, 7, 8]);
-        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Steer: more energy, 1 tracks"));
+        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Steer: more energy, 1 track"));
 
         // A track put in by hand is kept too: played on a track, the
         // window is rows 4 and 5.
