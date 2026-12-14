@@ -17,6 +17,7 @@ use std::sync::Mutex;
 
 /// How far off its own tempo, in percent either way, the track playing is
 /// said to be, and offered back to it.
+#[allow(dead_code)] // kept for Prep, part 2
 const DRIFT_SHOWN: f64 = 0.5;
 
 /// How many tracks' briefs are kept.
@@ -100,6 +101,7 @@ pub fn shape_of(rows: &[i64], briefs: &[MixBrief], tempo_of_run: impl Fn(usize) 
 
 /// How far `plays_at` is from `own_bpm`, in percent of it, signed: faster
 /// is above zero.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn drift(own_bpm: f64, plays_at: f64) -> f64 {
     (plays_at / own_bpm - 1.0) * 100.0
 }
@@ -111,6 +113,7 @@ fn bpm(tempo: f64) -> String {
 
 /// What is said of the track playing at `drift` percent off its own tempo,
 /// when it is far enough off to say.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn drift_line(drift: f64) -> Option<String> {
     (drift.abs() >= DRIFT_SHOWN).then(|| format!("playing at {drift:+.1} % of its own tempo"))
 }
@@ -132,13 +135,9 @@ pub fn ShapeStrip(from: usize, to: usize) -> Element {
     let briefs = briefs.read().clone().unwrap_or_default();
     let tempo = |id: i64| briefs.iter().find(|brief| brief.track_id == id).and_then(|brief| brief.bpm);
     let shapes = shape_of(&rows, &briefs, |i| anchors[i].and_then(tempo));
-    let playing = shapes.first().and_then(|shape| Some(drift(shape.bpm?, shape.plays_at?))).and_then(drift_line);
 
     rsx! {
         div { class: "dj-shape",
-            if let Some(line) = playing {
-                Drift { line }
-            }
             ol { class: "dj-shape-strip",
                 for (id, shape) in rows.iter().zip(shapes) {
                     ShapeCell { key: "{id}", shape }
@@ -176,6 +175,7 @@ fn ShapeCell(shape: Shape) -> Element {
 /// How far the track playing is off its own tempo, and *back to native*:
 /// greyed out, saying why, when the run cannot be ended soon enough to
 /// matter; else its title says which track it cuts into.
+#[allow(dead_code)] // kept for Prep, part 2
 #[component]
 fn Drift(line: String) -> Element {
     let player = use_context::<Player>();

@@ -1235,6 +1235,8 @@ span.path-end {
   display: none;
 }
 .queue-drawer.open { display: flex; }
+/* Hidden while the Set screen shows. */
+.queue-drawer.aside { display: none !important; }
 
 .queue-head {
   display: flex;

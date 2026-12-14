@@ -6,6 +6,7 @@
 //! see `mix_preview`.
 
 use super::icons;
+use stelly_core::mixing::Level;
 use super::library::Library;
 use super::mix_preview::{use_previews, Hear, HearLine};
 use super::generate::Generator;
@@ -212,6 +213,24 @@ pub(super) fn drops_note(drop_lands: Option<f64>, cuts_drop: bool) -> Option<(St
         (_, true) => Some(("mixes over a drop".into(), true)),
         (Some(at), false) => Some((format!("drops {at:.0}s in"), false)),
         (None, false) => None,
+    }
+}
+
+/// A level in words: *smooth*, *ok* or *risky*.
+pub(super) fn level_words(level: Level) -> &'static str {
+    match level {
+        Level::Smooth => "smooth",
+        Level::Ok => "ok",
+        Level::Risky => "risky",
+    }
+}
+
+/// The class a level is drawn with, the colours of `score_class`'s bands.
+pub(super) fn level_class(level: Level) -> &'static str {
+    match level {
+        Level::Smooth => "high",
+        Level::Ok => "mid",
+        Level::Risky => "low",
     }
 }
 

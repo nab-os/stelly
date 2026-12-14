@@ -15,7 +15,7 @@
 use super::dj::shown_rows;
 use super::dj_shelf::put_after;
 use super::generate::Generator;
-use super::mix_next::score_class;
+use super::mix_next::{level_class, level_words};
 use super::player::{uncrate, Player};
 use super::{icons, Cover};
 use crate::api::{MixBridge, MixSpot};
@@ -208,6 +208,7 @@ fn CrateTile(track: RemoteTrack, said: String, best: Option<(i64, f64)>) -> Elem
     let id = track.id;
     let title = format!("{} — {}: drag it onto a gap, or put it in its best one", track.title, track.artist);
     let queued = track.clone();
+    let level = best.map(|(_, score)| stelly_core::mixing::level_of_score(score));
     rsx! {
         div {
             class: "dj-tile",
@@ -221,8 +222,8 @@ fn CrateTile(track: RemoteTrack, said: String, best: Option<(i64, f64)>) -> Elem
                 span { class: "muted ellipsis dj-tile-detail", "{said}" }
             }
             div { class: "dj-tile-foot",
-                if let Some((_, score)) = best {
-                    span { class: "mix-next-score {score_class(score)}", title: "how well it goes in there, from 0 to 1", "{score:.2}" }
+                if let Some(level) = level {
+                    span { class: "mix-next-score {level_class(level)}", title: "how well it goes in there", "{level_words(level)}" }
                 }
                 if let Some((from, _)) = best {
                     button {

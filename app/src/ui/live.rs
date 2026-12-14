@@ -22,6 +22,7 @@ use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
 use crate::session::{Command, Op, Session, Steer, STEER_AHEAD};
 use dioxus::prelude::*;
+use super::mix_next::level_words;
 use stelly_core::mixing::{level, level_why, Level, OK_FROM};
 
 /// How many transitions *Coming up* shows.
@@ -168,15 +169,6 @@ pub fn request_words(session: &Session, position: f64, now: Option<f64>, at: usi
         words.push_str(" \u{2014} cut in, nothing mixes there");
     }
     words
-}
-
-/// A level in words, and the class it is drawn with.
-fn level_words(level: Level) -> &'static str {
-    match level {
-        Level::Smooth => "smooth",
-        Level::Ok => "ok",
-        Level::Risky => "risky",
-    }
 }
 
 /// The Live tab.

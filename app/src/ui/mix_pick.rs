@@ -26,7 +26,7 @@
 use super::generate::Generator;
 use super::dj_ways::tempo_track;
 use super::mix_edit::{fill, opening, place, Opening, Spot};
-use super::mix_next::{drops_note, key_move, score_class, tempo_change};
+use super::mix_next::{drops_note, key_move, level_class, level_words, tempo_change};
 use super::mix_preview::{use_previews, Hear, HearLine};
 use super::onward::{onward_words, use_onward_at};
 use super::player::Player;
@@ -267,7 +267,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
     let into_line = into.as_ref().map(|way| way_line("in", way, ends.from.as_deref(), camelot.as_deref()));
     let out_line = out.as_ref().map(|way| way_line("out", way, camelot.as_deref(), ends.to.as_deref()));
     let lost = [&into, &out].into_iter().flatten().any(|way| drops_note(way.drop_lands, way.cuts_drop).is_some_and(|(_, lost)| lost));
-    let score = bridge.as_ref().map_or(0.0, |bridge| bridge.score);
+    let level = stelly_core::mixing::level_of_score(bridge.as_ref().map_or(0.0, |bridge| bridge.score));
     let from = opened.from;
     let onward = onward_words(onward);
 
@@ -302,7 +302,7 @@ fn CandidateRow(group: u64, spot: Spot, opened: Opening, ends: Ends, candidate: 
                 }
             }
             if fits {
-                span { class: "mix-next-score {score_class(score)}", title: "how well it goes here, both ways as one, from 0 to 1", "{score:.2}" }
+                span { class: "mix-next-score {level_class(level)}", title: "how well it goes here, both ways as one", "{level_words(level)}" }
             }
             div { class: "row-actions",
                 if let (Some(from), Some(way)) = (from, into.clone().filter(|_| fits)) {
@@ -365,9 +365,9 @@ fn headings(spot: Spot, opened: &Opening, title: impl Fn(i64) -> String) -> (Str
     (heading, place)
 }
 
-/// One way as a line: "in · -2.0% tempo · 5A → 6A (1 step) · 0.71".
+/// One way as a line: "in · -2.0% tempo · 5A → 6A (1 step)".
 fn way_line(side: &str, way: &MixWay, from: Option<&str>, to: Option<&str>) -> String {
-    [Some(side.to_string()), tempo_change(way.ratio), key_move(from, to, way.key_steps), Some(format!("{:.2}", way.score))]
+    [Some(side.to_string()), tempo_change(way.ratio), key_move(from, to, way.key_steps)]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -524,9 +524,9 @@ mod tests {
 
     #[test]
     fn a_way_reads_in_one_line() {
-        assert_eq!(way_line("in", &way(5), Some("5A"), Some("6A")), "in · -2.0% tempo · 5A → 6A (1 step) · 0.71");
+        assert_eq!(way_line("in", &way(5), Some("5A"), Some("6A")), "in · -2.0% tempo · 5A → 6A (1 step)");
         let bare = MixWay { ratio: 1.0, key_steps: None, ..way(5) };
-        assert_eq!(way_line("out", &bare, None, None), "out · same tempo · 0.71");
+        assert_eq!(way_line("out", &bare, None, None), "out · same tempo");
     }
 
     #[test]

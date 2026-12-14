@@ -118,11 +118,13 @@ pub fn use_shared() -> Previewing {
 }
 
 /// Whether a rehearsal is going.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn is_rehearsing(previewing: Previewing) -> bool {
     previewing.1.read().is_some()
 }
 
 /// The context to rehearse with, taken in a component as it renders.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn use_rehearse() -> impl Fn(Vec<(i64, MixWay)>) + Copy {
     let previewing = use_context::<Previewing>();
     move |steps| rehearse(previewing, steps)
@@ -130,6 +132,7 @@ pub fn use_rehearse() -> impl Fn(Vec<(i64, MixWay)>) + Copy {
 
 /// Play the transitions `steps` one after the other, in place of whatever
 /// was being heard; or, while a rehearsal is going, stop it.
+#[allow(dead_code)] // kept for Prep, part 2
 fn rehearse(previewing: Previewing, steps: Vec<(i64, MixWay)>) {
     let mut rehearsing = previewing.1;
     if rehearsing.peek().is_some() {

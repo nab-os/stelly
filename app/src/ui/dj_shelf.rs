@@ -22,6 +22,9 @@
 //! left out of it as the queue changes, from the same answer. For a track
 //! with no mix analysis the shelf says so.
 
+// Unmounted from Prep for now; kept for Prep, part 2.
+#![allow(dead_code)]
+
 use super::dj_ways::tempo_track;
 use super::generate::Generator;
 use super::mix_edit::{drop_at, put_next};

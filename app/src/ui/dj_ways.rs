@@ -24,7 +24,7 @@
 use super::dj::{link, next_unplanned, shown_end, Link, AIM, MIX_NOW_LEAD};
 use super::generate::Generator;
 use super::mix_edit::{already_mixing_out, reway, reway_in, way_label};
-use super::mix_next::{key_move, score_class, tempo_change};
+use super::mix_next::{key_move, level_class, level_words, tempo_change};
 use super::mix_preview::{Hear, HearLine};
 use super::onward::{onward_words, use_onward_at};
 use super::player::{pick_way, unpick_way, Player};
@@ -446,6 +446,7 @@ fn WayRow(row: usize, from: i64, way: MixWay, keys: Keys, current: bool, selecte
         (false, false) => "mix-pick-row dj-way",
     };
     let phrases = (way.out, way.into);
+    let way_level = stelly_core::mixing::level_of_score(way.score);
     rsx! {
         li { class: "{class}", onclick: move |_| onselect.call(phrases),
             div { class: "mix-pick-main",
@@ -454,7 +455,7 @@ fn WayRow(row: usize, from: i64, way: MixWay, keys: Keys, current: bool, selecte
                     span { class: "mix-pick-detail muted ellipsis", "{moves}" }
                 }
             }
-            span { class: "mix-next-score {score_class(way.score)}", title: "how well the two mix this way, from 0 to 1", "{way.score:.2}" }
+            span { class: "mix-next-score {level_class(way_level)}", title: "how well the two mix this way", "{level_words(way_level)}" }
             div { class: "row-actions",
                 Hear { from, way: way.clone() }
                 if current {

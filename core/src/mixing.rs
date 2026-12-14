@@ -76,10 +76,19 @@ pub fn level(way: Option<&MixWay>, cut: Option<CutWhy>) -> Level {
         return Level::Risky;
     }
     match way {
-        Some(way) if way.score >= SMOOTH_FROM => Level::Smooth,
-        Some(way) if way.score >= OK_FROM => Level::Ok,
-        Some(_) => Level::Risky,
+        Some(way) => level_of_score(way.score),
         None => Level::Ok,
+    }
+}
+
+/// The level of a score alone, for a candidate scored as a whole.
+pub fn level_of_score(score: f64) -> Level {
+    if score >= SMOOTH_FROM {
+        Level::Smooth
+    } else if score >= OK_FROM {
+        Level::Ok
+    } else {
+        Level::Risky
     }
 }
 
@@ -338,6 +347,7 @@ mod tests {
         assert_eq!(at(0.35), Level::Ok);
         assert_eq!(at(0.34), Level::Risky);
         assert_eq!(level(Some(&scored(0.9, 1.0, None)), Some(CutWhy::Tempo)), Level::Risky);
+        assert_eq!((level_of_score(0.5), level_of_score(0.35), level_of_score(0.34)), (Level::Smooth, Level::Ok, Level::Risky));
         assert_eq!(level(None, Some(CutWhy::RenderFailed)), Level::Risky);
     }
 

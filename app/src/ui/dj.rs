@@ -1,5 +1,5 @@
 //! The DJ view: what is playing as a DJ follows it, a page of the main area
-//! of its own, reached from the queue's "DJ ▸" chip and a mix card's
+//! of its own, reached from the queue's "Set ▸" chip and a mix card's
 //! actions. The queue stays the calm list of segments; how the tracks go
 //! into each other, and what to put where, is handled here.
 //!
@@ -54,25 +54,24 @@
 
 use super::dj_crate::Crate;
 use super::dj_shape::ShapeStrip;
-use super::dj_shelf::Shelf;
 use super::dj_ways::{follow, heard, how_to_choose, offers, played_to, tell, Choose, DjWays, WAYS_OPEN};
 use super::generate::Generator;
 use super::library::{Library, View};
-use super::prefs::{self, Prefs};
+use super::prefs::Prefs;
 use super::mix_drag::DropGap;
 use super::mix_edit::{fill_between, fill_offer, mix_now, mix_now_ways, remove_row, Spot};
-use super::mix_next::{key_move, score_class, tempo_change};
+use super::mix_next::{key_move, level_class, level_words, tempo_change};
 use super::mix_pick::{DjPick, PickLink};
-use super::mix_preview::{is_heard, is_rehearsing, use_previews, use_rehearse, use_shared, Hear, HearLine};
-use super::player::{pick_ways, plan_until, set_cut, set_mixed, toggle_pin, undo_edit, Player};
+use super::mix_preview::{is_heard, use_previews, use_shared, Hear, HearLine};
+use super::player::{plan_until, toggle_pin, undo_edit, Player};
 use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
-use crate::session::{Cut, GroupKind, Op, Pick, Session};
+use crate::session::{GroupKind, Op, Pick, Session};
 use dioxus::prelude::*;
 use std::ops::Range;
-use stelly_core::mixing::CutWhy;
+use stelly_core::mixing::{level, CutWhy};
 
 /// How many tracks after the one playing the timeline shows, and how many
 /// when it is folded.
@@ -226,6 +225,7 @@ pub fn shown_rows(session: &Session) -> Range<usize> {
 /// The mixed gaps after the rows in `rows`, in order, as the track each goes
 /// out of and the way it mixes by: what rehearsing plays. Gaps that are cut,
 /// played whole or not yet said of have nothing to hear.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn rehearsal(session: &Session, rows: Range<usize>) -> Vec<(i64, MixWay)> {
     rows.filter_map(|row| match link(session, row)? {
         Link::Mixed(Some(way)) => Some((session.queue[row].id, way)),
@@ -291,6 +291,7 @@ fn servers(planned: Planned) -> bool {
 /// they mix by now: one pick of the way each mixes by, see `Session::picks`.
 /// A gap the server cuts, or has not said of yet, has no way to keep, and
 /// one whose way out is being heard needs none. `None` when no gap is left.
+#[allow(dead_code)] // kept for Prep, part 2
 pub fn keep_op(session: &Session, end: usize) -> Option<Op> {
     let picks: Vec<Pick> = (session.index..end.min(session.queue.len()))
         .filter(|row| servers(planned(session, *row)) && !heard(session, *row))
@@ -311,6 +312,7 @@ pub fn next_unplanned(session: &Session, after_row: usize, end: usize) -> Option
 
 /// How a gap's plan is marked in the timeline: its words and what they
 /// mean, nothing for no one's.
+#[allow(dead_code)] // kept for Prep, part 2
 fn planned_words(planned: Planned) -> Option<(&'static str, &'static str)> {
     match planned {
         Planned::Yours => Some(("yours", "planned by you: a way or a cut you picked")),
@@ -658,9 +660,6 @@ fn Prep() -> Element {
             }
         };
     };
-    let index = session.index;
-    let from_row = AIM().and_then(|id| session.queue.iter().position(|track| track.id == id)).filter(|row| *row >= index).unwrap_or(index);
-    let from = session.queue[from_row].clone();
     // What an edit of the queue said, a mix's or a pick's: on the card of
     // its segment in the queue, and here.
     let about = *generator.about.read();
@@ -681,56 +680,20 @@ fn Prep() -> Element {
             if let Some(message) = status {
                 p { class: if failed { "section-status error" } else { "section-status muted" }, "{message}" }
             }
-            for from in std::iter::once(from.clone()) {
-                Shelf { key: "{from.id}", from: from.id, title: from.title.clone(), next: from_row == index }
-            }
             Crate {}
         }
     }
 }
 
-/// The mixed queue on or off, "mixing…" until the server has said how the
-/// track playing goes on, and the cut style.
+/// Undo, and what it undid. The `mixed` and `cut` chips and the render ahead
+/// control are unmounted, see `RenderAhead`.
 #[component]
 fn DjControls() -> Element {
     let player = use_context::<Player>();
-    let mixed = *player.mixed.read();
-    let cut = *player.cut.read();
-    let total = player.queue.read().len();
-    let current = *player.index.read();
-    let mixing_in = mixed
-        && current + 1 < total
-        && crate::session::join_at(&player.queue.read(), &player.mixing.read(), &player.cuts.read(), current).is_none();
     let undo = player.undo.read().clone();
     let undone = use_undone(player);
     rsx! {
         div { class: "dj-controls",
-            button {
-                class: if mixed { "chip active" } else { "chip" },
-                title: if mixed {
-                    "every two tracks that mix are mixed, the rest cut without a gap; tap to play them as they are"
-                } else {
-                    "mix every two tracks of the queue into each other, as a DJ would"
-                },
-                onclick: move |_| set_mixed(player, !mixed),
-                if mixing_in { "mixing…" } else { "mixed" }
-            }
-            if !mixed {
-                span { class: "muted", "off: only mix segments are mixed, the rest plays whole" }
-            }
-            span { class: "muted dj-controls-label", "cut" }
-            for (option, word, title) in [
-                (Cut::Dj, "like a DJ", "from the best way out of a track to the best way into the next, wherever they are, as a mix does: tracks play in part"),
-                (Cut::Whole, "mostly whole", "only from a track's last phrases into the next one's first, so each plays nearly all through"),
-            ] {
-                button {
-                    key: "{word}",
-                    class: if cut == option { "chip active" } else { "chip" },
-                    title: "{title}",
-                    onclick: move |_| set_cut(player, option),
-                    "{word}"
-                }
-            }
             button {
                 class: "chip dj-controls-label",
                 disabled: undo.is_none(),
@@ -740,9 +703,6 @@ fn DjControls() -> Element {
             }
             if let Some((_, said)) = undone.read().clone() {
                 span { class: "muted", "{said}" }
-            }
-            if mixed {
-                RenderAhead {}
             }
         }
     }
@@ -792,6 +752,7 @@ pub fn reach_words(session: &Session, position: f64, to: i64) -> Option<String> 
 /// it, so those transitions are ready to hear: the control, and while it is
 /// set, where it renders to, a way to stop and one to go further when the
 /// plan has grown.
+#[allow(dead_code)] // kept for Prep, part 2
 #[component]
 fn RenderAhead() -> Element {
     let player = use_context::<Player>();
@@ -1091,18 +1052,10 @@ fn Timeline() -> Element {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
-    let mut end_at = use_signal(|| Prefs::load().end_at);
+    let end_at = Prefs::load().end_at;
     let now = now();
     let times = mix_times(&session, session.position, index..end);
-    let ends = now.zip(plan_ends(&session, session.position, end)).map(|(now, seconds)| ends_words(now, seconds, end_at().as_deref()));
-    let keep = match keep_op(&session, end) {
-        Some(Op::Picks { picks }) => picks,
-        _ => Vec::new(),
-    };
-    let kept = keep.len();
-    let steps = rehearsal(&session, index..end);
-    let rehearsing = is_rehearsing(use_shared());
-    let start_rehearsal = use_rehearse();
+    let ends = now.zip(plan_ends(&session, session.position, end)).map(|(now, seconds)| ends_words(now, seconds, end_at.as_deref()));
 
     rsx! {
         section { class: "dj-timeline-wrap",
@@ -1111,34 +1064,6 @@ fn Timeline() -> Element {
                 span { class: "muted ellipsis", "click a gap for what mixes out of the track before it; drag a candidate onto one to put it there" }
                 if let Some(ends) = ends {
                     span { class: "dj-ends", title: "when the shown stretch of the plan ends, if it plays out as planned", "{ends}" }
-                }
-                label { class: "dj-end-at muted", title: "when you want it to end: the timeline says how far over or short it is",
-                    "end at "
-                    input {
-                        r#type: "time",
-                        value: end_at().unwrap_or_default(),
-                        onchange: move |event| {
-                            let value = Some(event.value()).filter(|value| parse_clock(value).is_some());
-                            end_at.set(value.clone());
-                            prefs::update(|prefs| prefs.end_at = value);
-                        },
-                    }
-                }
-                if end > index + 1 {
-                    button {
-                        class: "link dj-rehearse",
-                        disabled: !rehearsing && steps.is_empty(),
-                        title: if rehearsing { "stop the rehearsal" } else { "hear the transitions shown, one after the other" },
-                        onclick: move |_| start_rehearsal(steps.clone()),
-                        if rehearsing { "stop rehearsing" } else { "rehearse" }
-                    }
-                    button {
-                        class: "link dj-keep",
-                        disabled: kept == 0,
-                        title: if kept == 0 { "none of the gaps shown mixes by a way of the server's to keep" } else { "pick the way each of the server's gaps shown mixes by now, so it stays so" },
-                        onclick: move |_| pick_ways(player, keep.clone(), format!("keep {kept} as planned")),
-                        "keep {kept} as planned"
-                    }
                 }
                 if session.queue.len() > index + FOLDED + 1 {
                     button {
@@ -1256,6 +1181,17 @@ pub fn PinButton(track: RemoteTrack, pinned: bool) -> Element {
     }
 }
 
+/// How a gap's mix is said: its level in words, and the class it is drawn
+/// with. A cut is risky whatever its way scored.
+fn gap_level(way: &MixWay, ready: Ready) -> (&'static str, &'static str) {
+    let cut = match ready {
+        Ready::Cut(why) => Some(why),
+        _ => None,
+    };
+    let level = level(Some(way), cut);
+    (level_words(level), level_class(level))
+}
+
 /// The gap after a track of the timeline: how it goes on into the next, the
 /// way to hear it, a track to pick for it, and, while a track is dragged,
 /// how well that one would go in there. Clicked, the shelf works for it.
@@ -1290,6 +1226,7 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
         class.push_str(" hearing");
     }
     let choosing = *WAYS_OPEN.read() == Some(from);
+    let way_said = way.as_ref().map(|way| gap_level(way, ready));
     rsx! {
         li {
             class: "{class}",
@@ -1313,23 +1250,20 @@ fn TimelineGap(row: usize, from: i64, to: Option<i64>, link: Option<Link>, ready
                 if let Some(at) = at {
                     span { class: "dj-gap-at muted", title: "when this gap mixes, if the plan plays out", "{at}" }
                 }
-                if let Some((mark, meaning)) = planned_words(planned) {
-                    span { class: "dj-gap-plan plan-{mark}", title: "{meaning}", "{mark}" }
-                }
                 if says_unfit(ready, unfit) {
                     span { class: "dj-gap-why muted", "{cut_words(CutWhy::PickDoesNotFit)}" }
                 }
-                if let Some(way) = way.clone() {
+                if let Some((said, band)) = way_said {
                     button {
-                        class: if choosing { "mix-next-score {score_class(way.score)} dj-gap-score open" } else { "mix-next-score {score_class(way.score)} dj-gap-score" },
-                        title: "how well the two mix, from 0 to 1: click for the other ways to mix them, and how",
+                        class: if choosing { "mix-next-score {band} dj-gap-score open" } else { "mix-next-score {band} dj-gap-score" },
+                        title: "how well the two mix: click for the other ways to mix them, and how",
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
                             *AIM.write() = Some(from);
                             let open = if choosing { None } else { Some(from) };
                             *WAYS_OPEN.write() = open;
                         },
-                        "{way.score:.2}"
+                        "{said}"
                     }
                 }
                 div { class: "dj-gap-actions",
@@ -1677,6 +1611,15 @@ mod tests {
         assert_eq!(link_words(&Link::Mixed(Some(way))), ("-2.9% tempo · same key".to_string(), "mixed"));
         assert_eq!(link_words(&Link::Cut).1, "cut");
         assert_eq!(link_words(&Link::Whole).1, "whole");
+    }
+
+    #[test]
+    fn a_gap_shows_a_level_not_a_score() {
+        let way = |score| MixWay { to: 2, score, ..MixWay::default() };
+        assert_eq!(gap_level(&way(0.7), Ready::Rendered), ("smooth", "high"));
+        assert_eq!(gap_level(&way(0.4), Ready::Plain), ("ok", "mid"));
+        assert_eq!(gap_level(&way(0.2), Ready::Plain), ("risky", "low"));
+        assert_eq!(gap_level(&way(0.9), Ready::Cut(CutWhy::Tempo)), ("risky", "low"), "a cut is risky whatever the way scored");
     }
 
     /// A way out at `out` seconds of the playing track's own, scored `score`.

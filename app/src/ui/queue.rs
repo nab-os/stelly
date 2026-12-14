@@ -15,7 +15,7 @@
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 //!
 //! How the tracks mix into each other, and what to mix where, is the DJ
-//! view's, see `dj`, which the head's "DJ ▸" chip and a mix card open: the
+//! view's, see `dj`, which the head's "Set ▸" chip and a mix card open: the
 //! queue stays a list of segments. A mix card, opened, still says under each
 //! row how it goes into the next, in a short line. Any row still to come can
 //! have a track picked for its place, and any gap after the track playing
@@ -213,7 +213,14 @@ pub fn QueueView() -> Element {
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
-        section { class: if queue_open() { "panel queue-drawer open" } else { "panel queue-drawer" },
+        // The Set screen has the queue's job to itself while it shows, so the
+        // panel steps aside, and stays mounted for its gestures.
+        section { class: match (queue_open(), in_dj) {
+                (true, true) => "panel queue-drawer open aside",
+                (true, false) => "panel queue-drawer open",
+                (false, true) => "panel queue-drawer aside",
+                (false, false) => "panel queue-drawer",
+            },
             // Phone only: dragged down, or tapped, it closes the drawer.
             div { class: "drawer-handle", title: "close" }
 
@@ -236,20 +243,16 @@ pub fn QueueView() -> Element {
                     "endless"
                 }
                 // How the tracks mix, and the mixed queue's switch, are the
-                // DJ view's; lit while the queue is mixed.
+                // Set screen's; lit while the queue is mixed.
                 button {
-                    class: match (mixed, in_dj) {
-                        (_, true) => "chip active",
-                        (true, false) => "chip lit",
-                        _ => "chip",
-                    },
+                    class: if mixed { "chip lit" } else { "chip" },
                     title: if mixed {
                         "the queue is mixed: see how it mixes and what to mix next"
                     } else {
                         "see how the tracks go into each other, what to mix next, and mix the whole queue"
                     },
                     onclick: move |_| open_dj(library, player),
-                    "DJ ▸"
+                    "Set ▸"
                 }
                 button {
                     class: "chip",

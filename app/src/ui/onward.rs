@@ -91,13 +91,12 @@ pub fn use_onward_at(ids: Vec<i64>, anchor: Option<i64>) -> HashMap<i64, Option<
     use_onward(if waiting { Vec::new() } else { ids }, tempo)
 }
 
-/// What is said of a count: nothing until it is known.
+/// What is said of a count: only "dead end", for none; nothing until it is
+/// known, and no number after.
 pub fn onward_words(ways: Option<u32>) -> String {
     match ways {
-        None => String::new(),
         Some(0) => "dead end".into(),
-        Some(1) => "1 way on".into(),
-        Some(n) => format!("{n} ways on"),
+        _ => String::new(),
     }
 }
 
@@ -110,12 +109,11 @@ mod tests {
     }
 
     #[test]
-    fn onward_words_say_how_many_ways_lead_on() {
+    fn an_onward_count_shows_only_as_a_dead_end() {
         assert_eq!(onward_words(None), "");
-        assert_eq!(onward_words(Some(12)), "12 ways on");
+        assert_eq!(onward_words(Some(12)), "");
+        assert_eq!(onward_words(Some(1)), "");
         assert_eq!(onward_words(Some(0)), "dead end");
-        assert_eq!(onward_words(Some(1)), "1 way on");
-        assert_eq!(onward_words(Some(7)), "7 ways on");
     }
 
     #[test]
