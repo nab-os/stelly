@@ -279,6 +279,23 @@ impl Playback {
         changed
     }
 
+    /// Make an edit of the server's own, as a keeper does: undone like a
+    /// listener's, under `label`, see `undo_of`. `queue_version` is the one
+    /// the edit was worked out against. Whether the queue changed: not when it
+    /// is stale, or the edit would change nothing.
+    pub fn edit(&self, op: Op, label: String, queue_version: u64) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.clocked.snapshot();
+        let Some(undo) = stelly_core::mix_edit::undo_of(&session, &op, label) else { return false };
+        let before = session.queue_version;
+        if self.apply(&mut inner, Op::Edit { edit: Box::new(op), undo }, queue_version, 0).is_err() {
+            return false;
+        }
+        let changed = inner.clocked.session.queue_version != before;
+        self.publish(&mut inner);
+        changed
+    }
+
     /// Put an endless queue's mix carried on in place of what is left of mix
     /// `group`, see `Op::Section`: `mix` is its new plan and render, `tracks`
     /// its rows, and `changed` the first of its tracks whose way out differs
@@ -453,6 +470,45 @@ mod tests {
         let update = published.update(1, *sent, splices);
         *sent = Some(published.queue_version());
         serde_json::from_str(&update).unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_server_edit_is_undone_first_and_says_so() {
+        let playback = Playback::new();
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        command(&playback, Op::Pause);
+        // A device's edit, undoable, then the server's.
+        let remove = |at| Op::Remove { at };
+        let version = playback.snapshot().queue_version;
+        let undo = stelly_core::mix_edit::undo_of(&playback.snapshot(), &remove(4), "drop 4".into()).unwrap();
+        playback.command(&device(1), Command { queue_version: version, op: Op::Edit { edit: Box::new(remove(4)), undo } }).unwrap();
+        let version = playback.snapshot().queue_version;
+        assert!(playback.edit(remove(2), "Auto replaced 2".into(), version));
+        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced 2"));
+        let ids = |playback: &Playback| playback.snapshot().queue.iter().map(|track| track.id).collect::<Vec<_>>();
+        assert_eq!(ids(&playback), vec![0, 1, 3, 5]);
+        command(&playback, Op::Undo);
+        assert_eq!(ids(&playback), vec![0, 1, 2, 3, 5]);
+        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("drop 4"));
+    }
+
+    #[tokio::test]
+    async fn a_stale_server_edit_changes_nothing() {
+        let playback = Playback::new();
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        let stale = playback.snapshot().queue_version;
+        command(&playback, Op::Remove { at: 5 });
+        let before = playback.snapshot();
+        assert!(!playback.edit(Op::Remove { at: 2 }, "Auto replaced 2".into(), stale));
+        let same = |playback: &Playback| {
+            let now = playback.snapshot();
+            (now.queue_version, now.queue, now.undo_len)
+        };
+        let kept = (before.queue_version, before.queue.clone(), before.undo_len);
+        assert_eq!(same(&playback), kept);
+        // An edit that would change nothing is not applied either.
+        assert!(!playback.edit(Op::Remove { at: 0 }, "drop 0".into(), before.queue_version));
+        assert_eq!(same(&playback), kept);
     }
 
     #[tokio::test]

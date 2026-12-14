@@ -12,7 +12,8 @@
 //! without being cut, see `MixSegment::agrees_with`.
 
 use crate::api::{MixBridge, MixPlan, MixWay};
-use crate::session::{MixSegment, Session};
+use crate::catalogue::RemoteTrack;
+use crate::session::{GroupKind, MixSegment, Op, Session, Undo};
 use std::collections::HashSet;
 
 impl MixSegment {
@@ -311,10 +312,208 @@ pub fn way_to(ways: &[MixWay], to: i64) -> Option<MixWay> {
     ways.iter().filter(|way| way.to == to).max_by(|a, b| a.score.total_cmp(&b.score)).cloned()
 }
 
+/// How to undo `op`, labelled `label`, worked out from `session` as it is
+/// just before `op` is applied, see `Undo`: `None` when `op` would change
+/// nothing, or is not an edit that is undone, or what it changed cannot be
+/// put back, the track playing or one played. Undone, the rows still to
+/// come are all back where they were, a track a mix took in from further on
+/// too, with the ways picked into and out of them and their pins, and a
+/// track the edit took out of the crate back in it.
+pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
+    let after = applied(session, std::slice::from_ref(op))?;
+    if (&after.queue, &after.groups, &after.picks, &after.pins) == (&session.queue, &session.groups, &session.picks, &session.pins) {
+        return None;
+    }
+    let mut undo = match op {
+        Op::Section { replace: Some(group), .. } => inverse_of_section(session, &after, *group, label),
+        Op::Place { at, replace, .. } => inverse_of_place(session, &after, *at, *replace, label)?,
+        Op::PlayNext { tracks, group: None } if tracks.len() == 1 && !session.queue.is_empty() => {
+            let id = tracks[0].id;
+            if session.queue.iter().any(|track| track.id == id) {
+                return None;
+            }
+            let at = after.queue.iter().position(|track| track.id == id)?;
+            Undo { label, ops: vec![Op::Remove { at }], expect: vec![(at, id)] }
+        }
+        Op::Remove { at } => inverse_of_remove(session, *at, label)?,
+        Op::Fill { from, to, .. } => inverse_of_fill(session, &after, *from, *to, label)?,
+        Op::Pick { pick } => inverse_of_pick(session, pick.from, pick.to, label),
+        Op::Unpick { from, to } => inverse_of_pick(session, *from, *to, label),
+        Op::Picks { picks } => inverse_of_picks(session, picks.iter().map(|pick| (pick.from, pick.to)), label),
+        Op::Unpicks { pairs } => inverse_of_picks(session, pairs.iter().copied().filter(|&(from, to)| session.picks.iter().any(|pick| (pick.from, pick.to) == (from, to))), label),
+        Op::Pin { track, on } => Undo { label, ops: vec![Op::Pin { track: *track, on: !on }], expect: Vec::new() },
+        _ => return None,
+    };
+    let mut back = applied(&after, &undo.ops)?;
+    for (at, track) in session.queue.iter().enumerate().skip(session.index + 1) {
+        if !back.queue.iter().any(|held| held.id == track.id) {
+            let (put, rows) = put_back(&back, session, &after, at)?;
+            back = applied(&back, std::slice::from_ref(&put))?;
+            undo.ops.push(put);
+            expect_too(&mut undo.expect, rows);
+        }
+    }
+    for pick in session.picks.iter().filter(|pick| !back.picks.contains(pick)) {
+        undo.ops.push(Op::Pick { pick: pick.clone() });
+    }
+    for &track in session.pins.iter().filter(|track| !back.pins.contains(track)) {
+        undo.ops.push(Op::Pin { track, on: true });
+    }
+    // A track the edit took out of the crate, by queueing it, goes back in
+    // once its row is out again.
+    for track in session.crate_tracks.iter().filter(|track| !after.crate_tracks.iter().any(|kept| kept.id == track.id)) {
+        undo.ops.push(Op::Crate { track: track.clone() });
+    }
+    Some(undo)
+}
+
+/// `session` with `ops` applied one after the other, each against the queue
+/// the one before left: `None` when one is stale.
+fn applied(session: &Session, ops: &[Op]) -> Option<Session> {
+    let mut session = session.clone();
+    for op in ops {
+        session.apply(op.clone(), session.queue_version, 0).ok()?;
+    }
+    Some(session)
+}
+
+/// How to undo an edit of mix `group`, `session` before it and `after` it:
+/// the mix as it was, its rows still to come, put back in place of the
+/// edit's, which must still be where the edit left them.
+pub fn inverse_of_section(session: &Session, after: &Session, group: u64, label: String) -> Undo {
+    let (tracks, kind) = match session.groups.iter().find(|candidate| candidate.id == group) {
+        Some(old) => (to_come(session, |id| old.tracks.contains(&id)).into_iter().map(|(_, track)| track).collect(), old.kind.clone()),
+        None => (Vec::new(), GroupKind::Added),
+    };
+    let left = after.groups.iter().find(|candidate| candidate.id == group).map(|new| new.tracks.clone()).unwrap_or_default();
+    let expect = to_come(after, |id| left.contains(&id)).into_iter().map(|(row, track)| (row, track.id)).collect();
+    Undo { label, ops: vec![Op::Section { tracks, kind, replace: Some(group) }], expect }
+}
+
+/// The rows of `session` still to come whose track is `of` a set, by row.
+fn to_come(session: &Session, of: impl Fn(i64) -> bool) -> Vec<(usize, RemoteTrack)> {
+    session.queue.iter().cloned().enumerate().skip(session.index + 1).filter(|(_, track)| of(track.id)).collect()
+}
+
+/// How to undo a track picked by hand put in at row `at`, `session` before
+/// and `after`: the row it replaced put back, or it taken out again.
+pub fn inverse_of_place(session: &Session, after: &Session, at: usize, replace: bool, label: String) -> Option<Undo> {
+    let new = after.queue.get(at)?.id;
+    let ops = if replace {
+        vec![Op::Place { track: session.queue.get(at)?.clone(), at, replace: true }]
+    } else {
+        vec![Op::Remove { at }]
+    };
+    Some(Undo { label, ops, expect: vec![(at, new)] })
+}
+
+/// How to undo taking out the row at `at`, still to come, of `session`: put
+/// back between the rows that were either side of it, in its segment, see
+/// `put_back`.
+pub fn inverse_of_remove(session: &Session, at: usize, label: String) -> Option<Undo> {
+    if at <= session.index {
+        return None;
+    }
+    let after = applied(session, &[Op::Remove { at }])?;
+    let mut expect = vec![(at - 1, session.queue[at - 1].id)];
+    expect.extend(session.queue.get(at + 1).map(|next| (at, next.id)));
+    let (put, rows) = put_back(&after, session, &after, at)?;
+    expect_too(&mut expect, rows);
+    Some(Undo { label, ops: vec![put], expect })
+}
+
+/// How to undo a fill between rows `from` and `to` of `session`, `after`
+/// it: the rows it replaced put back between the two as plain rows, joining
+/// the segment of the first, their old grouping not restored. The two and
+/// the fill's rows between must still be where the fill left them.
+fn inverse_of_fill(session: &Session, after: &Session, from: usize, to: usize, label: String) -> Option<Undo> {
+    let old = session.queue.get(from + 1..to)?.to_vec();
+    let pin = session.queue.get(to)?.id;
+    let to = from + 1 + after.queue.get(from + 1..)?.iter().position(|track| track.id == pin)?;
+    let expect = after.queue[from..=to].iter().enumerate().map(|(row, track)| (from + row, track.id)).collect();
+    Some(Undo { label, ops: vec![Op::Fill { from, to, tracks: old, kind: None }], expect })
+}
+
+/// Add `rows` to what an undo expects, each row once.
+fn expect_too(expect: &mut Vec<(usize, i64)>, rows: Vec<(usize, i64)>) {
+    for row in rows {
+        if !expect.contains(&row) {
+            expect.push(row);
+        }
+    }
+    expect.sort_unstable();
+}
+
+/// How to put the track at row `at` of `before` back into `now`, which has
+/// lost it, at that row and in the segment it was in. Put in plainly, it
+/// joins the segment of the row before it; when that is not its own, it goes
+/// back with the rest of its segment's rows still to come, when that puts
+/// it there. Since that puts back every one of those rows, the segment's
+/// rows still to come in `edited`, the session the edit left, are given too,
+/// for the undo to expect as they are.
+fn put_back(now: &Session, before: &Session, edited: &Session, at: usize) -> Option<(Op, Vec<(usize, i64)>)> {
+    let track = before.queue.get(at)?;
+    let own = before.group_of(track.id).map(|group| group.id);
+    let restores = |op: &Op| {
+        applied(now, std::slice::from_ref(op)).is_some_and(|back| {
+            back.queue.get(at).is_some_and(|held| held.id == track.id) && back.group_of(track.id).map(|group| group.id) == own
+        })
+    };
+    let place = Op::Place { track: track.clone(), at, replace: false };
+    if restores(&place) {
+        return Some((place, Vec::new()));
+    }
+    let Some(group) = before.group_of(track.id) else { return Some((place, Vec::new())) };
+    let section = Op::Section {
+        tracks: to_come(before, |id| group.tracks.contains(&id)).into_iter().map(|(_, track)| track).collect(),
+        kind: group.kind.clone(),
+        replace: Some(group.id),
+    };
+    if !restores(&section) {
+        return Some((place, Vec::new()));
+    }
+    let left = edited.groups.iter().find(|candidate| candidate.id == group.id).map(|left| left.tracks.clone()).unwrap_or_default();
+    let rows = to_come(edited, |id| left.contains(&id)).into_iter().map(|(row, track)| (row, track.id)).collect();
+    Some((section, rows))
+}
+
+/// How to undo a change of the way picked from `from` into `to` of
+/// `session`: the pick it had put back, or none.
+pub fn inverse_of_pick(session: &Session, from: i64, to: i64, label: String) -> Undo {
+    let op = match session.picks.iter().find(|pick| (pick.from, pick.to) == (from, to)) {
+        Some(pick) => Op::Pick { pick: pick.clone() },
+        None => Op::Unpick { from, to },
+    };
+    Undo { label, ops: vec![op], expect: Vec::new() }
+}
+
+/// How to undo picking or unpicking the ways between the pairs `pairs`:
+/// the picks there were put back, and those there were none for given back
+/// to the mixer's own choice. An unpicking names only the pairs it took a
+/// pick from.
+pub fn inverse_of_picks(session: &Session, pairs: impl Iterator<Item = (i64, i64)>, label: String) -> Undo {
+    let (mut picks, mut unpicks) = (Vec::new(), Vec::new());
+    for (from, to) in pairs {
+        match session.picks.iter().find(|pick| (pick.from, pick.to) == (from, to)) {
+            Some(pick) => picks.push(pick.clone()),
+            None => unpicks.push((from, to)),
+        }
+    }
+    let mut ops = Vec::new();
+    if !picks.is_empty() {
+        ops.push(Op::Picks { picks });
+    }
+    if !unpicks.is_empty() {
+        ops.push(Op::Unpicks { pairs: unpicks });
+    }
+    Undo { label, ops, expect: Vec::new() }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::api::MixCue;
+    use crate::session::Pick;
 
     fn way(to: i64, score: f64) -> MixWay {
         MixWay { to, score, ..MixWay::default() }
@@ -558,5 +757,218 @@ mod tests {
         assert_eq!(old.open_from(140.0), 1);
         assert_eq!(old.open_from(230.0), 2);
         assert_eq!(MixSegment::default().open_from(10.0), 0);
+    }
+
+    /// Mix 2 of `mixing`, as it is now.
+    fn segment(session: &Session, group: u64) -> Option<MixSegment> {
+        match &session.groups.iter().find(|candidate| candidate.id == group)?.kind {
+            GroupKind::Mix(mix) => Some(mix.clone()),
+            _ => None,
+        }
+    }
+
+    /// Mix 2 of `mixing` planned anew as `tracks`, each into the next.
+    fn replanned(tracks: &[i64], key: &str) -> MixSegment {
+        let mut mix = segment(&mixing(), 2).unwrap();
+        mix.key = key.into();
+        mix.cues.retain(|cue| tracks.contains(&cue.track_id));
+        mix.ways = tracks[1..].iter().map(|&to| MixWay { to, ..MixWay::default() }).collect();
+        mix
+    }
+
+    fn mixing() -> Session {
+        let cue = |track_id, enters: f64| MixCue {
+            own: None,
+            track_id,
+            enters,
+            leaves: enters + 130.0,
+            transition: Some((enters + 100.0, enters + 130.0)),
+            swap: Some(enters + 115.0),
+        };
+        let mut cues = vec![cue(11, 0.0), cue(12, 100.0), cue(13, 200.0)];
+        cues[2].transition = None;
+        cues[2].swap = None;
+        let mix = MixSegment {
+            key: "k".into(),
+            seconds: 330.0,
+            cues,
+            ways: vec![MixWay { to: 12, ..MixWay::default() }, MixWay { to: 13, ..MixWay::default() }],
+            ..MixSegment::default()
+        };
+        let track = |id| RemoteTrack { id, ..RemoteTrack::default() };
+        Session {
+            queue: vec![track(1), track(11), track(12), track(13), track(5)],
+            groups: vec![
+                crate::session::Group { id: 1, kind: GroupKind::Added, tracks: vec![1, 5], continued: false },
+                crate::session::Group { id: 2, kind: GroupKind::Mix(mix), tracks: vec![11, 12, 13], continued: false },
+            ],
+            index: 1,
+            ..Session::default()
+        }
+    }
+
+    fn apply(session: &mut Session, op: Op) {
+        let version = session.queue_version;
+        session.apply(op, version, 0).unwrap();
+    }
+
+    /// Edit `session` by `op`, undoable as `undo_of` makes it, then undo it.
+    fn edit_and_undo(session: &mut Session, op: Op, label: &str) -> Undo {
+        let undo = undo_of(session, &op, label.into()).expect("undoable");
+        let kept = session.undo.len();
+        apply(session, Op::Edit { edit: Box::new(op), undo: undo.clone() });
+        assert_eq!(session.undo.len(), kept + 1, "kept to undo");
+        apply(session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some(format!("undone: {label}").as_str()));
+        undo
+    }
+
+    fn rows(tracks: &[i64]) -> Vec<RemoteTrack> {
+        tracks.iter().map(|&id| RemoteTrack { id, ..RemoteTrack::default() }).collect()
+    }
+
+    /// `mixing` with 6 and 7 after it, a segment of their own.
+    fn with_six_and_seven() -> Session {
+        let mut session = mixing();
+        session.queue.extend(rows(&[6, 7]));
+        session.groups.push(crate::session::Group { id: 3, kind: GroupKind::Added, tracks: vec![6, 7], continued: false });
+        session
+    }
+
+    #[test]
+    fn undoing_a_drop_puts_the_row_and_its_mix_back() {
+        let mut session = mixing();
+        let before = session.clone();
+        let op = Op::Section { tracks: rows(&[11, 13]), kind: GroupKind::Mix(replanned(&[11, 13], "without 12")), replace: Some(2) };
+        let undo = edit_and_undo(&mut session, op, "drop 12");
+        // The rows the drop left, which must still be there to undo it.
+        assert_eq!(undo.expect, vec![(2, 13)]);
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.groups, before.groups);
+
+        // A row of no mix: put back where it was, between the same two.
+        let mut session = mixing();
+        let undo = undo_of(&session, &Op::Remove { at: 4 }, "drop 5".into()).unwrap();
+        assert_eq!(undo.expect, vec![(3, 13)]);
+        let mut session2 = mixing();
+        session2.queue.push(RemoteTrack { id: 6, ..RemoteTrack::default() });
+        let undo = undo_of(&session2, &Op::Remove { at: 4 }, "drop 5".into()).unwrap();
+        assert_eq!(undo.expect, vec![(3, 13), (4, 6)]);
+        edit_and_undo(&mut session, Op::Remove { at: 4 }, "drop 5");
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.groups, before.groups);
+        // Nothing is undone of the track playing, or a row played.
+        assert_eq!(undo_of(&session, &Op::Remove { at: 1 }, "drop 11".into()), None);
+        assert_eq!(undo_of(&session, &Op::Remove { at: 0 }, "drop 1".into()), None);
+    }
+
+    #[test]
+    fn undoing_the_drop_of_a_segments_first_row_puts_it_back_in_its_segment() {
+        let mut session = with_six_and_seven();
+        let before = session.clone();
+        edit_and_undo(&mut session, Op::Remove { at: 5 }, "drop 6");
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.groups, before.groups);
+        // Its segment's last row goes back after the row before it, in it.
+        let mut session = with_six_and_seven();
+        edit_and_undo(&mut session, Op::Remove { at: 6 }, "drop 7");
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+    }
+
+    #[test]
+    fn a_segment_put_back_whole_is_undone_only_as_it_was_left() {
+        let mut session = with_six_and_seven();
+        session.queue.extend(rows(&[8]));
+        session.groups[2].tracks.push(8);
+        let undo = undo_of(&session, &Op::Remove { at: 5 }, "drop 6".into()).unwrap();
+        assert_eq!(undo.expect, vec![(4, 5), (5, 7), (6, 8)]);
+        apply(&mut session, Op::Edit { edit: Box::new(Op::Remove { at: 5 }), undo });
+        // Another device takes 8 out of the segment since.
+        apply(&mut session, Op::Remove { at: 6 });
+        let left = session.queue.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("can't undo drop 6: the queue has changed since"));
+        assert_eq!(session.queue, left);
+    }
+
+    #[test]
+    fn undoing_a_mix_in_puts_back_the_track_it_took_from_further_on() {
+        let mut session = with_six_and_seven();
+        session.mixed = true;
+        apply(&mut session, Op::Pick { pick: Pick { from: 5, to: 6, way: None } });
+        apply(&mut session, Op::Pin { track: 6, on: true });
+        let before = session.clone();
+        let mut mix = segment(&session, 2).unwrap();
+        mix.key = "with 6".into();
+        let mut six = mix.cues[1].clone();
+        six.track_id = 6;
+        mix.cues.insert(1, six);
+        mix.ways = [6, 12, 13].map(|to| MixWay { to, ..MixWay::default() }).to_vec();
+        let op = Op::Section { tracks: rows(&[11, 6, 12, 13]), kind: GroupKind::Mix(mix), replace: Some(2) };
+        let undo = edit_and_undo(&mut session, op, "mix in 6");
+        assert_eq!(undo.expect, vec![(2, 6), (3, 12), (4, 13), (6, 7)], "and the rows of the segment 6 goes back into");
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+        assert_eq!((&session.picks, &session.pins), (&before.picks, &before.pins));
+    }
+
+    #[test]
+    fn undoing_putting_in_a_crate_track_puts_it_back_in_the_crate() {
+        let before = Session { crate_tracks: rows(&[8, 9]), ..mixing() };
+        let length = before.queue.len();
+        // Put in at the end, as the crate's button or a drop does.
+        let mut session = before.clone();
+        let undo = edit_and_undo(&mut session, Op::Place { track: rows(&[9]).remove(0), at: length, replace: false }, "put in 9");
+        assert_eq!(undo.ops.last(), Some(&Op::Crate { track: rows(&[9]).remove(0) }));
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![8, 9]);
+        // Put next, it comes back too.
+        let mut session = before.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[8]), group: None }, "put next 8");
+        assert_eq!(session.queue, before.queue);
+        assert_eq!(session.crate_tracks.len(), 2);
+        // A track not from the crate leaves it as it was.
+        let undo = undo_of(&before, &Op::PlayNext { tracks: rows(&[7]), group: None }, "put next 7".into()).unwrap();
+        assert!(!undo.ops.iter().any(|op| matches!(op, Op::Crate { .. })));
+    }
+
+    #[test]
+    fn undoing_a_pick_restores_the_previous_pick_or_none() {
+        let mut session = mixing();
+        session.mixed = true;
+        let way = |score| Some(MixWay { to: 5, score, ..MixWay::default() });
+        let pick = |way| Op::Pick { pick: Pick { from: 13, to: 5, way } };
+        let undo = edit_and_undo(&mut session, pick(way(0.5)), "way into 5");
+        assert_eq!(undo.ops, vec![Op::Unpick { from: 13, to: 5 }]);
+        assert!(session.picks.is_empty());
+
+        apply(&mut session, pick(way(0.5)));
+        edit_and_undo(&mut session, pick(way(0.9)), "way into 5");
+        assert_eq!(session.picks, vec![Pick { from: 13, to: 5, way: way(0.5) }]);
+        edit_and_undo(&mut session, Op::Unpick { from: 13, to: 5 }, "way into 5");
+        assert_eq!(session.picks, vec![Pick { from: 13, to: 5, way: way(0.5) }]);
+        // The same pick again changes nothing, and is not kept to undo.
+        assert_eq!(undo_of(&session, &pick(way(0.5)), "way into 5".into()), None);
+    }
+
+    #[test]
+    fn picks_and_unpicks_undo_to_the_picks_before() {
+        let session = Session { queue: rows(&[5, 6, 7, 8]), mixed: true, picks: vec![Pick { from: 7, to: 8, way: None }], ..Session::default() };
+        let new = Pick { from: 5, to: 6, way: None };
+        let again = Pick { from: 7, to: 8, way: Some(MixWay { to: 8, ..MixWay::default() }) };
+        let undo = undo_of(&session, &Op::Picks { picks: vec![new, again] }, "picks".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Picks { picks: vec![Pick { from: 7, to: 8, way: None }] }, Op::Unpicks { pairs: vec![(5, 6)] }]);
+        let undo = undo_of(&session, &Op::Unpicks { pairs: vec![(7, 8), (5, 6)] }, "unpicks".into()).unwrap();
+        assert_eq!(undo.ops, vec![Op::Picks { picks: vec![Pick { from: 7, to: 8, way: None }] }], "only the pair it took a pick from");
+    }
+
+    #[test]
+    fn undoing_a_pin_unpins_it() {
+        let mut session = mixing();
+        let undo = edit_and_undo(&mut session, Op::Pin { track: 12, on: true }, "pin 12");
+        assert_eq!(undo.ops, vec![Op::Pin { track: 12, on: false }]);
+        assert!(session.pins.is_empty());
+        apply(&mut session, Op::Pin { track: 12, on: true });
+        edit_and_undo(&mut session, Op::Pin { track: 12, on: false }, "unpin 12");
+        assert_eq!(session.pins, vec![12]);
     }
 }
