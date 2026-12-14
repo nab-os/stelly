@@ -1627,14 +1627,23 @@ pub fn set_mixed(player: Player, on: bool) {
 }
 
 /// Let Stelly change what is not locked, or stop, see `Session::auto`.
+/// Lit on a queue not mixed, mixing is turned on first, see
+/// `live::mixed_first`.
 pub fn set_auto(player: Player, on: bool) {
-    commit(player, Op::Auto { on });
+    let session = mirror().session().clone();
+    for op in super::live::mixed_first(&session, Op::Auto { on }) {
+        commit(player, op);
+    }
 }
 
 /// Steer the energy of the queue calmer, level or higher, or stop, see
-/// `Session::steer`.
+/// `Session::steer`. Lit on a queue not mixed, mixing is turned on first,
+/// see `live::mixed_first`.
 pub fn set_steer(player: Player, steer: Option<Steer>) {
-    commit(player, Op::Steer { steer });
+    let session = mirror().session().clone();
+    for op in super::live::mixed_first(&session, Op::Steer { steer }) {
+        commit(player, op);
+    }
 }
 
 /// Put `track` in where it mixes best among the gaps after the lock row
@@ -1668,7 +1677,14 @@ pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Re
     let (command, mixes) = super::live::request_command(&session, position, track, &scored);
     let Op::Place { at, .. } = command.op else { unreachable!("a request is a place") };
     let words = super::live::request_words(&session, position, now, at, mixes);
-    commit_undoable_at(player, command, label).await?;
+    // On a queue not mixed, mixing first, see `live::mixed_first`: it
+    // leaves the queue version as it was.
+    let mut ops = super::live::mixed_first(&session, command.op);
+    let op = ops.pop().expect("the place itself");
+    for first in ops {
+        commit(player, first);
+    }
+    commit_undoable_at(player, Command { op, ..command }, label).await?;
     Ok(words)
 }
 

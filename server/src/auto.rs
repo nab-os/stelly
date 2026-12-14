@@ -158,8 +158,9 @@ fn risky(session: &Session, tried: &HashSet<(i64, i64)>) -> Option<usize> {
             break;
         }
         start += session.length(row).unwrap_or(UNKNOWN_LENGTH);
-        // Past the lock row, and held by nobody.
-        if session.is_locked(row, position) {
+        // Past the lock row, held by nobody, and not a mix segment's own
+        // while nothing would lay it out again.
+        if session.is_locked(row, position) || session.holds_mix(row) {
             continue;
         }
         let (before, track) = (&session.queue[row - 1], &session.queue[row]);
@@ -287,6 +288,36 @@ mod tests {
         };
         settle().await;
         keeper
+    }
+
+    /// A mix segment of 4 into 5 by a way of `score`, 300 seconds a track.
+    fn segment(score: f64) -> stelly_core::session::GroupKind {
+        let cues = [4, 5]
+            .iter()
+            .enumerate()
+            .map(|(k, &track_id)| stelly_core::api::MixCue {
+                own: None,
+                track_id,
+                enters: k as f64 * 300.0,
+                leaves: (k + 1) as f64 * 300.0,
+                transition: (k == 0).then_some((280.0, 300.0)),
+                swap: (k == 0).then_some(290.0),
+            })
+            .collect();
+        let way = stelly_core::api::MixWay { to: 5, score, ..Default::default() };
+        stelly_core::session::GroupKind::Mix(stelly_core::session::MixSegment { key: "seg".into(), seconds: 600.0, cues, ways: vec![way], ..Default::default() })
+    }
+
+    /// Tracks 1 to 3, a mix segment of 4 into 5 by a way of `score`, then
+    /// 6 and 7, paused at the start of the first, the queue not mixed.
+    fn with_segment(score: f64) -> Arc<Playback> {
+        let playback = Playback::new();
+        send(&playback, Op::Load { tracks: (1..=3).map(track).collect(), index: 0, group: None });
+        send(&playback, Op::Append { tracks: vec![track(4), track(5)], group: Some(segment(score)) });
+        send(&playback, Op::Append { tracks: vec![track(6), track(7)], group: None });
+        send(&playback, Op::Pause);
+        assert!(playback.snapshot().mixed(3).is_some() && playback.snapshot().mixed(4).is_some());
+        playback
     }
 
     fn ids(playback: &Playback) -> Vec<i64> {
@@ -524,6 +555,17 @@ mod tests {
             tokio::spawn(async move { run(&playback, &*fake).await })
         };
         tokio::time::timeout(Duration::from_secs(1), keeper).await.expect("it returns at once").unwrap();
+        assert!(fake.asked().is_empty());
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7]);
+    }
+
+    #[tokio::test]
+    async fn auto_leaves_a_mix_segment_whole_while_the_queue_is_not_mixed() {
+        // 4 into 5, risky, by the segment's own plan: nothing would lay
+        // its rows out again were 5 swapped.
+        let playback = with_segment(0.1);
+        let fake = Arc::new(Fake::scoring(0.6));
+        let _keeper = auto(&playback, &fake).await;
         assert!(fake.asked().is_empty());
         assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7]);
     }

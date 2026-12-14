@@ -8,7 +8,8 @@
 //! steered last, see `Session::steered_to`. The window is split into runs of
 //! rows nobody holds, see `Session::is_locked`, each between two rows kept
 //! where they are: a locked row, the lock row, the row steered last, the row
-//! just past the window, or the queue's last row, which is never steered.
+//! just past the window, the queue's last row, which is never steered, or a
+//! mix segment's row while the queue is not mixed, see `Session::holds_mix`.
 //! The earliest run not tried yet is walked anew from the row before it, see
 //! `Recipe::Steer`, as many tracks as it holds, and put in its place as one
 //! edit of the server's own the listener can undo, see `Playback::edit`;
@@ -158,7 +159,7 @@ pub(crate) async fn run(playback: &Playback, hands: &impl SteerHands) {
 /// not a track steered out before, see `run`.
 fn next_run(session: &Session, tried: &HashSet<(i64, i64)>, replaced: &HashSet<i64>) -> Option<(usize, usize)> {
     let position = session.position;
-    let kept = |row: usize| session.is_locked(row, position) || replaced.contains(&session.queue[row].id);
+    let kept = |row: usize| session.is_locked(row, position) || session.holds_mix(row) || replaced.contains(&session.queue[row].id);
     let last = session.queue.len().checked_sub(1)?;
     let steered = session.steered_to.and_then(|id| session.queue.iter().position(|track| track.id == id));
     let first = session.lock_row(position).max(steered.unwrap_or(0)) + 1;
@@ -289,6 +290,36 @@ mod tests {
         keeper
     }
 
+    /// A mix segment of 4 into 5 by a way of `score`, 300 seconds a track.
+    fn segment(score: f64) -> stelly_core::session::GroupKind {
+        let cues = [4, 5]
+            .iter()
+            .enumerate()
+            .map(|(k, &track_id)| stelly_core::api::MixCue {
+                own: None,
+                track_id,
+                enters: k as f64 * 300.0,
+                leaves: (k + 1) as f64 * 300.0,
+                transition: (k == 0).then_some((280.0, 300.0)),
+                swap: (k == 0).then_some(290.0),
+            })
+            .collect();
+        let way = stelly_core::api::MixWay { to: 5, score, ..Default::default() };
+        stelly_core::session::GroupKind::Mix(stelly_core::session::MixSegment { key: "seg".into(), seconds: 600.0, cues, ways: vec![way], ..Default::default() })
+    }
+
+    /// Tracks 1 to 3, a mix segment of 4 into 5 by a way of `score`, then
+    /// 6 and 7, paused at the start of the first, the queue not mixed.
+    fn with_segment(score: f64) -> Arc<Playback> {
+        let playback = Playback::new();
+        send(&playback, Op::Load { tracks: (1..=3).map(track).collect(), index: 0, group: None });
+        send(&playback, Op::Append { tracks: vec![track(4), track(5)], group: Some(segment(score)) });
+        send(&playback, Op::Append { tracks: vec![track(6), track(7)], group: None });
+        send(&playback, Op::Pause);
+        assert!(playback.snapshot().mixed(3).is_some() && playback.snapshot().mixed(4).is_some());
+        playback
+    }
+
     fn ids(playback: &Playback) -> Vec<i64> {
         playback.snapshot().queue.iter().map(|track| track.id).collect()
     }
@@ -316,6 +347,16 @@ mod tests {
         settle().await;
         assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7, 8]);
         assert_eq!(fake.asked().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn steer_leaves_a_mix_segment_whole_while_the_queue_is_not_mixed() {
+        // Rows 3 and 4, the window, are the segment's.
+        let playback = with_segment(0.6);
+        let fake = Arc::new(Fake::default());
+        let _keeper = steer(&playback, &fake, Steer::Calmer).await;
+        assert!(fake.asked().is_empty());
+        assert_eq!(ids(&playback), vec![1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[tokio::test]

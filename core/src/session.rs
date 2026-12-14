@@ -1414,6 +1414,15 @@ impl Session {
         row <= self.lock_row(position) || self.held_by_hand(row)
     }
 
+    /// Whether the row plays from its mix segment's stream while the queue
+    /// is not mixed, so that a keeper changing it would break the stream
+    /// into whole plays with nothing to lay them out again, see `mixed`.
+    /// Its neighbours outside the segment are free: the segment's first
+    /// and last tracks follow their plan whatever is either side of it.
+    pub fn holds_mix(&self, row: usize) -> bool {
+        !self.mixed && self.mixed(row).is_some()
+    }
+
     /// Whether the row's track was put in by hand: locked, pinned, or the
     /// start or end of a way picked.
     pub fn held_by_hand(&self, row: usize) -> bool {
@@ -3283,6 +3292,18 @@ mod tests {
         apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
         assert_ne!(session.laid_for, session.queue_version);
         assert_eq!(session.gap(2), Some(Gap::Mixed(Some(&ways[1]))));
+    }
+
+    #[test]
+    fn a_mix_segments_rows_are_held_while_the_queue_is_not_mixed() {
+        let mut session = loaded(&[1], 0);
+        let mix = MixSegment { key: "seg".into(), cues: run().cues.iter().map(|cue| MixCue { track_id: cue.track_id + 10, ..cue.clone() }).collect(), ..run() };
+        apply(&mut session, Op::Append { tracks: tracks(&[11, 12, 13]), group: Some(GroupKind::Mix(mix)) });
+        apply(&mut session, Op::Append { tracks: tracks(&[2]), group: None });
+        assert_eq!((0..5).map(|row| session.holds_mix(row)).collect::<Vec<_>>(), vec![false, true, true, true, false]);
+        // Mixed, the mixer lays its rows out whatever is changed.
+        apply(&mut session, Op::Mixed { on: true });
+        assert!((0..5).all(|row| !session.holds_mix(row)));
     }
 
     fn streamed_rows(session: &Session) -> Vec<Option<(i64, usize)>> {

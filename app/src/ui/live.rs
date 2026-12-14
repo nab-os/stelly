@@ -120,6 +120,20 @@ pub fn needs_mixing(session: &Session) -> bool {
     !session.mixed && session.mixed(session.index).is_none()
 }
 
+/// What a control of Live sends for `op`: lighting Auto or a steer, or
+/// putting a request in, on a queue that is not mixed turns mixing on
+/// first. Live assumes mixing: the mixer then lays runs over a mix
+/// segment's rows, carrying its plan on, where a keeper's edit or the
+/// request would otherwise break the segment into whole plays.
+pub fn mixed_first(session: &Session, op: Op) -> Vec<Op> {
+    let lights = matches!(op, Op::Auto { on: true } | Op::Steer { steer: Some(_) } | Op::Place { .. });
+    if lights && !session.mixed {
+        vec![Op::Mixed { on: true }, op]
+    } else {
+        vec![op]
+    }
+}
+
 /// Where a request goes: of `fits`, each candidate row with how well the
 /// track would mix in there, the best after the lock row, and whether it
 /// mixes there, its score at least `OK_FROM`; when none does, the row after
@@ -623,6 +637,22 @@ mod tests {
         // Played whole into it, the queue not mixed: a cut, not ready.
         let session = Session { queue: queue(1..=3), ..Session::default() };
         assert_eq!(next_state(&session, None), NextState::Cuts("not mixed".into()));
+    }
+
+    #[test]
+    fn lighting_auto_or_a_steer_or_requesting_mixes_the_queue_first() {
+        let unmixed = Session { queue: queue(1..=3), ..Session::default() };
+        let place = Op::Place { track: track(9), at: 2, replace: false };
+        let mixed_on = Op::Mixed { on: true };
+        for op in [Op::Auto { on: true }, Op::Steer { steer: Some(Steer::Calmer) }, place.clone()] {
+            assert_eq!(mixed_first(&unmixed, op.clone()), vec![mixed_on.clone(), op]);
+        }
+        // Putting one out, or a queue mixed already, sends it alone.
+        for op in [Op::Auto { on: false }, Op::Steer { steer: None }] {
+            assert_eq!(mixed_first(&unmixed, op.clone()), vec![op]);
+        }
+        let mixed = Session { mixed: true, ..unmixed };
+        assert_eq!(mixed_first(&mixed, place.clone()), vec![place]);
     }
 
     #[test]
