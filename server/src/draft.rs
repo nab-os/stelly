@@ -766,8 +766,9 @@ impl Drafter<'_> {
                     _ => false,
                 }
             };
-            // At the tempo of the run it is in, the way into `to` may differ.
-            if let Some(way) = arrived.then(|| self.way_into(to)).flatten() {
+            // At the tempo of the run it is in, the way into `to` may differ,
+            // and is taken only if it is still at least ok.
+            if let Some(way) = arrived.then(|| self.way_into(to)).flatten().filter(|way| way.score >= OK_FROM) {
                 return Ok(Some(way));
             }
             self.back_to(rows, clock);
@@ -1215,8 +1216,8 @@ mod tests {
             if !misses.is_empty() {
                 println!("  anchor misses (min): median {:.1}, worst {:.1}, {cut} of {} by a cut", misses[misses.len() / 2], misses[misses.len() - 1], misses.len());
             }
-            let (kept_cut, kept) = kept_cuts(doc, &out);
-            println!("  kept tracks reached by a cut: {kept_cut} of {kept}");
+            let (rough, kept) = kept_rough(doc, &out);
+            println!("  kept tracks reached by a cut or a risky way: {rough} of {kept}");
             let cuts = (1..out.tracks.len()).filter(|&row| way_into(&out, row).is_none()).count();
             println!("  {cuts} cuts in all, doesn't fit {:?}, short by {:?}", out.doesnt_fit, out.short_by);
         }
@@ -1232,16 +1233,22 @@ mod tests {
         });
     }
 
+    /// The rows of `out` past the first that are kept tracks of `doc`.
+    fn kept_rows(doc: &SetDoc, out: &SetDoc) -> Vec<usize> {
+        (1..out.tracks.len()).filter(|&row| doc.crate_tracks.iter().any(|entry| entry.track == out.tracks[row].id)).collect()
+    }
+
     /// The kept tracks of `doc` past the first row in `out`, and how many
-    /// of them a cut reaches.
-    fn kept_cuts(doc: &SetDoc, out: &SetDoc) -> (usize, usize) {
-        let kept: Vec<usize> = (1..out.tracks.len()).filter(|&row| doc.crate_tracks.iter().any(|entry| entry.track == out.tracks[row].id)).collect();
-        (kept.iter().filter(|&&row| way_into(out, row).is_none()).count(), kept.len())
+    /// of them a cut or a risky way reaches.
+    fn kept_rough(doc: &SetDoc, out: &SetDoc) -> (usize, usize) {
+        let kept = kept_rows(doc, out);
+        (kept.iter().filter(|&&row| way_into(out, row).is_none_or(|way| way.score < OK_FROM)).count(), kept.len())
     }
 
     /// A probe of the kind the review ran: a two-hour night over a library
     /// of all its tempi, six loose crate tracks and four anchors taken
-    /// across the library, not picked to mix. Most of them are mixed into.
+    /// across the library, not picked to mix. Most of them are mixed into,
+    /// and not by a risky way.
     #[test]
     fn kept_tracks_are_mostly_mixed_into() {
         let (mix, ids) = library(800);
@@ -1252,10 +1259,10 @@ mod tests {
             doc.crate_tracks.push(CrateEntry { track, anchor });
         }
         let out = drafted(&mix, &ids, &doc);
-        let (cuts, kept) = kept_cuts(&doc, &out);
-        println!("kept tracks reached by a cut: {cuts} of {kept}");
+        let (rough, kept) = kept_rough(&doc, &out);
+        println!("kept tracks reached by a cut or a risky way: {rough} of {kept}");
         assert!(kept >= 8, "{kept} kept tracks placed");
-        assert!(cuts * 4 <= kept, "{cuts} of {kept} kept tracks reached by a cut");
+        assert!(rough * 4 <= kept, "{rough} of {kept} kept tracks reached by a cut or a risky way");
     }
 
     #[test]
