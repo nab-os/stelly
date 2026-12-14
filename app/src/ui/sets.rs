@@ -144,10 +144,10 @@ fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
 }
 
-/// Open a set in Prep.
-pub fn open_in_prep(id: i64) {
+/// Open a set in Prep. `library` is taken by the component, as it is not
+/// found from a spawned task or a handler outside its subtree.
+pub fn open_in_prep(library: Library, id: i64) {
     *super::prep::OPEN_SET.write() = Some(id);
-    let library = consume_context::<Library>();
     *super::dj::TAB.write() = super::dj::Tab::Prep;
     library.go(View::Dj);
 }
@@ -156,9 +156,8 @@ pub fn open_in_prep(id: i64) {
 /// segment for each of its pieces, back to back, see `sets::starting`,
 /// played from where the clock says inside its slot, its tracks not marked
 /// open locked; then Live is shown. `then` hears why not, when it can't.
-pub fn start_set(id: i64, then: impl FnOnce(Option<String>) + 'static) {
-    let player = consume_context::<Player>();
-    let library = consume_context::<Library>();
+/// `player` and `library` are taken by the component that asks.
+pub fn start_set(player: Player, library: Library, id: i64, then: impl FnOnce(Option<String>) + 'static) {
     spawn_forever(async move {
         match loaded(id).await {
             Ok((playing, pieces, at, locked)) => {
@@ -278,6 +277,8 @@ async fn rename(id: i64, name: String) -> anyhow::Result<()> {
 
 #[component]
 fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed: EventHandler<()>) -> Element {
+    let library = use_context::<Library>();
+    let player = use_context::<Player>();
     let mut asking = use_signal(|| None::<Asking>);
     let id = set.id;
     let words = summary_words(&set, Some(now));
@@ -301,7 +302,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
 
     rsx! {
         li { class: "set-item",
-            div { class: "row", onclick: move |_| open_in_prep(id),
+            div { class: "row", onclick: move |_| open_in_prep(library, id),
                 span { class: "title ellipsis", "{set.name}" }
                 span { class: "muted", "{words}" }
             }
@@ -312,11 +313,11 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     onclick: move |_| {
                         let mut note = note;
                         note.set(Some((id, ("starting…".into(), false))));
-                        start_set(id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+                        start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
                     },
                     "Start set"
                 }
-                button { class: "chip", onclick: move |_| open_in_prep(id), "open" }
+                button { class: "chip", onclick: move |_| open_in_prep(library, id), "open" }
                 button { class: "chip", onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "rename" }
                 button {
                     class: "chip",
@@ -399,6 +400,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
 /// Makes the set and opens it in Prep.
 #[component]
 pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
+    let library = use_context::<Library>();
     let mut name = use_signal(String::new);
     let mut date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
@@ -434,7 +436,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             let _ = busy.try_write().map(|mut busy| *busy = false);
             match made {
                 Ok(doc) => {
-                    open_in_prep(doc.id);
+                    open_in_prep(library, doc.id);
                     done.call(());
                 }
                 Err(err) => {
