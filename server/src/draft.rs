@@ -711,7 +711,7 @@ impl Drafter<'_> {
     /// of the curve at minute `until`, that mix into `to` at their own
     /// tempo at least ok, the best way in first, with that way: the tracks
     /// a stretch may arrive at `to` through.
-    fn into_kept(&self, to: i64, until: f64) -> Vec<(i64, MixWay)> {
+    fn ways_into_kept(&self, to: i64, until: f64) -> Vec<(i64, MixWay)> {
         let band = band(self.energy, &self.pool, self.curve_at(until), &self.used);
         let mut found: Vec<(i64, MixWay)> = self
             .pool
@@ -736,7 +736,7 @@ impl Drafter<'_> {
     /// would be. None, and the night as it was, when none of them does.
     fn through(&mut self, from: i64, to: i64, until: f64, tempo: Option<f64>, cutting: bool) -> Result<Option<MixWay>, Drafted> {
         let target = until * 60.0;
-        for (via, way) in self.into_kept(to, until) {
+        for (via, way) in self.ways_into_kept(to, until) {
             self.check()?;
             // `via` starts so that `to` takes over on time.
             let start = target - (way.out_at.0 + way.out_at.1) / 2.0;
