@@ -161,6 +161,9 @@ pub enum View {
     Mixes,
     /// One of them, by its id, with its name for the bar until it loads.
     SavedMix { id: i64, name: String },
+    /// The sets kept, former saved mixes among them, see `super::sets`;
+    /// one opens in Prep, not as a page here.
+    Sets,
     /// The full object, not just its id and title, carried over from
     /// wherever this was reached, so the page can show the cover and
     /// details while the tracklist is still loading.
@@ -193,6 +196,7 @@ impl View {
             View::Playlist { name, .. } => name.clone(),
             View::Mixes => "your mixes".into(),
             View::SavedMix { name, .. } => name.clone(),
+            View::Sets => "your sets".into(),
             // The page's own header names it; the bar says what kind of
             // page it is.
             View::Album(_) => "album".into(),
@@ -215,6 +219,11 @@ impl View {
     /// As `is_playlists`, for the saved mixes.
     pub(crate) fn is_mixes(&self) -> bool {
         matches!(self, View::Mixes | View::SavedMix { .. })
+    }
+
+    /// As `is_playlists`, for the sets.
+    pub(crate) fn is_sets(&self) -> bool {
+        matches!(self, View::Sets)
     }
 
     /// The narrowing the tracks/albums/artists chips light up for. Only the
@@ -240,7 +249,7 @@ impl View {
             View::Playlist { .. } => ViewKind::Playlist,
             View::Releases => ViewKind::Albums,
             View::Artist(_) => ViewKind::Artist,
-            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } => return None,
+            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets => return None,
         })
     }
 }
@@ -1173,6 +1182,7 @@ fn timing_name(view: &View) -> &'static str {
         View::Playlist { .. } => "playlist",
         View::Mixes => "mixes",
         View::SavedMix { .. } => "mix",
+        View::Sets => "sets",
         View::Album(_) => "album",
         View::Artist(_) => "artist",
         View::Track(_) => "track",
@@ -1437,7 +1447,7 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
         View::Album(album) => shelf.tracks = backend().album_tracks(&album.id).await?,
         View::Artist(artist) => shelf = artist_page(artist.id, LIST_CAP).await?,
         // Pages that carry what they show, or fetch it themselves.
-        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } => {}
+        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets => {}
     }
 
     Ok(shelf)
@@ -1629,6 +1639,7 @@ pub fn MainScreen() -> Element {
                     View::Dj => rsx! { super::dj::DjScreen {} },
                     View::Mixes => rsx! { super::mixes::MixesScreen {} },
                     View::SavedMix { id, .. } => rsx! { super::mixes::SavedMixScreen { key: "{id}", id } },
+                    View::Sets => rsx! { super::sets::SetsScreen {} },
                     _ => rsx! { BrowseScreen {} },
                 }
             }
@@ -1848,6 +1859,12 @@ fn BrowseScreen() -> Element {
                         title: "the mixes you saved",
                         onclick: move |_| library.go(View::Mixes),
                         "mixes"
+                    }
+                    button {
+                        class: if view.is_sets() { "chip active" } else { "chip" },
+                        title: "the sets you planned, and the mixes you saved",
+                        onclick: move |_| library.go(View::Sets),
+                        "Sets"
                     }
                 }
                 if searching {

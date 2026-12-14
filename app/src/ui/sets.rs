@@ -1,0 +1,535 @@
+//! Library, Sets: the sets kept, the former saved mixes among them, each a
+//! line with its slot, size and readiness, opened in Prep, started, renamed,
+//! copied, deleted or exported, and *New set*, which asks for a name, a slot
+//! and a shape and opens the set it makes in Prep.
+//!
+//! A saved mix is a set with no slot, so it is listed here too, reading
+//! without one; it also stays under *mixes*, where an older app finds it.
+
+use super::generate::{failure, Generator};
+use super::library::{Library, View};
+use super::mixes::length;
+use crate::backend::backend;
+use dioxus::core::spawn_forever;
+use dioxus::prelude::*;
+use stelly_core::api::{NewSet, SetEditRequest, SetSummary};
+use stelly_core::sets::{SetEdit, Shape, Slot};
+
+/// A Sunday to Saturday, by days since 1970-01-01, a Thursday.
+const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+
+/// Days since 1970-01-01 of a `YYYY-MM-DD` date.
+fn days_of(date: &str) -> Option<i64> {
+    let mut parts = date.split('-');
+    let year: i64 = parts.next()?.parse().ok()?;
+    let month: i64 = parts.next()?.parse().ok()?;
+    let day: i64 = parts.next()?.parse().ok()?;
+    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return None;
+    }
+    // Howard Hinnant's civil-to-days.
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let of_era = year - era * 400;
+    let shifted = (month + 9) % 12;
+    let of_year = (153 * shifted + 2) / 5 + day - 1;
+    Some(era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468)
+}
+
+/// "HH:MM" of a minute of the day, wrapping past midnight.
+fn clock(minute: i64) -> String {
+    let minute = minute.rem_euclid(24 * 60);
+    format!("{:02}:{:02}", minute / 60, minute % 60)
+}
+
+/// What a slot is called: "Sat 23:00–02:00", with "Tonight" for a day that
+/// is on at `now` (unix seconds), and no day for a slot without one.
+fn slot_words(slot: &Slot, now: Option<i64>) -> String {
+    let hours = format!("{}–{}", clock(i64::from(slot.start)), clock(i64::from(slot.end)));
+    let Some(days) = slot.date.as_deref().and_then(days_of) else { return hours };
+    let tonight = now.is_some_and(|now| {
+        let today = (now + i64::from(slot.utc_offset) * 60).div_euclid(86_400);
+        today == days || slot.minute_at(now).is_some()
+    });
+    if tonight {
+        format!("Tonight {hours}")
+    } else {
+        format!("{} {hours}", WEEKDAYS[(days + 4).rem_euclid(7) as usize])
+    }
+}
+
+/// The line under a set's name: its slot, its size, how many of its
+/// transitions are risky, how far it is rendered, and where it ends when it
+/// falls short of its slot. `now` is unix seconds, to call a slot that is on
+/// *tonight*. A former saved mix has no slot and reads as its size and
+/// length.
+pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
+    let mut parts = Vec::new();
+    if let Some(slot) = &s.slot {
+        parts.push(slot_words(slot, now));
+    }
+    parts.push(match s.tracks {
+        0 if s.slot.is_some() => "no tracks yet".to_string(),
+        1 => "1 track".to_string(),
+        n => format!("{n} tracks"),
+    });
+    if s.slot.is_none() && s.seconds > 0.0 {
+        parts.push(length(s.seconds));
+    }
+    if s.risky > 0 {
+        parts.push(format!("{} risky", s.risky));
+    }
+    match s.render {
+        Some(done) if done >= 1.0 => parts.push("rendered".into()),
+        Some(done) if done > 0.0 => parts.push(format!("rendering {:.0}%", done * 100.0)),
+        _ => {}
+    }
+    if let (Some(slot), Some(short)) = (&s.slot, s.short_by) {
+        parts.push(format!("ends {}", clock(i64::from(slot.end) - i64::from(short))));
+        parts.push(format!("{short} min short"));
+    }
+    parts.join(" · ")
+}
+
+/// The shapes a new set can start from, with what each is called.
+const SHAPES: [(Shape, &str, &str); 4] = [
+    (Shape::WarmUpPeakClose, "warm-up-peak-close", "warm-up → peak → close"),
+    (Shape::Steady, "steady", "steady"),
+    (Shape::BuildAllNight, "build-all-night", "build all night"),
+    (Shape::TwoPeaks, "two-peaks", "two peaks"),
+];
+
+/// Minutes of the day in "HH:MM", as a time input gives it.
+fn minutes_of(text: &str) -> Option<u16> {
+    let (hours, minutes) = text.split_once(':')?;
+    let (hours, minutes): (u16, u16) = (hours.parse().ok()?, minutes.parse().ok()?);
+    (hours < 24 && minutes < 60).then_some(hours * 60 + minutes)
+}
+
+/// The script giving local time minus UTC, in minutes, where the webview
+/// is at `minute` of the day `date` (`YYYY-MM-DD`), or of today when there
+/// is none: the offset of the slot's own day, not of now, which differs
+/// across a clock change.
+fn offset_script(date: Option<&str>, minute: u16) -> String {
+    let (hours, minutes) = (minute / 60, minute % 60);
+    match date {
+        Some(date) => format!("return -new Date('{date}T{hours:02}:{minutes:02}').getTimezoneOffset();"),
+        None => format!("const at = new Date(); at.setHours({hours}, {minutes}, 0, 0); return -at.getTimezoneOffset();"),
+    }
+}
+
+/// The offset at the slot's date and start, falling back to today's at that
+/// time when the date can't be read; `None` when the webview can't say.
+async fn local_offset(date: Option<&str>, start: u16) -> Option<i32> {
+    if date.is_some() {
+        if let Ok(offset) = document::eval(&offset_script(date, start)).join::<i32>().await {
+            return Some(offset);
+        }
+    }
+    document::eval(&offset_script(None, start)).join::<i32>().await.ok()
+}
+
+/// Why a new set can't be made yet, if it can't.
+fn refusal(name: &str, start: &str, end: &str) -> Option<&'static str> {
+    if name.trim().is_empty() {
+        return Some("give the set a name");
+    }
+    let (Some(start), Some(end)) = (minutes_of(start), minutes_of(end)) else { return Some("give a start and an end") };
+    (start == end).then_some("start and end are the same time")
+}
+
+fn now_unix() -> i64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
+}
+
+/// Open a set in Prep.
+pub fn open_in_prep(id: i64) {
+    // wired at merge: sets OPEN_SET and opens the Set screen on Prep
+    let _ = id;
+    let library = consume_context::<Library>();
+    *super::dj::TAB.write() = super::dj::Tab::Prep;
+    library.go(View::Dj);
+}
+
+/// Start a set in Live. For now this plays the set's plan as a saved mix
+/// is played; starting it as a night is the Set screen's own.
+pub fn start_set(id: i64) {
+    let generator = consume_context::<Generator>();
+    spawn_forever(async move {
+        if let Ok(doc) = backend().set(id).await {
+            generator.replay(doc.name.clone(), doc.plan.clone(), None, |_| {});
+        }
+    });
+}
+
+/// What became of the last thing done with a set: what to say, and whether
+/// it failed.
+type Note = (String, bool);
+
+/// The sets, newest-first as the server orders them, with "New set" above.
+#[component]
+pub fn SetsScreen() -> Element {
+    let mut list = use_resource(move || async move { backend().sets().await.map_err(|err| failure(&err)) });
+    let mut creating = use_signal(|| false);
+    let note = use_signal(|| None::<(i64, Note)>);
+    let now = now_unix();
+
+    rsx! {
+        super::mixes::LibraryChips { sets: true }
+        div { class: "actions",
+            button { class: if creating() { "chip active" } else { "chip" }, onclick: move |_| creating.toggle(), "New set" }
+        }
+        if creating() {
+            NewSetForm { done: move |_| creating.set(false) }
+        }
+        match &*list.read() {
+            None => rsx! { p { class: "muted", "loading…" } },
+            Some(Err(message)) => rsx! { p { class: "muted error", "{message}" } },
+            Some(Ok(sets)) if sets.is_empty() => rsx! {
+                p { class: "muted", "No sets yet. Make one with New set, from a slot and a shape." }
+            },
+            Some(Ok(sets)) => rsx! {
+                div { class: "shelf",
+                    ul { class: "list",
+                        for set in sets.clone() {
+                            SetRow { key: "{set.id}", set, now, note, changed: move |_| list.restart() }
+                        }
+                    }
+                }
+            },
+        }
+    }
+}
+
+/// What a row is asking before it does it.
+#[derive(Clone, PartialEq)]
+enum Asking {
+    Rename(String),
+    Delete,
+}
+
+/// Rename a set: the edit is made against the revision it has now.
+async fn rename(id: i64, name: String) -> anyhow::Result<()> {
+    let doc = backend().set(id).await?;
+    backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::Rename { name } }).await?;
+    Ok(())
+}
+
+#[component]
+fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed: EventHandler<()>) -> Element {
+    let mut asking = use_signal(|| None::<Asking>);
+    let id = set.id;
+    let words = summary_words(&set, Some(now));
+    let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
+    let mut do_rename = {
+        move |to: String| {
+            let to = to.trim().to_string();
+            if to.is_empty() {
+                return;
+            }
+            asking.set(None);
+            let mut note = note;
+            spawn_forever(async move {
+                match rename(id, to).await {
+                    Ok(()) => changed.call(()),
+                    Err(err) => note.set(Some((id, (failure(&err), true)))),
+                }
+            });
+        }
+    };
+
+    rsx! {
+        li { class: "set-item",
+            div { class: "row", onclick: move |_| open_in_prep(id),
+                span { class: "title ellipsis", "{set.name}" }
+                span { class: "muted", "{words}" }
+            }
+            div { class: "actions",
+                button { class: "chip", title: "play the set", onclick: move |_| start_set(id), "Start set" }
+                button { class: "chip", onclick: move |_| open_in_prep(id), "open" }
+                button { class: "chip", onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "rename" }
+                button {
+                    class: "chip",
+                    onclick: move |_| {
+                        let mut note = note;
+                        spawn_forever(async move {
+                            match backend().duplicate_set(id).await {
+                                Ok(_) => changed.call(()),
+                                Err(err) => note.set(Some((id, (failure(&err), true)))),
+                            }
+                        });
+                    },
+                    "duplicate"
+                }
+                button { class: "chip danger", onclick: move |_| asking.set(Some(Asking::Delete)), "delete" }
+                super::dj_export::DjExport { id }
+            }
+            match asking() {
+                Some(Asking::Rename(name)) => rsx! {
+                    div { class: "actions",
+                        input {
+                            class: "search",
+                            value: "{name}",
+                            autofocus: true,
+                            placeholder: "its name",
+                            oninput: move |event| asking.set(Some(Asking::Rename(event.value()))),
+                            onkeydown: move |event: KeyboardEvent| match event.key() {
+                                Key::Enter => {
+                                    if let Some(Asking::Rename(name)) = asking.peek().clone() {
+                                        do_rename(name);
+                                    }
+                                }
+                                Key::Escape => asking.set(None),
+                                _ => {}
+                            },
+                        }
+                        button {
+                            class: "chip",
+                            disabled: name.trim().is_empty(),
+                            onclick: move |_| {
+                                if let Some(Asking::Rename(name)) = asking.peek().clone() {
+                                    do_rename(name);
+                                }
+                            },
+                            "rename"
+                        }
+                        button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
+                    }
+                },
+                Some(Asking::Delete) => rsx! {
+                    div { class: "actions",
+                        span { class: "muted", "Delete “{set.name}”?" }
+                        button {
+                            class: "chip danger",
+                            onclick: move |_| {
+                                asking.set(None);
+                                let mut note = note;
+                                spawn_forever(async move {
+                                    match backend().delete_set(id).await {
+                                        Ok(()) => changed.call(()),
+                                        Err(err) => note.set(Some((id, (failure(&err), true)))),
+                                    }
+                                });
+                            },
+                            "delete"
+                        }
+                        button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
+                    }
+                },
+                None => rsx! {},
+            }
+            if let Some((message, failed)) = said {
+                p { class: if failed { "error" } else { "muted" }, "{message}" }
+            }
+        }
+    }
+}
+
+/// *New set*: a name, an optional day, a start and an end, and a shape.
+/// Makes the set and opens it in Prep.
+#[component]
+fn NewSetForm(done: EventHandler<()>) -> Element {
+    let mut name = use_signal(String::new);
+    let mut date = use_signal(String::new);
+    let mut start = use_signal(|| "22:00".to_string());
+    let mut end = use_signal(|| "02:00".to_string());
+    let mut shape = use_signal(|| "warm-up-peak-close".to_string());
+    let mut failed = use_signal(|| None::<String>);
+    let mut busy = use_signal(|| false);
+
+    let reason = refusal(&name.read(), &start.read(), &end.read());
+    let make = move |_| {
+        if busy() {
+            return;
+        }
+        if let Some(reason) = refusal(&name.peek(), &start.peek(), &end.peek()) {
+            failed.set(Some(reason.into()));
+            return;
+        }
+        failed.set(None);
+        busy.set(true);
+        spawn_forever(async move {
+            let day = date.peek().trim().to_string();
+            let date = (!day.is_empty()).then_some(day);
+            let (start, end) = (minutes_of(&start.peek()).unwrap_or(0), minutes_of(&end.peek()).unwrap_or(0));
+            let Some(utc_offset) = local_offset(date.as_deref(), start).await else {
+                let _ = busy.try_write().map(|mut busy| *busy = false);
+                let _ = failed.try_write().map(|mut failed| *failed = Some("couldn't read this device's time zone".into()));
+                return;
+            };
+            let slot = Slot { date, start, end, utc_offset };
+            let shape = SHAPES.iter().find(|(_, key, _)| *key == *shape.peek()).map_or_else(Shape::default, |(shape, ..)| *shape);
+            let made = backend().new_set(&NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape }).await;
+            // The form may have been left meanwhile, and its signals with it.
+            let _ = busy.try_write().map(|mut busy| *busy = false);
+            match made {
+                Ok(doc) => {
+                    open_in_prep(doc.id);
+                    done.call(());
+                }
+                Err(err) => {
+                    let _ = failed.try_write().map(|mut failed| *failed = Some(failure(&err)));
+                }
+            }
+        });
+    };
+
+    rsx! {
+        div { class: "new-set",
+            input {
+                class: "search",
+                value: "{name}",
+                autofocus: true,
+                placeholder: "its name",
+                oninput: move |event| name.set(event.value()),
+            }
+            label { class: "muted", "day (optional)" input { r#type: "date", value: "{date}", oninput: move |event| date.set(event.value()) } }
+            label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
+            label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
+            select { value: "{shape}", onchange: move |event| shape.set(event.value()),
+                for (_, key, label) in SHAPES {
+                    option { value: key, "{label}" }
+                }
+            }
+            button { class: "chip active", disabled: busy(), onclick: make, "Create" }
+            button { class: "chip", onclick: move |_| done.call(()), "never mind" }
+            if let Some(message) = failed().or(reason.filter(|_| !name.read().is_empty()).map(String::from)) {
+                span { class: "error", "{message}" }
+            }
+        }
+    }
+}
+
+/// "Add to set …" in a track's menu: opens to the sets, and puts the track
+/// in the one picked as a crate track with no anchor.
+#[component]
+pub fn AddToSet(track_id: i64) -> Element {
+    let mut open = use_signal(|| false);
+    let mut said = use_signal(|| None::<Note>);
+    let sets = use_resource(move || async move {
+        if open() {
+            Some(backend().sets().await.map_err(|err| failure(&err)))
+        } else {
+            None
+        }
+    });
+    let add = move |id: i64, name: String| {
+        spawn_forever(async move {
+            let result = async {
+                let doc = backend().set(id).await?;
+                backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::CrateAdd { track: track_id, anchor: None } }).await
+            }
+            .await;
+            let note = match result {
+                Ok(_) => (format!("in the crate of {name}"), false),
+                Err(err) => (failure(&err), true),
+            };
+            let _ = said.try_write().map(|mut said| *said = Some(note));
+        });
+    };
+
+    rsx! {
+        button { class: "menu-item", title: "put it in a set's crate", onclick: move |_| open.toggle(), "Add to set …" }
+        if open() {
+            match &*sets.read() {
+                Some(Some(Ok(sets))) => rsx! {
+                    if sets.is_empty() {
+                        span { class: "muted", "no sets yet" }
+                    }
+                    for set in sets.clone() {
+                        button {
+                            key: "{set.id}",
+                            class: "menu-item",
+                            onclick: { let name = set.name.clone(); move |_| add(set.id, name.clone()) },
+                            span { class: "ellipsis", "{set.name}" }
+                        }
+                    }
+                },
+                Some(Some(Err(message))) => rsx! { span { class: "error", "{message}" } },
+                _ => rsx! { span { class: "muted", "loading…" } },
+            }
+            if let Some((message, failed)) = said() {
+                span { class: if failed { "error" } else { "muted" }, "{message}" }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stelly_core::sets::Slot;
+
+    fn slot(date: Option<&str>, start: &str, end: &str) -> Slot {
+        let minutes = |text: &str| {
+            let (h, m) = text.split_once(':').unwrap();
+            h.parse::<u16>().unwrap() * 60 + m.parse::<u16>().unwrap()
+        };
+        Slot { date: date.map(str::to_string), start: minutes(start), end: minutes(end), utc_offset: 0 }
+    }
+
+    #[test]
+    fn a_set_reads_its_slot_size_and_readiness() {
+        let set = SetSummary {
+            slot: Some(slot(Some("2026-12-12"), "23:00", "02:00")),
+            tracks: 41,
+            risky: 2,
+            render: Some(0.4),
+            ..Default::default()
+        };
+        // 12 Dec 2026 is a Saturday.
+        assert_eq!(summary_words(&set, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · rendering 40%");
+        let done = SetSummary { render: Some(1.0), risky: 0, tracks: 1, ..set.clone() };
+        assert_eq!(summary_words(&done, None), "Sat 23:00–02:00 · 1 track · rendered");
+        let nothing = SetSummary { tracks: 0, risky: 0, render: None, ..set };
+        assert_eq!(summary_words(&nothing, None), "Sat 23:00–02:00 · no tracks yet");
+    }
+
+    #[test]
+    fn a_set_with_a_day_that_is_on_says_tonight() {
+        // Sat 12 Dec 2026, 23:30 UTC, and half past midnight on the Sunday.
+        let set = SetSummary { slot: Some(slot(Some("2026-12-12"), "23:00", "02:00")), tracks: 3, ..Default::default() };
+        let at = |unix| summary_words(&set, Some(unix));
+        let saturday_2330 = 1_797_118_200;
+        assert_eq!(at(saturday_2330), "Tonight 23:00–02:00 · 3 tracks");
+        assert_eq!(at(saturday_2330 + 3600), "Tonight 23:00–02:00 · 3 tracks");
+        assert_eq!(at(saturday_2330 - 86_400), "Sat 23:00–02:00 · 3 tracks");
+    }
+
+    #[test]
+    fn the_offset_is_asked_at_the_slots_own_day_and_start() {
+        assert_eq!(offset_script(Some("2027-03-28"), 23 * 60 + 5), "return -new Date('2027-03-28T23:05').getTimezoneOffset();");
+        let today = offset_script(None, 90);
+        assert!(today.contains("setHours(1, 30, 0, 0)") && today.contains("getTimezoneOffset"));
+    }
+
+    #[test]
+    fn a_new_set_says_why_it_cannot_be_made() {
+        assert_eq!(refusal("", "22:00", "02:00"), Some("give the set a name"));
+        assert_eq!(refusal("Fri", "22:00", "22:00"), Some("start and end are the same time"));
+        assert_eq!(refusal("Fri", "", "02:00"), Some("give a start and an end"));
+        assert_eq!(refusal("Fri", "22:00", "02:00"), None);
+    }
+
+    #[test]
+    fn a_short_set_says_how_short() {
+        let set = SetSummary {
+            slot: Some(slot(None, "23:00", "02:00")),
+            tracks: 20,
+            short_by: Some(40),
+            ..Default::default()
+        };
+        assert_eq!(summary_words(&set, None), "23:00–02:00 · 20 tracks · ends 01:20 · 40 min short");
+        // Past an hour, and short of a slot ending at midnight.
+        let late = SetSummary { slot: Some(slot(None, "20:00", "00:00")), short_by: Some(90), tracks: 5, ..set };
+        assert_eq!(summary_words(&late, None), "20:00–00:00 · 5 tracks · ends 22:30 · 90 min short");
+    }
+
+    #[test]
+    fn a_former_mix_reads_without_a_slot() {
+        let mix = SetSummary { tracks: 12, seconds: 54.0 * 60.0, ..Default::default() };
+        assert_eq!(summary_words(&mix, None), "12 tracks · 54 min");
+        let long = SetSummary { seconds: 72.0 * 60.0, ..mix };
+        assert_eq!(summary_words(&long, Some(0)), "12 tracks · 1 h 12 min");
+    }
+}
