@@ -635,6 +635,46 @@ impl Hub {
         self.db.write(move |conn| crate::mixes::delete(conn, user_id, id)).await
     }
 
+    // ------------------------------------------------------------------ sets
+
+    /// A person's sets and saved mixes, see `mixes::sets`.
+    pub async fn sets(&self, user_id: i64) -> Result<Vec<stelly_core::api::SetSummary>> {
+        self.db.read(move |conn| crate::mixes::sets(conn, user_id)).await
+    }
+
+    /// One of a person's sets, `None` when they have no such one.
+    pub async fn set(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::sets::SetDoc>> {
+        self.db.read(move |conn| crate::mixes::set(conn, user_id, id)).await
+    }
+
+    /// Start a set.
+    pub async fn new_set(&self, user_id: i64, new: stelly_core::api::NewSet) -> Result<stelly_core::sets::SetDoc> {
+        self.db
+            .write(move |conn| crate::mixes::new_set(conn, user_id, &new.name, new.slot, new.shape, likes::now()))
+            .await
+    }
+
+    /// Edit a set against the revision the asker saw, see `mixes::edit_set`.
+    pub async fn edit_set(
+        &self,
+        user_id: i64,
+        id: i64,
+        revision: u64,
+        edit: stelly_core::sets::SetEdit,
+    ) -> Result<crate::mixes::Saved> {
+        self.db.write(move |conn| crate::mixes::edit_set(conn, user_id, id, revision, edit)).await
+    }
+
+    /// Copy a set under a new name, `None` when they have no such one.
+    pub async fn duplicate_set(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::sets::SetDoc>> {
+        self.db.write(move |conn| crate::mixes::duplicate(conn, user_id, id, likes::now())).await
+    }
+
+    /// Note that a set was opened now. Whether they had it.
+    pub async fn set_opened(&self, user_id: i64, id: i64) -> Result<bool> {
+        self.db.write(move |conn| crate::mixes::opened(conn, user_id, id, likes::now())).await
+    }
+
     // --------------------------------------------------------- text steering
 
     /// Load the tower in the background, so the first request that steers

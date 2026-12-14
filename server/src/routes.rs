@@ -18,9 +18,10 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    ExportJob, ExportRequest, ExportTarget, Lyrics, SaveMix, SavedMix, Target, TrackMeta, TracksRequest, User, Word,
+    ExportJob, ExportRequest, ExportTarget, Lyrics, NewSet, SaveMix, SavedMix, SetEditRequest, SetSummary, Target, TrackMeta, TracksRequest, User, Word,
 };
 use stelly_core::session::{Command, Session};
+use stelly_core::sets::{SetDoc, SetEdit};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -120,6 +121,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mixes", get(saved_mixes).post(save_mix))
         .route("/api/mixes/{id}", get(saved_mix).put(rename_mix).delete(delete_mix))
         .route("/api/mixes/{id}/export", post(export_mix))
+        .route("/api/sets", get(sets).post(new_set))
+        .route("/api/sets/{id}", get(get_set).delete(delete_set))
+        .route("/api/sets/{id}/edit", post(edit_set))
+        .route("/api/sets/{id}/duplicate", post(duplicate_set))
+        .route("/api/sets/{id}/opened", post(set_opened))
         .route("/api/mix/exports/targets", get(export_targets))
         .route("/api/mix/exports/{job}", get(export_status).delete(export_forget))
         // ---------------------------------------------------------- devices
@@ -1534,6 +1540,88 @@ async fn rename_mix(
 async fn delete_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
     if !state.hub.delete_mix(device.user_id, id).await? {
         return Err(Failure::not_found(format!("you have no saved mix {id}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// -------------------------------------------------------------------- sets
+
+/// The asking user's sets and saved mixes, the soonest first.
+async fn sets(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Vec<SetSummary>> {
+    Ok(Json(state.hub.sets(device.user_id).await?))
+}
+
+/// One set, a saved mix as one without a slot.
+async fn get_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetDoc> {
+    let found = state.hub.set(device.user_id, id).await?;
+    found.map(Json).ok_or_else(|| no_set(id))
+}
+
+fn no_set(id: i64) -> Failure {
+    Failure::not_found(format!("you have no set {id}"))
+}
+
+/// Start a set: a name, and optionally its slot and the shape of its curve.
+async fn new_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(new): Json<NewSet>) -> Reply<SetDoc> {
+    if new.name.trim().is_empty() {
+        return Err(Failure::unprocessable("a set wants a name"));
+    }
+    let mut check = SetDoc::default();
+    check.apply(SetEdit::Slot { slot: new.slot.clone() }).map_err(Failure::unprocessable)?;
+    Ok(Json(state.hub.new_set(device.user_id, new).await?))
+}
+
+/// Forget a set, and with it whatever is being drafted for it.
+async fn delete_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    if !state.hub.delete_mix(device.user_id, id).await? {
+        return Err(no_set(id));
+    }
+    on_set_edited(&state, device.user_id, id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Called after a set has been edited or deleted: a draft running for it is
+/// working from a document that no longer holds, so it is cancelled. Task 4
+/// (drafts) fills this in.
+pub fn on_set_edited(_state: &AppState, _user_id: i64, _set_id: i64) {}
+
+/// Make one edit to a set against the revision the asker last saw: 200 with
+/// the set as it now is, or 409 with the set as it is when the asker's is
+/// older, for the app to reload; nothing is merged.
+async fn edit_set(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<SetEditRequest>,
+) -> Result<Response, Failure> {
+    let saved = state
+        .hub
+        .edit_set(device.user_id, id, request.revision, request.edit)
+        .await
+        .map_err(|err| match err.downcast_ref::<crate::mixes::SetError>() {
+            Some(crate::mixes::SetError::NoSuchSet) => no_set(id),
+            Some(crate::mixes::SetError::Refused(why)) => Failure::unprocessable(*why),
+            None => Failure::from(err),
+        })?;
+    Ok(match saved {
+        crate::mixes::Saved::Done(doc) => {
+            on_set_edited(&state, device.user_id, id);
+            Json(doc).into_response()
+        }
+        crate::mixes::Saved::Stale(doc) => (StatusCode::CONFLICT, Json(doc)).into_response(),
+    })
+}
+
+/// Copy a set under a new name.
+async fn duplicate_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetDoc> {
+    let copy = state.hub.duplicate_set(device.user_id, id).await?;
+    copy.map(Json).ok_or_else(|| no_set(id))
+}
+
+/// Note that the set was opened, so renders of sets nobody opens go first.
+async fn set_opened(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    if !state.hub.set_opened(device.user_id, id).await? {
+        return Err(no_set(id));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
