@@ -1,11 +1,14 @@
-//! The server's sets, as Prep reads and edits one: the set itself, an edit
-//! made against the revision it was read at, and its draft, a job that
-//! runs on the server and is followed until it is done.
+//! Editing and drafting the server's sets: an edit made against the
+//! revision the set was read at, a set changed meanwhile answering with
+//! itself as it is now, and a set's draft, a job that runs on the server
+//! and is followed until it is done. Reading and listing sets is with the
+//! rest, in `remote`.
 
 use super::remote::{Remote, REQUEST_TIMEOUT};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use stelly_core::sets::{SetDoc, SetEdit};
+use stelly_core::api::SetEditRequest;
+use stelly_core::sets::SetDoc;
 
 /// What the server made of an edit.
 #[derive(Clone, Debug, PartialEq)]
@@ -14,6 +17,17 @@ pub enum Edited {
     Done(SetDoc),
     /// Refused, the set having changed since it was read: as it is now.
     Stale(SetDoc),
+}
+
+impl Edited {
+    /// The set as edited, or an error saying it changed elsewhere, for an
+    /// edit that has nothing to reload.
+    pub fn done(self) -> Result<SetDoc> {
+        match self {
+            Edited::Done(doc) => Ok(doc),
+            Edited::Stale(_) => anyhow::bail!("the set changed elsewhere; try again"),
+        }
+    }
 }
 
 /// How far a set's draft has got.
@@ -40,32 +54,21 @@ pub struct DraftStatus {
 }
 
 #[derive(Serialize)]
-struct EditRequest<'a> {
-    revision: u64,
-    edit: &'a SetEdit,
-}
-
-#[derive(Serialize)]
 struct DraftRequest {
     revision: u64,
 }
 
 impl Remote {
-    /// One set, all of it.
-    pub async fn set_doc(&self, id: i64) -> Result<SetDoc> {
-        self.get(&format!("/api/sets/{id}")).await
-    }
-
-    /// Make one edit to a set read at `revision`. An older revision than the
-    /// server's is refused with the set as it is now, nothing merged.
-    pub async fn set_edit(&self, id: i64, revision: u64, edit: &SetEdit) -> Result<Edited> {
+    /// Make one edit to a set read at `request.revision`. An older revision
+    /// than the server's is refused with the set as it is now, nothing merged.
+    pub async fn edit_set(&self, id: i64, request: &SetEditRequest) -> Result<Edited> {
         let path = format!("/api/sets/{id}/edit");
         let started = crate::timings::clock();
         let sent = self
             .http
             .post(self.url(&path))
             .bearer_auth(&self.token)
-            .json(&EditRequest { revision, edit })
+            .json(request)
             .timeout(REQUEST_TIMEOUT)
             .send()
             .await;
@@ -118,6 +121,10 @@ mod tests {
         (base, asked)
     }
 
+    fn request() -> SetEditRequest {
+        SetEditRequest { revision: 3, edit: stelly_core::sets::SetEdit::CrateOnly { on: true } }
+    }
+
     fn set(revision: u64) -> SetDoc {
         SetDoc { id: 7, name: "Saturday".into(), revision, ..SetDoc::default() }
     }
@@ -125,7 +132,7 @@ mod tests {
     #[tokio::test]
     async fn an_edit_is_sent_with_its_revision() {
         let (base, asked) = answering("200 OK", serde_json::to_string(&set(4)).unwrap()).await;
-        let edited = Remote::new(base, "token").set_edit(7, 3, &SetEdit::CrateOnly { on: true }).await.unwrap();
+        let edited = Remote::new(base, "token").edit_set(7, &request()).await.unwrap();
         assert_eq!(edited, Edited::Done(set(4)));
         let asked = asked.await.unwrap();
         assert!(asked.starts_with("POST /api/sets/7/edit "));
@@ -135,8 +142,14 @@ mod tests {
     #[tokio::test]
     async fn a_stale_edit_answers_with_the_set_as_it_is() {
         let (base, _) = answering("409 Conflict", serde_json::to_string(&set(9)).unwrap()).await;
-        let edited = Remote::new(base, "token").set_edit(7, 3, &SetEdit::CrateOnly { on: true }).await.unwrap();
+        let edited = Remote::new(base, "token").edit_set(7, &request()).await.unwrap();
         assert_eq!(edited, Edited::Stale(set(9)));
+    }
+
+    #[test]
+    fn an_edit_with_nothing_to_reload_reads_a_stale_one_as_an_error() {
+        assert_eq!(Edited::Done(set(4)).done().unwrap(), set(4));
+        assert!(Edited::Stale(set(9)).done().is_err());
     }
 
     #[test]

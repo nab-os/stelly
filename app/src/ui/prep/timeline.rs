@@ -150,6 +150,10 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                         r: "5",
                         onpointerdown: move |event| {
                             event.stop_propagation();
+                            // A draft under way is left to finish first.
+                            if prepping.drafting.peek().is_some() {
+                                return;
+                            }
                             let Some(curve) = start.clone() else { return };
                             dragging.set(Some((handle.i, curve)));
                             moved.set(false);

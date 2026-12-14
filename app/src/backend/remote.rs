@@ -6,7 +6,7 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixOnward, MixOnwardRequest, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetEditRequest, SetSummary, SpaceIndex,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetSummary, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -941,12 +941,6 @@ impl Remote {
     /// shape.
     pub async fn new_set(&self, set: &NewSet) -> Result<SetDoc> {
         self.post("/api/sets", set).await
-    }
-
-    /// One edit of a set, made against the revision last seen. A set that
-    /// has moved on since answers with an error, and the caller loads it again.
-    pub async fn edit_set(&self, id: i64, request: &SetEditRequest) -> Result<SetDoc> {
-        self.post(&format!("/api/sets/{id}/edit"), request).await
     }
 
     /// A copy of a set under a name of its own.

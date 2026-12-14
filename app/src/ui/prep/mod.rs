@@ -17,7 +17,7 @@ mod timeline;
 
 use super::dj_shape::briefs_of;
 use super::player::Player;
-use crate::api::TrackMeta;
+use crate::api::{SetEditRequest, TrackMeta};
 use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
 use anyhow::Result;
@@ -58,11 +58,11 @@ pub trait SetStore {
 
 impl SetStore for Remote {
     async fn load(&self, id: i64) -> Result<SetDoc> {
-        self.set_doc(id).await
+        self.set(id).await
     }
 
     async fn edit(&self, id: i64, revision: u64, edit: &SetEdit) -> Result<Edited> {
-        self.set_edit(id, revision, edit).await
+        self.edit_set(id, &SetEditRequest { revision, edit: edit.clone() }).await
     }
 
     async fn draft(&self, id: i64, revision: u64) -> Result<()> {
@@ -236,6 +236,12 @@ impl Prepping {
         let mut drafting = self.drafting;
         let drafted = follow_draft(backend(), id, |done| drafting.set(Some(done))).await;
         self.drafting.set(None);
+        // A draft stopped by a newer edit, here or elsewhere, leaves the set
+        // as that edit made it: read it again.
+        let drafted = match drafted {
+            Ok(None) => backend().load(id).await.map(Some),
+            other => other,
+        };
         match drafted {
             Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => self.doc.set(Some(doc)),
             Ok(_) => {}
@@ -267,10 +273,18 @@ pub fn Prep() -> Element {
             }
         });
     });
+    let mut creating = use_signal(|| false);
     let Some(_) = open else {
         return rsx! {
             div { class: "prep",
                 p { class: "muted prep-empty", "Open a set from Library → Sets, or start one." }
+                div { class: "actions",
+                    button { class: if creating() { "chip active" } else { "chip" }, onclick: move |_| creating.toggle(), "New set" }
+                }
+                // Making one opens it here, see `sets::open_in_prep`.
+                if creating() {
+                    super::sets::NewSetForm { done: move |_| creating.set(false) }
+                }
             }
         };
     };
@@ -311,7 +325,6 @@ fn Night(doc: SetDoc) -> Element {
 
     let starts = starts(&doc);
     let laid = layout(&doc, &starts, &|id| brief(id).and_then(|brief| brief.energy), &|id| brief(id).and_then(|brief| brief.camelot.clone()), zoom(), width());
-    let summary = header_words(&doc, &starts, &laid.bars, None);
 
     // A line at the clock time, while the night is on and one of its tracks
     // is playing.
@@ -323,11 +336,18 @@ fn Night(doc: SetDoc) -> Element {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
+    // How far the server has rendered the set, asked again as the clock is.
+    let rendered = use_resource(move || async move {
+        let _ = now();
+        let id = OPEN_SET()?;
+        backend().sets().await.ok()?.into_iter().find(|set| set.id == id)?.render
+    });
+    let summary = header_words(&doc, &starts, &laid.bars, rendered.read().flatten());
     let now_x = doc
         .slot
         .as_ref()
         .zip(now())
-        .and_then(|(slot, now)| slot.minute_at(now).filter(|&minute| minute < slot.length()))
+        .and_then(|(slot, now)| slot.minute_now(now))
         .filter(|_| playing.is_some_and(|id| doc.tracks.iter().any(|row| row.id == id)))
         .map(|minute| laid.x_at(f64::from(minute) * 60.0));
 
