@@ -476,8 +476,27 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
     }
 }
 
+/// Whether a new set is on its way to the server: one at a time, whichever
+/// form asked, and still so when the form that asked has been left.
+static MAKING: GlobalSignal<bool> = Signal::global(|| false);
+
+/// Claims the making of a new set: false while one is on its way already.
+fn claim_making() -> bool {
+    if *MAKING.peek() {
+        return false;
+    }
+    *MAKING.write() = true;
+    true
+}
+
+/// The new set asked for has been made, or refused.
+fn done_making() {
+    *MAKING.write() = false;
+}
+
 /// *New set*: a name, an optional day, a start and an end, and a shape.
-/// Makes the set and opens it in Prep.
+/// Makes the set and opens it in Prep. *Create* is off while one is being
+/// made, so a second click makes no second set.
 #[component]
 pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     let library = use_context::<Library>();
@@ -487,32 +506,29 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     let mut end = use_signal(|| "02:00".to_string());
     let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
     let mut failed = use_signal(|| None::<String>);
-    let mut busy = use_signal(|| false);
 
     let reason = refusal(&name.read(), &start.read(), &end.read());
     let make = move |_| {
-        if busy() {
-            return;
-        }
         if let Some(reason) = refusal(&name.peek(), &start.peek(), &end.peek()) {
             failed.set(Some(reason.into()));
             return;
         }
+        let slot = match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
+            Ok(slot) => slot,
+            Err(why) => {
+                failed.set(Some(why.into()));
+                return;
+            }
+        };
+        if !claim_making() {
+            return;
+        }
         failed.set(None);
-        busy.set(true);
+        let ask = NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape: shape_of(&shape.peek()) };
         spawn_forever(async move {
-            let slot = match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
-                Ok(slot) => slot,
-                Err(why) => {
-                    let _ = busy.try_write().map(|mut busy| *busy = false);
-                    let _ = failed.try_write().map(|mut failed| *failed = Some(why.into()));
-                    return;
-                }
-            };
-            let shape = shape_of(&shape.peek());
-            let made = backend().new_set(&NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape }).await;
+            let made = backend().new_set(&ask).await;
+            done_making();
             // The form may have been left meanwhile, and its signals with it.
-            let _ = busy.try_write().map(|mut busy| *busy = false);
             match made {
                 Ok(doc) => {
                     open_in_prep(library, doc.id);
@@ -542,7 +558,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
                     option { value: shape_words(each), "{shape_words(each)}" }
                 }
             }
-            button { class: "chip active", disabled: busy(), onclick: make, "Create" }
+            button { class: "chip active", disabled: MAKING(), onclick: make, if MAKING() { "Creating…" } else { "Create" } }
             button { class: "chip", onclick: move |_| done.call(()), "never mind" }
             if let Some(message) = failed().or(reason.filter(|_| !name.read().is_empty()).map(String::from)) {
                 span { class: "error", "{message}" }
@@ -649,6 +665,27 @@ pub fn AddToSet(track_id: i64) -> Element {
 mod tests {
     use super::*;
     use stelly_core::sets::Slot;
+
+    /// One new set at a time, whichever form asks and however often: a
+    /// second Create while the first is on its way makes nothing.
+    #[test]
+    fn a_new_set_is_made_once_while_one_is_on_its_way() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static CLAIMED: AtomicUsize = AtomicUsize::new(0);
+        fn app() -> Element {
+            use_hook(|| {
+                let claims = [claim_making(), claim_making()];
+                done_making();
+                let again = claim_making();
+                done_making();
+                CLAIMED.store(usize::from(claims[0]) * 100 + usize::from(claims[1]) * 10 + usize::from(again), Ordering::SeqCst);
+            });
+            rsx! {}
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        assert_eq!(CLAIMED.load(Ordering::SeqCst), 101, "the first, not the second, then once it is done");
+    }
 
     /// Held by the tests that set `TZ`, one at a time.
     static ZONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
