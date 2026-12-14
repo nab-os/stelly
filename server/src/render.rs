@@ -60,7 +60,7 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
@@ -159,8 +159,14 @@ const WARM_FRAMES: u64 = 16;
 const SETTLE: f64 = 1.0;
 pub(crate) const MAX_TRACKS: usize = 200;
 /// What the mixes kept on disk come to at most, unless
-/// `STELLY_MIX_CACHE_GB` says: about 45 hours of mix.
-const CACHE_GB: f64 = 4.0;
+/// `STELLY_MIX_CACHE_GB` says: about 55 hours of mix.
+const CACHE_GB: f64 = 5.0;
+/// Bytes the renders kept may come to: `said` gigabytes, when
+/// `STELLY_MIX_CACHE_GB` says so in numbers, else `CACHE_GB`.
+fn cache_bytes(said: Option<&str>) -> u64 {
+    let gb = said.and_then(|v| v.parse::<f64>().ok()).unwrap_or(CACHE_GB);
+    (gb * 1e9) as u64
+}
 /// Bytes a stream response sends at a time.
 const CHUNK: u64 = 64 * 1024;
 /// Part of every key, raised when the same plan would render differently:
@@ -228,6 +234,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// What the render of this plan is called, the same for the same plan.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
     pub fn of(mix: &Mix, request: &RenderRequest) -> Result<Self> {
         let RenderRequest { tracks: ids, ways } = request;
         ensure!(!ids.is_empty(), "a mix wants a track at least");
@@ -1270,6 +1281,7 @@ pub struct RenderService {
     source: Arc<dyn Source>,
     live: Arc<Mutex<HashMap<String, Arc<Live>>>>,
     slots: Arc<Slots>,
+    stale: Mutex<HashSet<String>>,
 }
 
 /// A stream found for a request, and what is there of it.
@@ -1281,9 +1293,15 @@ pub struct Opened {
 
 impl RenderService {
     pub fn from_paths(paths: &crate::pipeline::Paths) -> Self {
-        let gb = std::env::var("STELLY_MIX_CACHE_GB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(CACHE_GB);
         let source = ProviderSource { env_dir: paths.env_dir.clone(), db_path: paths.db_path.clone() };
-        Self::new(paths.mix_dir.clone(), (gb * 1e9) as u64, Arc::new(source))
+        let said = std::env::var("STELLY_MIX_CACHE_GB").ok();
+        Self::new(paths.mix_dir.clone(), cache_bytes(said.as_deref()), Arc::new(source))
+    }
+
+    /// The renders of sets nobody will play soon, which go first when the
+    /// cache is over its size; the keeper of set renders says which.
+    pub fn set_stale(&self, keys: HashSet<String>) {
+        *lock(&self.stale) = keys;
     }
 
     /// Renders cut short by the last run, which cannot be carried on, are
@@ -1295,6 +1313,7 @@ impl RenderService {
             max_bytes,
             source,
             live: Default::default(),
+            stale: Default::default(),
             slots: Arc::new(Slots {
                 taken: Mutex::new(0),
                 freed: Condvar::new(),
@@ -1428,7 +1447,8 @@ impl RenderService {
             remove(&self.dir, &key, &job.meta.secret);
             return Err(err).context("starting the render");
         }
-        self.evict();
+        let stale = lock(&self.stale).clone();
+        self.evict(|key| u8::from(!stale.contains(key)));
         Ok(started)
     }
 
@@ -1467,8 +1487,9 @@ impl RenderService {
     }
 
     /// The oldest finished renders deleted until all of them, with those
-    /// going on, fit in `max_bytes`.
-    fn evict(&self) {
+    /// going on, fit in `max_bytes`: those `priority` ranks lowest first,
+    /// the oldest of each rank first.
+    fn evict(&self, priority: impl Fn(&str) -> u8) {
         let live: Vec<String> = lock(&self.live).keys().cloned().collect();
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
         let mut total = 0;
@@ -1488,10 +1509,10 @@ impl RenderService {
             let Some(meta) = read_meta(&path).filter(|m| m.complete) else { continue };
             let audio = audio_path(&self.dir, key, &meta.secret);
             let Ok(info) = std::fs::metadata(&audio) else { continue };
-            finished.push((info.modified().unwrap_or(SystemTime::UNIX_EPOCH), info.len(), key.to_string(), meta.secret));
+            finished.push((priority(key), info.modified().unwrap_or(SystemTime::UNIX_EPOCH), info.len(), key.to_string(), meta.secret));
         }
-        finished.sort_by_key(|f| f.0);
-        for (_, size, key, secret) in finished {
+        finished.sort_by_key(|f| (f.0, f.1));
+        for (_, _, size, key, secret) in finished {
             if total <= self.max_bytes {
                 break;
             }
@@ -2076,9 +2097,39 @@ pub(crate) mod tests {
         assert!(!dir.join("y-sy.mp3").exists());
         // Asked for, "a" is the newest now.
         assert!(service.status("a", None).is_some_and(|s| s.done));
-        service.evict();
+        service.evict(|_| 0);
         let left: Vec<bool> = ["a", "b", "c", "d"].iter().map(|key| service.status(key, None).is_some()).collect();
         assert_eq!(left, [true, false, false, true], "the two used longest ago went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cache_defaults_to_five_gb() {
+        assert_eq!(cache_bytes(None), 5_000_000_000);
+        assert_eq!(cache_bytes(Some("nonsense")), 5_000_000_000);
+        assert_eq!(cache_bytes(Some("2")), 2_000_000_000);
+    }
+
+    #[test]
+    fn old_sets_are_evicted_first() {
+        let dir = std::env::temp_dir().join(format!("stelly-evict-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        // "a" the oldest, "d" the newest; "c" and "d" belong to old sets.
+        for (i, key) in ["a", "b", "c", "d"].iter().enumerate() {
+            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true, plan: Vec::new() };
+            write_meta(&dir.join(format!("{key}.json")), &meta).unwrap();
+            let audio = audio_path(&dir, key, &meta.secret);
+            std::fs::write(&audio, vec![0u8; 1000]).unwrap();
+            let file = std::fs::File::options().append(true).open(&audio).unwrap();
+            file.set_modified(now - Duration::from_secs(100 - i as u64 * 10)).unwrap();
+        }
+        let service = RenderService::new(dir.clone(), 2500, Arc::new(Synthetic(HashMap::new())));
+        let stale = ["c", "d"];
+        service.evict(|key| u8::from(!stale.contains(&key)));
+        let left: Vec<bool> = ["a", "b", "c", "d"].iter().map(|key| service.meta_path(key).exists()).collect();
+        assert_eq!(left, [true, true, false, false], "the old sets' went, the oldest of them first, before any other");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
