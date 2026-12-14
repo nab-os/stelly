@@ -802,9 +802,13 @@ discarded. A finished draft is one revision, so one undo step.
 - **Anchors.** An anchor lands as near its time as whole tracks and a way in
   allow, usually within a minute or two. From 25 minutes before it the
   draft tries a few counts of tracks that bridge to it and takes the bridge
-  when it lands within two minutes of the time; else the nearer of the bridge
-  and a run on from the last track with a cut into the anchor, a way winning a
-  near thing. A cut does not come more than two minutes early: a stretch that
+  when it lands within two minutes of the time; else a bridge into one of
+  the two band tracks that mix best into the anchor (ok or better), landing
+  it as near; else the nearer of the bridge and a run on from the last
+  track with a cut into the anchor, a way winning a near thing, unless a run
+  on with a cut into one of those two tracks lands it on time instead, so
+  the cut falls on a drafted track and the anchor is mixed into. A loose
+  crate track's place is arrived at the same way. A cut does not come more than two minutes early: a stretch that
   cannot land in time is walked on from a fresh track first. A stretch
   nothing mixes across ends in a cut, which the timeline shows as risky: the
   draft as a whole never fails.

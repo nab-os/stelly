@@ -7,7 +7,9 @@
 //!
 //! Every stretch is planned at its first track's tempo, as stelly-mix plans
 //! a run, so the night moves tempo at the tracks the draft keeps, or by a
-//! cut. A stretch nothing mixes across is walked as far as it goes and cut
+//! cut. A stretch that no run lands on a kept track arrives through a
+//! track that mixes into it, so a cut, if any, falls on a drafted track
+//! rather than on the person's. A stretch nothing mixes across is walked as far as it goes and cut
 //! into on time: the draft as a whole never fails, short of being cancelled.
 
 use std::cell::OnceCell;
@@ -15,7 +17,7 @@ use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use stelly_core::api::{MixFillRequest, MixPlan, MixWay, SET_STRETCH};
-use stelly_core::mixing::{RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
+use stelly_core::mixing::{OK_FROM, RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetTrack};
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -64,6 +66,9 @@ const CRATE_SPACING: f64 = 8.0;
 /// set's own at their written one: a run to a time is planned a little long
 /// and cut back.
 const OVERSHOOT: f64 = 1.1;
+/// The tracks that mix best into a kept one a stretch tries arriving
+/// through, before it cuts into the kept track itself.
+const THROUGH: usize = 2;
 
 /// Why a draft gave nothing back.
 #[derive(Debug, PartialEq)]
@@ -654,11 +659,20 @@ impl Drafter<'_> {
                     return Ok(self.take(plan.clone(), true));
                 }
             }
+            // No run lands it: a track that mixes into it, reached on time.
+            if let Some(way) = self.through(from, to, until, tempo, false)? {
+                return Ok(Some(way));
+            }
             let (walk, end) = self.walk(from, until, tempo)?;
             if let (Some(plan), Some(miss)) = (bridged, miss) {
                 if miss <= (end - target).abs() + PREFER_WAY {
                     return Ok(self.take(plan, true));
                 }
+            }
+            // Or one that mixes into it after a cut of its own, so the cut
+            // falls on a track the draft chose, not on the person's.
+            if let Some(way) = self.through(from, to, until, tempo, true)? {
+                return Ok(Some(way));
             }
             let walked = walk.is_some();
             if let Some(walk) = walk {
@@ -676,6 +690,85 @@ impl Drafter<'_> {
                 tempo = self.rows.last().and_then(|row| self.tempo_of(row.id));
             }
         }
+    }
+
+    /// The pool tracks not used, nor another edit of one, within the band
+    /// of the curve at minute `until`, that mix into `to` at their own
+    /// tempo at least ok, the best way in first, with that way: the tracks
+    /// a stretch may arrive at `to` through.
+    fn into_kept(&self, to: i64, until: f64) -> Vec<(i64, MixWay)> {
+        let band = band(self.energy, &self.pool, self.curve_at(until), &self.used);
+        let mut found: Vec<(i64, MixWay)> = self
+            .pool
+            .iter()
+            .copied()
+            .filter(|id| !self.used.contains(id) && (self.energy)(*id).is_some_and(|e| e >= band.0 && e <= band.1))
+            .filter_map(|id| {
+                let way = bridges::ways(self.mix, self.sound(), id, to, None, None, false, 1).ok()?.into_iter().next()?;
+                (way.score >= OK_FROM).then_some((id, way))
+            })
+            .collect();
+        found.sort_by(|a, b| b.1.score.total_cmp(&a.1.score).then(a.0.cmp(&b.0)));
+        found.retain(|(id, _)| !self.clashes(*id));
+        found.truncate(THROUGH);
+        found
+    }
+
+    /// Arrives at `to`, asked for at minute `until`, through a track that
+    /// mixes into it, giving back the way into `to`: by a run into that
+    /// track landing it near its time, or with `cutting`, by a walk on and
+    /// a cut into it, neither early nor late by more than a cut into `to`
+    /// would be. None, and the night as it was, when none of them does.
+    fn through(&mut self, from: i64, to: i64, until: f64, tempo: Option<f64>, cutting: bool) -> Result<Option<MixWay>, Drafted> {
+        let target = until * 60.0;
+        for (via, way) in self.into_kept(to, until) {
+            self.check()?;
+            // `via` starts so that `to` takes over on time.
+            let start = target - (way.out_at.0 + way.out_at.1) / 2.0;
+            if start <= self.clock {
+                continue;
+            }
+            let (rows, clock) = (self.rows.len(), self.clock);
+            self.used.insert(via);
+            let arrived = if cutting {
+                let (walk, end) = self.walk(from, start / 60.0, tempo)?;
+                let on_time = end >= start - EARLY && end <= start + NEAR_ENOUGH;
+                if on_time {
+                    if let Some(walk) = walk {
+                        self.take(walk, false);
+                    }
+                    let row = self.row(via);
+                    self.push(row, None);
+                }
+                on_time
+            } else {
+                let minutes = (start - self.clock) / 60.0;
+                match self.bridge(from, Some(via), minutes, self.clock / 60.0 + minutes / 2.0, tempo)? {
+                    Some(plan) if (self.clock + arrival(&plan) - start).abs() <= NEAR_ENOUGH => {
+                        self.take(plan, false);
+                        true
+                    }
+                    _ => false,
+                }
+            };
+            // At the tempo of the run it is in, the way into `to` may differ.
+            if let Some(way) = arrived.then(|| self.way_into(to)).flatten() {
+                return Ok(Some(way));
+            }
+            self.back_to(rows, clock);
+            self.used.remove(&via);
+        }
+        Ok(None)
+    }
+
+    /// The night as it was at `rows` rows, the last's second 0 at `clock`.
+    fn back_to(&mut self, rows: usize, clock: f64) {
+        for row in self.rows.drain(rows..) {
+            self.used.remove(&row.id);
+        }
+        self.ways.truncate(rows);
+        self.lengths.truncate(rows);
+        self.clock = clock;
     }
 
     /// The set the night makes of `doc`.
@@ -1107,6 +1200,8 @@ mod tests {
             if !misses.is_empty() {
                 println!("  anchor misses (min): median {:.1}, worst {:.1}, {cut} of {} by a cut", misses[misses.len() / 2], misses[misses.len() - 1], misses.len());
             }
+            let (kept_cut, kept) = kept_cuts(doc, &out);
+            println!("  kept tracks reached by a cut: {kept_cut} of {kept}");
             let cuts = (1..out.tracks.len()).filter(|&row| way_into(&out, row).is_none()).count();
             println!("  {cuts} cuts in all, doesn't fit {:?}, short by {:?}", out.doesnt_fit, out.short_by);
         }
@@ -1120,6 +1215,32 @@ mod tests {
             assert_eq!(running.join().unwrap(), Err(Drafted::Cancelled));
             println!("cancelled {:?} after asked ({:?} in)", asked.elapsed(), started.elapsed());
         });
+    }
+
+    /// The kept tracks of `doc` past the first row in `out`, and how many
+    /// of them a cut reaches.
+    fn kept_cuts(doc: &SetDoc, out: &SetDoc) -> (usize, usize) {
+        let kept: Vec<usize> = (1..out.tracks.len()).filter(|&row| doc.crate_tracks.iter().any(|entry| entry.track == out.tracks[row].id)).collect();
+        (kept.iter().filter(|&&row| way_into(out, row).is_none()).count(), kept.len())
+    }
+
+    /// A probe of the kind the review ran: a two-hour night over a library
+    /// of all its tempi, six loose crate tracks and four anchors taken
+    /// across the library, not picked to mix. Most of them are mixed into.
+    #[test]
+    fn kept_tracks_are_mostly_mixed_into() {
+        let (mix, ids) = library(800);
+        let mut doc = set(120, Shape::WarmUpPeakClose);
+        let picks: Vec<i64> = ids.iter().copied().filter(|id| id % 79 == 3).take(10).collect();
+        for (k, &track) in picks.iter().enumerate() {
+            let anchor = (k >= 6).then(|| [25, 50, 75, 100][k - 6]);
+            doc.crate_tracks.push(CrateEntry { track, anchor });
+        }
+        let out = drafted(&mix, &ids, &doc);
+        let (cuts, kept) = kept_cuts(&doc, &out);
+        println!("kept tracks reached by a cut: {cuts} of {kept}");
+        assert!(kept >= 8, "{kept} kept tracks placed");
+        assert!(cuts * 4 <= kept, "{cuts} of {kept} kept tracks reached by a cut");
     }
 
     #[test]
