@@ -71,7 +71,7 @@ impl Renders for Live {
     }
 
     async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
-        crate::routes::render_plan(&self.0, request.clone(), None)
+        crate::routes::render_ahead(&self.0, request.clone())
             .await
             .map(|render| Asked { done: render.done, failed: render.failed })
             .map_err(|err| err.message().to_string())

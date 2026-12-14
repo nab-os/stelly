@@ -63,6 +63,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use stelly_core::api::{MixCue, MixRender};
@@ -976,16 +977,24 @@ struct Listening {
 struct Live {
     key: String,
     meta: Meta,
+    /// Rendered to the end, ahead of time, rather than kept `AHEAD` of a
+    /// listener: a set's, for the keeper of set renders.
+    whole: AtomicBool,
+    /// Asked for by a listener, as `start` is: it goes before renders
+    /// ahead for a track's turn, and counts against `LIVE`.
+    listened: AtomicBool,
     progress: watch::Sender<Progress>,
     listening: Mutex<Listening>,
     heard: Condvar,
 }
 
 impl Live {
-    fn new(key: String, meta: Meta) -> Self {
+    fn new(key: String, meta: Meta, mode: Mode) -> Self {
         Self {
             key,
             meta,
+            whole: AtomicBool::new(mode == Mode::Whole),
+            listened: AtomicBool::new(mode == Mode::Listened),
             progress: watch::channel(Progress::default()).0,
             listening: Mutex::new(Listening { at: 0, wanted: None, touched: Instant::now(), abandoned: false }),
             heard: Condvar::new(),
@@ -1015,6 +1024,26 @@ impl Live {
 
     fn touch(&self) {
         lock(&self.listening).touched = Instant::now();
+    }
+
+    /// Asked for again, as `mode` asks.
+    fn asked(&self, mode: Mode) {
+        match mode {
+            Mode::Listened => self.listened.store(true, Ordering::Relaxed),
+            Mode::Whole => {
+                self.whole.store(true, Ordering::Relaxed);
+                self.heard.notify_all();
+            }
+        }
+        self.touch();
+    }
+
+    fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Relaxed)
+    }
+
+    fn is_listened(&self) -> bool {
+        self.listened.load(Ordering::Relaxed)
     }
 
     fn abandon(&self) {
@@ -1078,9 +1107,11 @@ fn status(key: &str, meta: &Meta, progress: &Progress, at: Option<u64>) -> MixRe
     }
 }
 
-/// So many renders at once, across every mix.
+/// So many renders at once, across every mix: a track's turn, which a
+/// render a listener waits on takes before one rendered ahead.
 struct Slots {
-    taken: Mutex<usize>,
+    /// Turns taken, and listened renders waiting for one.
+    taken: Mutex<(usize, usize)>,
     freed: Condvar,
     /// How many at once.
     limit: usize,
@@ -1089,20 +1120,30 @@ struct Slots {
 struct Slot<'a>(&'a Slots);
 
 impl Slots {
-    fn take(&self) -> Slot<'_> {
+    /// A turn, `listened` for a render a listener asked for: one rendered
+    /// ahead waits while any of those does.
+    fn take(&self, listened: bool) -> Slot<'_> {
         let mut taken = lock(&self.taken);
-        while *taken >= self.limit {
-            taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+        if listened {
+            taken.1 += 1;
+            while taken.0 >= self.limit {
+                taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+            }
+            taken.1 -= 1;
+        } else {
+            while taken.0 >= self.limit || taken.1 > 0 {
+                taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+            }
         }
-        *taken += 1;
+        taken.0 += 1;
         Slot(self)
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.taken) -= 1;
-        self.0.freed.notify_one();
+        lock(&self.0.taken).0 -= 1;
+        self.0.freed.notify_all();
     }
 }
 
@@ -1140,7 +1181,7 @@ impl<'a> Stretch<'a> {
             return Ok(());
         }
         let from = self.renderer.base;
-        let slot = slots.take();
+        let slot = slots.take(live.is_listened());
         let part = self.renderer.render_next(|k| fetch(source, plan.ids[k]))?;
         drop(slot);
         let Some((left, right)) = part else { return Ok(()) };
@@ -1181,8 +1222,10 @@ enum Step {
 /// is within `RESUME`; else a gap a stretch left behind it, which there is
 /// time for. A listener that has only just started waiting somewhere a new
 /// stretch would start is waited for, `settling`, rather than the render
-/// going on elsewhere for a whole track.
-fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u64, wanted: Option<u64>, settling: bool, resting: bool) -> Step {
+/// going on elsewhere for a whole track. A render `whole` goes on to the
+/// end, however far ahead of the listener.
+#[allow(clippy::too_many_arguments)]
+fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u64, wanted: Option<u64>, settling: bool, resting: bool, whole: bool) -> Step {
     // The stretch at a byte: the last starting at or before it.
     let reaching = |byte: u64| stretches.iter().rposition(|&(from, _, _)| from <= byte).unwrap_or(0);
     // A new stretch for what is wanted at `byte`, when the one there would
@@ -1203,7 +1246,7 @@ fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u
     }
     let k = reaching(at);
     let lead = seconds_of(stretches[k].1) - seconds_of(at);
-    if lead < if resting { RESUME } else { AHEAD } {
+    if whole || lead < if resting { RESUME } else { AHEAD } {
         return Step::Go(k);
     }
     match (0..stretches.len()).find(|&other| other != k) {
@@ -1231,7 +1274,7 @@ fn render_all(plan: &Plan, live: &Live, file: &std::fs::File, source: &dyn Sourc
         let Some((at, wanted, settling)) = live.listener() else { return Ok(false) };
         let progress = live.progress.borrow().clone();
         let laid: Vec<(u64, u64, usize)> = stretches.iter().map(|s| (s.from, s.output.at, s.renderer.next)).collect();
-        let step = step(plan, &laid, &progress, at, wanted, settling, resting);
+        let step = step(plan, &laid, &progress, at, wanted, settling, resting, live.is_whole());
         match step {
             Step::Go(k) | Step::Fill(k) => {
                 resting = matches!(step, Step::Fill(_));
@@ -1316,7 +1359,7 @@ impl RenderService {
             live: Default::default(),
             ranks: Default::default(),
             slots: Arc::new(Slots {
-                taken: Mutex::new(0),
+                taken: Mutex::new((0, 0)),
                 freed: Condvar::new(),
                 limit: std::env::var("STELLY_MIX_RENDERING")
                     .ok()
@@ -1371,15 +1414,28 @@ impl RenderService {
         going.chain(kept).max_by_key(|(_, splice)| splice.frame)
     }
 
-    /// The render of `plan`: the one going on, the one on disk, or a new one,
-    /// which takes what it can from another's stream, see `Splice`.
-    /// Blocking: it reads and writes the directory.
+    /// The render of `plan` for a listener: the one going on, the one on
+    /// disk, or a new one, which takes what it can from another's stream,
+    /// see `Splice`, and keeps `AHEAD` of the listener. Blocking: it reads
+    /// and writes the directory.
     pub fn start(&self, plan: Plan) -> Result<MixRender> {
+        self.begin(plan, Mode::Listened)
+    }
+
+    /// The render of `plan` ahead of time, as `start`, but rendered to the
+    /// end with nobody listening, a track at a time when no listener waits
+    /// for one, and not counted against `LIVE`: a set's, for the keeper of
+    /// set renders.
+    pub fn start_whole(&self, plan: Plan) -> Result<MixRender> {
+        self.begin(plan, Mode::Whole)
+    }
+
+    fn begin(&self, plan: Plan, mode: Mode) -> Result<MixRender> {
         let key = plan.key.clone();
         let mut live = lock(&self.live);
         if let Some(job) = live.get(&key) {
             if job.progress.borrow().failed.is_none() {
-                job.touch();
+                job.asked(mode);
                 return Ok(job.status(None));
             }
             // Failed: rendered again, from the top. Whoever still reads the
@@ -1407,7 +1463,7 @@ impl RenderService {
         let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         prepare(&file, meta.audio_bytes)?;
         write_meta(&self.meta_path(&key), &meta)?;
-        let job = Arc::new(Live::new(key.clone(), meta));
+        let job = Arc::new(Live::new(key.clone(), meta, mode));
         live.insert(key.clone(), job.clone());
         make_room(&mut live, &key);
         drop(live);
@@ -1527,20 +1583,32 @@ impl RenderService {
     }
 }
 
-/// Past `LIVE` renders going on, the one listened to longest ago, other than
-/// `keep`, is set aside.
+/// Past `LIVE` renders a listener asked for going on, the one listened to
+/// longest ago, other than `keep`, is set aside; and past one rendered
+/// ahead and nobody listens to, the one asked about longest ago, as the
+/// keeper renders one at a time.
 fn make_room(live: &mut HashMap<String, Arc<Live>>, keep: &str) {
-    while live.len() > LIVE {
-        let oldest = live
-            .values()
-            .filter(|job| job.key != keep)
-            .min_by_key(|job| lock(&job.listening).touched)
-            .map(|job| job.key.clone());
-        let Some(key) = oldest else { break };
-        if let Some(job) = live.remove(&key) {
-            job.abandon();
+    for listened in [true, false] {
+        let most = if listened { LIVE } else { 1 };
+        while live.values().filter(|job| job.is_listened() == listened).count() > most {
+            let oldest = live
+                .values()
+                .filter(|job| job.key != keep && job.is_listened() == listened)
+                .min_by_key(|job| lock(&job.listening).touched)
+                .map(|job| job.key.clone());
+            let Some(key) = oldest else { break };
+            if let Some(job) = live.remove(&key) {
+                job.abandon();
+            }
         }
     }
+}
+
+/// How a render is asked for, see `RenderService::start` and `start_whole`.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Listened,
+    Whole,
 }
 
 /// `job` out of the renders going on, unless another of the same plan has
@@ -2402,22 +2470,24 @@ pub(crate) mod tests {
         let beyond = last.bytes() + 50 * FRAME_BYTES;
 
         // Waited for far ahead: a stretch from the track there.
-        assert_eq!(step(&plan, &top, &progress, beyond, Some(beyond), false, false), Step::Jump(0, last));
+        assert_eq!(step(&plan, &top, &progress, beyond, Some(beyond), false, false, false), Step::Jump(0, last));
         // Just started waiting there: waited for, rather than a track
         // rendered elsewhere first.
-        assert_eq!(step(&plan, &top, &progress, beyond, None, true, false), Step::Rest);
+        assert_eq!(step(&plan, &top, &progress, beyond, None, true, false, false), Step::Rest);
         // Waited for where the render from the top goes next: on with it.
         let near = Splice::entry(&plan, 1).unwrap().bytes();
-        assert_eq!(step(&plan, &top, &progress, near, Some(near), false, false), Step::Go(0));
+        assert_eq!(step(&plan, &top, &progress, near, Some(near), false, false, false), Step::Go(0));
         // Nothing waited for: ahead of the listener, then, far enough ahead,
         // a gap left behind, then rest.
-        assert_eq!(step(&plan, &top, &progress, 0, None, false, false), Step::Go(0));
+        assert_eq!(step(&plan, &top, &progress, 0, None, false, false, false), Step::Go(0));
         let mut far = progress.clone();
         let ahead = (AHEAD + 1.0) as u64 * RATE as u64 / FRAME_SAMPLES * FRAME_BYTES;
         far.add(last.bytes(), last.bytes() + ahead);
         let two = [(0, 100 * FRAME_BYTES, 1), (last.bytes(), last.bytes() + ahead, 6)];
-        assert_eq!(step(&plan, &two, &far, last.bytes(), None, false, false), Step::Fill(0));
-        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false), Step::Rest);
+        assert_eq!(step(&plan, &two, &far, last.bytes(), None, false, false, false), Step::Fill(0));
+        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false, false), Step::Rest);
+        // Rendered whole, it goes on rather than resting.
+        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false, true), Step::Go(0));
     }
 
     /// A source that says which tracks it was asked for, in order.
@@ -2498,6 +2568,102 @@ pub(crate) mod tests {
         assert!(worst < 0.05, "the stream strays {worst:.4} from a render from the top");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&scratch_dir);
+    }
+
+    /// A plan longer than `AHEAD`: four tracks of 200 s, each mixed out
+    /// of its last whole phrase; with its audio.
+    fn long_set() -> (Vec<i64>, Vec<Track>, Vec<Way>, HashMap<i64, Stereo>) {
+        set_of(4, 200.0, 12)
+    }
+
+    /// A render ahead, nobody listening, goes on to the end rather than
+    /// resting `AHEAD` in, and is kept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_render_ahead_goes_to_the_end_with_nobody_listening() {
+        let (ids, tracks, ways, audio) = long_set();
+        let (dir, service) = service("whole", audio);
+        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let key = plan.key.clone();
+        let started = service.start_whole(plan).unwrap();
+        assert!(started.seconds > AHEAD + 60.0, "{}s", started.seconds);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        let status = loop {
+            // Asked about as the keeper asks, never saying where it is.
+            let status = service.status(&key, None).unwrap();
+            assert!(status.failed.is_none(), "{status:?}");
+            if status.done {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "rendered whole in time: {}s of {}s", status.rendered, status.seconds);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(status.rendered, status.seconds);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keeper of set renders over the real renderer: a set longer than
+    /// `AHEAD` is rendered whole, and the next set after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keeper_renders_a_long_set_whole_and_goes_on_to_the_next() {
+        use crate::set_renders::{Asked, Keeper, Renders};
+        use stelly_core::sets::{SetDoc, SetTrack, Slot};
+
+        let (long_ids, long_tracks, long_ways, mut audio) = long_set();
+        let (short_ids, short_tracks, short_ways, short_audio) = {
+            let (ids, tracks, _, audio) = set_of(2, 80.0, 2);
+            let ids: Vec<i64> = ids.iter().map(|id| id + 100).collect();
+            let ways: Vec<Way> = (0..1).map(|k| way(&tracks, &ids, k, 2, 0)).collect();
+            let audio: HashMap<i64, Stereo> = audio.into_iter().map(|(id, a)| (id + 100, a)).collect();
+            (ids, tracks, ways, audio)
+        };
+        audio.extend(short_audio);
+        let (dir, service) = service("keeper", audio);
+        let library: HashMap<i64, Track> =
+            long_ids.iter().zip(&long_tracks).chain(short_ids.iter().zip(&short_tracks)).map(|(&id, t)| (id, t.clone())).collect();
+
+        struct Real<'a>(&'a RenderService, &'a HashMap<i64, Track>);
+        impl Real<'_> {
+            fn plan(&self, request: &RenderRequest) -> Result<Plan, String> {
+                let tracks = request.tracks.iter().map(|id| self.1.get(id).cloned().ok_or("no such track".to_string())).collect::<Result<Vec<_>, _>>()?;
+                Plan::new(request.tracks.clone(), tracks, &request.ways).map_err(|err| format!("{err:#}"))
+            }
+        }
+        impl Renders for Real<'_> {
+            async fn key(&self, request: &RenderRequest) -> Result<String, String> {
+                Ok(self.plan(request)?.key)
+            }
+            async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
+                let render = self.0.start_whole(self.plan(request)?).map_err(|err| format!("{err:#}"))?;
+                Ok(Asked { done: render.done, failed: render.failed })
+            }
+            fn ready(&self, key: &str) -> bool {
+                self.0.status(key, None).is_some_and(|render| render.done)
+            }
+            fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+                self.0.set_ranks(stale, upcoming);
+            }
+        }
+
+        let doc = |id: i64, ids: &[i64], ways: &[Way], date: &str| SetDoc {
+            id,
+            tracks: ids.iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect(),
+            plan: serde_json::from_value(serde_json::json!({ "tracks": ids, "ways": ways })).unwrap(),
+            slot: Some(Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 0 }),
+            opened_at: 5,
+            ..Default::default()
+        };
+        let sets = vec![doc(1, &long_ids, &long_ways, "2027-01-16"), doc(2, &short_ids, &short_ways, "2027-01-17")];
+        let now = 1_800_000_000;
+        let renders = Real(&service, &library);
+        let mut keeper = Keeper::default();
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while keeper.progress(2) != Some(1.0) {
+            keeper.tick(&renders, &sets, now).await;
+            assert!(Instant::now() < deadline, "the long set {:?}, the next {:?}", keeper.progress(1), keeper.progress(2));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(keeper.progress(1), Some(1.0), "the long set is rendered whole");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What taking over saves, and what encoding without the bit reservoir

@@ -1491,6 +1491,22 @@ pub(crate) async fn render_plan(
     Ok(started)
 }
 
+/// Start a set's render ahead of time, rendered to the end with nobody
+/// listening, see `RenderService::start_whole`, or find it going or done.
+pub(crate) async fn render_ahead(
+    state: &AppState,
+    request: crate::render::RenderRequest,
+) -> Result<stelly_core::api::MixRender, Failure> {
+    let mix = state.hub.mix().mix().await?;
+    let render = state.hub.render().clone();
+    tokio::task::spawn_blocking(move || {
+        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        render.start_whole(plan).map_err(Failure::from)
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+}
+
 #[derive(Deserialize)]
 struct RenderQuery {
     /// The stream's second the listener is at, which the render keeps ahead
