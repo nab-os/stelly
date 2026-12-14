@@ -81,6 +81,24 @@ pub struct Bar {
     pub seam: bool,
 }
 
+/// Closer than this, in pixels, two transition bars run together and can't
+/// be told apart to tap.
+pub const BARS_APART: f32 = 8.0;
+/// A timeline narrower than this is a phone's.
+pub const NARROW: f32 = 640.0;
+
+/// The zoom Prep opens on for a night whose bars, laid out whole at
+/// `width`, are `bars`: on a narrow screen, an hour at a time when any two
+/// would run together, else the whole night.
+pub fn first_zoom(bars: &[Bar], width: f32) -> Zoom {
+    let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
+    if crowded && width < NARROW {
+        Zoom::Minutes(60)
+    } else {
+        Zoom::Night
+    }
+}
+
 /// One of the curve's handles, `i` in its points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handle {
@@ -307,6 +325,20 @@ pub fn shape_of(curve: &Curve) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// On a narrow screen, a night whose transition bars would crowd
+    /// together opens an hour at a time; a wide one, or a short night,
+    /// opens whole.
+    #[test]
+    fn a_crowded_narrow_night_opens_an_hour_at_a_time() {
+        let bars = |xs: &[f32]| -> Vec<Bar> { xs.iter().map(|&x| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false }).collect() };
+        let crowded = bars(&[10.0, 16.0, 30.0]);
+        let spaced = bars(&[10.0, 30.0, 50.0]);
+        assert_eq!(first_zoom(&crowded, 360.0), Zoom::Minutes(60));
+        assert_eq!(first_zoom(&spaced, 360.0), Zoom::Night);
+        assert_eq!(first_zoom(&crowded, 1000.0), Zoom::Night, "not on a wide screen");
+        assert_eq!(first_zoom(&[], 360.0), Zoom::Night);
+    }
     use stelly_core::api::{MixPlan, MixWay};
     use stelly_core::sets::{starts, SetTrack, Slot};
 

@@ -27,7 +27,7 @@ use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
-use layout::{clock, layout, shape_of, Bar, Zoom};
+use layout::{clock, first_zoom, layout, shape_of, Bar, Zoom};
 use std::collections::HashMap;
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
@@ -513,6 +513,8 @@ fn Night(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let mut zoom = use_signal(|| Zoom::Night);
+    // Whether the person has chosen a zoom, which Prep then keeps.
+    let mut zoom_chosen = use_signal(|| false);
     let mut giving = use_signal(|| false);
     let mut width = use_signal(|| FIRST_WIDTH);
 
@@ -531,6 +533,16 @@ fn Night(doc: SetDoc) -> Element {
 
     let starts = starts(&doc);
     let laid = layout(&doc, &starts, &|id| brief(id).and_then(|brief| brief.energy), &|id| brief(id).and_then(|brief| brief.camelot.clone()), zoom(), width());
+    // On a phone, a night whose bars would run together opens an hour at
+    // a time, once the timeline's width is known, until a zoom is chosen.
+    let opens_on = (zoom() == Zoom::Night && width() != FIRST_WIDTH).then(|| first_zoom(&laid.bars, width()));
+    use_effect(use_reactive!(|opens_on| {
+        if let Some(first) = opens_on.filter(|first| *first != Zoom::Night) {
+            if !*zoom_chosen.peek() {
+                zoom.set(first);
+            }
+        }
+    }));
 
     // A line at the clock time, while the night is on and this set is the
     // one started and playing.
@@ -645,7 +657,10 @@ fn Night(doc: SetDoc) -> Element {
                     for (each, name) in ZOOMS {
                         button {
                             class: if zoom() == each { "active" } else { "" },
-                            onclick: move |_| zoom.set(each),
+                            onclick: move |_| {
+                                zoom_chosen.set(true);
+                                zoom.set(each);
+                            },
                             "{name}"
                         }
                     }
