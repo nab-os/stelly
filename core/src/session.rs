@@ -700,6 +700,7 @@ pub enum Op {
     /// On to whatever follows a group: play the row after its last one.
     SkipGroup { group: u64 },
     /// Keep the queue going, or stop doing so, see `Session::endless`.
+    /// Stopping it stops Auto too, which keeps it going, see `Op::Auto`.
     Endless { on: bool },
     /// Turn Auto on or off, see `Session::auto`, which also makes the queue
     /// endless, or not.
@@ -1099,7 +1100,11 @@ impl Session {
                     }
                 }
             }
-            Op::Endless { on } => self.endless = on,
+            Op::Endless { on } => {
+                self.endless = on;
+                // Auto keeps the queue endless: stopped, Auto stops too.
+                self.auto &= on;
+            }
             Op::Auto { on } => {
                 self.auto = on;
                 self.endless = on;
@@ -2821,6 +2826,13 @@ mod tests {
         assert!(session.auto && session.endless);
         apply(&mut session, Op::Auto { on: false });
         assert!(!session.auto && !session.endless);
+        // Endless stopped while Auto is on stops Auto with it, Auto
+        // keeping the queue endless; started, it leaves Auto off.
+        apply(&mut session, Op::Auto { on: true });
+        apply(&mut session, Op::Endless { on: false });
+        assert!(!session.auto && !session.endless);
+        apply(&mut session, Op::Endless { on: true });
+        assert!(!session.auto && session.endless);
     }
 
     #[test]
