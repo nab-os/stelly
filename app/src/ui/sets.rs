@@ -64,11 +64,21 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
     if s.risky > 0 {
         parts.push(format!("{} risky", s.risky));
     }
+    // As Prep's header says it: how far into the night it is ready.
+    let rendered_to = |done: f32| {
+        let minutes = (f64::from(done) * s.seconds / 60.0).round() as i64;
+        match &s.slot {
+            Some(slot) => clock(i64::from(slot.start) + minutes),
+            None => format!("{}:{:02}", minutes / 60, minutes % 60),
+        }
+    };
     match s.render {
+        _ if s.tracks == 0 => {}
         _ if s.render_failed.is_some() => parts.push(format!("can't render: {}", s.render_failed.as_deref().unwrap_or_default())),
         Some(done) if done >= 1.0 => parts.push("rendered".into()),
-        Some(done) if done > 0.0 => parts.push(format!("rendering {:.0}%", done * 100.0)),
-        _ => {}
+        Some(done) if done > 0.0 => parts.push(format!("rendered to {}", rendered_to(done))),
+        Some(_) => parts.push("waiting to render".into()),
+        None => {}
     }
     if let (Some(slot), Some(short)) = (&s.slot, s.short_by) {
         parts.push(format!("ends {}", clock(i64::from(slot.end) - i64::from(short))));
@@ -703,13 +713,21 @@ mod tests {
             ..Default::default()
         };
         // 12 Dec 2026 is a Saturday.
-        assert_eq!(summary_words(&set, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · rendering 40%");
+        // Rendered from the start, in the clock the night plays to, as Prep
+        // says it: 40% of 160 minutes is to 00:04.
+        let set = SetSummary { seconds: 160.0 * 60.0, ..set };
+        assert_eq!(summary_words(&set, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · rendered to 00:04");
+        let waiting = SetSummary { render: Some(0.0), ..set.clone() };
+        assert_eq!(summary_words(&waiting, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · waiting to render");
         let done = SetSummary { render: Some(1.0), risky: 0, tracks: 1, ..set.clone() };
         assert_eq!(summary_words(&done, None), "Sat 23:00–02:00 · 1 track · rendered");
         let refused = SetSummary { render_failed: Some("track 7 has no mix analysis".into()), ..set.clone() };
         assert_eq!(summary_words(&refused, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · can't render: track 7 has no mix analysis");
-        let nothing = SetSummary { tracks: 0, risky: 0, render: None, ..set };
+        let nothing = SetSummary { tracks: 0, risky: 0, render: None, ..set.clone() };
         assert_eq!(summary_words(&nothing, None), "Sat 23:00–02:00 · no tracks yet");
+        // An empty set has no render to speak of, whatever an older server says.
+        let empty = SetSummary { tracks: 0, risky: 0, render: Some(1.0), ..set };
+        assert_eq!(summary_words(&empty, None), "Sat 23:00–02:00 · no tracks yet");
     }
 
     #[test]

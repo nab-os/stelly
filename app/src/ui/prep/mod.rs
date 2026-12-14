@@ -233,9 +233,11 @@ pub fn header_words(doc: &SetDoc, starts: &[f64], bars: &[Bar], rendered: Option
         parts.push(format!("ends {} · {short} min short", clock(u32::from(slot.end) + 24 * 60 - short)));
     }
     match rendered {
+        _ if doc.tracks.is_empty() => {}
         Some(done) if done >= 1.0 => parts.push("rendered".into()),
-        Some(done) if !doc.tracks.is_empty() => parts.push(format!("rendered to {}", at(f64::from(done.max(0.0)) * length))),
-        _ => {}
+        Some(done) if done > 0.0 => parts.push(format!("rendered to {}", at(f64::from(done) * length))),
+        Some(_) => parts.push("waiting to render".into()),
+        None => {}
     }
     parts.join(" · ")
 }
@@ -517,12 +519,15 @@ fn Night(doc: SetDoc) -> Element {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
-    // How far the server has rendered the set, asked again as the clock is.
-    let rendered = use_resource(move || async move {
-        let _ = now();
+    // How far the server has rendered the set, asked again as the clock is
+    // and whenever the set changes, so a render of what it was is not said
+    // of what it is.
+    let revision = doc.revision;
+    let rendered = use_resource(use_reactive!(|revision| async move {
+        let _ = (now(), revision);
         let id = OPEN_SET()?;
         backend().sets().await.ok()?.into_iter().find(|set| set.id == id)?.render
-    });
+    }));
     let summary = header_words(&doc, &starts, &laid.bars, rendered.read().flatten());
     let now_x = doc
         .slot
@@ -854,6 +859,11 @@ pub(super) mod tests {
         assert_eq!(header_words(&doc, &starts, &bars, None), "23:00–02:00 · 41 tracks · 2 risky");
         // 41 four-minute tracks play 164 minutes; half of it is to 00:22.
         assert_eq!(header_words(&doc, &starts, &bars[..1], Some(0.5)), "23:00–02:00 · 41 tracks · rendered to 00:22");
+        // Nothing rendered yet is not "rendered to" the start.
+        assert_eq!(header_words(&doc, &starts, &bars[..1], Some(0.0)), "23:00–02:00 · 41 tracks · waiting to render");
+        // An empty set has no render state.
+        let empty = SetDoc { tracks: Vec::new(), lengths: Vec::new(), ..doc.clone() };
+        assert_eq!(header_words(&empty, &[], &[], Some(1.0)), "23:00–02:00 · 0 tracks");
         doc.short_by = Some(40);
         assert_eq!(header_words(&doc, &starts, &[], Some(1.0)), "23:00–02:00 · 41 tracks · ends 01:20 · 40 min short · rendered");
         // Without a slot, its length.
