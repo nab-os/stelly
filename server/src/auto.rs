@@ -25,10 +25,9 @@ use crate::playback::Playback;
 use crate::AppState;
 use std::collections::HashSet;
 use std::future::Future;
-use stelly_core::api::MixWay;
 use stelly_core::catalogue::RemoteTrack;
 use stelly_core::mixing::{level, CutWhy, Level, OK_FROM, UNKNOWN_LENGTH};
-use stelly_core::session::{Op, Session, STEER_AHEAD};
+use stelly_core::session::{Gap, Op, Session, STEER_AHEAD};
 
 /// How far a tempo may move, in percent, as `/api/mix/between` lets it by
 /// default.
@@ -167,27 +166,25 @@ fn risky(session: &Session, tried: &HashSet<(i64, i64)>) -> Option<usize> {
         if tried.contains(&(before.id, track.id)) {
             continue;
         }
-        let Some((way, cut)) = known_way_into(session, row) else { continue };
-        if matches!(cut, Some(CutWhy::Picked | CutWhy::Playing)) {
-            continue;
-        }
-        if level(way, cut) == Level::Risky {
+        if risky_gap(session.gap(row - 1)) {
             return Some(row);
         }
     }
     None
 }
 
-/// How the queue goes into the row at `row`, see `Session::way_into`, when
-/// that is known of the queue as it is: a mix segment's plan always is, the
-/// mixer's runs and cuts only when laid out for this queue.
-fn known_way_into(session: &Session, row: usize) -> Option<(Option<&MixWay>, Option<CutWhy>)> {
-    let (way, cut) = session.way_into(row);
-    if session.laid_for == session.queue_version {
-        return Some((way, cut));
+/// Whether Auto takes a gap for risky, as the mixer says of the queue as it
+/// is, see `Session::gap`: a cut that is not the listener's or out of a
+/// track playing whole, or a way scored risky. A way the stream does not
+/// say goes ok, nothing saying it will go badly; a gap not laid out yet, or
+/// played whole, is not known to go badly either.
+fn risky_gap(gap: Option<Gap>) -> bool {
+    match gap {
+        Some(Gap::Cut(CutWhy::Picked | CutWhy::Playing)) => false,
+        Some(Gap::Cut(why)) => level(None, Some(why)) == Level::Risky,
+        Some(Gap::Mixed(way)) => level(way, None) == Level::Risky,
+        Some(Gap::Waiting | Gap::Whole) | None => false,
     }
-    let from_run = session.streamed(row - 1).is_some_and(|streamed| session.mixing.iter().any(|run| std::ptr::eq(run, streamed.render)));
-    (cut.is_none() && !from_run).then_some((way, cut))
 }
 
 #[cfg(test)]
@@ -195,6 +192,7 @@ mod tests {
     use super::*;
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
+    use stelly_core::api::MixWay;
     use stelly_core::session::{Command, MixSegment};
 
     fn track(id: i64) -> RemoteTrack {

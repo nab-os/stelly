@@ -67,7 +67,7 @@ use super::waveform::{Along, Coming, Incoming, MixWave};
 use super::{icons, Cover};
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
-use crate::session::{GroupKind, Op, Pick, Session};
+use crate::session::{Gap, GroupKind, Op, Pick, Session};
 use dioxus::prelude::*;
 use std::ops::Range;
 use stelly_core::mixing::{level, CutWhy};
@@ -130,23 +130,14 @@ pub enum Link {
     Whole,
 }
 
-/// How the row at `row` goes on into the next, `None` at the queue's end.
+/// How the row at `row` goes on into the next, `None` at the queue's end,
+/// as `Session::gap` reads it.
 pub fn link(session: &Session, row: usize) -> Option<Link> {
-    let track = session.queue.get(row)?;
-    session.queue.get(row + 1)?;
-    let here = session.streamed(row);
-    let next = session.streamed(row + 1);
-    if let (Some(here), Some(next)) = (here, next) {
-        if std::ptr::eq(here.render, next.render) && next.cue == here.cue + 1 {
-            return Some(Link::Mixed(here.render.ways.get(here.cue).cloned()));
-        }
-    }
-    Some(if !session.mixed {
-        Link::Whole
-    } else if session.cuts.contains(&track.id) {
-        Link::Cut
-    } else {
-        Link::Waiting
+    Some(match session.gap(row)? {
+        Gap::Mixed(way) => Link::Mixed(way.cloned()),
+        Gap::Cut(_) => Link::Cut,
+        Gap::Waiting => Link::Waiting,
+        Gap::Whole => Link::Whole,
     })
 }
 
@@ -185,11 +176,10 @@ pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
                 _ => Ready::Unknown,
             }
         }
-        Some(Link::Cut) => {
-            let from = session.queue[row].id;
-            let why = session.cut_why.iter().find(|(id, _)| *id == from).map_or(CutWhy::Unknown, |(_, why)| *why);
-            Ready::Cut(why)
-        }
+        Some(Link::Cut) => match session.gap(row) {
+            Some(Gap::Cut(why)) => Ready::Cut(why),
+            _ => Ready::Plain,
+        },
         _ => Ready::Plain,
     }
 }

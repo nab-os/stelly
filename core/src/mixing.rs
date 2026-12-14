@@ -92,7 +92,9 @@ pub fn level_of_score(score: f64) -> Level {
     }
 }
 
-/// Why a transition is only ok or risky, in a few words, when something says.
+/// Why a transition is only ok or risky, in a few words, when something
+/// says: a key clash, a tempo jump or why it is cut, else, for a way that
+/// scored risky, the blend itself.
 pub fn level_why(way: Option<&MixWay>, cut: Option<CutWhy>) -> Option<String> {
     if level(way, cut) == Level::Smooth {
         return None;
@@ -108,7 +110,11 @@ pub fn level_why(way: Option<&MixWay>, cut: Option<CutWhy>) -> Option<String> {
             return Some(format!("tempo {sign}{}%", percent.abs()));
         }
     }
-    cut.map(|why| why.words().to_string())
+    match (cut, way) {
+        (Some(why), _) => Some(why.words().to_string()),
+        (None, Some(way)) if level_of_score(way.score) == Level::Risky => Some("weak blend".into()),
+        _ => None,
+    }
 }
 
 /// Why a track is cut into the row after it rather than mixed.
@@ -359,6 +365,9 @@ mod tests {
         assert_eq!(level_why(Some(&scored(0.4, 1.0 / 0.94, Some(1))), None), Some("tempo \u{2212}6%".into()));
         assert_eq!(level_why(Some(&scored(0.4, 1.0 / 1.05, Some(1))), None), Some("tempo +5%".into()));
         assert_eq!(level_why(None, Some(CutWhy::RunFull)), Some("run too long".into()));
+        // Risky with nothing else to blame: the blend itself.
+        assert_eq!(level_why(Some(&scored(0.2, 1.0, Some(1))), None), Some("weak blend".into()));
+        assert_eq!(level_why(Some(&scored(0.2, 1.0, Some(4))), None), Some("key clash".into()));
     }
 
     fn track(id: i64) -> RemoteTrack {

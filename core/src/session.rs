@@ -500,6 +500,20 @@ impl Mixed {
     }
 }
 
+/// How a row goes on into the next, see `Session::gap`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gap<'a> {
+    /// Mixed into it, both being one stream's tracks one after the other,
+    /// by this way when the stream says.
+    Mixed(Option<&'a MixWay>),
+    /// Cut into it, for this reason: the mixed queue found no way.
+    Cut(CutWhy),
+    /// The queue is mixed and the mixer has not said of the queue as it is.
+    Waiting,
+    /// Played whole, then the next: the queue is not mixed.
+    Whole,
+}
+
 /// A moment of a mix's stream as the current track's, see
 /// `Session::place_in_mix`.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -1685,25 +1699,36 @@ impl Session {
         join_at(&self.queue, &self.mixing, &self.cuts, row)
     }
 
-    /// How the queue goes from the row before `row` into it, for `level`:
-    /// the way it is mixed by, when the two play one after the other from
-    /// one stream, a run of the mixed queue or a mix segment that plans
-    /// them so, see `streamed`; else why it is cut, `Unknown` when the
-    /// mixer did not say; `(None, None)` when nothing is known. As the
-    /// app's `dj::link` reads a gap.
-    pub fn way_into(&self, row: usize) -> (Option<&MixWay>, Option<CutWhy>) {
-        let Some(before) = row.checked_sub(1) else { return (None, None) };
-        let (Some(track), Some(_)) = (self.queue.get(before), self.queue.get(row)) else { return (None, None) };
-        if let (Some(here), Some(next)) = (self.streamed(before), self.streamed(row)) {
+    /// How the row at `row` goes on into the next, `None` past the queue's
+    /// second-last row: the one reader of a gap, for the app's timeline and
+    /// Live and for Auto.
+    ///
+    /// Mixed, by the way the stream says, when the two play one after the
+    /// other from one stream, a run of the mixed queue or a mix segment
+    /// that plans them so, see `streamed`. Else played whole into it when
+    /// the queue is not mixed, or cut, and why, when the mixer said so.
+    /// What the mixer lays out, its runs and cuts, holds only for the queue
+    /// it was laid out for, see `laid_for`: after an edit such a gap reads
+    /// `Waiting` until it lays the queue out again, as one it has not got to
+    /// does. All but the way out of the row playing, which the player goes
+    /// on with meanwhile. A mix segment's plan is its own, and holds.
+    pub fn gap(&self, row: usize) -> Option<Gap<'_>> {
+        let track = self.queue.get(row)?;
+        self.queue.get(row + 1)?;
+        let laid = self.laid_for == self.queue_version || row == self.index;
+        if let (Some(here), Some(next)) = (self.streamed(row), self.streamed(row + 1)) {
             if std::ptr::eq(here.render, next.render) && next.cue == here.cue + 1 {
-                return (here.render.ways.get(here.cue), None);
+                let run = self.mixing.iter().any(|run| std::ptr::eq(run, here.render));
+                return Some(if run && !laid { Gap::Waiting } else { Gap::Mixed(here.render.ways.get(here.cue)) });
             }
         }
-        if self.cuts.contains(&track.id) {
-            let why = self.cut_why.iter().find(|(id, _)| *id == track.id).map_or(CutWhy::Unknown, |(_, why)| *why);
-            return (None, Some(why));
-        }
-        (None, None)
+        Some(if !self.mixed {
+            Gap::Whole
+        } else if laid && self.cuts.contains(&track.id) {
+            Gap::Cut(self.cut_why.iter().find(|(id, _)| *id == track.id).map_or(CutWhy::Unknown, |(_, why)| *why))
+        } else {
+            Gap::Waiting
+        })
     }
 
     /// How long the row at `row` plays for, see `length_at`.
@@ -3177,25 +3202,49 @@ mod tests {
     }
 
     #[test]
-    fn the_way_into_a_row_is_its_runs_or_its_cut_or_not_known() {
+    fn a_gap_is_its_runs_way_or_its_cut_or_waiting() {
         let mut session = loaded(&[1, 2, 3, 4, 5], 0);
         let scored = |score| MixWay { score, ..MixWay::default() };
         let run = MixSegment { ways: vec![scored(0.6), scored(0.2)], ..run() };
+        // Not mixed: each played whole into the next.
+        assert_eq!(session.gap(2), Some(Gap::Whole));
         apply(&mut session, Op::Mixed { on: true });
+        // Mixed, and nothing laid out yet.
+        assert_eq!(session.gap(2), Some(Gap::Waiting));
         let why = vec![(3, CutWhy::Tempo)];
         apply(&mut session, Op::Mixing { runs: vec![run], cuts: vec![3, 4], why, unfit: Vec::new() });
-        // Mixed: the run's way from the row before.
-        assert_eq!(session.way_into(1), (Some(&scored(0.6)), None));
-        assert_eq!(session.way_into(2), (Some(&scored(0.2)), None));
+        // Mixed: the run's way out of the row.
+        assert_eq!(session.gap(0), Some(Gap::Mixed(Some(&scored(0.6)))));
+        assert_eq!(session.gap(1), Some(Gap::Mixed(Some(&scored(0.2)))));
         // Cut: why, as the mixer said, or unknown when it did not.
-        assert_eq!(session.way_into(3), (None, Some(CutWhy::Tempo)));
-        assert_eq!(session.way_into(4), (None, Some(CutWhy::Unknown)));
-        // Nothing before the first row, nor past the end.
-        assert_eq!(session.way_into(0), (None, None));
-        assert_eq!(session.way_into(5), (None, None));
-        // Not mixed, nothing is known.
+        assert_eq!(session.gap(2), Some(Gap::Cut(CutWhy::Tempo)));
+        assert_eq!(session.gap(3), Some(Gap::Cut(CutWhy::Unknown)));
+        // Nothing past the last row.
+        assert_eq!(session.gap(4), None);
+        assert_eq!(session.gap(5), None);
+
+        // An edit leaves the layout speaking of the queue before: its runs
+        // and cuts wait for the next, but for the way out of the row
+        // playing, which the player goes on with meanwhile.
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(session.gap(0), Some(Gap::Mixed(Some(&scored(0.6)))), "being played");
+        assert_eq!(session.gap(1), Some(Gap::Waiting));
+        assert_eq!(session.gap(2), Some(Gap::Waiting));
+        assert_eq!(session.gap(4), Some(Gap::Waiting));
+
+        // Not mixed, each plays whole again.
         apply(&mut session, Op::Mixed { on: false });
-        assert_eq!(session.way_into(3), (None, None));
+        assert_eq!(session.gap(2), Some(Gap::Whole));
+    }
+
+    #[test]
+    fn a_gap_out_of_the_row_playing_reads_an_old_cut() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: Vec::new(), cuts: vec![1, 2], why: vec![(1, CutWhy::Playing)], unfit: Vec::new() });
+        apply(&mut session, Op::Append { tracks: tracks(&[4]), group: None });
+        assert_eq!(session.gap(0), Some(Gap::Cut(CutWhy::Playing)));
+        assert_eq!(session.gap(1), Some(Gap::Waiting));
     }
 
     #[test]
@@ -3220,15 +3269,20 @@ mod tests {
     }
 
     #[test]
-    fn the_way_into_a_mix_segments_row_is_its_plan() {
+    fn a_gap_in_a_mix_segment_is_its_plan_whether_mixed_or_laid_out() {
         let mut session = loaded(&[1], 0);
         let plan = MixSegment { key: "seg".into(), ..run() };
         let ways = vec![MixWay { score: 0.4, ..MixWay::default() }, MixWay { score: 0.7, ..MixWay::default() }];
         let mix = MixSegment { ways: ways.clone(), cues: plan.cues.iter().map(|cue| MixCue { track_id: cue.track_id + 10, ..cue.clone() }).collect(), ..plan };
         apply(&mut session, Op::Append { tracks: [11, 12, 13].map(|id| RemoteTrack { id, ..Default::default() }).to_vec(), group: Some(GroupKind::Mix(mix)) });
-        assert_eq!(session.way_into(2), (Some(&ways[0]), None));
-        assert_eq!(session.way_into(3), (Some(&ways[1]), None));
-        assert_eq!(session.way_into(1), (None, None), "into the segment from a plain track");
+        assert_eq!(session.gap(1), Some(Gap::Mixed(Some(&ways[0]))));
+        assert_eq!(session.gap(2), Some(Gap::Mixed(Some(&ways[1]))));
+        assert_eq!(session.gap(0), Some(Gap::Whole), "into the segment from a plain track");
+        // Its plan is its own, not a layout's: an edit leaves it known.
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        assert_ne!(session.laid_for, session.queue_version);
+        assert_eq!(session.gap(2), Some(Gap::Mixed(Some(&ways[1]))));
     }
 
     fn streamed_rows(session: &Session) -> Vec<Option<(i64, usize)>> {

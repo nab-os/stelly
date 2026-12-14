@@ -14,13 +14,13 @@
 //! A queue that nothing mixes shows only the decks and *Mix this queue*,
 //! see `needs_mixing`.
 
-use super::dj::{clock_at, link, local_seconds, mix_times, plan_ends, ready, use_undone, Link, MixNow, NowDeck, Ready, Tab, AIM, TAB};
+use super::dj::{clock_at, local_seconds, mix_times, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
 use super::player::{request, set_auto, set_mixed, set_steer, undo_edit, Player};
 use super::{icons, Cover};
 use crate::api::SpaceSort;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Command, Op, Session, Steer, STEER_AHEAD};
+use crate::session::{Command, Gap, Op, Session, Steer, STEER_AHEAD};
 use dioxus::prelude::*;
 use super::mix_next::level_words;
 use stelly_core::mixing::{level, level_why, Level, OK_FROM};
@@ -40,9 +40,26 @@ pub struct ComingUp {
     pub row: usize,
     /// Seconds from now until it mixes, when the lengths on the way are known.
     pub at: Option<f64>,
-    pub level: Level,
-    /// Why it is only ok or risky, when something says.
+    /// How sure it is to sound right, `None` while that is not known: the
+    /// mixer has not laid the queue out as it is, or the stream does not
+    /// say its way.
+    pub level: Option<Level>,
+    /// Why it is only ok or risky, when something says; with no level, what
+    /// is known instead.
     pub why: Option<String>,
+}
+
+/// A gap's level and why, as Live says it, see `ComingUp`. A gap the mixer
+/// has not got to reads "mixing…", one played whole is risky, the queue
+/// not being mixed there.
+pub fn gap_level(gap: Option<Gap>) -> (Option<Level>, Option<String>) {
+    match gap {
+        Some(Gap::Mixed(Some(way))) => (Some(level(Some(way), None)), level_why(Some(way), None)),
+        Some(Gap::Mixed(None)) => (None, Some("mixed".into())),
+        Some(Gap::Cut(why)) => (Some(Level::Risky), level_why(None, Some(why))),
+        Some(Gap::Whole) => (Some(Level::Risky), Some("not mixed".into())),
+        Some(Gap::Waiting) | None => (None, Some("mixing\u{2026}".into())),
+    }
 }
 
 /// The `n` transitions after Next's way in.
@@ -53,14 +70,14 @@ pub fn coming_up(session: &Session, position: f64, n: usize) -> Vec<ComingUp> {
     let times = mix_times(session, position, first - 1..rows.end - 1);
     rows.enumerate()
         .map(|(at, row)| {
-            let (way, cut) = session.way_into(row);
+            let (level, why) = gap_level(session.gap(row - 1));
             ComingUp {
                 from: session.queue[row - 1].clone(),
                 to: session.queue[row].clone(),
                 row,
                 at: times.get(at).copied().flatten(),
-                level: level(way, cut),
-                why: level_why(way, cut),
+                level,
+                why,
             }
         })
         .collect()
@@ -79,16 +96,21 @@ pub enum NextState {
 }
 
 /// How Next stands, `rendered` being how far the stream Now plays from is
-/// rendered when this device follows it, see `dj::ready`.
+/// rendered when this device follows it, see `dj::ready`. Played whole into
+/// it, the queue not mixed, it cuts; the mixer not having said yet, it is
+/// as good as rendering.
 pub fn next_state(session: &Session, rendered: Option<f64>) -> NextState {
-    match ready(session, session.index, rendered) {
-        Ready::Rendering => NextState::Rendering,
-        Ready::Unknown => NextState::Mixed,
-        Ready::Cut(why) => NextState::Cuts(why.words().to_string()),
-        // The server has not said how the mixed queue goes on yet.
-        Ready::Plain if link(session, session.index) == Some(Link::Waiting) => NextState::Rendering,
-        // Rendered, or played whole into it.
-        Ready::Rendered | Ready::Plain => NextState::Ready,
+    match session.gap(session.index) {
+        Some(Gap::Whole) => NextState::Cuts("not mixed".into()),
+        Some(Gap::Waiting) => NextState::Rendering,
+        Some(Gap::Cut(why)) => NextState::Cuts(why.words().to_string()),
+        Some(Gap::Mixed(_)) => match ready(session, session.index, rendered) {
+            Ready::Rendered => NextState::Ready,
+            Ready::Rendering => NextState::Rendering,
+            _ => NextState::Mixed,
+        },
+        // Nothing comes after it.
+        None => NextState::Ready,
     }
 }
 
@@ -291,11 +313,10 @@ fn ComingUpList() -> Element {
                             if let Some(at) = now.zip(up.at).map(|(now, at)| clock_at(now, at)) {
                                 span { class: "muted live-at", "{at}" }
                             }
-                            span { class: "live-level {level_words(up.level)}",
-                                "{level_words(up.level)}"
-                                if let Some(why) = &up.why {
-                                    ": {why}"
-                                }
+                            match (up.level, &up.why) {
+                                (Some(level), Some(why)) => rsx! { span { class: "live-level {level_words(level)}", "{level_words(level)}: {why}" } },
+                                (Some(level), None) => rsx! { span { class: "live-level {level_words(level)}", "{level_words(level)}" } },
+                                (None, why) => rsx! { span { class: "live-level muted", "{why.clone().unwrap_or_default()}" } },
                             }
                         }
                     }
@@ -507,11 +528,15 @@ mod tests {
             ..Session::default()
         };
         let got = coming_up(&session, 10.0, 3);
-        let rows: Vec<(i64, i64, usize, Level, Option<&str>)> =
+        let rows: Vec<(i64, i64, usize, Option<Level>, Option<&str>)> =
             got.iter().map(|up| (up.from.id, up.to.id, up.row, up.level, up.why.as_deref())).collect();
         assert_eq!(
             rows,
-            vec![(2, 3, 2, Level::Smooth, None), (3, 4, 3, Level::Ok, Some("key clash")), (4, 5, 4, Level::Risky, None)],
+            vec![
+                (2, 3, 2, Some(Level::Smooth), None),
+                (3, 4, 3, Some(Level::Ok), Some("key clash")),
+                (4, 5, 4, Some(Level::Risky), Some("weak blend"))
+            ],
             "Next's own way in, 1 into 2, is not among them"
         );
         // Each at the time its gap mixes: 2 mixes out 190 seconds from now.
@@ -533,8 +558,35 @@ mod tests {
         };
         let got = coming_up(&session, 0.0, 3);
         assert_eq!(got.len(), 3);
-        assert_eq!((got[0].level, got[0].why.as_deref()), (Level::Ok, None), "nothing said of 2 into 3 yet");
-        assert_eq!((got[1].from.id, got[1].level, got[1].why.as_deref()), (3, Level::Risky, Some("tempo too far")));
+        assert_eq!((got[0].level, got[0].why.as_deref()), (None, Some("mixing\u{2026}")), "nothing said of 2 into 3 yet");
+        assert_eq!((got[1].from.id, got[1].level, got[1].why.as_deref()), (3, Some(Level::Risky), Some("tempo too far")));
+    }
+
+    #[test]
+    fn a_gap_from_an_old_layout_waits_and_one_played_whole_is_risky() {
+        // Laid out for the queue before an edit: its cut no longer says.
+        let session = Session {
+            queue: queue(1..=6),
+            mixed: true,
+            cuts: vec![3],
+            cut_why: vec![(3, CutWhy::Tempo)],
+            queue_version: 4,
+            laid_for: 3,
+            ..Session::default()
+        };
+        let got = coming_up(&session, 0.0, 3);
+        assert_eq!((got[1].level, got[1].why.as_deref()), (None, Some("mixing\u{2026}")));
+        // Not mixed, playing a mix segment: past it each plays whole.
+        let mix = stream(&[1, 2], &[way(2, 0.7)]);
+        let session = Session {
+            queue: queue(1..=5),
+            groups: vec![Group { id: 2, kind: GroupKind::Mix(mix), tracks: vec![1, 2], continued: false }],
+            ..Session::default()
+        };
+        let got = coming_up(&session, 0.0, 3);
+        assert_eq!((got[0].level, got[0].why.as_deref()), (Some(Level::Risky), Some("not mixed")));
+        assert_eq!(next_state(&session, None), NextState::Mixed, "Now into Next is the segment's");
+        assert_eq!(next_state(&Session { index: 1, ..session }, None), NextState::Cuts("not mixed".into()));
     }
 
     #[test]
@@ -568,9 +620,9 @@ mod tests {
             ..Session::default()
         };
         assert_eq!(next_state(&session, None), NextState::Mixed);
-        // Played whole into it, the queue not mixed: nothing to wait for.
+        // Played whole into it, the queue not mixed: a cut, not ready.
         let session = Session { queue: queue(1..=3), ..Session::default() };
-        assert_eq!(next_state(&session, None), NextState::Ready);
+        assert_eq!(next_state(&session, None), NextState::Cuts("not mixed".into()));
     }
 
     #[test]
