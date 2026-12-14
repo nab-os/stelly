@@ -24,6 +24,7 @@ mod dj_ways;
 mod mix_next;
 mod mix_preview;
 pub mod mixes;
+pub mod sets;
 #[cfg(target_os = "android")]
 mod now_playing;
 pub(crate) mod pace;
