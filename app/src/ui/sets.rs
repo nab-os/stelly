@@ -152,6 +152,23 @@ mod zone {
     }
 }
 
+/// The slot a form's day, start and end make, its offset read from this
+/// device's time zone at that day and start; or why it can't be made.
+pub(super) fn slot_from_form(date: &str, start: &str, end: &str) -> Result<Slot, &'static str> {
+    let (Some(start), Some(end)) = (minutes_of(start), minutes_of(end)) else { return Err("give a start and an end") };
+    if start == end {
+        return Err("start and end are the same time");
+    }
+    let date = Some(date.trim().to_string()).filter(|day| !day.is_empty());
+    let utc_offset = local_offset(date.as_deref(), start).ok_or("couldn't read this device's time zone")?;
+    Ok(Slot { date, start, end, utc_offset })
+}
+
+/// The shape a form's choice names, the first when it names none.
+fn shape_of(key: &str) -> Shape {
+    SHAPES.iter().find(|(_, each, _)| *each == key).map_or_else(Shape::default, |(shape, ..)| *shape)
+}
+
 /// Why a new set can't be made yet, if it can't.
 fn refusal(name: &str, start: &str, end: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
@@ -480,16 +497,15 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
         failed.set(None);
         busy.set(true);
         spawn_forever(async move {
-            let day = date.peek().trim().to_string();
-            let date = (!day.is_empty()).then_some(day);
-            let (start, end) = (minutes_of(&start.peek()).unwrap_or(0), minutes_of(&end.peek()).unwrap_or(0));
-            let Some(utc_offset) = local_offset(date.as_deref(), start) else {
-                let _ = busy.try_write().map(|mut busy| *busy = false);
-                let _ = failed.try_write().map(|mut failed| *failed = Some("couldn't read this device's time zone".into()));
-                return;
+            let slot = match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
+                Ok(slot) => slot,
+                Err(why) => {
+                    let _ = busy.try_write().map(|mut busy| *busy = false);
+                    let _ = failed.try_write().map(|mut failed| *failed = Some(why.into()));
+                    return;
+                }
             };
-            let slot = Slot { date, start, end, utc_offset };
-            let shape = SHAPES.iter().find(|(_, key, _)| *key == *shape.peek()).map_or_else(Shape::default, |(shape, ..)| *shape);
+            let shape = shape_of(&shape.peek());
             let made = backend().new_set(&NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape }).await;
             // The form may have been left meanwhile, and its signals with it.
             let _ = busy.try_write().map(|mut busy| *busy = false);
@@ -525,6 +541,42 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             button { class: "chip active", disabled: busy(), onclick: make, "Create" }
             button { class: "chip", onclick: move |_| done.call(()), "never mind" }
             if let Some(message) = failed().or(reason.filter(|_| !name.read().is_empty()).map(String::from)) {
+                span { class: "error", "{message}" }
+            }
+        }
+    }
+}
+
+/// *Give it a slot*, for a set with none, a former mix's: an optional day,
+/// a start and an end, and a shape, handed to `chosen` as a slot and the
+/// shape its curve starts from.
+#[component]
+pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<()>) -> Element {
+    let mut date = use_signal(String::new);
+    let mut start = use_signal(|| "22:00".to_string());
+    let mut end = use_signal(|| "02:00".to_string());
+    let mut shape = use_signal(|| "warm-up-peak-close".to_string());
+    let mut failed = use_signal(|| None::<&'static str>);
+    let give = move |_| match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
+        Ok(slot) => {
+            failed.set(None);
+            chosen.call((slot, shape_of(&shape.peek())));
+        }
+        Err(why) => failed.set(Some(why)),
+    };
+    rsx! {
+        div { class: "new-set",
+            label { class: "muted", "day (optional)" input { r#type: "date", value: "{date}", oninput: move |event| date.set(event.value()) } }
+            label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
+            label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
+            select { value: "{shape}", onchange: move |event| shape.set(event.value()),
+                for (_, key, label) in SHAPES {
+                    option { value: key, "{label}" }
+                }
+            }
+            button { class: "chip active", onclick: give, "Give it this slot" }
+            button { class: "chip", onclick: move |_| close.call(()), "never mind" }
+            if let Some(message) = failed() {
                 span { class: "error", "{message}" }
             }
         }
@@ -594,11 +646,15 @@ mod tests {
     use super::*;
     use stelly_core::sets::Slot;
 
+    /// Held by the tests that set `TZ`, one at a time.
+    static ZONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     /// The offset is read from the zone's rules for the slot's own day,
     /// summer time included, with no webview to ask.
     #[cfg(unix)]
     #[test]
     fn the_offset_is_the_zones_on_the_slots_day() {
+        let _zone = ZONE.lock().unwrap_or_else(|e| e.into_inner());
         std::env::set_var("TZ", "Europe/Paris");
         assert_eq!(local_offset(Some("2027-01-16"), 22 * 60), Some(60));
         assert_eq!(local_offset(Some("2027-07-16"), 22 * 60), Some(120));
@@ -678,6 +734,20 @@ mod tests {
         assert!(!asks_before_starting(0));
         assert!(asks_before_starting(3));
         assert_eq!(replace_words("Friday"), "Replace what's playing with “Friday”?");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_slot_is_read_from_the_form() {
+        let _zone = ZONE.lock().unwrap_or_else(|e| e.into_inner());
+        std::env::set_var("TZ", "Europe/Paris");
+        let slot = slot_from_form("2027-01-16", "23:00", "03:30").unwrap();
+        assert_eq!(slot, Slot { date: Some("2027-01-16".into()), start: 23 * 60, end: 3 * 60 + 30, utc_offset: 60 });
+        assert_eq!(slot_from_form(" ", "22:00", "02:00").unwrap().date, None);
+        assert_eq!(slot_from_form("", "22:00", "22:00"), Err("start and end are the same time"));
+        assert_eq!(slot_from_form("", "", "22:00"), Err("give a start and an end"));
+        assert_eq!(shape_of("two-peaks"), Shape::TwoPeaks);
+        std::env::remove_var("TZ");
     }
 
     #[test]

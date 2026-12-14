@@ -88,6 +88,13 @@ impl Remote {
         Ok(())
     }
 
+    /// Notes that the set was opened: the renders of sets nobody opens go
+    /// first.
+    pub async fn set_opened(&self, id: i64) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/api/sets/{id}/opened"), &serde_json::json!({})).await?;
+        Ok(())
+    }
+
     pub async fn set_draft_status(&self, id: i64) -> Result<DraftStatus> {
         self.get(&format!("/api/sets/{id}/draft")).await
     }

@@ -30,7 +30,7 @@ use dioxus::prelude::*;
 use layout::{clock, layout, shape_of, Bar, Zoom};
 use std::collections::HashMap;
 use stelly_core::mixing::Level;
-use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape};
+use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use timeline::Timeline;
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
@@ -82,6 +82,9 @@ pub trait SetStore {
     async fn edit(&self, id: i64, revision: u64, edit: &SetEdit) -> Result<Edited>;
     async fn draft(&self, id: i64, revision: u64) -> Result<()>;
     async fn draft_status(&self, id: i64) -> Result<DraftStatus>;
+    /// Notes that the set was opened, which renders of sets nobody opens
+    /// go before.
+    async fn opened(&self, id: i64) -> Result<()>;
 }
 
 impl SetStore for Remote {
@@ -100,6 +103,27 @@ impl SetStore for Remote {
     async fn draft_status(&self, id: i64) -> Result<DraftStatus> {
         self.set_draft_status(id).await
     }
+
+    async fn opened(&self, id: i64) -> Result<()> {
+        self.set_opened(id).await
+    }
+}
+
+/// Opens set `id` in Prep: its document, and the server told it was
+/// opened, which matters less than the set showing and is not waited on
+/// for it.
+pub async fn open_set<S: SetStore>(store: &S, id: i64) -> Result<SetDoc> {
+    let (loaded, opened) = futures_util::future::join(store.load(id), store.opened(id)).await;
+    if let Err(err) = opened {
+        eprintln!("telling the server set {id} was opened: {err:#}");
+    }
+    loaded
+}
+
+/// What giving a set with no slot one sends: the slot, then the curve of
+/// the shape chosen.
+pub fn slot_edits(slot: Slot, shape: Shape) -> Vec<SetEdit> {
+    vec![SetEdit::Slot { slot: Some(slot) }, SetEdit::Curve { curve: Some(Curve::preset(shape)) }]
 }
 
 /// Makes `edit` to `doc`: the set as it is now, and, when the edit was
@@ -392,7 +416,7 @@ pub fn Prep() -> Element {
         *CHOSEN.write() = None;
         *BLOCK.write() = None;
         spawn(async move {
-            match backend().load(id).await {
+            match open_set(backend(), id).await {
                 Ok(loaded) if *OPEN_SET.peek() == Some(id) => {
                     note_revision(&loaded, false);
                     prepping.doc.set(Some(loaded));
@@ -448,6 +472,7 @@ fn Night(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let mut zoom = use_signal(|| Zoom::Night);
+    let mut giving = use_signal(|| false);
     let mut width = use_signal(|| FIRST_WIDTH);
 
     // The tracks' energy and key, and their titles, for the set's tracks
@@ -545,8 +570,17 @@ fn Night(doc: SetDoc) -> Element {
                         onclick: move |_| prepping.edit(SetEdit::CrateOnly { on: !crate_only }),
                         "crate only"
                     }
+                } else if giving() {
+                    super::sets::SlotForm {
+                        chosen: move |(slot, shape): (Slot, Shape)| {
+                            giving.set(false);
+                            prepping.edits(slot_edits(slot, shape));
+                        },
+                        close: move |_| giving.set(false),
+                    }
                 } else {
-                    span { class: "muted prep-no-slot", "Give it a slot to draft" }
+                    span { class: "muted prep-no-slot", "No slot yet: give it one to draft" }
+                    button { class: "chip", onclick: move |_| giving.set(true), "Give it a slot" }
                 }
                 button {
                     class: "chip prep-undo",
@@ -612,7 +646,7 @@ fn Night(doc: SetDoc) -> Element {
 pub(super) mod tests {
     use super::*;
     use std::cell::RefCell;
-    use stelly_core::sets::{SetTrack, Slot};
+    use stelly_core::sets::SetTrack;
 
     /// A store holding one set, refusing edits made against an older
     /// revision as the server does, and noting what it was asked.
@@ -654,6 +688,11 @@ pub(super) mod tests {
         async fn draft_status(&self, _: i64) -> Result<DraftStatus> {
             Ok(self.drafts.borrow_mut().remove(0))
         }
+
+        async fn opened(&self, id: i64) -> Result<()> {
+            self.asked.borrow_mut().push(format!("opened {id}"));
+            Ok(())
+        }
     }
 
     pub(in crate::ui::prep) fn set() -> SetDoc {
@@ -693,6 +732,28 @@ pub(super) mod tests {
         let store = Fake::new(unslotted.clone());
         edit_then_draft(&store, &unslotted, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
         assert_eq!(*store.asked.borrow(), ["edit at 5"]);
+    }
+
+    #[tokio::test]
+    async fn opening_a_set_tells_the_server() {
+        let store = Fake::new(set());
+        let doc = open_set(&store, 3).await.unwrap();
+        assert_eq!(doc.id, 3);
+        assert_eq!(*store.asked.borrow(), ["opened 3"]);
+    }
+
+    /// A set with no slot, a former mix, is given one from Prep's header:
+    /// the slot, then a curve of the shape chosen, which it can be drafted
+    /// along.
+    #[tokio::test]
+    async fn a_set_with_no_slot_is_given_one_and_a_curve() {
+        let bare = SetDoc { slot: None, curve: None, ..set() };
+        let store = Fake::new(bare.clone());
+        let slot = Slot { date: None, start: 22 * 60, end: 2 * 60, utc_offset: 60 };
+        let (doc, said) = edit_with_undo(&store, &mut PrepUndo::default(), &bare, slot_edits(slot.clone(), Shape::TwoPeaks)).await;
+        assert_eq!(said, None);
+        assert_eq!((doc.slot, doc.curve), (Some(slot), Some(Curve::preset(Shape::TwoPeaks))));
+        assert!(draftable(&store.doc.borrow()));
     }
 
     #[tokio::test]
