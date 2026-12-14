@@ -27,8 +27,8 @@ mod cache;
 mod cli;
 mod crawl;
 mod dedupe;
-#[allow(dead_code)] // Until the sets routes run drafts.
 mod draft;
+mod drafts;
 mod db;
 mod endless;
 mod export;
@@ -85,6 +85,8 @@ pub struct AppState {
     pub auth: Arc<AuthStore>,
     /// A queue and an output per user, which their devices share.
     pub playback: Arc<playback::Sessions>,
+    /// The sets being drafted, per account.
+    pub drafts: Arc<drafts::Drafts>,
 }
 
 // ------------------------------------------------------------------ errors
@@ -493,6 +495,7 @@ fn serve(args: Serve, paths: Paths, store: AuthStore) -> Result<()> {
         hub,
         auth: Arc::new(store),
         playback: Arc::new(playback::Sessions::recording(listens)),
+        drafts: Arc::default(),
     };
 
     let runtime = tokio::runtime::Runtime::new()?;

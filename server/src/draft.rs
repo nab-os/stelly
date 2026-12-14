@@ -93,7 +93,7 @@ struct Piece {
 /// nearest `minutes` after `from` starts, of those through about a track
 /// every four minutes. With no `to`, a run from `from` that plays for
 /// `minutes`. `None` when nothing mixes there.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, dead_code)] // The routes that plan a stretch for the editor are to use it.
 pub fn bridge_in_band(
     mix: &Mix,
     energy: &dyn Fn(i64) -> Option<f32>,
@@ -213,8 +213,16 @@ fn band(energy: &dyn Fn(i64) -> Option<f32>, pool: &[i64], centre: f32, used: &H
 /// The set drafted again: see the module's comment. A set with no slot or
 /// no curve has nothing to draft towards and comes back as it is. A set
 /// drafted before is drawn again: the tracks its last draft chose and
-/// nobody kept are used only where nothing else mixes.
-pub fn draft(mix: &Mix, energy: &dyn Fn(i64) -> Option<f32>, space: &[i64], doc: &SetDoc, cancel: &AtomicBool) -> Result<SetDoc, Drafted> {
+/// nobody kept are used only where nothing else mixes. `progress` hears the
+/// fraction of the stretches planned, before each.
+pub fn draft(
+    mix: &Mix,
+    energy: &dyn Fn(i64) -> Option<f32>,
+    space: &[i64],
+    doc: &SetDoc,
+    cancel: &AtomicBool,
+    progress: &dyn Fn(f32),
+) -> Result<SetDoc, Drafted> {
     let (Some(slot), Some(curve)) = (&doc.slot, &doc.curve) else {
         return Ok(doc.clone());
     };
@@ -260,8 +268,10 @@ pub fn draft(mix: &Mix, energy: &dyn Fn(i64) -> Option<f32>, space: &[i64], doc:
             pieces.insert(0, Piece { rows: vec![drafter.row(opener)], ways: vec![None], at: 0.0 });
         }
     }
+    let count = pieces.len() as f32;
     for (i, piece) in pieces.iter().enumerate() {
         check(cancel)?;
+        progress(i as f32 / (count + 1.0));
         let mut rows = piece.rows.iter().cloned().zip(piece.ways.iter().cloned());
         let Some((first, _)) = rows.next() else { continue };
         let way = if i == 0 { None } else { drafter.stretch(Some(first.id), piece.at)? };
@@ -746,7 +756,7 @@ mod tests {
     }
 
     fn drafted(mix: &Mix, space: &[i64], doc: &SetDoc) -> SetDoc {
-        draft(mix, &energy, space, doc, &AtomicBool::new(false)).unwrap()
+        draft(mix, &energy, space, doc, &AtomicBool::new(false), &|_| {}).unwrap()
     }
 
     /// The way into row `row`, if any.
@@ -1038,7 +1048,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let started = std::time::Instant::now();
-            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, &cancel));
+            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, &cancel, &|_| {}));
             std::thread::sleep(std::time::Duration::from_secs(2));
             let asked = std::time::Instant::now();
             cancel.store(true, Ordering::Relaxed);
@@ -1151,9 +1161,9 @@ mod tests {
     fn a_cancelled_draft_returns_cancelled() {
         let (mix, ids) = library(100);
         let doc = set(30, Shape::Steady);
-        assert_eq!(draft(&mix, &energy, &ids, &doc, &AtomicBool::new(true)), Err(Drafted::Cancelled));
+        assert_eq!(draft(&mix, &energy, &ids, &doc, &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
         // A set with no slot has nothing to draft towards.
         let unslotted = SetDoc { slot: None, ..doc };
-        assert_eq!(draft(&mix, &energy, &ids, &unslotted, &AtomicBool::new(false)), Ok(unslotted));
+        assert_eq!(draft(&mix, &energy, &ids, &unslotted, &AtomicBool::new(false), &|_| {}), Ok(unslotted));
     }
 }

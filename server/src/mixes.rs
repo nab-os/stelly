@@ -389,15 +389,16 @@ pub fn new_set(conn: &mut SqliteConnection, user_id: i64, name: &str, slot: Opti
 /// Keep `doc` as `user_id`'s set `doc.id` if it is still at
 /// `expected_revision`, one revision on; else the set as it is now. A set
 /// the user does not have is `SetError::NoSuchSet`.
-// Drafts save whole documents through it.
-#[allow(dead_code)]
+// Drafts save whole documents through it, under the name the row has now:
+// an old app's rename changes the row without a new revision.
 pub fn save_set(conn: &mut SqliteConnection, user_id: i64, doc: &SetDoc, expected_revision: u64) -> Result<Saved> {
     conn.immediate_transaction(|conn| {
         let current = set(conn, user_id, doc.id)?.ok_or(SetError::NoSuchSet)?;
         if current.revision != expected_revision {
             return Ok(Saved::Stale(current));
         }
-        let mut saved = write(conn, doc.id, doc, expected_revision + 1)?;
+        let doc = SetDoc { name: current.name.clone(), ..doc.clone() };
+        let mut saved = write(conn, doc.id, &doc, expected_revision + 1)?;
         saved.created_at = current.created_at;
         saved.opened_at = current.opened_at;
         Ok(Saved::Done(saved))
@@ -642,6 +643,17 @@ mod tests {
         assert_eq!((old.first, old.tracks, old.plan.unwrap().tracks), (5, 2, vec![5, 6]));
         // And a rename by the old route shows in the set.
         rename(conn, 1, made.id, "Friday night").unwrap();
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday night");
+    }
+
+    #[test]
+    fn a_saved_draft_keeps_the_name_the_row_has_now() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", None, Shape::default(), 10).unwrap();
+        // An old app renames without a new revision, while the draft runs.
+        rename(conn, 1, made.id, "Friday night").unwrap();
+        let Saved::Done(saved) = save_set(conn, 1, &made, made.revision).unwrap() else { panic!("stale") };
+        assert_eq!((saved.name.as_str(), saved.revision), ("Friday night", 1));
         assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday night");
     }
 
