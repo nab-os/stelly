@@ -2,7 +2,7 @@
 //! the sets one at a time, the soonest first: those with a day by their day
 //! and start, in the slot's own time, then those without one, the one opened
 //! last first. A set is rendered run by run, one plan for each run between
-//! two seams, as *Start set* loads them, so what is rendered is what streams.
+//! two seams or cuts (`render_runs`), as *Start set* loads them, so what is rendered is what streams.
 //!
 //! The keeper looks at the sets when the server starts and every minute
 //! after (every few seconds while a render is going), and renders a set
@@ -14,8 +14,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use stelly_core::api::MixPlan;
-use stelly_core::sets::SetDoc;
+use stelly_core::sets::{render_runs, SetDoc};
 
 use crate::render::RenderRequest;
 use crate::AppState;
@@ -26,6 +25,10 @@ const STALE_AFTER: i64 = 7 * 86_400;
 /// How often the sets are looked at, and how often while a render goes on.
 const IDLE_EVERY: Duration = Duration::from_secs(60);
 const BUSY_EVERY: Duration = Duration::from_secs(5);
+/// How long after a render failed it is tried again, doubling each time it
+/// fails again up to the longest.
+const RETRY_FIRST: i64 = 10 * 60;
+const RETRY_LAST: i64 = 2 * 3600;
 
 /// How much of each set the keeper has rendered, 0..1, for the sets it has
 /// asked a render of.
@@ -40,10 +43,19 @@ pub fn progress(id: i64) -> Option<f32> {
 pub(crate) trait Renders {
     /// What the render of `request` is called, without rendering it.
     async fn key(&self, request: &RenderRequest) -> Result<String, String>;
-    /// Render `request`, or find it going or done; whether it is done.
-    async fn ask(&self, request: &RenderRequest) -> Result<bool, String>;
-    /// The keys of the renders to evict first.
-    fn stale(&self, keys: HashSet<String>);
+    /// Render `request`, or find it going or done.
+    async fn ask(&self, request: &RenderRequest) -> Result<Asked, String>;
+    /// Whether the render of `key` is still there, whole.
+    fn ready(&self, key: &str) -> bool;
+    /// The keys of the renders to evict first, and those to evict last.
+    fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>);
+}
+
+/// Where a render asked for stands.
+pub(crate) struct Asked {
+    pub done: bool,
+    /// Why it stopped, if it failed.
+    pub failed: Option<String>,
 }
 
 struct Live(AppState);
@@ -58,15 +70,19 @@ impl Renders for Live {
             .map_err(|err| format!("{err:#}"))
     }
 
-    async fn ask(&self, request: &RenderRequest) -> Result<bool, String> {
+    async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
         crate::routes::render_plan(&self.0, request.clone(), None)
             .await
-            .map(|render| render.done)
+            .map(|render| Asked { done: render.done, failed: render.failed })
             .map_err(|err| err.message().to_string())
     }
 
-    fn stale(&self, keys: HashSet<String>) {
-        self.0.hub.render().set_stale(keys);
+    fn ready(&self, key: &str) -> bool {
+        self.0.hub.render().status(key, None).is_some_and(|render| render.done)
+    }
+
+    fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+        self.0.hub.render().set_ranks(stale, upcoming);
     }
 }
 
@@ -110,11 +126,15 @@ async fn sets_of(state: &AppState) -> anyhow::Result<Vec<SetDoc>> {
 
 /// One run of a set: what is asked of the render, and where it stands.
 struct Run {
-    /// `None` for a run that cannot be rendered, a way missing in it.
     request: Option<RenderRequest>,
+    /// Found when the renderer can say, which it cannot while the library
+    /// loads.
     key: Option<String>,
     done: bool,
-    failed: bool,
+    /// Not asked again before this unix second, after the render failed.
+    retry_at: i64,
+    /// How long the next failure holds it off, seconds.
+    delay: i64,
 }
 
 /// What the keeper has of one set: the runs it last saw, and whether it has
@@ -125,23 +145,11 @@ struct Kept {
     asked: bool,
 }
 
-/// The runs of a set, a plan each: the rows from one seam to the next, with
-/// the ways into them. A run with a way missing is `None`.
-fn runs(doc: &SetDoc) -> Vec<Option<MixPlan>> {
-    let mut bounds = vec![0];
-    bounds.extend(doc.seams.iter().copied().filter(|&seam| seam > 0 && seam < doc.tracks.len()));
-    bounds.push(doc.tracks.len());
-    bounds
-        .windows(2)
-        .filter(|run| run[0] < run[1])
-        .map(|run| {
-            let tracks: Vec<i64> = doc.tracks[run[0]..run[1]].iter().map(|track| track.id).collect();
-            let ways = tracks[1..]
-                .iter()
-                .map(|id| doc.plan.ways.iter().find(|way| way.to == *id).cloned())
-                .collect::<Option<Vec<_>>>()?;
-            Some(MixPlan { tracks, ways, ..Default::default() })
-        })
+/// The pieces of a set as requests; one that does not read as one is none.
+fn requests(doc: &SetDoc) -> Vec<Option<RenderRequest>> {
+    render_runs(doc)
+        .into_iter()
+        .map(|plan| serde_json::from_value(serde_json::to_value(plan).ok()?).ok())
         .collect()
 }
 
@@ -185,6 +193,12 @@ fn soonest(sets: &[SetDoc]) -> Vec<&SetDoc> {
     order
 }
 
+/// Whether the set is yet to be played or was today: its renders are the last
+/// to go.
+fn is_upcoming(doc: &SetDoc, now: i64) -> bool {
+    starts_at(doc).is_some_and(|start| start > now - 86_400)
+}
+
 /// The set renders going on, and what they have come to.
 #[derive(Default)]
 pub(crate) struct Keeper {
@@ -198,45 +212,56 @@ impl Keeper {
     pub(crate) async fn tick<R: Renders>(&mut self, renders: &R, sets: &[SetDoc], now: i64) -> bool {
         self.kept.retain(|id, _| sets.iter().any(|doc| doc.id == *id));
         for doc in sets {
-            let plans = runs(doc);
-            let signature = serde_json::to_string(&plans).unwrap_or_default();
+            let plans = requests(doc);
+            let signature = format!("{:?}", plans);
             if self.kept.get(&doc.id).is_some_and(|kept| kept.signature == signature) {
                 continue;
             }
-            let mut kept = Vec::new();
-            for plan in plans {
-                let request = plan.and_then(|plan| serde_json::from_value::<RenderRequest>(serde_json::to_value(plan).ok()?).ok());
-                let key = match &request {
-                    Some(request) => renders.key(request).await.ok(),
-                    None => None,
-                };
-                let failed = request.is_none() || key.is_none();
-                kept.push(Run { request, key, done: false, failed });
+            let runs = plans.into_iter().map(|request| Run { request, key: None, done: false, retry_at: 0, delay: RETRY_FIRST }).collect();
+            self.kept.insert(doc.id, Kept { signature, runs, asked: false });
+        }
+        // Keys not found yet are looked for again, and what was rendered is
+        // looked at still being there.
+        for kept in self.kept.values_mut() {
+            for run in &mut kept.runs {
+                if run.key.is_none() {
+                    if let Some(request) = &run.request {
+                        run.key = renders.key(request).await.ok();
+                    }
+                }
+                if run.done && !run.key.as_deref().is_some_and(|key| renders.ready(key)) {
+                    run.done = false;
+                }
             }
-            self.kept.insert(doc.id, Kept { signature, runs: kept, asked: false });
         }
 
         let order = soonest(sets);
-        let stale: HashSet<String> = order
-            .iter()
-            .filter(|doc| is_stale(doc, now))
-            .filter_map(|doc| self.kept.get(&doc.id))
-            .flat_map(|kept| kept.runs.iter().filter_map(|run| run.key.clone()))
-            .collect();
-        renders.stale(stale);
+        let keys = |wanted: &dyn Fn(&SetDoc) -> bool| -> HashSet<String> {
+            order
+                .iter()
+                .filter(|doc| wanted(doc))
+                .filter_map(|doc| self.kept.get(&doc.id))
+                .flat_map(|kept| kept.runs.iter().filter_map(|run| run.key.clone()))
+                .collect()
+        };
+        renders.ranks(keys(&|doc| is_stale(doc, now)), keys(&|doc| is_upcoming(doc, now)));
 
         for doc in order.into_iter().filter(|doc| !is_stale(doc, now)) {
             let Some(kept) = self.kept.get_mut(&doc.id) else { continue };
-            for run in kept.runs.iter_mut().filter(|run| !run.done && !run.failed) {
+            for run in kept.runs.iter_mut().filter(|run| !run.done && run.retry_at <= now) {
                 let Some(request) = &run.request else { continue };
                 kept.asked = true;
                 match renders.ask(request).await {
-                    Ok(true) => run.done = true,
-                    Ok(false) => return true,
-                    Err(err) => {
-                        eprintln!("set {} is not rendered ahead: {err}", doc.id);
-                        run.failed = true;
+                    Ok(Asked { done: true, .. }) => run.done = true,
+                    Ok(Asked { failed: Some(why), .. }) => {
+                        eprintln!("set {} is not rendered ahead: {why}", doc.id);
+                        run.retry_at = now + run.delay;
+                        run.delay = (run.delay * 2).min(RETRY_LAST);
                     }
+                    Ok(_) => return true,
+                    // Not the render's own failure: the library may not be
+                    // loaded yet; asked again at the next look.
+                    Err(err) => eprintln!("set {} is not asked to render yet: {err}", doc.id),
                 }
             }
         }
@@ -260,33 +285,50 @@ impl Keeper {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stelly_core::api::MixWay;
+    use stelly_core::api::{MixPlan, MixWay};
     use stelly_core::sets::{SetTrack, Slot};
 
     /// A renderer that asked requests are kept by, finishing when told.
     #[derive(Default)]
     struct Fake {
         asked: Mutex<Vec<Vec<i64>>>,
-        done: Mutex<HashSet<Vec<i64>>>,
+        done: Mutex<HashSet<String>>,
+        failing: Mutex<HashSet<String>>,
+        /// Errors the next `n` asks and keys answer with.
+        broken: Mutex<usize>,
         stale: Mutex<HashSet<String>>,
+        upcoming: Mutex<HashSet<String>>,
     }
 
     impl Renders for Fake {
         async fn key(&self, request: &RenderRequest) -> Result<String, String> {
+            let mut broken = self.broken.lock().unwrap();
+            if *broken > 0 {
+                *broken -= 1;
+                return Err("the library is loading".into());
+            }
             Ok(format!("{:?}", request.tracks))
         }
-        async fn ask(&self, request: &RenderRequest) -> Result<bool, String> {
+        async fn ask(&self, request: &RenderRequest) -> Result<Asked, String> {
             self.asked.lock().unwrap().push(request.tracks.clone());
-            Ok(self.done.lock().unwrap().contains(&request.tracks))
+            let key = format!("{:?}", request.tracks);
+            Ok(Asked {
+                done: self.done.lock().unwrap().contains(&key),
+                failed: self.failing.lock().unwrap().contains(&key).then(|| "no".to_string()),
+            })
         }
-        fn stale(&self, keys: HashSet<String>) {
-            *self.stale.lock().unwrap() = keys;
+        fn ready(&self, key: &str) -> bool {
+            self.done.lock().unwrap().contains(key)
+        }
+        fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+            *self.stale.lock().unwrap() = stale;
+            *self.upcoming.lock().unwrap() = upcoming;
         }
     }
 
     impl Fake {
         fn finish(&self, tracks: &[i64]) {
-            self.done.lock().unwrap().insert(tracks.to_vec());
+            self.done.lock().unwrap().insert(format!("{tracks:?}"));
         }
         fn last_asked(&self) -> Vec<i64> {
             self.asked.lock().unwrap().last().cloned().unwrap_or_default()
@@ -398,5 +440,61 @@ mod tests {
         assert!(!asked.contains(&vec![10, 11]) && !asked.contains(&vec![20, 21]));
         let stale = renders.stale.lock().unwrap().clone();
         assert_eq!(stale, HashSet::from(["[10, 11]".to_string(), "[20, 21]".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn a_failing_piece_does_not_hold_the_others_up() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        let sets = vec![set(2, &[20, 21], Some(soon()), 5), set(3, &[30, 31], Some("2027-01-20"), 5)];
+        renders.failing.lock().unwrap().insert("[20, 21]".into());
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(renders.last_asked(), vec![30, 31], "the failed one is passed over");
+        let asks = renders.asked.lock().unwrap().iter().filter(|a| **a == vec![20, 21]).count();
+        keeper.tick(&renders, &sets, NOW + 60).await;
+        assert_eq!(renders.asked.lock().unwrap().iter().filter(|a| **a == vec![20, 21]).count(), asks, "not before its time");
+        keeper.tick(&renders, &sets, NOW + RETRY_FIRST + 1).await;
+        assert_eq!(renders.asked.lock().unwrap().iter().filter(|a| **a == vec![20, 21]).count(), asks + 1, "then again");
+    }
+
+    #[tokio::test]
+    async fn a_key_that_could_not_be_found_is_looked_for_again() {
+        let renders = Fake::default();
+        *renders.broken.lock().unwrap() = 1;
+        let mut keeper = Keeper::default();
+        let sets = vec![set(2, &[20, 21], Some(soon()), 5)];
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert!(keeper.kept[&2].runs[0].key.is_none());
+        keeper.tick(&renders, &sets, NOW + 5).await;
+        assert_eq!(keeper.kept[&2].runs[0].key.as_deref(), Some("[20, 21]"));
+    }
+
+    #[tokio::test]
+    async fn an_evicted_piece_is_ready_no_more_and_renders_again() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        let sets = vec![set(2, &[20, 21], Some(soon()), 5)];
+        renders.finish(&[20, 21]);
+        keeper.tick(&renders, &sets, NOW).await;
+        assert_eq!(keeper.progress(2), Some(1.0));
+        renders.done.lock().unwrap().clear();
+        assert!(keeper.tick(&renders, &sets, NOW + 60).await, "asked again");
+        assert_eq!(keeper.progress(2), Some(0.0));
+    }
+
+    #[tokio::test]
+    async fn upcoming_sets_are_told_apart_from_old_ones() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        let sets = vec![set(1, &[10, 11], Some(soon()), 5), set(2, &[20, 21], Some("2027-01-05"), 5)];
+        keeper.tick(&renders, &sets, NOW + 86_400).await;
+        assert_eq!(*renders.upcoming.lock().unwrap(), HashSet::from(["[10, 11]".to_string()]));
+    }
+
+    #[test]
+    fn a_cut_is_a_piece_of_its_own() {
+        let mut doc = set(2, &[20, 21, 22], Some(soon()), 5);
+        doc.plan.ways.retain(|way| way.to != 22);
+        assert_eq!(requests(&doc).len(), 2);
     }
 }

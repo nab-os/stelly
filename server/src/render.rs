@@ -1281,7 +1281,7 @@ pub struct RenderService {
     source: Arc<dyn Source>,
     live: Arc<Mutex<HashMap<String, Arc<Live>>>>,
     slots: Arc<Slots>,
-    stale: Mutex<HashSet<String>>,
+    ranks: Mutex<(HashSet<String>, HashSet<String>)>,
 }
 
 /// A stream found for a request, and what is there of it.
@@ -1299,9 +1299,10 @@ impl RenderService {
     }
 
     /// The renders of sets nobody will play soon, which go first when the
-    /// cache is over its size; the keeper of set renders says which.
-    pub fn set_stale(&self, keys: HashSet<String>) {
-        *lock(&self.stale) = keys;
+    /// cache is over its size, and those of sets still to be played, which
+    /// go last; the keeper of set renders says which.
+    pub fn set_ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+        *lock(&self.ranks) = (stale, upcoming);
     }
 
     /// Renders cut short by the last run, which cannot be carried on, are
@@ -1313,7 +1314,7 @@ impl RenderService {
             max_bytes,
             source,
             live: Default::default(),
-            stale: Default::default(),
+            ranks: Default::default(),
             slots: Arc::new(Slots {
                 taken: Mutex::new(0),
                 freed: Condvar::new(),
@@ -1447,8 +1448,12 @@ impl RenderService {
             remove(&self.dir, &key, &job.meta.secret);
             return Err(err).context("starting the render");
         }
-        let stale = lock(&self.stale).clone();
-        self.evict(|key| u8::from(!stale.contains(key)));
+        let (stale, upcoming) = lock(&self.ranks).clone();
+        self.evict(|key| match (stale.contains(key), upcoming.contains(key)) {
+            (true, _) => 0,
+            (_, true) => 2,
+            _ => 1,
+        });
         Ok(started)
     }
 
@@ -2108,6 +2113,26 @@ pub(crate) mod tests {
         assert_eq!(cache_bytes(None), 5_000_000_000);
         assert_eq!(cache_bytes(Some("nonsense")), 5_000_000_000);
         assert_eq!(cache_bytes(Some("2")), 2_000_000_000);
+    }
+
+    #[test]
+    fn an_upcoming_sets_render_outlives_an_older_ad_hoc_one() {
+        let dir = std::env::temp_dir().join(format!("stelly-evict-upcoming-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        for (i, key) in ["a", "b"].iter().enumerate() {
+            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true, plan: Vec::new() };
+            write_meta(&dir.join(format!("{key}.json")), &meta).unwrap();
+            let audio = audio_path(&dir, key, &meta.secret);
+            std::fs::write(&audio, vec![0u8; 1000]).unwrap();
+            let file = std::fs::File::options().append(true).open(&audio).unwrap();
+            file.set_modified(now - Duration::from_secs(100 - i as u64 * 10)).unwrap();
+        }
+        let service = RenderService::new(dir.clone(), 1500, Arc::new(Synthetic(HashMap::new())));
+        service.evict(|key| if key == "a" { 2 } else { 1 });
+        assert!(service.meta_path("a").exists() && !service.meta_path("b").exists());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

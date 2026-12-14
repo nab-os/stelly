@@ -437,6 +437,26 @@ impl SetDoc {
     }
 }
 
+/// The pieces a set is rendered and started in, a plan each: the rows are
+/// split at every seam and at every cut, a track with no way into it, so
+/// each piece is a chain of tracks joined by their ways. A piece may be one
+/// track, which plays whole. Rendering ahead and *Start set* both take the
+/// pieces from here, so what is rendered is what streams.
+pub fn render_runs(doc: &SetDoc) -> Vec<MixPlan> {
+    let mut runs: Vec<MixPlan> = Vec::new();
+    for (row, track) in doc.tracks.iter().enumerate() {
+        let way = doc.plan.ways.iter().find(|way| way.to == track.id);
+        match (runs.last_mut(), way) {
+            (Some(run), Some(way)) if !doc.seams.contains(&row) => {
+                run.tracks.push(track.id);
+                run.ways.push(way.clone());
+            }
+            _ => runs.push(MixPlan { tracks: vec![track.id], ..MixPlan::default() }),
+        }
+    }
+    runs
+}
+
 /// Each track's start in seconds from the slot's start, on the DJ view's
 /// clock (`MixSegment::spans`): a track mixed into starts where it takes
 /// over, the middle of the transition into it, and a cut starts at the end
@@ -472,6 +492,20 @@ pub fn starts(doc: &SetDoc) -> Vec<f64> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_set_is_rendered_in_pieces_split_at_seams_and_cuts() {
+        let mut set = doc(&[1, 2, 3, 4, 5, 6]);
+        set.seams = vec![3];
+        // A cut into 5: no way into it.
+        set.plan.ways.retain(|way| way.to != 5);
+        let runs = render_runs(&set);
+        let tracks: Vec<&[i64]> = runs.iter().map(|run| run.tracks.as_slice()).collect();
+        assert_eq!(tracks, vec![&[1, 2, 3][..], &[4][..], &[5, 6][..]]);
+        let ways: Vec<Vec<i64>> = runs.iter().map(|run| run.ways.iter().map(|way| way.to).collect()).collect();
+        assert_eq!(ways, vec![vec![2, 3], vec![], vec![6]]);
+        assert!(render_runs(&SetDoc::default()).is_empty());
+    }
 
     fn doc(ids: &[i64]) -> SetDoc {
         let tracks: Vec<SetTrack> = ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
