@@ -84,6 +84,8 @@ pub trait SetStore {
     /// drafted, when that is older than the server's.
     async fn draft(&self, id: i64, revision: u64) -> Result<Option<SetDoc>>;
     async fn draft_status(&self, id: i64) -> Result<DraftStatus>;
+    /// Stops the set's draft, if one runs.
+    async fn stop_draft(&self, id: i64) -> Result<()>;
     /// Notes that the set was opened, which renders of sets nobody opens
     /// go before.
     async fn opened(&self, id: i64) -> Result<()>;
@@ -104,6 +106,10 @@ impl SetStore for Remote {
 
     async fn draft_status(&self, id: i64) -> Result<DraftStatus> {
         self.set_draft_status(id).await
+    }
+
+    async fn stop_draft(&self, id: i64) -> Result<()> {
+        self.set_draft_cancel(id).await
     }
 
     async fn opened(&self, id: i64) -> Result<()> {
@@ -174,6 +180,12 @@ pub async fn follow_draft<S: SetStore>(store: &S, id: i64, mut progress: impl Fn
         }
         tokio::time::sleep(DRAFT_POLL).await;
     }
+}
+
+/// Stops set `id`'s draft: the draft followed then ends cancelled, and the
+/// set is read again as it was, see `finish_draft`.
+pub async fn stop_draft<S: SetStore>(store: &S, id: i64) -> Result<()> {
+    store.stop_draft(id).await
 }
 
 /// A shape in words.
@@ -356,6 +368,17 @@ impl Prepping {
             if reshaped {
                 let started = backend().draft(id, revision).await;
                 this.follow(id, started).await;
+            }
+        });
+    }
+
+    /// Stops the open set's draft, if one runs.
+    pub fn stop_draft(self) {
+        let mut said = self.said;
+        spawn(async move {
+            let Some(id) = self.doc.peek().as_ref().map(|doc| doc.id) else { return };
+            if let Err(err) = stop_draft(backend(), id).await {
+                said.set(Some(format!("{err:#}")));
             }
         });
     }
@@ -585,6 +608,14 @@ fn Night(doc: SetDoc) -> Element {
                             None => "Draft again".to_string(),
                         }
                     }
+                    if drafting.is_some() {
+                        button {
+                            class: "chip",
+                            title: "cancel the draft: the set stays as it was",
+                            onclick: move |_| prepping.stop_draft(),
+                            "cancel"
+                        }
+                    }
                     button {
                         class: if crate_only { "chip active" } else { "chip" },
                         title: if crate_only { "drafting from the crate alone: click to draft from the whole space too" } else { "draft from the crate alone, not the whole space" },
@@ -711,6 +742,11 @@ pub(super) mod tests {
             Ok(self.drafts.borrow_mut().remove(0))
         }
 
+        async fn stop_draft(&self, id: i64) -> Result<()> {
+            self.asked.borrow_mut().push(format!("stop draft of {id}"));
+            Ok(())
+        }
+
         async fn opened(&self, id: i64) -> Result<()> {
             self.asked.borrow_mut().push(format!("opened {id}"));
             Ok(())
@@ -799,6 +835,15 @@ pub(super) mod tests {
         assert_eq!((got, seen), (Some(drafted), vec![0.4]));
         *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Cancelled, ..DraftStatus::default() }];
         assert_eq!(follow_draft(&store, 3, |_| {}).await.unwrap(), None);
+    }
+
+    /// *Stop* asks the server to stop the draft; following it then ends
+    /// with the set as it was.
+    #[tokio::test]
+    async fn a_running_draft_can_be_stopped() {
+        let store = Fake::new(set());
+        stop_draft(&store, 3).await.unwrap();
+        assert_eq!(*store.asked.borrow(), ["stop draft of 3"]);
     }
 
     #[tokio::test]
