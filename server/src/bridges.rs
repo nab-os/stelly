@@ -152,6 +152,33 @@ pub fn way(from: &Track, to: &Track, to_id: i64, options: &transitions::Options)
     found.first().map(|transition| wire(Way::of(transition, from, to, to_id)))
 }
 
+/// A way that cuts from `from`'s last phrase into `to`'s first, which a
+/// set has nothing better for: what an old app or an export renders at a
+/// set's cut. None when either has no phrases.
+pub fn cut(mix: &Mix, from: i64, to: i64) -> Option<MixWay> {
+    let (playing, next) = (mix.track(from)?, mix.track(to)?);
+    let out = playing.segments.len().checked_sub(1)?;
+    next.segments.first()?;
+    let ratio = match (playing.bpm(), next.bpm()) {
+        (Some(from), Some(to)) if from > 0.0 => transitions::fold(to / from),
+        _ => 1.0,
+    };
+    let transition = transitions::Transition {
+        to: 0,
+        out,
+        into: 0,
+        score: 0.0,
+        sound: 0.0,
+        ratio,
+        key_steps: None,
+        energy: None,
+        drop_lands: None,
+        cuts_drop: false,
+        blend: Some(transitions::Blend::Cut),
+    };
+    Some(wire(Way::of(&transition, playing, next, to)))
+}
+
 /// The ways from `from` into `to`, every phrase pair that mixes, best first,
 /// at most `count`. `tempo` is the tempo they are judged against, `from`'s
 /// own when absent, so a run that plays at another tempo asks for it; with

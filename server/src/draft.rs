@@ -276,7 +276,10 @@ pub fn draft(
         let Some((first, _)) = rows.next() else { continue };
         let way = if i == 0 { None } else { drafter.stretch(Some(first.id), piece.at)? };
         drafter.push(first, way);
+        // Kept rows next to each other with no way between, one an edit
+        // left open, are joined by their best way where they mix.
         for (row, way) in rows {
+            let way = way.or_else(|| drafter.way_into(row.id));
             drafter.push(row, way);
         }
     }
@@ -452,6 +455,32 @@ impl Drafter<'_> {
         }
     }
 
+    /// The pool's sound scale.
+    fn sound(&self) -> SoundScale {
+        *self.scale.get_or_init(|| {
+            let tracks: Vec<&Track> = self.pool.iter().filter_map(|&id| self.mix.track(id)).collect();
+            SoundScale::of(&tracks)
+        })
+    }
+
+    /// The first row of the run the last row is in, back while a way leads
+    /// into each.
+    fn run_first(&self) -> Option<i64> {
+        let mut at = self.rows.len().checked_sub(1)?;
+        while at > 0 && self.ways[at].is_some() {
+            at -= 1;
+        }
+        Some(self.rows[at].id)
+    }
+
+    /// The best way from the last row into `to`, at the tempo of the run
+    /// the last row is in; none when they don't mix.
+    fn way_into(&self, to: i64) -> Option<MixWay> {
+        let from = self.rows.last()?.id;
+        let tempo = self.run_first().filter(|&first| first != from).and_then(|first| self.tempo_of(first));
+        bridges::ways(self.mix, self.sound(), from, to, tempo, None, false, 1).ok()?.into_iter().next()
+    }
+
     /// Whether a way into `track`, or one out of it, exists from or to a
     /// pool track at its tempo: a crate track with neither doesn't fit.
     fn fits(&self, track: i64) -> bool {
@@ -463,10 +492,7 @@ impl Drafter<'_> {
             .filter(|&&id| id != track && self.tempo_of(id).is_some_and(|other| reaches(bpm, other)))
             .filter_map(|&id| self.mix.track(id))
             .collect();
-        let sound = *self.scale.get_or_init(|| {
-            let tracks: Vec<&Track> = self.pool.iter().filter_map(|&id| self.mix.track(id)).collect();
-            SoundScale::of(&tracks)
-        });
+        let sound = self.sound();
         let max_stretch = SET_STRETCH / 100.0;
         let good = |found: Vec<transitions::Transition>| found.first().is_some_and(|step| step.score >= set::MIN_TRANSITION);
         let out = transitions::Options { max_stretch, tempo: Some(bpm), sound };
@@ -688,6 +714,44 @@ fn ended(mut plan: MixPlan, seconds: f64) -> MixPlan {
     plan
 }
 
+/// What the server plans into a set as it keeps it, from the library:
+/// with `fills`, the ways an edit dropped, see `fill_dropped`; and always
+/// the ways that cut, for the plan old apps read, see `bridges::cut`.
+pub struct Planning {
+    pub mix: std::sync::Arc<Mix>,
+    pub scale: SoundScale,
+    pub fills: bool,
+}
+
+impl crate::mixes::Planner for Planning {
+    fn fill(&self, before: &SetDoc, after: &mut SetDoc) {
+        if self.fills {
+            fill_dropped(&self.mix, self.scale, before, after);
+        }
+    }
+
+    fn cut(&self, from: i64, to: i64) -> Option<MixWay> {
+        bridges::cut(&self.mix, from, to)
+    }
+}
+
+/// The ways an edit left open planned again, in the same edit: each pair
+/// of neighbours `after` has no way between that `before` had a way
+/// between or did not have as neighbours gets its best way, ranked as the
+/// transition editor ranks them, at the tempo of the run it is in; a pair
+/// with none stays a cut.
+pub fn fill_dropped(mix: &Mix, scale: SoundScale, before: &SetDoc, after: &mut SetDoc) {
+    for (from, to) in after.dropped_since(before) {
+        let Some(row) = after.tracks.iter().position(|row| row.id == from) else { continue };
+        let first = after.run_first(row).filter(|&first| first != from);
+        let tempo = first.and_then(|first| mix.track(first)?.bpm());
+        let best = bridges::ways(mix, scale, from, to, tempo, None, false, 1).ok().and_then(|ways| ways.into_iter().next());
+        if let Some(way) = best {
+            after.set_way(way);
+        }
+    }
+}
+
 /// Splits a set of more tracks than a run holds into runs of at most
 /// `RUN_UP_TO`: each window of that many is split at its calmest smooth
 /// transition in its middle half, by the curve's energy where it plays,
@@ -730,7 +794,7 @@ mod tests {
     use crate::bridges::tests::{near, synthetic, track, DIMENSIONS};
     use rand::rngs::StdRng;
     use rand::SeedableRng;
-    use stelly_core::sets::{CrateEntry, Shape, Slot};
+    use stelly_core::sets::{CrateEntry, SetEdit, Shape, Slot};
     use stelly_mix::transitions::{same_recording, same_song};
 
     /// Energies spread over 0..1 by id, the same every time.
@@ -1155,6 +1219,107 @@ mod tests {
         doc.tracks.truncate(60);
         split_runs(&mut doc);
         assert!(doc.seams.is_empty());
+    }
+
+    /// Kept rows next to each other with no way between them, one an edit
+    /// left, are joined by their best way when the set is drafted again.
+    #[test]
+    fn kept_neighbours_without_a_way_get_one() {
+        let (mix, ids) = library(300);
+        let a = middling(&mix, &ids, &[]);
+        let scale = bridges::Scales::default().of(&mix);
+        let b = *ids
+            .iter()
+            .find(|&&b| b != a && bridges::ways(&mix, scale, a, b, None, None, false, 1).is_ok_and(|ways| !ways.is_empty()))
+            .expect("a track that mixes out of it");
+        let mut doc = set(30, Shape::Steady);
+        doc.tracks = vec![SetTrack { id: a, open: false, ..SetTrack::default() }, SetTrack { id: b, open: false, ..SetTrack::default() }];
+        doc.lengths = vec![Some(300.0); 2];
+        doc.plan = MixPlan { tracks: vec![a, b], ..MixPlan::default() };
+        let out = drafted(&mix, &ids, &doc);
+        let row = out.tracks.iter().position(|row| row.id == b).unwrap();
+        assert_eq!(out.tracks[row - 1].id, a);
+        assert!(way_into(&out, row).is_some(), "a way planned between them");
+    }
+
+    /// An edit that puts a track in or takes one out plans the ways it
+    /// dropped in the same edit, through `mixes::edit_set`.
+    #[test]
+    fn an_edit_plans_the_ways_it_dropped() {
+        use crate::mixes::{edit_set, Saved};
+        use diesel::Connection;
+        let (mix, ids) = library(300);
+        let scale = bridges::Scales::default().of(&mix);
+        let mut doc = drafted(&mix, &ids, &set(60, Shape::Steady));
+        // A drafted run of three in a row, whose ends mix with each other.
+        let (row, c) = (1..doc.tracks.len() - 1)
+            .filter(|&row| way_into(&doc, row).is_some() && way_into(&doc, row + 1).is_some())
+            .find_map(|row| {
+                let (a, c) = (doc.tracks[row - 1].id, doc.tracks[row + 1].id);
+                bridges::ways(&mix, scale, a, c, None, None, false, 1).ok().filter(|ways| !ways.is_empty()).map(|_| (row, c))
+            })
+            .expect("a run of three");
+        let b = doc.tracks[row].id;
+        let conn = &mut diesel::SqliteConnection::establish(":memory:").unwrap();
+        crate::db::ensure_schema(conn).unwrap();
+        let made = crate::mixes::new_set(conn, 1, "Friday", doc.slot.clone(), Shape::Steady, 10).unwrap();
+        doc.id = made.id;
+        let Saved::Done(saved) = crate::mixes::save_set(conn, 1, &doc, made.revision, &crate::mixes::NoPlanning).unwrap() else { panic!("stale") };
+        let planning = Planning { mix: std::sync::Arc::new(mix), scale, fills: true };
+        let mix = &planning.mix;
+        let Saved::Done(removed) = edit_set(conn, 1, saved.id, saved.revision, SetEdit::Remove { track: b }, &planning).unwrap() else {
+            panic!("stale")
+        };
+        let at = removed.tracks.iter().position(|row| row.id == c).unwrap();
+        assert!(way_into(&removed, at).is_some(), "the way into {c} planned again");
+        assert_eq!(removed.plan.ways.len(), saved.plan.ways.len() - 1);
+        // Put back where it was, it is mixed in both ways where they mix.
+        let Saved::Done(placed) = edit_set(conn, 1, removed.id, removed.revision, SetEdit::Place { track: b, at: row }, &planning).unwrap() else {
+            panic!("stale")
+        };
+        // At the tempo of the run each is in, as the editor ranks them.
+        let mixes = |row: usize| {
+            let from = placed.tracks[row].id;
+            let tempo = placed.run_first(row).filter(|&first| first != from).and_then(|first| mix.track(first)?.bpm());
+            bridges::ways(mix, scale, from, placed.tracks[row + 1].id, tempo, None, false, 1).is_ok_and(|ways| !ways.is_empty())
+        };
+        assert_eq!(placed.tracks[row].id, b);
+        assert_eq!(way_into(&placed, row).is_some(), mixes(row - 1));
+        assert_eq!(way_into(&placed, row + 1).is_some(), mixes(row));
+    }
+
+    /// A set with a cut is written for old apps and the export as a plan
+    /// with a way into every track, the cut a way that cuts, which renders;
+    /// a later write without the library keeps it.
+    #[test]
+    fn a_set_with_a_cut_is_written_as_a_plan_that_renders() {
+        use crate::mixes::{edit_set, get, save_set, NoPlanning, Saved};
+        use diesel::Connection;
+        let (mix, ids) = library(300);
+        let scale = bridges::Scales::default().of(&mix);
+        let mut doc = drafted(&mix, &ids, &set(40, Shape::Steady));
+        assert!(doc.tracks.len() >= 3);
+        // A cut into the third track.
+        let cut = doc.tracks[2].id;
+        doc.plan.ways.retain(|way| way.to != cut);
+        let conn = &mut diesel::SqliteConnection::establish(":memory:").unwrap();
+        crate::db::ensure_schema(conn).unwrap();
+        let made = crate::mixes::new_set(conn, 1, "Friday", doc.slot.clone(), Shape::Steady, 10).unwrap();
+        doc.id = made.id;
+        let planning = Planning { mix: std::sync::Arc::new(mix), scale, fills: false };
+        let Saved::Done(saved) = save_set(conn, 1, &doc, made.revision, &planning).unwrap() else { panic!("stale") };
+        assert!(!saved.plan.ways.iter().any(|way| way.to == cut), "the set keeps its cut");
+        let plan = get(conn, 1, made.id).unwrap().unwrap().plan.unwrap();
+        assert_eq!(plan.ways.len() + 1, plan.tracks.len());
+        let into = plan.ways.iter().find(|way| way.to == cut).unwrap();
+        assert_eq!(into.blend, Some(stelly_core::api::Blend::Cut));
+        let request = |plan: &MixPlan| -> crate::render::RenderRequest { serde_json::from_value(serde_json::to_value(plan).unwrap()).unwrap() };
+        crate::render::renders(&planning.mix, &request(&plan)).expect("it renders");
+        // Locked without the library at hand, the cut's way stays.
+        let edit = SetEdit::Lock { track: cut, open: false };
+        let Saved::Done(_) = edit_set(conn, 1, made.id, saved.revision, edit, &NoPlanning).unwrap() else { panic!("stale") };
+        let again = get(conn, 1, made.id).unwrap().unwrap().plan.unwrap();
+        assert_eq!(again.ways, plan.ways);
     }
 
     #[test]

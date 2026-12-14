@@ -7,12 +7,13 @@
 //! again the same, so the plan is the mix. It is also what a DJ export is
 //! made from, with the tracks' own analyses.
 //!
-//! A plan names the phrases it mixes at by their place in each track's
 //! A set is a saved mix that also keeps its whole document (`set_json`, see
 //! `stelly_core::sets`): its slot, curve, crate and the edits' revision. The
 //! mix's own columns are kept in step with it on every save, so the old
 //! `/api/mixes` still lists and plays a set, and a mix saved before sets
-//! reads as a set with no slot and no curve.
+//! reads as a set with no slot and no curve. A set's cuts, where it has no
+//! way, are written into the mix's plan as ways that cut, so an old app and
+//! a DJ export render it whole: see `renderable`.
 //!
 //! A plan names the phrases it mixes at by their place in each track's
 //! analysis, so one saved before a track was analysed again may no longer
@@ -21,7 +22,7 @@
 
 use anyhow::{Context, Result};
 use diesel::prelude::*;
-use stelly_core::api::{MixPlan, SaveMix, SavedMix, SetSummary};
+use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary};
 use stelly_core::mixing::{level_of_score, Level, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
@@ -337,15 +338,56 @@ pub fn set(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<Option<
     row.map(SetRow::doc).transpose()
 }
 
+/// What the server plans into a set as it keeps it, from the library: see
+/// `draft::Planning`. `NoPlanning` plans nothing, while the library isn't
+/// there.
+pub trait Planner {
+    /// Plans, in the edit, what the edit from `before` left open in `after`.
+    fn fill(&self, _before: &SetDoc, _after: &mut SetDoc) {}
+    /// The way that cuts from `from` into `to`, for the plan old apps read.
+    fn cut(&self, _from: i64, _to: i64) -> Option<MixWay> {
+        None
+    }
+}
+
+/// Plans nothing.
+pub struct NoPlanning;
+
+impl Planner for NoPlanning {}
+
+/// The plan old apps and a DJ export render, a way into every track after
+/// the first: the set's own, and at a cut, where it has none, `planner`'s
+/// way that cuts, or, when it can't say, the one the plan written `before`
+/// had there between the same two tracks. Short of a way only where
+/// neither has one.
+fn renderable(doc: &SetDoc, planner: &dyn Planner, before: Option<&MixPlan>) -> MixPlan {
+    let kept = |from: i64, to: i64| {
+        let before = before?;
+        let at = before.tracks.windows(2).position(|pair| pair[0] == from && pair[1] == to)?;
+        before.ways.get(at).filter(|way| way.to == to && before.ways.len() + 1 == before.tracks.len()).cloned()
+    };
+    let ways = doc
+        .tracks
+        .windows(2)
+        .filter_map(|pair| {
+            let (from, to) = (pair[0].id, pair[1].id);
+            doc.plan.ways.iter().find(|way| way.to == to).cloned().or_else(|| planner.cut(from, to)).or_else(|| kept(from, to))
+        })
+        .collect();
+    MixPlan { tracks: doc.plan.tracks.clone(), ways, ..Default::default() }
+}
+
 /// Write `doc` over set `id` as revision `revision`, with the mix columns
-/// old apps read kept in step.
-fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64) -> Result<SetDoc> {
+/// old apps read kept in step, its plan made whole, see `renderable`.
+fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, planner: &dyn Planner) -> Result<SetDoc> {
     let mut doc = doc.clone();
     doc.id = id;
     doc.revision = revision;
     // The plan mirrors the tracks, as the document says.
     doc.plan.tracks = doc.tracks.iter().map(|track| track.id).collect();
-    let plan = MixPlan { tracks: doc.plan.tracks.clone(), ways: doc.plan.ways.clone(), ..Default::default() };
+    let written: Option<String> = mixes::table.find(id).select(mixes::plan_json).first(conn).optional()?;
+    let before: Option<MixPlan> = written.and_then(|json| serde_json::from_str(&json).ok());
+    let plan = renderable(&doc, planner, before.as_ref());
     let date = doc.slot.as_ref().and_then(|slot| slot.date.clone());
     diesel::update(mixes::table.filter(mixes::id.eq(id)))
         .set((
@@ -380,7 +422,7 @@ pub fn new_set(conn: &mut SqliteConnection, user_id: i64, name: &str, slot: Opti
         ))
         .returning(mixes::id)
         .get_result(conn)?;
-    let mut saved = write(conn, id, &doc, 0)?;
+    let mut saved = write(conn, id, &doc, 0, &NoPlanning)?;
     saved.created_at = now;
     saved.opened_at = now;
     Ok(saved)
@@ -391,14 +433,14 @@ pub fn new_set(conn: &mut SqliteConnection, user_id: i64, name: &str, slot: Opti
 /// the user does not have is `SetError::NoSuchSet`.
 // Drafts save whole documents through it, under the name the row has now:
 // an old app's rename changes the row without a new revision.
-pub fn save_set(conn: &mut SqliteConnection, user_id: i64, doc: &SetDoc, expected_revision: u64) -> Result<Saved> {
+pub fn save_set(conn: &mut SqliteConnection, user_id: i64, doc: &SetDoc, expected_revision: u64, planner: &dyn Planner) -> Result<Saved> {
     conn.immediate_transaction(|conn| {
         let current = set(conn, user_id, doc.id)?.ok_or(SetError::NoSuchSet)?;
         if current.revision != expected_revision {
             return Ok(Saved::Stale(current));
         }
         let doc = SetDoc { name: current.name.clone(), ..doc.clone() };
-        let mut saved = write(conn, doc.id, &doc, expected_revision + 1)?;
+        let mut saved = write(conn, doc.id, &doc, expected_revision + 1, planner)?;
         saved.created_at = current.created_at;
         saved.opened_at = current.opened_at;
         Ok(Saved::Done(saved))
@@ -407,15 +449,18 @@ pub fn save_set(conn: &mut SqliteConnection, user_id: i64, doc: &SetDoc, expecte
 
 /// Make `edit` to `user_id`'s set `id` if it is still at `revision`; else the
 /// set as it is now, and nothing is merged. An edit the document refuses is
-/// `SetError::Refused`.
-pub fn edit_set(conn: &mut SqliteConnection, user_id: i64, id: i64, revision: u64, edit: SetEdit) -> Result<Saved> {
+/// `SetError::Refused`. `planner` plans, in the same edit, what it left
+/// open, see `draft::fill_dropped`, and the cuts of the plan old apps read.
+pub fn edit_set(conn: &mut SqliteConnection, user_id: i64, id: i64, revision: u64, edit: SetEdit, planner: &dyn Planner) -> Result<Saved> {
     conn.immediate_transaction(|conn| {
         let mut doc = set(conn, user_id, id)?.ok_or(SetError::NoSuchSet)?;
         if doc.revision != revision {
             return Ok(Saved::Stale(doc));
         }
+        let before = doc.clone();
         doc.apply(edit).map_err(SetError::Refused)?;
-        let mut saved = write(conn, id, &doc, revision + 1)?;
+        planner.fill(&before, &mut doc);
+        let mut saved = write(conn, id, &doc, revision + 1, planner)?;
         saved.created_at = doc.created_at;
         saved.opened_at = doc.opened_at;
         Ok(Saved::Done(saved))
@@ -427,11 +472,13 @@ pub fn edit_set(conn: &mut SqliteConnection, user_id: i64, id: i64, revision: u6
 pub fn duplicate(conn: &mut SqliteConnection, user_id: i64, id: i64, now: i64) -> Result<Option<SetDoc>> {
     let Some(source) = set(conn, user_id, id)? else { return Ok(None) };
     let name = name_of(&format!("{} copy", source.name)).context("a set wants a name")?;
+    // The source's plan, cuts and all, which the copy's is written from.
+    let plan: String = mixes::table.find(id).select(mixes::plan_json).first(conn)?;
     let id = diesel::insert_into(mixes::table)
         .values((
             mixes::user_id.eq(user_id),
             mixes::name.eq(&name),
-            mixes::plan_json.eq(serde_json::to_string(&MixPlan::default())?),
+            mixes::plan_json.eq(plan),
             mixes::first_track.eq(0),
             mixes::track_count.eq(0),
             mixes::seconds.eq(0.0),
@@ -441,7 +488,7 @@ pub fn duplicate(conn: &mut SqliteConnection, user_id: i64, id: i64, now: i64) -
         .returning(mixes::id)
         .get_result(conn)?;
     let copy = SetDoc { name, ..source };
-    let mut saved = write(conn, id, &copy, 0)?;
+    let mut saved = write(conn, id, &copy, 0, &NoPlanning)?;
     saved.created_at = now;
     saved.opened_at = now;
     Ok(Some(saved))
@@ -578,7 +625,7 @@ mod tests {
             .iter()
             .map(|&to| MixWay { to, score: 0.8, out_at: (120.0, 135.0), into_at: (15.0, 30.0), ..Default::default() })
             .collect();
-        let Saved::Done(doc) = save_set(conn, 1, &doc, doc.revision).unwrap() else { panic!("stale") };
+        let Saved::Done(doc) = save_set(conn, 1, &doc, doc.revision, &NoPlanning).unwrap() else { panic!("stale") };
         doc
     }
 
@@ -604,22 +651,22 @@ mod tests {
     fn an_edit_on_an_older_revision_is_refused_with_the_current_set() {
         let conn = &mut conn();
         let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
-        let Saved::Done(first) = edit_set(conn, 1, made.id, 0, SetEdit::Rename { name: "Friday late".into() }).unwrap() else {
+        let Saved::Done(first) = edit_set(conn, 1, made.id, 0, SetEdit::Rename { name: "Friday late".into() }, &NoPlanning).unwrap() else {
             panic!("refused")
         };
         assert_eq!((first.revision, first.name.as_str()), (1, "Friday late"));
         // A second device still at revision 0.
-        let Saved::Stale(current) = edit_set(conn, 1, made.id, 0, SetEdit::Rename { name: "Other".into() }).unwrap() else {
+        let Saved::Stale(current) = edit_set(conn, 1, made.id, 0, SetEdit::Rename { name: "Other".into() }, &NoPlanning).unwrap() else {
             panic!("took an old revision")
         };
         assert_eq!(current, first);
         assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday late", "nothing merged");
         // A whole document saved against an old revision is refused too.
-        assert!(matches!(save_set(conn, 1, &made, 0).unwrap(), Saved::Stale(_)));
+        assert!(matches!(save_set(conn, 1, &made, 0, &NoPlanning).unwrap(), Saved::Stale(_)));
         // Refused edits and missing sets are said.
-        let refused = edit_set(conn, 1, made.id, 1, SetEdit::Rename { name: " ".into() }).unwrap_err();
+        let refused = edit_set(conn, 1, made.id, 1, SetEdit::Rename { name: " ".into() }, &NoPlanning).unwrap_err();
         assert!(matches!(refused.downcast_ref::<SetError>(), Some(SetError::Refused(_))));
-        let missing = edit_set(conn, 2, made.id, 1, SetEdit::Rename { name: "x".into() }).unwrap_err();
+        let missing = edit_set(conn, 2, made.id, 1, SetEdit::Rename { name: "x".into() }, &NoPlanning).unwrap_err();
         assert!(matches!(missing.downcast_ref::<SetError>(), Some(SetError::NoSuchSet)));
     }
 
@@ -638,7 +685,7 @@ mod tests {
         assert_eq!(plan.tracks, vec![4, 5, 6]);
         assert_eq!(plan.ways.len(), 2);
         // An edit keeps the columns in step.
-        edit_set(conn, 1, made.id, 1, SetEdit::Remove { track: 4 }).unwrap();
+        edit_set(conn, 1, made.id, 1, SetEdit::Remove { track: 4 }, &NoPlanning).unwrap();
         let old = get(conn, 1, made.id).unwrap().unwrap();
         assert_eq!((old.first, old.tracks, old.plan.unwrap().tracks), (5, 2, vec![5, 6]));
         // And a rename by the old route shows in the set.
@@ -652,7 +699,7 @@ mod tests {
         let made = new_set(conn, 1, "Friday", None, Shape::default(), 10).unwrap();
         // An old app renames without a new revision, while the draft runs.
         rename(conn, 1, made.id, "Friday night").unwrap();
-        let Saved::Done(saved) = save_set(conn, 1, &made, made.revision).unwrap() else { panic!("stale") };
+        let Saved::Done(saved) = save_set(conn, 1, &made, made.revision, &NoPlanning).unwrap() else { panic!("stale") };
         assert_eq!((saved.name.as_str(), saved.revision), ("Friday night", 1));
         assert_eq!(set(conn, 1, made.id).unwrap().unwrap().name, "Friday night");
     }

@@ -1643,6 +1643,7 @@ async fn start_draft(
     })
     .await?;
     let (user, revision, hub) = (device.user_id, request.revision, state.hub.clone());
+    let planner = planning(&state, false).await;
     let job = state.drafts.start(
         user,
         id,
@@ -1650,7 +1651,7 @@ async fn start_draft(
             let energy = |track: i64| energies.get(&track).copied();
             crate::draft::draft(&mix, &energy, &space, &doc, cancel, progress)
         },
-        move |drafted| async move { hub.save_set(user, drafted, revision).await },
+        move |drafted| async move { hub.save_set(user, drafted, revision, planner).await },
     );
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
 }
@@ -1667,6 +1668,21 @@ async fn stop_draft(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
+/// What the server plans into a set it keeps, see `draft::Planning`; none
+/// while the library can't be read.
+async fn planning(state: &AppState, fills: bool) -> Box<dyn crate::mixes::Planner + Send> {
+    let service = state.hub.mix().clone();
+    let Ok(mix) = service.mix().await else { return Box::new(crate::mixes::NoPlanning) };
+    let scale = {
+        let mix = mix.clone();
+        tokio::task::spawn_blocking(move || service.scale(&mix)).await
+    };
+    match scale {
+        Ok(scale) => Box::new(crate::draft::Planning { mix, scale, fills }),
+        Err(_) => Box::new(crate::mixes::NoPlanning),
+    }
+}
+
 /// Make one edit to a set against the revision the asker last saw: 200 with
 /// the set as it now is, or 409 with the set as it is when the asker's is
 /// older, for the app to reload; nothing is merged.
@@ -1676,9 +1692,14 @@ async fn edit_set(
     Path(id): Path<i64>,
     Json(request): Json<SetEditRequest>,
 ) -> Result<Response, Failure> {
+    // A track put in or taken out leaves its neighbours without ways, which
+    // the edit plans again itself, and the plan old apps read has its cuts
+    // made ways, when the library is there to plan from.
+    let fills = matches!(request.edit, SetEdit::Place { .. } | SetEdit::Remove { .. });
+    let planner = planning(&state, fills).await;
     let saved = state
         .hub
-        .edit_set(device.user_id, id, request.revision, request.edit)
+        .edit_set(device.user_id, id, request.revision, request.edit, planner)
         .await
         .map_err(|err| match err.downcast_ref::<crate::mixes::SetError>() {
             Some(crate::mixes::SetError::NoSuchSet) => no_set(id),
