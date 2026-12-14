@@ -109,6 +109,8 @@ struct Laid {
     cut: Cut,
     groups: Vec<Group>,
     picks: Vec<Pick>,
+    locked: Vec<i64>,
+    pins: Vec<i64>,
     plan_until: Option<i64>,
 }
 
@@ -120,6 +122,8 @@ impl Laid {
             cut: session.cut,
             groups: session.groups.clone(),
             picks: session.picks.clone(),
+            locked: session.locked.clone(),
+            pins: session.pins.clone(),
             plan_until: session.plan_until,
         }
     }
@@ -449,6 +453,25 @@ mod tests {
         send(&playback, Op::PlanUntil { track: None });
         settle().await;
         assert_eq!(runs(&playback), vec![vec![2, 3, 4]]);
+    }
+
+    #[tokio::test]
+    async fn the_mixer_lays_out_again_when_a_track_is_locked() {
+        let ids: Vec<i64> = (1..=20).collect();
+        let playback = queued(&ids);
+        let every: Vec<(i64, i64)> = (1..20).map(|k| (k, k + 1)).collect();
+        let fake = Arc::new(Fake::mixing(&every));
+        let _mixer = mixed(&playback, &fake).await;
+        assert_eq!(runs(&playback), vec![(2..=7).collect::<Vec<_>>()], "ten minutes ahead");
+        // A track put in by hand, from a device, is locked, and rendered to.
+        send(&playback, Op::Place { track: track(12), at: 11, replace: true });
+        settle().await;
+        assert!(playback.snapshot().locked.contains(&12));
+        assert_eq!(runs(&playback), vec![(2..=13).collect::<Vec<_>>()]);
+        // Pinned further on, it reaches that far.
+        send(&playback, Op::Pin { track: 15, on: true });
+        settle().await;
+        assert_eq!(runs(&playback), vec![(2..=16).collect::<Vec<_>>()]);
     }
 
     #[tokio::test]

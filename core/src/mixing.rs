@@ -248,8 +248,11 @@ pub fn lay_out(session: &Session, mut way: impl FnMut(&MixPlan, i64, Option<&Mix
             (single(queue[index + 1].id), index + 1, None)
         }
     };
-    // The row planned as far as, laid out to its end however far ahead.
+    // The row planned as far as, or the last one held by hand, whichever is
+    // further, laid out to its end however far ahead.
     let planned = session.plan_until.and_then(|track| queue.iter().skip(index).position(|queued| queued.id == track)).map(|at| index + at);
+    let held = (index..queue.len()).rev().find(|&row| session.held_by_hand(row));
+    let planned = planned.max(held);
     // Seconds from now until the row `row` ends and the next comes in.
     let mut ahead = (length(index) - session.position).max(0.0) + (index + 1..=row).map(length).sum::<f64>();
 
@@ -437,6 +440,34 @@ mod tests {
     }
 
     #[test]
+    fn lay_out_reaches_the_furthest_locked_track() {
+        let mut session = queued(&(1..=20).collect::<Vec<_>>(), 0);
+        let every: Vec<(i64, i64)> = (1..20).map(|k| (k, k + 1)).collect();
+        // Locked, pinned or picked, as far as track 12: laid out to its end.
+        session.locked = vec![12];
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=13).collect::<Vec<_>>()]);
+        session.locked.clear();
+        session.pins = vec![12];
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=13).collect::<Vec<_>>()]);
+        // The furthest of the plan and the lock wins, either way round.
+        session.pins.clear();
+        session.locked = vec![9];
+        session.plan_until = Some(11);
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=12).collect::<Vec<_>>()]);
+        session.plan_until = Some(5);
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=10).collect::<Vec<_>>()]);
+        // A lock behind the current row counts for nothing.
+        session.locked = vec![1];
+        session.plan_until = None;
+        let layout = lay_out(&session, ways(&every, &mut Vec::new()));
+        assert_eq!(tracks(&layout), vec![(2..=7).collect::<Vec<_>>()]);
+    }
+
+    #[test]
     fn a_run_grows_no_longer_than_its_cap() {
         let mut session = queued(&(1..=80).collect::<Vec<_>>(), 0);
         for track in &mut session.queue {
@@ -511,6 +542,8 @@ mod tests {
         // A segment's own stretch goes on past the horizon.
         let mut long = session.clone();
         long.queue[0].duration = Some(900);
+        // Not held by hand: the 5 the device appended is locked, and would be reached.
+        long.locked.clear();
         let layout = lay_out(&long, ways(&[(4, 5)], &mut Vec::new()));
         assert_eq!(tracks(&layout), vec![vec![2, 3, 4]], "its own, and nothing past the horizon");
         assert_eq!(cut(&layout), vec![1]);
