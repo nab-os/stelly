@@ -157,11 +157,11 @@ pub fn where_words(place: &Where, doc: &SetDoc) -> String {
         Where::Pinned { minute, used: true } => format!("pinned {}", at_words(doc, *minute)),
         Where::Pinned { minute, used: false } => format!("pinned {} · not in the set", at_words(doc, *minute)),
         Where::Plays(minute) => format!("plays {}", at_words(doc, *minute)),
-        Where::Fits(minute) => format!("fits ~{}", at_words(doc, *minute)),
+        Where::Fits(minute) => format!("not in the set · fits ~{}", at_words(doc, *minute)),
         Where::DoesntFit => "doesn't fit".into(),
         Where::Unanalysed => "not analysed for mixing".into(),
         Where::Weighing => "weighing where it fits…".into(),
-        Where::NotWeighed => "loose".into(),
+        Where::NotWeighed => "loose · not in the set".into(),
         Where::Failed(err) => err.clone(),
     }
 }
@@ -388,15 +388,15 @@ mod tests {
         let spots = gaps(&doc);
         assert_eq!(spots.len(), 3);
         let fits: Fits = Ok(Some(vec![fit(Some(0.5), Some(0.5), 0.5), fit(Some(0.8), Some(0.7), 0.75), fit(Some(0.9), None, 0.6)]));
-        assert_eq!(said(3, Some(&fits)), "fits ~23:08");
+        assert_eq!(said(3, Some(&fits)), "not in the set · fits ~23:08");
         // At the end there is nothing to mix out into: after 3, at 23:12.
         let end: Fits = Ok(Some(vec![fit(Some(0.5), None, 0.0), fit(None, None, 0.0), fit(Some(0.6), None, 0.6)]));
-        assert_eq!(said(3, Some(&end)), "fits ~23:12");
+        assert_eq!(said(3, Some(&end)), "not in the set · fits ~23:12");
         // Mixing into none of the gaps, or not analysed.
         let nowhere: Fits = Ok(Some(vec![fit(Some(0.9), None, 0.0), fit(None, Some(0.9), 0.0), fit(None, None, 0.0)]));
         assert_eq!(said(3, Some(&nowhere)), "doesn't fit");
         assert_eq!(said(3, Some(&Ok(None))), "not analysed for mixing");
-        assert_eq!(said(3, None), "loose");
+        assert_eq!(said(3, None), "loose · not in the set");
     }
 
     #[test]

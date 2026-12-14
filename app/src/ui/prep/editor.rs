@@ -104,6 +104,19 @@ pub fn at_words(doc: &SetDoc, minute: u32) -> String {
     }
 }
 
+/// The swap picker's heading for the track `to` of `doc`, called
+/// `title`: one of the person's own picks says it is theirs and where it
+/// goes when swapped out, back to the crate or out of the set.
+pub fn swap_heading(doc: &SetDoc, to: i64, title: &str) -> String {
+    let mine = doc.tracks.iter().any(|row| row.id == to && row.mine);
+    let crated = doc.crate_tracks.iter().any(|entry| entry.track == to);
+    match (mine || crated, crated) {
+        (false, _) => format!("In place of {title}"),
+        (true, true) => format!("Replacing your pick {title} — it stays in the crate"),
+        (true, false) => format!("Replacing your pick {title} — it leaves the set"),
+    }
+}
+
 /// The transition `bar` of `doc`, with its two waveforms, blend, hearing,
 /// swapping and locking.
 #[component]
@@ -188,7 +201,7 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
         if swapping() {
             SetPick {
                 opened,
-                heading: format!("In place of {to_title}"),
+                heading: swap_heading(&doc, to, &to_title),
                 place,
                 anchor,
                 chosen: move |picked: Picked| {
@@ -307,6 +320,25 @@ mod tests {
         let mut chosen = way(2, 180.0, 0.0, 0.6);
         chosen.blend = Some(Blend::Crossfade);
         SetDoc { tracks, plan: MixPlan { tracks: vec![1, 2, 3], ways: vec![chosen, way(3, 200.0, 16.0, 0.7)], ..MixPlan::default() }, ..set() }
+    }
+
+    /// Swapping out one of the person's own picks says so, and where it
+    /// goes; a drafted track is simply replaced.
+    #[test]
+    fn swapping_a_pick_says_it_stays_in_the_crate() {
+        use stelly_core::sets::{CrateEntry, SetTrack};
+        let doc = SetDoc {
+            tracks: vec![
+                SetTrack { id: 1, ..SetTrack::default() },
+                SetTrack { id: 2, mine: true, ..SetTrack::default() },
+                SetTrack { id: 3, mine: true, ..SetTrack::default() },
+            ],
+            crate_tracks: vec![CrateEntry { track: 2, anchor: None }],
+            ..SetDoc::default()
+        };
+        assert_eq!(swap_heading(&doc, 1, "Intro"), "In place of Intro");
+        assert_eq!(swap_heading(&doc, 2, "Tune"), "Replacing your pick Tune — it stays in the crate");
+        assert_eq!(swap_heading(&doc, 3, "Other"), "Replacing your pick Other — it leaves the set");
     }
 
     #[test]
