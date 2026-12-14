@@ -15,28 +15,10 @@ use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary};
-use stelly_core::sets::{starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{days_of, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 /// A Sunday to Saturday, by days since 1970-01-01, a Thursday.
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-
-/// Days since 1970-01-01 of a `YYYY-MM-DD` date.
-fn days_of(date: &str) -> Option<i64> {
-    let mut parts = date.split('-');
-    let year: i64 = parts.next()?.parse().ok()?;
-    let month: i64 = parts.next()?.parse().ok()?;
-    let day: i64 = parts.next()?.parse().ok()?;
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    // Howard Hinnant's civil-to-days.
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let of_era = year - era * 400;
-    let shifted = (month + 9) % 12;
-    let of_year = (153 * shifted + 2) / 5 + day - 1;
-    Some(era * 146_097 + of_era * 365 + of_era / 4 - of_era / 100 + of_year - 719_468)
-}
 
 /// "HH:MM" of a minute of the day, wrapping past midnight.
 fn clock(minute: i64) -> String {
@@ -265,7 +247,9 @@ pub async fn keep_as_played(name: String, plan: MixPlan) -> anyhow::Result<Strin
 /// it failed.
 type Note = (String, bool);
 
-/// The sets, newest-first as the server orders them, with "New set" above.
+/// The sets in the order the server lists them, those still to come
+/// soonest first, then those with no day, then those played, with "New
+/// set" above.
 #[component]
 pub fn SetsScreen() -> Element {
     let mut list = use_resource(move || async move { backend().sets().await.map_err(|err| failure(&err)) });

@@ -1,7 +1,7 @@
 //! Sets rendered ahead, so they are ready by the gig. One keeper renders
-//! the sets one at a time, the soonest first: those with a day by their day
-//! and start, in the slot's own time, then those without one, the one opened
-//! last first. A set is rendered run by run, one plan for each run between
+//! the sets one at a time, the soonest first: those still to come by their
+//! day and start, in the slot's own time, then those without one, the one
+//! opened last first; a set whose slot is over is not rendered. A set is rendered run by run, one plan for each run between
 //! two seams or cuts (`render_runs`), as *Start set* loads them, so what is rendered is what streams.
 //!
 //! The keeper looks at the sets when the server starts and every minute
@@ -198,24 +198,15 @@ fn spans(doc: &SetDoc) -> Vec<f64> {
         .collect()
 }
 
-/// Days since 1970-01-01 of a `YYYY-MM-DD` date.
-fn days_of(date: &str) -> Option<i64> {
-    let mut parts = date.split('-').map(|part| part.parse::<i64>().ok());
-    let (year, month, day) = (parts.next()??, parts.next()??, parts.next()??);
-    if parts.next().is_some() || !(1..=12).contains(&month) || !(1..=31).contains(&day) {
-        return None;
-    }
-    let year = if month <= 2 { year - 1 } else { year };
-    let era = year.div_euclid(400);
-    let year_of_era = year - era * 400;
-    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
-    Some(era * 146_097 + year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year - 719_468)
-}
-
 /// When a set with a day starts, unix seconds, in its slot's own offset.
 fn starts_at(doc: &SetDoc) -> Option<i64> {
-    let slot = doc.slot.as_ref()?;
-    Some(days_of(slot.date.as_deref()?)? * 86_400 + i64::from(slot.start) * 60 - i64::from(slot.utc_offset) * 60)
+    doc.slot.as_ref()?.starts_at()
+}
+
+/// Whether the set's slot is over: one played, whose renders it no longer
+/// needs ahead.
+fn has_ended(doc: &SetDoc, now: i64) -> bool {
+    doc.slot.as_ref().and_then(|slot| slot.ends_at()).is_some_and(|end| end <= now)
 }
 
 /// Whether nobody will play the set soon: it was dated over a week ago, or
@@ -227,12 +218,14 @@ fn is_stale(doc: &SetDoc, now: i64) -> bool {
     }
 }
 
-/// The sets in the order they are rendered: those with a day by their start,
-/// then the others, the one opened last first.
-fn soonest(sets: &[SetDoc]) -> Vec<&SetDoc> {
+/// The sets in the order they are rendered: those still to come by their
+/// start, then those with no day, the one opened last first, then those
+/// played, the latest first, which are not rendered.
+fn soonest(sets: &[SetDoc], now: i64) -> Vec<&SetDoc> {
     let mut order: Vec<&SetDoc> = sets.iter().collect();
     order.sort_by_key(|doc| match starts_at(doc) {
-        Some(start) => (0, start, doc.id),
+        Some(start) if !has_ended(doc, now) => (0, start, doc.id),
+        Some(start) => (2, -start, doc.id),
         None => (1, -doc.opened_at, doc.id),
     });
     order
@@ -291,7 +284,7 @@ impl Keeper {
             }
         }
 
-        let order = soonest(sets);
+        let order = soonest(sets, now);
         let keys = |wanted: &dyn Fn(&SetDoc) -> bool| -> HashSet<String> {
             order
                 .iter()
@@ -302,7 +295,7 @@ impl Keeper {
         };
         renders.ranks(keys(&|doc| is_stale(doc, now)), keys(&|doc| is_upcoming(doc, now)));
 
-        for doc in order.into_iter().filter(|doc| !is_stale(doc, now)) {
+        for doc in order.into_iter().filter(|doc| !is_stale(doc, now) && !has_ended(doc, now)) {
             let Some(kept) = self.kept.get_mut(&doc.id) else { continue };
             for run in kept.runs.iter_mut().filter(|run| !run.done && run.retry_at <= now) {
                 let Some(request) = &run.request else { continue };
@@ -573,6 +566,23 @@ mod tests {
         assert!(!asked.contains(&vec![10, 11]) && !asked.contains(&vec![20, 21]));
         let stale = renders.stale.lock().unwrap().clone();
         assert_eq!(stale, HashSet::from(["[10, 11]".to_string(), "[20, 21]".to_string()]));
+    }
+
+    #[tokio::test]
+    async fn a_set_whose_slot_is_over_is_not_rendered() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        // Played last night, 22:00 to 02:00; and one with no day.
+        let sets = vec![set(1, &[10, 11], Some("2027-01-14"), NOW), set(2, &[20, 21], None, NOW - 50)];
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(*renders.asked.lock().unwrap(), vec![vec![20, 21]], "the played one is passed over");
+        renders.finish(&[20, 21]);
+        assert!(!keeper.tick(&renders, &sets, NOW).await, "and not asked after");
+        let order: Vec<i64> = soonest(&[set(3, &[1], Some("2027-01-10"), 0), set(1, &[1], Some("2027-01-14"), 0), set(2, &[1], None, 0), set(4, &[1], Some("2027-01-20"), 0)], NOW)
+            .iter()
+            .map(|doc| doc.id)
+            .collect();
+        assert_eq!(order, vec![4, 2, 1, 3], "to come, no day, then played, the latest first");
     }
 
     #[tokio::test]

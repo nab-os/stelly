@@ -639,7 +639,7 @@ impl Hub {
 
     /// A person's sets and saved mixes, see `mixes::sets`.
     pub async fn sets(&self, user_id: i64) -> Result<Vec<stelly_core::api::SetSummary>> {
-        self.db.read(move |conn| crate::mixes::sets(conn, user_id)).await
+        self.db.read(move |conn| crate::mixes::sets(conn, user_id, likes::now())).await
     }
 
     /// One of a person's sets, `None` when they have no such one.

@@ -42,11 +42,22 @@ impl Slot {
         }
     }
 
+    /// When the slot starts, unix seconds, in its own offset; `None`
+    /// without a day.
+    pub fn starts_at(&self) -> Option<i64> {
+        Some(days_of(self.date.as_deref()?)? * 86_400 + i64::from(self.start) * 60 - i64::from(self.utc_offset) * 60)
+    }
+
+    /// When the slot ends, unix seconds; `None` without a day.
+    pub fn ends_at(&self) -> Option<i64> {
+        Some(self.starts_at()? + i64::from(self.length()) * 60)
+    }
+
     /// Minutes into the slot at the unix time `unix` (seconds), or `None`
     /// before it starts, after it ends, or when the slot has no valid day
     /// to count from.
     pub fn minute_at(&self, unix: i64) -> Option<u32> {
-        let days = days_from_date(self.date.as_deref()?)?;
+        let days = days_of(self.date.as_deref()?)?;
         self.minute_from(days, unix)
     }
 
@@ -78,7 +89,7 @@ impl Slot {
         let starts_of = |days: i64| days * 86_400 + i64::from(self.start) * 60 - i64::from(self.utc_offset) * 60;
         let length = i64::from(self.length()) * 60;
         let start = match self.date.as_deref() {
-            Some(date) => starts_of(days_from_date(date)?),
+            Some(date) => starts_of(days_of(date)?),
             None => {
                 let today = (unix + i64::from(self.utc_offset) * 60).div_euclid(86_400);
                 let away = |start: i64| (start - unix).max(unix - start - length).max(0);
@@ -90,7 +101,7 @@ impl Slot {
 }
 
 /// Days since 1970-01-01 of a `YYYY-MM-DD` date, `None` when it is not one.
-fn days_from_date(date: &str) -> Option<i64> {
+pub fn days_of(date: &str) -> Option<i64> {
     let mut parts = date.split('-');
     let year: i64 = parts.next()?.parse().ok()?;
     let month: i64 = parts.next()?.parse().ok()?;
@@ -320,7 +331,7 @@ impl SetDoc {
                     if u32::from(slot.start) >= DAY_MINUTES || u32::from(slot.end) >= DAY_MINUTES {
                         return Err("a slot's times are within a day");
                     }
-                    if slot.date.as_deref().is_some_and(|date| days_from_date(date).is_none()) {
+                    if slot.date.as_deref().is_some_and(|date| days_of(date).is_none()) {
                         return Err("a slot's date is YYYY-MM-DD");
                     }
                 }
@@ -674,11 +685,20 @@ mod tests {
     }
 
     #[test]
+    fn a_slot_starts_and_ends_at_unix_times() {
+        let slot = Slot { date: Some("2026-12-14".into()), start: 23 * 60, end: 2 * 60, utc_offset: 60 };
+        let start = days_of("2026-12-14").unwrap() * 86_400 + 22 * 3600;
+        assert_eq!(slot.starts_at(), Some(start));
+        assert_eq!(slot.ends_at(), Some(start + 3 * 3600));
+        assert_eq!(Slot { date: None, ..slot }.starts_at(), None);
+    }
+
+    #[test]
     fn a_slot_crossing_midnight_lasts_until_the_next_day() {
         let slot = Slot { date: Some("2026-12-14".into()), start: 23 * 60, end: 2 * 60, utc_offset: 60 };
         assert_eq!(slot.length(), 180);
         // 2026-12-15 00:30 at UTC+1 is 2026-12-14 23:30 UTC.
-        let midnight = days_from_date("2026-12-15").unwrap() * 86_400;
+        let midnight = days_of("2026-12-15").unwrap() * 86_400;
         let half_past = midnight + 30 * 60 - 60 * 60;
         assert_eq!(slot.minute_at(half_past), Some(90));
         assert_eq!(slot.minute_at(half_past - 3 * 3600), None);

@@ -316,18 +316,19 @@ fn summary(doc: &SetDoc) -> SetSummary {
     }
 }
 
-/// Every set of `user_id`'s, old saved mixes among them: those with a day
-/// soonest first, then the rest, the newest first.
-pub fn sets(conn: &mut SqliteConnection, user_id: i64) -> Result<Vec<SetSummary>> {
+/// Every set of `user_id`'s at `now` (unix seconds), old saved mixes among
+/// them: those still to come, or on, soonest first; then those with no
+/// day, the newest first; then those played, the latest first.
+pub fn sets(conn: &mut SqliteConnection, user_id: i64, now: i64) -> Result<Vec<SetSummary>> {
     let rows: Vec<SetRow> = set_rows!().filter(mixes::user_id.eq(user_id)).load(conn)?;
     let mut docs = rows.into_iter().map(SetRow::doc).collect::<Result<Vec<_>>>()?;
-    // A day and a start, which sort as text; no day goes after every day.
-    let when = |doc: &SetDoc| doc.slot.as_ref().and_then(|slot| slot.date.clone().map(|date| (date, slot.start)));
-    docs.sort_by(|a, b| match (when(a), when(b)) {
-        (Some(a), Some(b)) => a.cmp(&b),
-        (Some(_), None) => std::cmp::Ordering::Less,
-        (None, Some(_)) => std::cmp::Ordering::Greater,
-        (None, None) => (b.created_at, b.id).cmp(&(a.created_at, a.id)),
+    docs.sort_by_key(|doc| {
+        let slot = doc.slot.as_ref();
+        match (slot.and_then(|slot| slot.starts_at()), slot.and_then(|slot| slot.ends_at())) {
+            (Some(start), Some(end)) if end > now => (0, start, 0),
+            (Some(start), _) => (2, -start, -doc.id),
+            _ => (1, -doc.created_at, -doc.id),
+        }
     });
     Ok(docs.iter().map(summary).collect())
 }
@@ -630,6 +631,9 @@ mod tests {
         doc
     }
 
+    /// 2026-12-15 12:00 UTC.
+    const NOW: i64 = 1_797_336_000;
+
     fn dated(date: &str) -> Option<Slot> {
         Some(Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 60 })
     }
@@ -644,7 +648,7 @@ mod tests {
         assert_eq!(doc.tracks.iter().map(|t| (t.id, t.mine, t.open)).collect::<Vec<_>>(), [(7, true, false), (8, true, false), (9, true, false)]);
         assert_eq!(doc.plan.ways.len(), 2);
         assert!(set(conn, 2, saved.id).unwrap().is_none(), "nobody else's");
-        let listed = sets(conn, 1).unwrap();
+        let listed = sets(conn, 1, NOW).unwrap();
         assert_eq!((listed[0].tracks, listed[0].slot.clone()), (3, None));
     }
 
@@ -706,15 +710,17 @@ mod tests {
     }
 
     #[test]
-    fn sets_are_listed_soonest_first_then_undated() {
+    fn sets_are_listed_to_come_then_undated_then_played() {
         let conn = &mut conn();
         let undated_old = save(conn, 1, &mix("old mix", &[1, 2]), 10).unwrap();
         let later = new_set(conn, 1, "later", dated("2026-12-20"), Shape::default(), 20).unwrap();
         let undated_new = new_set(conn, 1, "undated new", None, Shape::default(), 30).unwrap();
         let sooner = new_set(conn, 1, "sooner", dated("2026-12-18"), Shape::default(), 40).unwrap();
-        let ids: Vec<i64> = sets(conn, 1).unwrap().into_iter().map(|s| s.id).collect();
-        assert_eq!(ids, [sooner.id, later.id, undated_new.id, undated_old.id]);
-        assert!(sets(conn, 2).unwrap().is_empty());
+        let played = new_set(conn, 1, "played", dated("2026-12-10"), Shape::default(), 50).unwrap();
+        let played_last = new_set(conn, 1, "played last", dated("2026-12-13"), Shape::default(), 60).unwrap();
+        let ids: Vec<i64> = sets(conn, 1, NOW).unwrap().into_iter().map(|s| s.id).collect();
+        assert_eq!(ids, [sooner.id, later.id, undated_new.id, undated_old.id, played_last.id, played.id]);
+        assert!(sets(conn, 2, NOW).unwrap().is_empty());
     }
 
     #[test]
