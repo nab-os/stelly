@@ -250,15 +250,26 @@ pub fn request_words(session: &Session, position: f64, now: Option<f64>, at: usi
     words
 }
 
+/// The set Live offers to start: the one `open` in Prep, unless it is the
+/// set `playing` here and has not ended.
+pub fn offers_start(open: Option<i64>, playing: Option<&Playing>) -> Option<i64> {
+    open.filter(|id| !playing.is_some_and(|set| set.id == *id && !set.ended))
+}
+
 /// The Live tab.
 #[component]
 pub fn Live() -> Element {
     let player = use_context::<Player>();
     let session = player.session();
+    let open = offers_start(super::prep::OPEN_SET(), player.set.read().as_ref());
     let Some(playing) = session.current().cloned() else {
         return rsx! {
             div { class: "live",
-                p { class: "muted dj-empty", "Nothing is playing. Queue something, then come back here to play and steer it." }
+                if let Some(id) = open {
+                    StartHere { key: "{id}", id, idle: true }
+                } else {
+                    p { class: "muted dj-empty", "Nothing is playing. Queue something, then come back here to play and steer it." }
+                }
             }
         };
     };
@@ -269,6 +280,9 @@ pub fn Live() -> Element {
         div { class: "live",
             if player.set.read().is_some() {
                 SetBar {}
+            }
+            if let Some(id) = open {
+                StartHere { key: "{id}", id, idle: false }
             }
             div { class: "live-decks",
                 // In lists of one: a deck's hooks are its track's.
@@ -301,6 +315,67 @@ pub fn Live() -> Element {
             } else {
                 ComingUpList {}
                 LiveControls {}
+            }
+        }
+    }
+}
+
+/// *Start this set*, for set `id`, the one open in Prep, as Library →
+/// Sets starts it, see `sets::start_noted`: asking first when it would
+/// replace a queue, and showing it here once started. `idle` when nothing
+/// plays, where it is the one thing to do and drawn so.
+#[component]
+fn StartHere(id: i64, idle: bool) -> Element {
+    let player = use_context::<Player>();
+    let library = use_context::<super::library::Library>();
+    let doc = use_resource(move || async move { backend().set(id).await.ok() });
+    let mut asking = use_signal(|| false);
+    let note = use_signal(|| None::<(i64, super::sets::Note)>);
+    let Some(Some(doc)) = doc.read().clone() else { return rsx! {} };
+    let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
+    let name = doc.name.clone();
+    let start = move || super::sets::start_noted(player, library, id, note);
+
+    rsx! {
+        section { class: if idle { "live-start idle" } else { "live-start" },
+            if idle {
+                p { class: "muted", "Nothing is playing." }
+            }
+            if doc.tracks.is_empty() {
+                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: draft it in Prep, then start it here." }
+            } else {
+                div { class: "live-start-row",
+                    span { class: "card-label", if idle { "ready" } else { "open in Prep" } }
+                    span { class: "title ellipsis", "{name}" }
+                    button {
+                        class: if idle { "live-btn primary" } else { "live-btn" },
+                        title: "play the set from where the clock says",
+                        disabled: asking() || said.as_ref().is_some_and(|(_, failed)| !failed),
+                        onclick: move |_| {
+                            if super::sets::asks_first(player) {
+                                asking.set(true);
+                            } else {
+                                start();
+                            }
+                        },
+                        "Start this set"
+                    }
+                }
+                if asking() {
+                    super::sets::ReplaceAsk {
+                        name: name.clone(),
+                        start: move |_| {
+                            asking.set(false);
+                            start();
+                        },
+                        cancel: move |_| asking.set(false),
+                    }
+                }
+            }
+            match said {
+                Some((words, true)) => rsx! { p { class: "live-said error", "{words}" } },
+                Some((words, false)) => rsx! { p { class: "muted live-said", "{words}" } },
+                None => rsx! {},
             }
         }
     }
@@ -620,6 +695,18 @@ fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Live offers to start the set open in Prep unless it is the one
+    /// started and still playing; an ended one can be started again.
+    #[test]
+    fn the_open_set_is_offered_unless_it_plays() {
+        let playing = |id, ended| Playing { id, ended, ..Playing::default() };
+        assert_eq!(offers_start(None, None), None, "no set open");
+        assert_eq!(offers_start(Some(3), None), Some(3));
+        assert_eq!(offers_start(Some(3), Some(&playing(3, false))), None, "it is playing");
+        assert_eq!(offers_start(Some(3), Some(&playing(3, true))), Some(3), "it ended");
+        assert_eq!(offers_start(Some(3), Some(&playing(5, false))), Some(3), "another set plays");
+    }
 
     #[test]
     fn editing_the_saved_set_changes_nothing_heard() {

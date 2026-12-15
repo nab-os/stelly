@@ -279,7 +279,7 @@ pub async fn keep_as_played(name: String, plan: MixPlan) -> anyhow::Result<Strin
 
 /// What became of the last thing done with a set: what to say, and whether
 /// it failed.
-type Note = (String, bool);
+pub type Note = (String, bool);
 
 /// The sets in the order the server lists them, those still to come
 /// soonest first, then those with no day, then those played, with "New
@@ -338,6 +338,32 @@ fn replace_words(name: &str) -> String {
     format!("Replace what's playing with “{name}”?")
 }
 
+/// Whether starting a set now asks first, see `asks_before_starting`.
+pub fn asks_first(player: Player) -> bool {
+    asks_before_starting(player.queue.peek().len())
+}
+
+/// Starts set `id` as *Start set* does, see `start_set`, saying on `note`
+/// "starting…", then why not when it can't.
+pub fn start_noted(player: Player, library: Library, id: i64, mut note: Signal<Option<(i64, Note)>>) {
+    note.set(Some((id, ("starting…".into(), false))));
+    start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+}
+
+/// What *Start set* asks before it replaces the queue: replace and start,
+/// or never mind.
+#[component]
+pub fn ReplaceAsk(name: String, start: EventHandler<()>, cancel: EventHandler<()>) -> Element {
+    let words = replace_words(&name);
+    rsx! {
+        div { class: "actions",
+            span { class: "muted", "{words}" }
+            button { class: "chip", onclick: move |_| start.call(()), "replace and start" }
+            button { class: "chip", onclick: move |_| cancel.call(()), "never mind" }
+        }
+    }
+}
+
 /// Rename a set: the edit is made against the revision it has now.
 async fn rename(id: i64, name: String) -> anyhow::Result<()> {
     let doc = backend().set(id).await?;
@@ -370,12 +396,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
         }
     };
 
-    let start_now = move || {
-        let mut note = note;
-        note.set(Some((id, ("starting…".into(), false))));
-        start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
-    };
-    let replace = replace_words(&set.name);
+    let start_now = move || start_noted(player, library, id, note);
 
     rsx! {
         li { class: "set-item",
@@ -388,7 +409,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     class: "chip",
                     title: "play the set in Live, from where the clock says",
                     onclick: move |_| {
-                        if asks_before_starting(player.queue.peek().len()) {
+                        if asks_first(player) {
                             asking.set(Some(Asking::Start));
                         } else {
                             start_now();
@@ -447,17 +468,13 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     }
                 },
                 Some(Asking::Start) => rsx! {
-                    div { class: "actions",
-                        span { class: "muted", "{replace}" }
-                        button {
-                            class: "chip",
-                            onclick: move |_| {
-                                asking.set(None);
-                                start_now();
-                            },
-                            "replace and start"
-                        }
-                        button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
+                    ReplaceAsk {
+                        name: set.name.clone(),
+                        start: move |_| {
+                            asking.set(None);
+                            start_now();
+                        },
+                        cancel: move |_| asking.set(None),
                     }
                 },
                 Some(Asking::Delete) => rsx! {
