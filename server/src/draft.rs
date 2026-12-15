@@ -1458,6 +1458,65 @@ mod tests {
 
     /// An edit that puts a track in or takes one out plans the ways it
     /// dropped in the same edit, through `mixes::edit_set`.
+    /// Prep's swap picker asks `/api/mix/between` at the run's tempo for a
+    /// track to swap in between two rows inside a run. Each bridge it
+    /// answers is the pair of ways the set plans once the track is swapped
+    /// in, and it is rated as the timeline rates those two transitions,
+    /// the best rated first: what it said is what the timeline then shows.
+    #[test]
+    fn a_swap_is_weighed_as_the_set_then_plans_it() {
+        use stelly_core::mixing::{bridge_level, level};
+        let (mix, ids) = library(400);
+        let scale = bridges::Scales::default().of(&mix);
+        let doc = drafted(&mix, &ids, &set(90, Shape::Steady));
+        // A row deep in a run, its run starting at another tempo than the
+        // row before it plays at its own, with a row after it.
+        let bpm = |id: i64| mix.track(id).and_then(|track| track.bpm()).unwrap();
+        let rows: Vec<usize> = (2..doc.tracks.len() - 1)
+            .filter(|&row| way_into(&doc, row - 1).is_some() && way_into(&doc, row).is_some())
+            .filter(|&row| {
+                let first = doc.run_first(row - 1).unwrap();
+                (bpm(first) / bpm(doc.tracks[row - 1].id) - 1.0).abs() > 0.01
+            })
+            .collect();
+        assert!(!rows.is_empty(), "a row inside a run held off its track's own tempo");
+        let mut weighed = 0;
+        for row in rows.into_iter().take(3) {
+            let (from, swapped, to) = (doc.tracks[row - 1].id, doc.tracks[row].id, doc.tracks[row + 1].id);
+            let tempo = Some(bpm(doc.run_first(row - 1).unwrap()));
+            let ask = bridges::Ask {
+                from: Some(from),
+                to: Some(to),
+                stretch: SET_STRETCH,
+                tempo,
+                limit: 8,
+                except: doc.tracks.iter().map(|row| row.id).collect(),
+                only: None,
+            };
+            let found = bridges::between(&mix, scale, &ask).unwrap();
+            let levels: Vec<_> = found.iter().map(bridge_level).collect();
+            assert!(levels.windows(2).all(|pair| pair[0] <= pair[1]), "best rated first: {levels:?}");
+            for bridge in &found {
+                // Swapped in as the server does it: put in, the old one
+                // taken out, each edit's dropped ways planned again.
+                let mut after = doc.clone();
+                for edit in [SetEdit::Place { track: bridge.track_id, at: row }, SetEdit::Remove { track: swapped }] {
+                    let before = after.clone();
+                    after.apply(edit).unwrap();
+                    fill_dropped(&mix, scale, &before, &mut after);
+                }
+                let at = after.tracks.iter().position(|row| row.id == bridge.track_id).unwrap();
+                let (into, out) = (way_into(&after, at).cloned(), way_into(&after, at + 1).cloned());
+                assert_eq!(bridge.into, into, "the way into {}", bridge.track_id);
+                assert_eq!(bridge.out, out, "the way out of {}", bridge.track_id);
+                let worse = [&into, &out].into_iter().flatten().map(|way| level(Some(way), None)).max();
+                assert_eq!(Some(bridge_level(bridge)), worse);
+                weighed += 1;
+            }
+        }
+        assert!(weighed >= 5, "only {weighed} bridges weighed");
+    }
+
     #[test]
     fn an_edit_plans_the_ways_it_dropped() {
         use crate::mixes::{edit_set, Saved};

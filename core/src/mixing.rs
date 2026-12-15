@@ -34,7 +34,7 @@
 //! that does not is set aside, kept for when it fits again, and the two
 //! are mixed or cut as though there were none.
 
-use crate::api::{MixPlan, MixWay};
+use crate::api::{MixBridge, MixPlan, MixWay};
 use crate::session::{GroupKind, Session, MIX_JOINED_UP_TO};
 use serde::{Deserialize, Serialize};
 
@@ -51,8 +51,9 @@ pub const UNKNOWN_LENGTH: f64 = 240.0;
 /// as a mix carried on that has grown too long is, see `MIX_JOINED_UP_TO`.
 pub const RUN_UP_TO: usize = MIX_JOINED_UP_TO;
 
-/// How a transition is rated, for the listener: how sure it is to sound right.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How a transition is rated, for the listener: how sure it is to sound
+/// right. In order, the better first.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Level {
     Smooth,
     Ok,
@@ -90,6 +91,15 @@ pub fn level_of_score(score: f64) -> Level {
     } else {
         Level::Risky
     }
+}
+
+/// How a track put between two is rated: as the timeline rates the two
+/// transitions it makes once there, each by `level`, the weaker of its way
+/// in and its way out. A bridge's own score is their geometric mean, which
+/// a great way in lifts over a risky way out; this does not. With neither
+/// way it is cut in and out, risky.
+pub fn bridge_level(bridge: &MixBridge) -> Level {
+    [&bridge.into, &bridge.out].into_iter().flatten().map(|way| level(Some(way), None)).max().unwrap_or(Level::Risky)
 }
 
 /// Why a transition is only ok or risky, in a few words, when something
@@ -355,6 +365,25 @@ mod tests {
         assert_eq!(level(Some(&scored(0.9, 1.0, None)), Some(CutWhy::Tempo)), Level::Risky);
         assert_eq!((level_of_score(0.5), level_of_score(0.35), level_of_score(0.34)), (Level::Smooth, Level::Ok, Level::Risky));
         assert_eq!(level(None, Some(CutWhy::RenderFailed)), Level::Risky);
+    }
+
+    /// The real case: a great way in and a way out scoring risky made one
+    /// "ok" score, then a risky transition on the timeline once placed.
+    #[test]
+    fn a_bridge_is_rated_by_its_weaker_way_as_the_timeline_rates_each() {
+        let bridge = |into: Option<f64>, out: Option<f64>| MixBridge {
+            track_id: 9,
+            into: into.map(|score| scored(score, 1.0, Some(0))),
+            out: out.map(|score| scored(score, 1.0 / 0.947, Some(2))),
+            score: 0.0,
+        };
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.25))), Level::Risky);
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.4))), Level::Ok);
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.55))), Level::Smooth);
+        assert_eq!(bridge_level(&bridge(Some(0.4), None)), Level::Ok, "one side only, at an end");
+        assert_eq!(bridge_level(&bridge(None, None)), Level::Risky, "no way at all is a cut");
+        let way = bridge(Some(0.6), Some(0.25)).out.unwrap();
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.25))), level(Some(&way), None));
     }
 
     #[test]

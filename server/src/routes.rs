@@ -1238,6 +1238,9 @@ struct BetweenQuery {
     to: Option<i64>,
     #[serde(default = "default_stretch")]
     stretch: f64,
+    /// The tempo both ways are weighed at, a run's held at its first
+    /// track's; each at its own playing track's without.
+    tempo: Option<f64>,
     #[serde(default = "default_ways")]
     limit: usize,
     /// Tracks not to suggest, by id, separated by commas: the mix's own and
@@ -1268,6 +1271,7 @@ async fn mix_between(
         from: query.from,
         to: query.to,
         stretch: query.stretch,
+        tempo: query.tempo.filter(|tempo| tempo.is_finite() && *tempo > 0.0),
         limit: query.limit.min(200),
         except: ids(&query.except).into_iter().collect(),
         only: query.only.as_deref().map(ids),

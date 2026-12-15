@@ -5,9 +5,10 @@
 //!
 //! The picker lists the tracks the server finds going best between the
 //! spot's neighbours, `/api/mix/between`: each with its cover, its title and
-//! artist, how its tempo and key move on the way in and the way out, the
-//! score of each way and the two as one, and the way in to hear, see
-//! `mix_preview`. Under them, a search over the space by title, each track
+//! artist, how its tempo and key move on the way in and the way out, each
+//! weighed at the tempo of the run it would play in and rated as the
+//! timeline rates it once the track is in, the track rated by the weaker,
+//! and the way in to hear, see `mix_preview`. Under them, a search over the space by title, each track
 //! found weighed there too, or said not to mix there. In a mix, choosing one
 //! puts it in by its two ways, the rest of the mix as it was, rendered and
 //! landed as every edit of a mix is, see `mix_edit::fill`. Anywhere else the
@@ -35,6 +36,7 @@ use crate::api::{MixBrief, MixBridge, MixWay, SpaceSort, TrackMeta};
 use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
+use stelly_core::mixing::{bridge_level, level, level_why, Level};
 
 /// Where a track picked goes: into the queue at a spot of a segment, or
 /// handed to whoever opened the picker, Prep's editor.
@@ -171,16 +173,16 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
     let mut query = use_signal(String::new);
 
     let asked = opened.clone();
-    let ranked = use_resource(use_reactive!(|asked| async move { ranked(&asked).await }));
+    let ranked = use_resource(use_reactive!(|asked, anchor| async move { ranked(&asked, anchor).await }));
     let asked = opened.clone();
-    let found = use_resource(use_reactive!(|asked| {
+    let found = use_resource(use_reactive!(|asked, anchor| {
         let text = query.read().trim().to_string();
         async move {
             if text.chars().count() < 2 {
                 return Ok(None);
             }
             tokio::time::sleep(super::DEBOUNCE).await;
-            searched(&asked, &text).await.map(Some)
+            searched(&asked, &text, anchor).await.map(Some)
         }
     }));
 
@@ -305,7 +307,7 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
     let into_line = into.as_ref().map(|way| way_line("in", way, ends.from.as_deref(), camelot.as_deref()));
     let out_line = out.as_ref().map(|way| way_line("out", way, camelot.as_deref(), ends.to.as_deref()));
     let lost = [&into, &out].into_iter().flatten().any(|way| drops_note(way.drop_lands, way.cuts_drop).is_some_and(|(_, lost)| lost));
-    let level = stelly_core::mixing::level_of_score(bridge.as_ref().map_or(0.0, |bridge| bridge.score));
+    let level = rated(bridge.as_ref());
     let from = opened.from;
     let onward = onward_words(onward);
 
@@ -343,7 +345,7 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                 }
             }
             if fits {
-                span { class: "mix-next-score {level_class(level)}", title: "how well it goes here, both ways as one", "{level_words(level)}" }
+                span { class: "mix-next-score {level_class(level)}", title: "how it goes here, as the weaker of its way in and its way out", "{level_words(level)}" }
             }
             div { class: "row-actions",
                 if let (Some(from), Some(way)) = (from, into.clone().filter(|_| fits)) {
@@ -418,9 +420,16 @@ fn headings(spot: Spot, opened: &Opening, title: impl Fn(i64) -> String) -> (Str
     (heading, place)
 }
 
-/// One way as a line: "in · -2.0% tempo · 5A → 6A (1 step)".
+/// One way as a line: "in · -2.0% tempo · 5A → 6A (1 step)", and how the
+/// timeline will rate it once the track is in when not smooth, "· ok" or
+/// "· risky: key clash".
 fn way_line(side: &str, way: &MixWay, from: Option<&str>, to: Option<&str>) -> String {
-    [Some(side.to_string()), tempo_change(way.ratio), key_move(from, to, way.key_steps)]
+    let rated = match (level(Some(way), None), level_why(Some(way), None)) {
+        (Level::Smooth, _) => None,
+        (rating, Some(why)) => Some(format!("{}: {why}", level_words(rating))),
+        (rating, None) => Some(level_words(rating).to_string()),
+    };
+    [Some(side.to_string()), tempo_change(way.ratio), key_move(from, to, way.key_steps), rated]
         .into_iter()
         .flatten()
         .collect::<Vec<_>>()
@@ -452,14 +461,26 @@ fn weighed_sides(opened: &Opening, analysed: &[i64]) -> Option<Opening> {
     (from.is_some() || to.is_some()).then(|| Opening { from, to, ..opened.clone() })
 }
 
-/// The best bridges for the spot, with the rows and keys of their tracks
-/// and the neighbours' keys.
-async fn ranked(opened: &Opening) -> Result<(Vec<Candidate>, Ends), String> {
+/// The tempo a track put in the spot plays at, which both its ways are
+/// weighed at, as the set or mix plans them once it is in: that of
+/// `anchor`, the first track of the run the track before is in, else that
+/// track's own. None when neither is known, each way then weighed at the
+/// tempo of the track it leaves.
+async fn run_tempo(opened: &Opening, anchor: Option<i64>) -> Option<f64> {
+    let id = anchor.or(opened.from)?;
+    backend().mix_briefs(vec![id]).await.ok()?.into_iter().find(|brief| brief.track_id == id)?.bpm
+}
+
+/// The best bridges for the spot, at the tempo of the run there, see
+/// `run_tempo`, with the rows and keys of their tracks and the neighbours'
+/// keys.
+async fn ranked(opened: &Opening, anchor: Option<i64>) -> Result<(Vec<Candidate>, Ends), String> {
     let Some(weighing) = weighed(opened).await else {
         return Ok((Vec::new(), Ends { unweighed: true, ..Ends::default() }));
     };
+    let tempo = run_tempo(opened, anchor).await;
     let bridges = backend()
-        .mix_between(weighing.from, weighing.to, SHOWN, &weighing.except, None)
+        .mix_between(weighing.from, weighing.to, tempo, SHOWN, &weighing.except, None)
         .await
         .map_err(|err| format!("{err:#}"))?;
     let ids: Vec<i64> = bridges.iter().map(|bridge| bridge.track_id).collect();
@@ -468,9 +489,10 @@ async fn ranked(opened: &Opening) -> Result<(Vec<Candidate>, Ends), String> {
     Ok((candidates(&ids, rows, &keys, bridges, &weighing), ends(&weighing, &keys)))
 }
 
-/// The tracks a search of the space finds, each weighed at the spot, when
-/// there is anything either side to weigh it against.
-async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends), String> {
+/// The tracks a search of the space finds, each weighed at the spot as
+/// `ranked` weighs them, when there is anything either side to weigh it
+/// against.
+async fn searched(opened: &Opening, text: &str, anchor: Option<i64>) -> Result<(Vec<Candidate>, Ends), String> {
     let found = backend().space_search(text, SpaceSort::Rank, false, FOUND).await.map_err(|err| format!("{err:#}"))?;
     super::remember(&found.tracks);
     let ids: Vec<i64> = found.tracks.iter().map(|track| track.track_id).collect();
@@ -494,7 +516,8 @@ async fn searched(opened: &Opening, text: &str) -> Result<(Vec<Candidate>, Ends)
             .collect();
         return Ok((unweighed, Ends { unweighed: true, ..Ends::default() }));
     };
-    let asked = backend().mix_between(weighing.from, weighing.to, ids.len(), &[], Some(&ids));
+    let tempo = run_tempo(opened, anchor).await;
+    let asked = backend().mix_between(weighing.from, weighing.to, tempo, ids.len(), &[], Some(&ids));
     let (asked, keys) = futures_util::future::join(asked, briefs(&weighing, ids.clone())).await;
     let bridges: HashMap<i64, MixBridge> =
         asked.map_err(|err| format!("{err:#}"))?.into_iter().map(|bridge| (bridge.track_id, bridge)).collect();
@@ -566,10 +589,17 @@ fn against_curve(energy: Option<f32>, curve: f32) -> Option<&'static str> {
     })
 }
 
-/// `list` with the tracks near the curve's energy `curve` first, each
-/// part in the order it was in, which is how well they mix.
+/// How a candidate is rated, as the timeline rates its two transitions
+/// once it is in, see `mixing::bridge_level`; risky with no way at all.
+fn rated(bridge: Option<&MixBridge>) -> Level {
+    bridge.map_or(Level::Risky, bridge_level)
+}
+
+/// `list` by how it is rated, then with the tracks near the curve's energy
+/// `curve` first, each part in the order it was in, which is how well they
+/// mix.
 fn by_curve(list: &mut [Candidate], curve: f32) {
-    list.sort_by_key(|candidate| against_curve(candidate.energy, curve) != Some("near the curve"));
+    list.sort_by_key(|candidate| (rated(candidate.bridge.as_ref()), against_curve(candidate.energy, curve) != Some("near the curve")));
 }
 
 /// Why track `id` cannot go in the spot, weighed there as `bridge`; `None`
@@ -607,6 +637,21 @@ mod tests {
         assert_eq!(way_line("in", &way(5), Some("5A"), Some("6A")), "in · -2.0% tempo · 5A → 6A (1 step)");
         let bare = MixWay { ratio: 1.0, key_steps: None, ..way(5) };
         assert_eq!(way_line("out", &bare, None, None), "out · same tempo");
+    }
+
+    /// Each way says how the timeline will rate it once the track is in,
+    /// when not smooth, and the row is rated by the weaker: the real case,
+    /// a way in at the same tempo and a risky way out made one "ok".
+    #[test]
+    fn a_candidate_is_rated_as_the_timeline_rates_its_two_transitions() {
+        let out = MixWay { score: 0.25, ratio: 1.0 / 0.947, key_steps: Some(2), ..way(2) };
+        assert_eq!(way_line("out", &out, Some("7B"), Some("9B")), "out · -5.3% tempo · 7B → 9B (2 steps) · risky: tempo \u{2212}5%");
+        let ok = MixWay { score: 0.4, ..way(2) };
+        assert_eq!(way_line("in", &ok, Some("5A"), Some("6A")), "in · -2.0% tempo · 5A → 6A (1 step) · ok");
+        let into = MixWay { score: 0.6, ratio: 1.0, ..way(7) };
+        let bridge = MixBridge { track_id: 7, into: Some(into), out: Some(out), score: (0.6f64 * 0.25).sqrt() };
+        assert_eq!(rated(Some(&bridge)), Level::Risky);
+        assert_eq!(rated(None), Level::Risky);
     }
 
     #[test]
@@ -649,10 +694,18 @@ mod tests {
         assert_eq!(against_curve(Some(0.8), 0.55), Some("above the curve"));
         assert_eq!(against_curve(Some(0.3), 0.55), Some("below the curve"));
         assert_eq!(against_curve(None, 0.55), None);
-        let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: None, refused: None, energy };
+        let bridge = |id: i64, score: f64| MixBridge { track_id: id, into: Some(MixWay { score, ..way(id) }), out: Some(MixWay { score, ..way(2) }), score };
+        let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, 0.6)), refused: None, energy };
         let mut list = vec![candidate(1, Some(0.9)), candidate(2, Some(0.55)), candidate(3, None), candidate(4, Some(0.45))];
         by_curve(&mut list, 0.5);
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 4, 1, 3]);
+        // The rating comes first: near the curve does not lift a risky one
+        // over one that mixes.
+        let risky = Candidate { bridge: Some(bridge(5, 0.2)), ..candidate(5, Some(0.5)) };
+        let ok = Candidate { bridge: Some(bridge(6, 0.4)), ..candidate(6, Some(0.9)) };
+        let mut list = vec![risky, ok, candidate(7, Some(0.1))];
+        by_curve(&mut list, 0.5);
+        assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![7, 6, 5]);
     }
 
     #[test]

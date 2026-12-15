@@ -757,11 +757,13 @@ impl Remote {
     /// The tracks that go between `from` and `to` in a mix, the best `limit`
     /// first, leaving out `except`; or, given `only`, how well each of those
     /// goes there, a track with no mix analysis left out. A side may be
-    /// none, for the start or the end of a mix, but not both.
+    /// none, for the start or the end of a mix, but not both. With `tempo`,
+    /// both ways are weighed at it, the tempo of the run they are in.
     pub async fn mix_between(
         &self,
         from: Option<i64>,
         to: Option<i64>,
+        tempo: Option<f64>,
         limit: usize,
         except: &[i64],
         only: Option<&[i64]>,
@@ -776,6 +778,9 @@ impl Remote {
         }
         if let Some(only) = only {
             path.push_str(&format!("&only={}", list(only)));
+        }
+        if let Some(tempo) = tempo {
+            path.push_str(&format!("&tempo={tempo}"));
         }
         self.get(&path).await
     }

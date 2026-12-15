@@ -112,6 +112,7 @@ impl Server {
             from: Some(before),
             to: after,
             stretch: STRETCH,
+            tempo: None,
             limit: BRIDGES,
             except: exclude.into_iter().collect(),
             only,
