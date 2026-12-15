@@ -99,6 +99,40 @@ pub fn first_zoom(bars: &[Bar], width: f32) -> Zoom {
     }
 }
 
+/// The track the next risky transition after the one into `from` goes
+/// into, `forward` or back, round from the last to the first; from none,
+/// the first, or back, the last. `None` when none is risky.
+pub fn step_risky(bars: &[Bar], from: Option<i64>, forward: bool) -> Option<i64> {
+    let risky: Vec<(usize, i64)> = bars.iter().enumerate().filter(|(_, bar)| bar.level == Level::Risky).map(|(i, bar)| (i, bar.to)).collect();
+    let at = from.and_then(|to| bars.iter().position(|bar| bar.to == to));
+    let found = match (at, forward) {
+        (None, true) => risky.first(),
+        (None, false) => risky.last(),
+        (Some(at), true) => risky.iter().find(|(i, _)| *i > at).or(risky.first()),
+        (Some(at), false) => risky.iter().rev().find(|(i, _)| *i < at).or(risky.last()),
+    };
+    found.map(|(_, to)| *to)
+}
+
+/// How far either side of its middle a transition answers a click at most.
+pub const HIT_HALF: f32 = 12.0;
+
+/// Where each of `bars` answers a click, its left edge and width: up to
+/// `HIT_HALF` either side of its middle, but only halfway to a neighbour's,
+/// so a click goes to the nearest; never narrower than it is drawn.
+pub fn hit_spans(bars: &[Bar]) -> Vec<(f32, f32)> {
+    let mid = |bar: &Bar| bar.x + BAR_W / 2.0;
+    (0..bars.len())
+        .map(|i| {
+            let here = mid(&bars[i]);
+            let left = i.checked_sub(1).map_or(HIT_HALF, |before| ((here - mid(&bars[before])) / 2.0).min(HIT_HALF));
+            let right = bars.get(i + 1).map_or(HIT_HALF, |after| ((mid(after) - here) / 2.0).min(HIT_HALF));
+            let (left, right) = (left.max(BAR_W / 2.0), right.max(BAR_W / 2.0));
+            (here - left, left + right)
+        })
+        .collect()
+}
+
 /// One of the curve's handles, `i` in its points.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handle {
@@ -338,6 +372,42 @@ mod tests {
         assert_eq!(first_zoom(&spaced, 360.0), Zoom::Night);
         assert_eq!(first_zoom(&crowded, 1000.0), Zoom::Night, "not on a wide screen");
         assert_eq!(first_zoom(&[], 360.0), Zoom::Night);
+    }
+
+    fn levelled(levels: &[Level]) -> Vec<Bar> {
+        levels.iter().enumerate().map(|(i, &level)| Bar { from: i as i64, to: i as i64 + 1, x: i as f32 * 20.0, level, why: None, seam: false }).collect()
+    }
+
+    /// ‹ and › go from risky transition to risky transition, by the track
+    /// each goes into, round from the last to the first.
+    #[test]
+    fn stepping_goes_from_risky_to_risky() {
+        use Level::{Ok, Risky, Smooth};
+        // Into 1 smooth, 2 risky, 3 ok, 4 risky.
+        let bars = levelled(&[Smooth, Risky, Ok, Risky]);
+        assert_eq!(step_risky(&bars, None, true), Some(2), "nothing chosen: the first");
+        assert_eq!(step_risky(&bars, None, false), Some(4), "nothing chosen, back: the last");
+        assert_eq!(step_risky(&bars, Some(2), true), Some(4));
+        assert_eq!(step_risky(&bars, Some(4), true), Some(2), "round to the first");
+        assert_eq!(step_risky(&bars, Some(2), false), Some(4), "round to the last");
+        assert_eq!(step_risky(&bars, Some(3), true), Some(4), "from one that is not risky");
+        assert_eq!(step_risky(&bars, Some(3), false), Some(2));
+        assert_eq!(step_risky(&levelled(&[Smooth, Ok]), None, true), None);
+    }
+
+    /// A transition answers a click to halfway to the next, wider than it
+    /// is drawn but never over its neighbour's.
+    #[test]
+    fn a_transition_answers_clicks_halfway_to_its_neighbours() {
+        let bar = |x: f32| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false };
+        // Centres at 13, 19 and 103.
+        let spans = hit_spans(&[bar(10.0), bar(16.0), bar(100.0)]);
+        assert_eq!(spans[0], (13.0 - HIT_HALF, HIT_HALF + 3.0));
+        assert_eq!(spans[1], (16.0, 3.0 + HIT_HALF));
+        assert_eq!(spans[2], (103.0 - HIT_HALF, 2.0 * HIT_HALF));
+        // Never narrower than it is drawn.
+        let spans = hit_spans(&[bar(10.0), bar(10.0)]);
+        assert!(spans.iter().all(|(_, w)| *w >= BAR_W));
     }
     use stelly_core::api::{MixPlan, MixWay};
     use stelly_core::sets::{starts, SetTrack, Slot};

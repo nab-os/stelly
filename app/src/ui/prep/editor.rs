@@ -126,10 +126,39 @@ pub fn swap_heading(doc: &SetDoc, to: i64, title: &str) -> String {
     }
 }
 
+/// The note under a transition's waveforms: while other ways are looked
+/// for, that; with a way `chosen` and others among the `offered` points,
+/// how to choose one; with none chosen, that the two cut, and how to mix
+/// them when a colour is there to click, or, with none, what is left.
+pub fn ways_hint(asking: Option<String>, chosen: bool, offered: usize) -> Option<String> {
+    let words = match (asking, chosen, offered) {
+        (Some(asking), _, _) => return Some(asking),
+        (None, true, 0 | 1) => return None,
+        (None, true, _) => "Each colour is a way to mix them: click one to mix there.",
+        (None, false, 0) => "No way to mix these two: swap one of the tracks, or let it cut.",
+        (None, false, _) => "They cut here for now: click a colour to mix them there instead, or swap one of the tracks.",
+    };
+    Some(words.to_string())
+}
+
+/// What a swap came to, the track `track` called `title` put in: "swapped
+/// in Tune · in: smooth · out: risky", by the transitions into it and out
+/// of it among `bars`.
+pub fn swap_note(title: &str, bars: &[Bar], track: i64) -> String {
+    let mut words = format!("swapped in {title}");
+    if let Some(bar) = bars.iter().find(|bar| bar.to == track) {
+        words.push_str(&format!(" · in: {}", level_words(bar.level)));
+    }
+    if let Some(bar) = bars.iter().find(|bar| bar.from == track) {
+        words.push_str(&format!(" · out: {}", level_words(bar.level)));
+    }
+    words
+}
+
 /// The transition `bar` of `doc`, with its two waveforms, blend, hearing,
-/// swapping and locking.
+/// swapping and locking; over it, what a swap just came to, `swapped`.
 #[component]
-pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String, next_title: Option<String>) -> Element {
+pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String, next_title: Option<String>, swapped: Option<String>) -> Element {
     let prepping = use_context::<Prepping>();
     use_previews();
     let Bar { from, to, level, why, .. } = bar;
@@ -146,6 +175,7 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
         Some(Err(err)) => Some(err.clone()),
         Some(Ok(_)) => None,
     };
+    let hint = ways_hint(asking, chosen.is_some(), offered.len());
     let open = doc.tracks.iter().find(|row| row.id == to).is_some_and(|row| row.open);
     let mut swapping = use_signal(|| false);
     let why = why.map(|why| format!(": {why}")).unwrap_or_default();
@@ -162,16 +192,17 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
     let anchor = run_first(&doc, row);
 
     rsx! {
+        if let Some(swapped) = swapped {
+            p { class: "prep-swapped", "{swapped}" }
+        }
         div { class: "prep-editor-head",
             span { class: "prep-dot {level_class(level)}" }
             b { class: "ellipsis", "{from_title} → {to_title}" }
             span { class: "muted", "{level_words(level)}{why}" }
         }
         Waves { from, to, points: offered.clone() }
-        if let Some(asking) = asking {
-            p { class: "muted prep-editor-note", "{asking}" }
-        } else if offered.len() > 1 {
-            p { class: "muted prep-editor-note", "Each colour is a way to mix them: click one to mix there." }
+        if let Some(hint) = hint {
+            p { class: "muted prep-editor-note", "{hint}" }
         }
         div { class: "prep-editor-actions",
             for (blend, words) in BLENDS {
@@ -216,6 +247,11 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 curve: curve_at_row(&doc, at),
                 chosen: move |picked: Picked| {
                     swapping.set(false);
+                    // The transition into the new track stays chosen, shown
+                    // on the timeline, with a note of what came of it.
+                    *super::CHOSEN.write() = Some(picked.id);
+                    *super::SWAPPED.write() = Some(picked.id);
+                    *super::REVEAL.write() = true;
                     prepping.edits(swap_edits(from, to, at, after, picked));
                 },
                 close: move |_| swapping.set(false),
@@ -368,6 +404,30 @@ mod tests {
         assert_eq!(curve_at_row(&doc, 1), Some(curve.at(1.0 / 3.0)));
         assert_eq!(curve_at_row(&doc, 2), Some(curve.at(2.0 / 3.0)));
         assert_eq!(curve_at_row(&SetDoc { curve: None, ..doc }, 1), None);
+    }
+
+    /// The note under the waveforms says what can be done: with no way to
+    /// mix the two, not to click a colour that is not there.
+    #[test]
+    fn the_hint_says_what_there_is_to_click() {
+        assert_eq!(ways_hint(Some("finding other mix points…".into()), true, 0).as_deref(), Some("finding other mix points…"));
+        assert_eq!(ways_hint(None, true, 3).as_deref(), Some("Each colour is a way to mix them: click one to mix there."));
+        assert_eq!(ways_hint(None, true, 1), None, "the one chosen alone");
+        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: swap one of the tracks, or let it cut."));
+        assert_eq!(ways_hint(None, false, 2).as_deref(), Some("They cut here for now: click a colour to mix them there instead, or swap one of the tracks."));
+    }
+
+    /// After a swap, what came of it: the track swapped in and how it mixes
+    /// either side.
+    #[test]
+    fn a_swap_says_how_the_new_track_mixes() {
+        use super::super::layout::Bar;
+        use stelly_core::mixing::Level;
+        let bar = |from, to, level| Bar { from, to, x: 0.0, level, why: None, seam: false };
+        let bars = [bar(1, 9, Level::Smooth), bar(9, 3, Level::Risky)];
+        assert_eq!(swap_note("Tune", &bars, 9), "swapped in Tune · in: smooth · out: risky");
+        assert_eq!(swap_note("Tune", &bars[..1], 9), "swapped in Tune · in: smooth", "at the end, nothing after it");
+        assert_eq!(swap_note("Tune", &[], 9), "swapped in Tune");
     }
 
     #[test]

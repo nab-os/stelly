@@ -13,8 +13,8 @@
 //! blocks glows by how well the track goes in there, see `mix_drag`, and
 //! let go on one it goes in there.
 
-use super::layout::{curve_marks, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
-use super::{Prepping, BLOCK, CHOSEN};
+use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
+use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
 use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
@@ -80,8 +80,8 @@ pub fn drop_marker(drag: &Drag, tracks: &[i64], spot: MixSpot, fits: &Fits) -> M
 
 /// How tall a transition's bar is.
 const BAR_H: f32 = 12.0;
-/// How wide a bar answers a click or a tap, wider than it is drawn.
-const BAR_HIT: f32 = 18.0;
+/// How far above and below a bar it answers a click or a tap.
+const BAR_HIT_Y: f32 = 10.0;
 /// The narrowest block a title is written in.
 const TITLED_FROM: f32 = 40.0;
 /// About how wide a character of a block's title is.
@@ -266,7 +266,7 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                 }
             }
             // The transitions.
-            for bar in laid.bars.iter() {
+            for (bar, (hit_x, hit_w)) in laid.bars.iter().zip(hit_spans(&laid.bars)) {
                 g {
                     key: "{bar.from}-{bar.to}",
                     class: if chosen == Some(bar.to) { "prep-bar chosen" } else { "prep-bar" },
@@ -275,6 +275,7 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                         move |_| {
                             *CHOSEN.write() = Some(to);
                             *BLOCK.write() = None;
+                            *SWAPPED.write() = None;
                         }
                     },
                     title {
@@ -283,7 +284,7 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                             None => level_words(bar.level).to_string(),
                         }}
                     }
-                    rect { class: "prep-bar-hit", x: "{bar.x + BAR_W / 2.0 - BAR_HIT / 2.0}", y: "{PLOT_H - BAR_H - 4.0}", width: "{BAR_HIT}", height: "{BAR_H + 8.0}" }
+                    rect { class: "prep-bar-hit", x: "{hit_x}", y: "{PLOT_H - BAR_H - BAR_HIT_Y}", width: "{hit_w}", height: "{BAR_H + 2.0 * BAR_HIT_Y}" }
                     rect { class: "prep-bar-line {level_class(bar.level)}", x: "{bar.x}", y: "{PLOT_H - BAR_H}", width: "{BAR_W}", height: "{BAR_H}", rx: "1.5" }
                 }
             }

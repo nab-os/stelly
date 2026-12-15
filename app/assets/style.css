@@ -2335,6 +2335,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
 .prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
 .prep-summary { font-variant-numeric: tabular-nums; }
+.prep-risky { display: inline-flex; align-items: center; gap: 2px; }
+.prep-risky .chip { padding: 2px 8px; }
+.prep-risky .prep-risky-count { color: var(--danger); }
+.prep-swapped { font-size: 12px; color: var(--accent); }
 .prep-shape { width: auto; }
 .prep-zoom { margin-left: auto; }
 .prep .section-status { margin: 0; border-radius: 8px; }

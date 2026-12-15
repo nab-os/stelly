@@ -1,7 +1,8 @@
 //! Prep, the Set screen's planning tab: the open set's night laid out
 //! against the clock, see `timeline`, under a header that sums it up
-//! ("23:00–02:00 · 41 tracks · 2 risky"), with its shape, *Draft the set*
-//! or *Draft again* and *crate only*, and the zoom. Under the timeline, the
+//! ("23:00–02:00 · 41 tracks"), the risky transitions counted with ‹ ›
+//! to step through them, its shape, *Draft the set* or *Draft again* and
+//! *crate only*, and the zoom. Under the timeline, the
 //! transition chosen on it; beside it, the set's crate. A set without a
 //! slot, a former saved mix, counts from 0:00 and has no curve to draft to
 //! until it is given one.
@@ -27,7 +28,7 @@ use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
-use layout::{clock, first_zoom, layout, shape_of, Bar, Zoom};
+use layout::{clock, first_zoom, layout, shape_of, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
@@ -40,6 +41,23 @@ pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 /// The transition chosen on the timeline, by the track it goes into; the
 /// editor under the timeline works on it.
 pub static CHOSEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
+
+/// The track a swap just put in, while the transition into it is the one
+/// chosen: the editor says what came of the swap.
+pub static SWAPPED: GlobalSignal<Option<i64>> = Signal::global(|| None);
+
+/// Set to have the timeline scrolled to the chosen transition once it is
+/// laid out, when stepping to it or swapping a track.
+pub static REVEAL: GlobalSignal<bool> = Signal::global(|| false);
+
+/// Chooses the transition into `to` from elsewhere than the timeline, and
+/// has the timeline show it.
+fn choose(to: i64) {
+    *CHOSEN.write() = Some(to);
+    *BLOCK.write() = None;
+    *SWAPPED.write() = None;
+    *REVEAL.write() = true;
+}
 
 /// The track whose card shows under the timeline, clicked on it.
 pub static BLOCK: GlobalSignal<Option<i64>> = Signal::global(|| None);
@@ -212,11 +230,11 @@ fn span_words(seconds: f64) -> String {
 }
 
 /// The header's summary of the set: its slot or its length, how many
-/// tracks, how many risky transitions, and how far it is rendered when
-/// that is known (`rendered`, 0..1 of the set); for a set that falls short
-/// of its slot, where it ends and by how much: "23:00–02:00 · 41 tracks ·
-/// 2 risky · rendered to 23:48".
-pub fn header_words(doc: &SetDoc, starts: &[f64], bars: &[Bar], rendered: Option<f32>) -> String {
+/// tracks, and how far it is rendered when that is known (`rendered`, 0..1
+/// of the set); for a set that falls short of its slot, where it ends and
+/// by how much: "23:00–02:00 · 41 tracks · rendered to 23:48". The risky
+/// transitions are counted beside it, see `risky_words`.
+pub fn header_words(doc: &SetDoc, starts: &[f64], rendered: Option<f32>) -> String {
     let length = match (starts.last(), doc.lengths.last()) {
         (Some(start), Some(Some(last))) if doc.lengths.len() == doc.tracks.len() => start + last,
         (Some(start), _) => start + stelly_core::mixing::UNKNOWN_LENGTH,
@@ -237,10 +255,6 @@ pub fn header_words(doc: &SetDoc, starts: &[f64], bars: &[Bar], rendered: Option
         1 => "1 track".into(),
         count => format!("{count} tracks"),
     });
-    let risky = bars.iter().filter(|bar| bar.level == Level::Risky).count();
-    if risky > 0 {
-        parts.push(format!("{risky} risky"));
-    }
     if let (Some(slot), Some(short)) = (&doc.slot, doc.short_by) {
         parts.push(format!("ends {} · {short} min short", clock(u32::from(slot.end) + 24 * 60 - short)));
     }
@@ -252,6 +266,23 @@ pub fn header_words(doc: &SetDoc, starts: &[f64], bars: &[Bar], rendered: Option
         None => {}
     }
     parts.join(" · ")
+}
+
+/// How many of the transitions are risky, "2 risky", when any are: the
+/// header's button that steps to the next.
+pub fn risky_words(bars: &[Bar]) -> Option<String> {
+    let risky = bars.iter().filter(|bar| bar.level == Level::Risky).count();
+    (risky > 0).then(|| format!("{risky} risky"))
+}
+
+/// What the space under the timeline says while nothing is chosen on it:
+/// for a set with no tracks yet, how to fill it.
+pub fn editor_hint(doc: &SetDoc) -> &'static str {
+    match (doc.tracks.is_empty(), draftable(doc)) {
+        (false, _) => "Click a transition to edit how it goes, or a track for its card.",
+        (true, true) => "No tracks yet: add your picks to the crate, then Draft the set to plan the night around them.",
+        (true, false) => "No tracks yet: add your picks to the crate, and give the set a slot to draft it.",
+    }
 }
 
 /// The open set, what Prep says of it, and how far its draft has got:
@@ -563,7 +594,7 @@ fn Night(doc: SetDoc) -> Element {
         let id = OPEN_SET()?;
         backend().sets().await.ok()?.into_iter().find(|set| set.id == id)?.render
     }));
-    let summary = header_words(&doc, &starts, &laid.bars, rendered.read().flatten());
+    let summary = header_words(&doc, &starts, rendered.read().flatten());
     let now_x = doc
         .slot
         .as_ref()
@@ -586,12 +617,66 @@ fn Night(doc: SetDoc) -> Element {
         Some((id, doc.tracks[row].open, at, titles.get(&id).cloned(), brief(id).cloned()))
     });
     let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
+    // What a swap just came to, while the track it put in is chosen.
+    let swapped_note = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| editor::swap_note(&title(track), &laid.bars, track));
+
+    // Stepping to a risky transition chooses it; on a night whose
+    // transitions run together, an hour at a time, so it can be told apart.
+    let crowded = laid.bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
+    let mut step = move |bars: &[Bar], forward: bool| {
+        if let Some(to) = step_risky(bars, CHOSEN(), forward) {
+            if zoom() == Zoom::Night && crowded {
+                zoom.set(Zoom::Minutes(60));
+            }
+            choose(to);
+        }
+    };
+    // Once the chosen transition is laid out where it is asked to be shown,
+    // the timeline is scrolled to have it in the middle.
+    let reveal_x = chosen.as_ref().map(|bar| bar.x).filter(|_| REVEAL());
+    use_effect(use_reactive!(|reveal_x| {
+        if let Some(x) = reveal_x {
+            *REVEAL.write() = false;
+            document::eval(&format!("const s = document.querySelector('.prep-scroll'); if (s) s.scrollTo({{ left: {x} - s.clientWidth / 2, behavior: 'smooth' }});"));
+        }
+    }));
 
     rsx! {
         div { class: "prep",
             div { class: "prep-head",
                 h3 { class: "prep-name ellipsis", "{doc.name}" }
                 span { class: "prep-summary muted", "{summary}" }
+                if let Some(risky) = risky_words(&laid.bars) {
+                    span { class: "prep-risky",
+                        button {
+                            class: "chip prep-risky-step",
+                            title: "the risky transition before",
+                            onclick: {
+                                let bars = laid.bars.clone();
+                                move |_| step(&bars, false)
+                            },
+                            "‹"
+                        }
+                        button {
+                            class: "chip prep-risky-count",
+                            title: "go to the next risky transition",
+                            onclick: {
+                                let bars = laid.bars.clone();
+                                move |_| step(&bars, true)
+                            },
+                            "{risky}"
+                        }
+                        button {
+                            class: "chip prep-risky-step",
+                            title: "the next risky transition",
+                            onclick: {
+                                let bars = laid.bars.clone();
+                                move |_| step(&bars, true)
+                            },
+                            "›"
+                        }
+                    }
+                }
                 if doc.slot.is_some() {
                     select {
                         class: "source-select prep-shape",
@@ -689,6 +774,7 @@ fn Night(doc: SetDoc) -> Element {
                             editor::BlockCard { key: "{track}", track, open, at, meta, brief }
                         } else if let Some(bar) = chosen {
                             editor::Editor {
+                                swapped: swapped_note,
                                 key: "{bar.from}-{bar.to}",
                                 from_title: title(bar.from),
                                 to_title: title(bar.to),
@@ -697,7 +783,7 @@ fn Night(doc: SetDoc) -> Element {
                                 doc: doc.clone(),
                             }
                         } else {
-                            p { class: "muted", "Click a transition to edit how it goes, or a track for its card." }
+                            p { class: "muted", "{editor_hint(&doc)}" }
                         }
                     }
                 }
@@ -908,6 +994,17 @@ pub(super) mod tests {
         assert_eq!(dropped(2, 9), vec![1, 2, 9, 3, 4, 5]);
     }
 
+    /// An empty set's hint says how to fill it, not how to edit what is
+    /// not there.
+    #[test]
+    fn an_empty_set_says_how_to_fill_it() {
+        let empty = set();
+        assert_eq!(editor_hint(&empty), "No tracks yet: add your picks to the crate, then Draft the set to plan the night around them.");
+        assert_eq!(editor_hint(&SetDoc { slot: None, curve: None, ..set() }), "No tracks yet: add your picks to the crate, and give the set a slot to draft it.");
+        let filled = SetDoc { tracks: vec![SetTrack { id: 1, ..SetTrack::default() }], ..set() };
+        assert_eq!(editor_hint(&filled), "Click a transition to edit how it goes, or a track for its card.");
+    }
+
     #[test]
     fn the_header_sums_the_night_up() {
         let mut doc = set();
@@ -916,18 +1013,21 @@ pub(super) mod tests {
         let starts: Vec<f64> = (0..41).map(|i| f64::from(i) * 240.0).collect();
         let bar = |level| Bar { from: 1, to: 2, x: 0.0, level, why: None, seam: false };
         let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky)];
-        assert_eq!(header_words(&doc, &starts, &bars, None), "23:00–02:00 · 41 tracks · 2 risky");
+        // The risky ones are counted beside it, to step through.
+        assert_eq!(header_words(&doc, &starts, None), "23:00–02:00 · 41 tracks");
+        assert_eq!(risky_words(&bars), Some("2 risky".to_string()));
+        assert_eq!(risky_words(&bars[..1]), None);
         // 41 four-minute tracks play 164 minutes; half of it is to 00:22.
-        assert_eq!(header_words(&doc, &starts, &bars[..1], Some(0.5)), "23:00–02:00 · 41 tracks · rendered to 00:22");
+        assert_eq!(header_words(&doc, &starts, Some(0.5)), "23:00–02:00 · 41 tracks · rendered to 00:22");
         // Nothing rendered yet is not "rendered to" the start.
-        assert_eq!(header_words(&doc, &starts, &bars[..1], Some(0.0)), "23:00–02:00 · 41 tracks · waiting to render");
+        assert_eq!(header_words(&doc, &starts, Some(0.0)), "23:00–02:00 · 41 tracks · waiting to render");
         // An empty set has no render state.
         let empty = SetDoc { tracks: Vec::new(), lengths: Vec::new(), ..doc.clone() };
-        assert_eq!(header_words(&empty, &[], &[], Some(1.0)), "23:00–02:00 · 0 tracks");
+        assert_eq!(header_words(&empty, &[], Some(1.0)), "23:00–02:00 · 0 tracks");
         doc.short_by = Some(40);
-        assert_eq!(header_words(&doc, &starts, &[], Some(1.0)), "23:00–02:00 · 41 tracks · ends 01:20 · 40 min short · rendered");
+        assert_eq!(header_words(&doc, &starts, Some(1.0)), "23:00–02:00 · 41 tracks · ends 01:20 · 40 min short · rendered");
         // Without a slot, its length.
         let doc = SetDoc { slot: None, curve: None, short_by: None, ..doc };
-        assert_eq!(header_words(&doc, &starts, &[], None), "2 h 44 min · 41 tracks");
+        assert_eq!(header_words(&doc, &starts, None), "2 h 44 min · 41 tracks");
     }
 }
