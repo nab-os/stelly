@@ -2322,7 +2322,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* Prep: a set's night against the clock. The header sums it up; under it
    the timeline, the transition chosen on it below, and the crate beside. */
-.prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 28px; min-width: 0; }
+/* Its own room at the bottom, past the last crate row, so the floating
+   map button never sits over it, the scroller's own padding not always
+   being scrolled to. */
+.prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 84px; min-width: 0; }
 .prep-empty { margin: 12px 0; }
 .prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
 .prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
