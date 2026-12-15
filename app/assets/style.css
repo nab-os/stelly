@@ -2131,6 +2131,10 @@ span.path-end {
    will not manage beside it. */
 .dj-export .list { margin-top: 4px; }
 .dj-export-target { cursor: default; gap: 10px; }
+/* Its button keeps its width beside a long caveat. */
+.dj-export-target .chip { flex: none; visibility: visible; }
+/* Opened in a row of chips, as on the sets list, it takes a line of its own. */
+.actions > .dj-export, .actions > .stage-progress { flex-basis: 100%; }
 .dj-export-target .muted { font-size: 12px; }
 
 /* Under a row of a mixed queue, how it goes into the next: a short accent
