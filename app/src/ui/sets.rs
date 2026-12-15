@@ -514,7 +514,7 @@ fn done_making() {
 pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     let library = use_context::<Library>();
     let mut name = use_signal(String::new);
-    let mut date = use_signal(String::new);
+    let date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
     let mut end = use_signal(|| "02:00".to_string());
     let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
@@ -563,7 +563,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
                 placeholder: "its name",
                 oninput: move |event| name.set(event.value()),
             }
-            label { class: "muted", "day (optional)" input { r#type: "date", value: "{date}", oninput: move |event| date.set(event.value()) } }
+            DayField { date }
             label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
             label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
             select { value: "{shape}", onchange: move |event| shape.set(event.value()),
@@ -580,12 +580,42 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     }
 }
 
+/// A slot's optional day: "any day" until one is picked, so that an empty
+/// date field, which shows a grey date of its own, does not read as one;
+/// once picked, the date, and "any day" to take it off again.
+#[component]
+fn DayField(date: Signal<String>) -> Element {
+    let mut date = date;
+    let mut picking = use_signal(|| false);
+    if date.read().is_empty() && !picking() {
+        return rsx! {
+            span { class: "muted new-set-day", "day"
+                button { class: "chip", title: "the set has no day: click to give it one", onclick: move |_| picking.set(true), "any day" }
+            }
+        };
+    }
+    rsx! {
+        span { class: "muted new-set-day", "day"
+            input { r#type: "date", value: "{date}", autofocus: true, oninput: move |event| date.set(event.value()) }
+            button {
+                class: "chip",
+                title: "take the day off: the set plays any day",
+                onclick: move |_| {
+                    date.set(String::new());
+                    picking.set(false);
+                },
+                "any day"
+            }
+        }
+    }
+}
+
 /// *Give it a slot*, for a set with none, a former mix's: an optional day,
 /// a start and an end, and a shape, handed to `chosen` as a slot and the
 /// shape its curve starts from.
 #[component]
 pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<()>) -> Element {
-    let mut date = use_signal(String::new);
+    let date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
     let mut end = use_signal(|| "02:00".to_string());
     let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
@@ -599,7 +629,7 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
     };
     rsx! {
         div { class: "new-set",
-            label { class: "muted", "day (optional)" input { r#type: "date", value: "{date}", oninput: move |event| date.set(event.value()) } }
+            DayField { date }
             label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
             label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
             select { value: "{shape}", onchange: move |event| shape.set(event.value()),

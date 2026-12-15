@@ -2441,4 +2441,4 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-item { list-style: none; margin-bottom: 6px; }
 .set-item .actions { margin: 2px 7px 0; align-items: center; }
 .new-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
-.new-set label { display: flex; align-items: center; gap: 4px; }
+.new-set label, .new-set-day { display: flex; align-items: center; gap: 4px; }
