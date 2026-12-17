@@ -592,9 +592,17 @@ fn Night(doc: SetDoc) -> Element {
     let rendered = use_resource(use_reactive!(|revision| async move {
         let _ = (now(), revision);
         let id = OPEN_SET()?;
-        backend().sets().await.ok()?.into_iter().find(|set| set.id == id)?.render
+        backend().sets().await.ok()?.into_iter().find(|set| set.id == id)
     }));
-    let summary = header_words(&doc, &starts, rendered.read().flatten());
+    let listed = rendered.read().clone().flatten();
+    let summary = header_words(&doc, &starts, listed.as_ref().and_then(|set| set.render));
+    // Why it can't be rendered, a track that can't be fetched named, to
+    // choose it on the timeline and swap it.
+    let unplayable = listed.as_ref().and_then(|set| set.unplayable).map(|unplayable| unplayable.track).filter(|track| doc.tracks.iter().any(|row| row.id == *track));
+    let failed = listed.as_ref().and_then(|set| {
+        let named = set.unplayable.and_then(|unplayable| titles.get(&unplayable.track)).map(|meta| (meta.title.clone(), meta.artist.clone()));
+        super::sets::failure_line(set, named.as_ref())
+    });
     let now_x = doc
         .slot
         .as_ref()
@@ -751,6 +759,28 @@ fn Night(doc: SetDoc) -> Element {
                     }
                 }
             }
+            if let Some(failed) = failed {
+                if let Some(track) = unplayable {
+                    button {
+                        class: "prep-unplayable ellipsis",
+                        title: "choose it on the timeline, to swap it",
+                        onclick: {
+                            let doc = doc.clone();
+                            move |_| match layout::focus_on(&doc, track) {
+                                layout::Focus::Transition(to) => {
+                                    *BLOCK.write() = None;
+                                    *CHOSEN.write() = Some(to);
+                                }
+                                layout::Focus::Card(track) => *BLOCK.write() = Some(track),
+                                layout::Focus::Nothing => {}
+                            }
+                        },
+                        "{failed}"
+                    }
+                } else {
+                    p { class: "prep-unplayable ellipsis", "{failed}" }
+                }
+            }
             if let Some(said) = (prepping.said)() {
                 p { class: "section-status muted", "{said}" }
             }
@@ -765,7 +795,7 @@ fn Night(doc: SetDoc) -> Element {
                                 }
                             }
                         },
-                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone() }
+                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone(), unplayable }
                     }
                     // The editor of the chosen transition, or the card of
                     // the track clicked.

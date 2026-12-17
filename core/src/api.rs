@@ -827,13 +827,50 @@ pub struct SetSummary {
     /// while it waits for its turn; none for a set with no tracks, or one
     /// not rendered ahead.
     pub render: Option<f32>,
-    /// Why a piece of it can't be rendered, when one can't.
+    /// Why a piece of it can't be rendered, when one can't: in a few words
+    /// when it is a track that can't be fetched, said too as `unplayable`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render_failed: Option<String>,
+    /// The set's track that can't be fetched to render, and why, when that
+    /// is why: for the app to name it and offer to swap it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unplayable: Option<Unplayable>,
     /// Minutes the set falls short of its slot, when it does.
     pub short_by: Option<u32>,
     /// Unix seconds.
     pub created_at: i64,
+}
+
+/// A track of a set that can't be fetched to render it, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unplayable {
+    pub track: i64,
+    pub why: Unavailable,
+}
+
+/// Why a track can't be fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unavailable {
+    /// Its provider no longer streams it: delisted, or gone.
+    Gone,
+    /// No music provider that answers has it.
+    NoProvider,
+    /// Fetching it failed otherwise, or for a reason this build does not
+    /// know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Unavailable {
+    /// The reason, said of the track: "«Title» is no longer available".
+    pub fn words(self) -> &'static str {
+        match self {
+            Unavailable::Gone => "is no longer available",
+            Unavailable::NoProvider => "isn't on any music provider",
+            Unavailable::Unknown => "can't be fetched",
+        }
+    }
 }
 
 /// A new set: its name, and optionally the slot and the shape of its curve.
@@ -1133,6 +1170,30 @@ pub const NO_WAY: &str = "no-way";
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A set's track that can't be fetched is said apart from the render's
+    /// failure, which old apps read as they did; a reason this build does
+    /// not know reads as unknown.
+    #[test]
+    fn an_unplayable_track_is_a_field_of_its_own() {
+        let summary = SetSummary {
+            render_failed: Some("track 7 is no longer available".into()),
+            unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }),
+            ..SetSummary::default()
+        };
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["render_failed"], "track 7 is no longer available");
+        assert_eq!(json["unplayable"], serde_json::json!({ "track": 7, "why": "gone" }));
+        assert_eq!(serde_json::from_value::<SetSummary>(json).unwrap(), summary);
+        let old: SetSummary = serde_json::from_str(r#"{"id":1,"render_failed":"no"}"#).unwrap();
+        assert_eq!(old.unplayable, None);
+        let unknown: Unplayable = serde_json::from_str(r#"{"track":7,"why":"melted"}"#).unwrap();
+        assert_eq!(unknown.why, Unavailable::Unknown);
+        assert_eq!(Unavailable::Gone.words(), "is no longer available");
+        assert_eq!(Unavailable::NoProvider.words(), "isn't on any music provider");
+        assert_eq!(Unavailable::Unknown.words(), "can't be fetched");
+        assert!(serde_json::to_value(SetSummary::default()).unwrap().get("unplayable").is_none());
+    }
 
     #[test]
     fn a_plan_is_cut_with_its_ways() {

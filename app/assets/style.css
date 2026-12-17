@@ -2451,3 +2451,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-item .actions { margin: 2px 7px 0; align-items: center; }
 .new-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
 .new-set label, .new-set-day { display: flex; align-items: center; gap: 4px; }
+
+/* A set's track that can't be fetched to render: a line of its own under
+   the set's name, never pushing it away, and its block hatched in red. */
+.set-failed { margin: 1px 7px 0; color: var(--danger); font-size: 12px; cursor: pointer; }
+.prep-unplayable { display: block; max-width: 100%; margin: 6px 0 0; padding: 4px 10px; border: none; border-radius: 8px; background: none; color: var(--danger); font: inherit; font-size: 13px; text-align: left; }
+button.prep-unplayable { cursor: pointer; }
+button.prep-unplayable:hover { background: var(--row-hover); }
+.prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
+.prep-block-hatch { pointer-events: none; }
+.prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }

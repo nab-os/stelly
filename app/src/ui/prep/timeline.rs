@@ -101,8 +101,29 @@ fn fitted(title: &str, width: f32) -> String {
     }
 }
 
+/// A track block's class: outlined when its energy is not known, marked
+/// when the track can't be fetched to render.
+fn block_class(known: bool, unplayable: bool) -> &'static str {
+    match (known, unplayable) {
+        (true, false) => "prep-block",
+        (false, false) => "prep-block unknown",
+        (true, true) => "prep-block unplayable",
+        (false, true) => "prep-block unknown unplayable",
+    }
+}
+
 #[component]
-pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<f32>, chosen: Option<i64>, picked: Option<i64>, curve: Option<Curve>) -> Element {
+pub(super) fn Timeline(
+    laid: Layout,
+    names: HashMap<i64, String>,
+    now_x: Option<f32>,
+    chosen: Option<i64>,
+    picked: Option<i64>,
+    curve: Option<Curve>,
+    /// The track that can't be fetched to render, marked.
+    #[props(default)]
+    unplayable: Option<i64>,
+) -> Element {
     let prepping = use_context::<Prepping>();
     // The handle being dragged and the curve as it is dragged to, with
     // where the drawing's corner is on screen.
@@ -209,6 +230,12 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                 moving.set(None);
                 release();
             },
+            // The hatching of a track that can't be fetched.
+            defs {
+                pattern { id: "prep-hatch", "patternUnits": "userSpaceOnUse", width: "6", height: "6", "patternTransform": "rotate(45)",
+                    line { class: "prep-hatch-line", x1: "0", y1: "0", x2: "0", y2: "6" }
+                }
+            }
             // The clock.
             line { class: "prep-axis", x1: "0", x2: "{width}", y1: "{PLOT_H}", y2: "{PLOT_H}" }
             for tick in laid.ticks.iter() {
@@ -237,7 +264,7 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                         }
                     },
                     rect {
-                        class: if block.known { "prep-block" } else { "prep-block unknown" },
+                        class: block_class(block.known, unplayable == Some(block.track)),
                         x: "{block.x}",
                         y: "{PLOT_H - block.h}",
                         width: "{block.w}",
@@ -246,8 +273,17 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
                         fill: "{block.key_colour}",
                         fill_opacity: "{block.opacity()}",
                         title {
-                            {format!("{}{}{} · drag to move it, click for its card", names.get(&block.track).map(String::as_str).unwrap_or("…"), if block.mine { "" } else { " · Stelly's" }, if block.open { " · open" } else { " · locked" })}
+                            {format!(
+                                "{}{}{}{} · drag to move it, click for its card",
+                                names.get(&block.track).map(String::as_str).unwrap_or("…"),
+                                if unplayable == Some(block.track) { " · can't be fetched to render: swap it" } else { "" },
+                                if block.mine { "" } else { " · Stelly's" },
+                                if block.open { " · open" } else { " · locked" }
+                            )}
                         }
+                    }
+                    if unplayable == Some(block.track) {
+                        rect { class: "prep-block-hatch", x: "{block.x}", y: "{PLOT_H - block.h}", width: "{block.w}", height: "{block.h}", rx: "2", fill: "url(#prep-hatch)" }
                     }
                     if let Some(name) = names.get(&block.track) {
                         text { class: "prep-block-title", x: "{block.x + 3.0}", y: "{PLOT_H - block.h + 11.0}", "{fitted(name, block.w)}" }
@@ -330,6 +366,15 @@ pub(super) fn Timeline(laid: Layout, names: HashMap<i64, String>, now_x: Option<
 
 #[cfg(test)]
 mod tests {
+    /// A track that can't be fetched is drawn so, whatever else it is.
+    #[test]
+    fn an_unplayable_block_is_drawn_apart() {
+        assert_eq!(block_class(true, false), "prep-block");
+        assert_eq!(block_class(false, false), "prep-block unknown");
+        assert_eq!(block_class(true, true), "prep-block unplayable");
+        assert_eq!(block_class(false, true), "prep-block unknown unplayable");
+    }
+
     use super::super::layout::{layout, Zoom};
     use super::super::tests::{set, Fake};
     use super::super::undo::{edit_with_undo, PrepUndo};

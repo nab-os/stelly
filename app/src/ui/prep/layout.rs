@@ -222,6 +222,27 @@ pub fn key_colour(camelot: Option<&str>) -> String {
     }
 }
 
+/// What choosing a track on the timeline opens under it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Focus {
+    /// The editor of the transition into the track, by the track.
+    Transition(i64),
+    /// The track's card.
+    Card(i64),
+    Nothing,
+}
+
+/// Choosing `track` of `doc` to swap it: the transition into it, whose
+/// editor offers a swap, or the card of the first track, which has none
+/// into it; nothing for a track not in the set.
+pub fn focus_on(doc: &SetDoc, track: i64) -> Focus {
+    match doc.tracks.iter().position(|row| row.id == track) {
+        Some(0) => Focus::Card(track),
+        Some(_) => Focus::Transition(track),
+        None => Focus::Nothing,
+    }
+}
+
 /// Lays the set out: `starts` from `sets::starts`, `energy` and `key` each
 /// track's, when known, across `width` pixels at the whole-night zoom.
 pub fn layout(
@@ -461,6 +482,17 @@ mod tests {
         assert!(close.width > 1600.0 * 8.0);
         // Blocks follow each other without overlapping.
         assert!(night.blocks.windows(2).all(|pair| pair[0].x + pair[0].w <= pair[1].x + 0.01));
+    }
+
+    /// A track that can't be fetched is chosen on the timeline by the
+    /// transition into it, whose editor offers to swap it; the first, with
+    /// none into it, by its card.
+    #[test]
+    fn a_track_to_swap_is_chosen_by_the_way_into_it() {
+        let doc = set(4, night());
+        assert_eq!(focus_on(&doc, 3), Focus::Transition(3));
+        assert_eq!(focus_on(&doc, 1), Focus::Card(1));
+        assert_eq!(focus_on(&doc, 9), Focus::Nothing, "not in the set");
     }
 
     #[test]

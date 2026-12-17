@@ -74,7 +74,8 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
     };
     match s.render {
         _ if s.tracks == 0 => {}
-        _ if s.render_failed.is_some() => parts.push(format!("can't render: {}", s.render_failed.as_deref().unwrap_or_default())),
+        // Said on a line of its own, see `failure_line`.
+        _ if s.render_failed.is_some() || s.unplayable.is_some() => {}
         Some(done) if done >= 1.0 => parts.push("rendered".into()),
         Some(done) if done > 0.0 => parts.push(format!("rendered to {}", rendered_to(done))),
         Some(_) => parts.push("waiting to render".into()),
@@ -85,6 +86,25 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
         parts.push(format!("{short} min short"));
     }
     parts.join(" · ")
+}
+
+/// Why the set can't be rendered, in a line of its own: the track that
+/// can't be fetched named, by `named` (its title and artist) when known,
+/// with why and what to do, "can't render: «Title» by Artist is no longer
+/// available — swap it"; else what the server says. None when it renders.
+pub fn failure_line(s: &SetSummary, named: Option<&(String, String)>) -> Option<String> {
+    if s.tracks == 0 {
+        return None;
+    }
+    if let Some(unplayable) = s.unplayable {
+        let track = match named {
+            Some((title, artist)) if !artist.is_empty() => format!("«{title}» by {artist}"),
+            Some((title, _)) => format!("«{title}»"),
+            None => format!("track {}", unplayable.track),
+        };
+        return Some(format!("can't render: {track} {} — swap it", unplayable.why.words()));
+    }
+    s.render_failed.as_ref().map(|why| format!("can't render: {why}"))
 }
 
 /// Minutes of the day in "HH:MM", as a time input gives it.
@@ -378,6 +398,14 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
     let mut asking = use_signal(|| None::<Asking>);
     let id = set.id;
     let words = summary_words(&set, Some(now));
+    // The track that can't be fetched, by its title and artist once known.
+    let unplayable = set.unplayable.map(|unplayable| unplayable.track);
+    let named = use_resource(use_reactive!(|unplayable| async move {
+        let track = unplayable?;
+        let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
+        Some((meta.title, meta.artist))
+    }));
+    let failed = failure_line(&set, named.read().clone().flatten().as_ref());
     let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
     let mut do_rename = {
         move |to: String| {
@@ -403,6 +431,14 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
             div { class: "row", onclick: move |_| open_in_prep(library, id),
                 span { class: "title ellipsis", "{set.name}" }
                 span { class: "muted", "{words}" }
+            }
+            if let Some(failed) = &failed {
+                div {
+                    class: "set-failed ellipsis",
+                    title: "{failed}: open it in Prep, where the track is marked",
+                    onclick: move |_| open_in_prep(library, id),
+                    "{failed}"
+                }
             }
             div { class: "actions",
                 button {
@@ -838,13 +874,39 @@ mod tests {
         assert_eq!(summary_words(&waiting, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · waiting to render");
         let done = SetSummary { render: Some(1.0), risky: 0, tracks: 1, ..set.clone() };
         assert_eq!(summary_words(&done, None), "Sat 23:00–02:00 · 1 track · rendered");
+        // Why it can't render is a line of its own, under the name and this.
         let refused = SetSummary { render_failed: Some("track 7 has no mix analysis".into()), ..set.clone() };
-        assert_eq!(summary_words(&refused, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · can't render: track 7 has no mix analysis");
+        assert_eq!(summary_words(&refused, None), "Sat 23:00–02:00 · 41 tracks · 2 risky");
+        assert_eq!(failure_line(&refused, None).as_deref(), Some("can't render: track 7 has no mix analysis"));
         let nothing = SetSummary { tracks: 0, risky: 0, render: None, ..set.clone() };
         assert_eq!(summary_words(&nothing, None), "Sat 23:00–02:00 · no tracks yet");
         // An empty set has no render to speak of, whatever an older server says.
         let empty = SetSummary { tracks: 0, risky: 0, render: Some(1.0), ..set };
         assert_eq!(summary_words(&empty, None), "Sat 23:00–02:00 · no tracks yet");
+    }
+
+    /// A track that can't be fetched is named, with why in a few words and
+    /// what to do, not the provider's whole answer; by its id while its
+    /// title is not known.
+    #[test]
+    fn a_set_names_the_track_it_cant_fetch() {
+        use stelly_core::api::{Unavailable, Unplayable};
+        let set = SetSummary {
+            tracks: 20,
+            render: Some(0.3),
+            render_failed: Some("track 2369922 is no longer available".into()),
+            unplayable: Some(Unplayable { track: 2369922, why: Unavailable::Gone }),
+            ..Default::default()
+        };
+        assert_eq!(summary_words(&set, None), "20 tracks");
+        let named = ("Truthline, Pt. 3".to_string(), "Mappa".to_string());
+        assert_eq!(failure_line(&set, Some(&named)).as_deref(), Some("can't render: «Truthline, Pt. 3» by Mappa is no longer available — swap it"));
+        assert_eq!(failure_line(&set, None).as_deref(), Some("can't render: track 2369922 is no longer available — swap it"));
+        let nowhere = SetSummary { unplayable: Some(Unplayable { track: 5, why: Unavailable::NoProvider }), ..set.clone() };
+        let untitled = ("Song".to_string(), String::new());
+        assert_eq!(failure_line(&nowhere, Some(&untitled)).as_deref(), Some("can't render: «Song» isn't on any music provider — swap it"));
+        assert_eq!(failure_line(&SetSummary { tracks: 0, ..set.clone() }, None), None);
+        assert_eq!(failure_line(&SetSummary { unplayable: None, render_failed: None, ..set }, None), None);
     }
 
     #[test]

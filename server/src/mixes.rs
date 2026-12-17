@@ -22,7 +22,7 @@
 
 use anyhow::{Context, Result};
 use diesel::prelude::*;
-use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary};
+use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unplayable};
 use stelly_core::mixing::{level_of_score, Level, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
@@ -301,8 +301,23 @@ fn risky_of(doc: &SetDoc) -> usize {
         .count()
 }
 
+/// A render's failure `failed` of `doc` as the set list says it: a track
+/// of the set that can't be fetched named, and why in a few words, rather
+/// than in all the provider said, which the keeper logs.
+fn failure_of(doc: &SetDoc, failed: Option<String>) -> (Option<String>, Option<Unplayable>) {
+    let unplayable = failed
+        .as_deref()
+        .and_then(crate::render::unplayable)
+        .filter(|unplayable| doc.tracks.iter().any(|row| row.id == unplayable.track));
+    match unplayable {
+        Some(unplayable) => (Some(format!("track {} {}", unplayable.track, unplayable.why.words())), Some(unplayable)),
+        None => (failed, None),
+    }
+}
+
 fn summary(doc: &SetDoc) -> SetSummary {
-    let (render, render_failed) = crate::set_renders::readiness(doc, crate::likes::now());
+    let (render, failed) = crate::set_renders::readiness(doc, crate::likes::now());
+    let (render_failed, unplayable) = failure_of(doc, failed);
     SetSummary {
         id: doc.id,
         name: doc.name.clone(),
@@ -312,6 +327,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         risky: risky_of(doc),
         render,
         render_failed,
+        unplayable,
         short_by: doc.short_by,
         created_at: doc.created_at,
     }
@@ -509,7 +525,24 @@ pub fn opened(conn: &mut SqliteConnection, user_id: i64, id: i64, now: i64) -> R
 mod tests {
     use super::*;
     use diesel::connection::SimpleConnection;
-    use stelly_core::api::MixWay;
+    use stelly_core::api::{MixWay, Unavailable};
+
+    /// The set list names the set's track that can't be fetched, in a few
+    /// words; any other failure is said as it was.
+    #[test]
+    fn a_track_that_cant_be_fetched_is_named_short() {
+        let doc = SetDoc { tracks: [3, 2369922].map(|id| SetTrack { id, ..SetTrack::default() }).to_vec(), ..SetDoc::default() };
+        let raw = "fetching track 2369922: HTTP 404: track 2369922 is not streamable, likely delisted: no url in the answer: {} (provider 404)";
+        assert_eq!(
+            failure_of(&doc, Some(raw.into())),
+            (Some("track 2369922 is no longer available".into()), Some(Unplayable { track: 2369922, why: Unavailable::Gone }))
+        );
+        // Not one of the set's, as the set is now: said as it was.
+        let other = raw.replace("2369922", "11");
+        assert_eq!(failure_of(&doc, Some(other.clone())), (Some(other), None));
+        assert_eq!(failure_of(&doc, Some("track 3 has no mix analysis".into())), (Some("track 3 has no mix analysis".into()), None));
+        assert_eq!(failure_of(&doc, None), (None, None));
+    }
 
     fn conn() -> SqliteConnection {
         let mut conn = SqliteConnection::establish(":memory:").unwrap();

@@ -66,7 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use stelly_core::api::{MixCue, MixRender};
+use stelly_core::api::{MixCue, MixRender, Unavailable, Unplayable};
 use stelly_mix::api::Way;
 use stelly_mix::decode::Stereo;
 use stelly_mix::library::Track;
@@ -880,13 +880,40 @@ impl Source for ProviderSource {
     }
 }
 
+/// What a render that failed fetching track `id` says, `err` the
+/// provider's own words: read back by `unplayable`.
+fn unfetched(err: anyhow::Error, id: i64) -> anyhow::Error {
+    err.context(format!("{FETCHING}{id}"))
+}
+
+/// How a render's failure to fetch a track starts, before the track's id.
+const FETCHING: &str = "fetching track ";
+
+/// The track a render's failure `failed` (as `{:#}` words it) could not
+/// fetch, and why, from what the provider said: none when it failed
+/// otherwise.
+pub fn unplayable(failed: &str) -> Option<Unplayable> {
+    let after = &failed[failed.find(FETCHING)? + FETCHING.len()..];
+    let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+    let track = after[..digits].parse().ok()?;
+    let said = &after[digits..];
+    let why = if said.contains("no music provider that is answering has") {
+        Unavailable::NoProvider
+    } else if ["not streamable", "delisted", "HTTP 404", "provider 404"].iter().any(|words| said.contains(words)) {
+        Unavailable::Gone
+    } else {
+        Unavailable::Unknown
+    };
+    Some(Unplayable { track, why })
+}
+
 /// `source`'s track, tried again after a moment when the provider fails.
 fn fetch(source: &dyn Source, id: i64) -> Result<Stereo> {
     let mut tries = 1;
     loop {
         match source.stereo(id) {
             Ok(audio) => return Ok(audio),
-            Err(err) if tries >= FETCH_TRIES => return Err(err.context(format!("fetching track {id}"))),
+            Err(err) if tries >= FETCH_TRIES => return Err(unfetched(err, id)),
             Err(_) => {
                 std::thread::sleep(Duration::from_secs(2 * tries as u64));
                 tries += 1;
@@ -1843,6 +1870,22 @@ pub(crate) mod tests {
     use super::*;
 
     const SOURCE_RATE: u32 = 44_100;
+
+    /// A render that failed fetching a track names it, and why in short,
+    /// from what the provider said, as the render job words its failure.
+    #[test]
+    fn a_track_that_cant_be_fetched_is_named_with_why() {
+        let said = |id: i64, provider: &str| format!("{:#}", unfetched(anyhow!("{provider}"), id));
+        let delisted = said(2369922, "HTTP 404: track 2369922 is not streamable, likely delisted: no url in the answer: {\"a\": 1} (provider 404)");
+        assert!(delisted.starts_with("fetching track 2369922: HTTP 404"), "{delisted}");
+        assert_eq!(unplayable(&delisted), Some(Unplayable { track: 2369922, why: Unavailable::Gone }));
+        let nowhere = said(460256688, "no music provider that is answering has track 460256688");
+        assert_eq!(unplayable(&nowhere), Some(Unplayable { track: 460256688, why: Unavailable::NoProvider }));
+        let timeout = said(5, "error sending request: operation timed out");
+        assert_eq!(unplayable(&timeout), Some(Unplayable { track: 5, why: Unavailable::Unknown }));
+        assert_eq!(unplayable("track 7 has no mix analysis"), None, "not a fetch");
+        assert_eq!(unplayable("the render panicked"), None);
+    }
 
     /// The app speaks to the set planner and the render in its own types,
     /// which have to read as stelly-mix's on the way in and out.
