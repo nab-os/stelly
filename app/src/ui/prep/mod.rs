@@ -47,9 +47,23 @@ pub static CHOSEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
 /// chosen: the editor says what came of the swap.
 pub static SWAPPED: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
-/// Set to have the timeline scrolled to the chosen transition once it is
-/// laid out, when stepping to it or swapping a track.
-pub static REVEAL: GlobalSignal<bool> = Signal::global(|| false);
+/// Counted up to have the timeline scrolled to the chosen transition once
+/// it is laid out, when stepping to it or swapping a track; `REVEALED` is
+/// the count last tried, so each ask is tried once, shown or not.
+static REVEAL: GlobalSignal<u64> = Signal::global(|| 0);
+static REVEALED: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// Has the timeline scrolled to the chosen transition.
+pub fn reveal() {
+    *REVEAL.write() += 1;
+}
+
+/// Where to scroll the timeline to, the chosen transition at `x` when laid
+/// out, with reveals `asked` and `tried` so far: only when one is asked
+/// that was not tried.
+fn to_reveal(x: Option<f32>, asked: u64, tried: u64) -> Option<f32> {
+    x.filter(|_| asked != tried)
+}
 
 /// Chooses the transition into `to` from elsewhere than the timeline, and
 /// has the timeline show it.
@@ -57,7 +71,7 @@ fn choose(to: i64) {
     *CHOSEN.write() = Some(to);
     *BLOCK.write() = None;
     *SWAPPED.write() = None;
-    *REVEAL.write() = true;
+    reveal();
 }
 
 /// The track whose card shows under the timeline, clicked on it.
@@ -334,6 +348,12 @@ impl Prepping {
     /// Not the caller's own task: an edit often closes the very editor that
     /// asked for it, which would drop it unsaved.
     pub fn edits(self, edits: Vec<SetEdit>) {
+        self.edits_then(edits, |_| {});
+    }
+
+    /// Makes `edits` as `edits` does, then `then` with the set as they left
+    /// it, made or not, when it is still the one open.
+    pub fn edits_then(self, edits: Vec<SetEdit>, then: impl FnOnce(&SetDoc) + 'static) {
         let mut this = self;
         spawn_forever(async move {
             let _saving = SAVING.lock().await;
@@ -341,7 +361,12 @@ impl Prepping {
             let mut undo = undo_of(doc.id);
             let (now, said) = edit_with_undo(backend(), &mut undo, &doc, edits).await;
             keep_undo(doc.id, undo);
+            let open = *OPEN_SET.peek() == Some(now.id);
+            let shown = now.clone();
             this.settle(now, said);
+            if open {
+                then(&shown);
+            }
         });
     }
 
@@ -643,20 +668,28 @@ fn Night(doc: SetDoc) -> Element {
     // Stepping to a risky transition chooses it; on a night whose
     // transitions run together, an hour at a time, so it can be told apart.
     let crowded = laid.bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
+    let mut go_to = move |to: i64| {
+        if zoom() == Zoom::Night && crowded {
+            zoom.set(Zoom::Minutes(60));
+        }
+        choose(to);
+    };
     let mut step = move |bars: &[Bar], forward: bool| {
         if let Some(to) = step_risky(bars, CHOSEN(), forward) {
-            if zoom() == Zoom::Night && crowded {
-                zoom.set(Zoom::Minutes(60));
-            }
-            choose(to);
+            go_to(to);
         }
     };
     // Once the chosen transition is laid out where it is asked to be shown,
-    // the timeline is scrolled to have it in the middle.
-    let reveal_x = chosen.as_ref().map(|bar| bar.x).filter(|_| REVEAL());
-    use_effect(use_reactive!(|reveal_x| {
-        if let Some(x) = reveal_x {
-            *REVEAL.write() = false;
+    // the timeline is scrolled to have it in the middle, once an ask.
+    let chosen_x = chosen.as_ref().map(|bar| bar.x);
+    let asked = REVEAL();
+    use_effect(use_reactive!(|chosen_x, asked| {
+        let tried = *REVEALED.peek();
+        if asked == tried {
+            return;
+        }
+        *REVEALED.write() = asked;
+        if let Some(x) = to_reveal(chosen_x, asked, tried) {
             document::eval(&format!("const s = document.querySelector('.prep-scroll'); if (s) s.scrollTo({{ left: {x} - s.clientWidth / 2, behavior: 'smooth' }});"));
         }
     }));
@@ -779,10 +812,7 @@ fn Night(doc: SetDoc) -> Element {
                         onclick: {
                             let doc = doc.clone();
                             move |_| match layout::focus_on(&doc, track) {
-                                layout::Focus::Transition(to) => {
-                                    *BLOCK.write() = None;
-                                    *CHOSEN.write() = Some(to);
-                                }
+                                layout::Focus::Transition(to) => go_to(to),
                                 layout::Focus::Card(track) => *BLOCK.write() = Some(track),
                                 layout::Focus::Nothing => {}
                             }
@@ -842,6 +872,16 @@ pub(super) mod tests {
     use super::*;
     use std::cell::RefCell;
     use stelly_core::sets::SetTrack;
+
+    /// The timeline scrolls to the chosen transition once an ask: not on a
+    /// later click once it was tried, shown or not.
+    #[test]
+    fn a_reveal_is_tried_once() {
+        assert_eq!(to_reveal(Some(40.0), 1, 0), Some(40.0));
+        assert_eq!(to_reveal(Some(40.0), 1, 1), None, "tried: a click elsewhere does not scroll");
+        assert_eq!(to_reveal(None, 2, 1), None, "not laid out");
+        assert_eq!(to_reveal(Some(40.0), 3, 2), Some(40.0), "asked again for the same bar");
+    }
 
     /// A store holding one set, refusing edits made against an older
     /// revision as the server does, and noting what it was asked.

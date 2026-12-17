@@ -96,6 +96,12 @@ pub fn swap_edits(from: i64, to: i64, at: usize, after: Option<i64>, picked: Pic
     edits
 }
 
+/// The transition to choose once a swap for `track` settled as `doc`: the
+/// one into it when it went in, none when the swap was refused.
+pub fn swapped_in(doc: &SetDoc, track: i64) -> Option<i64> {
+    doc.tracks.iter().any(|row| row.id == track).then_some(track)
+}
+
 /// A time into the set, as a clock time with a slot, else from 0:00.
 pub fn at_words(doc: &SetDoc, minute: u32) -> String {
     match &doc.slot {
@@ -247,12 +253,17 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 curve: curve_at_row(&doc, at),
                 chosen: move |picked: Picked| {
                     swapping.set(false);
-                    // The transition into the new track stays chosen, shown
-                    // on the timeline, with a note of what came of it.
-                    *super::CHOSEN.write() = Some(picked.id);
-                    *super::SWAPPED.write() = Some(picked.id);
-                    *super::REVEAL.write() = true;
-                    prepping.edits(swap_edits(from, to, at, after, picked));
+                    // Once in, the transition into the new track is chosen,
+                    // shown on the timeline, with a note of what came of
+                    // it; refused, the one chosen stays.
+                    let track = picked.id;
+                    prepping.edits_then(swap_edits(from, to, at, after, picked), move |now| {
+                        if let Some(chosen) = swapped_in(now, track) {
+                            *super::CHOSEN.write() = Some(chosen);
+                            *super::SWAPPED.write() = Some(chosen);
+                            super::reveal();
+                        }
+                    });
                 },
                 close: move |_| swapping.set(false),
             }
@@ -444,6 +455,22 @@ mod tests {
         // server to plan what it can.
         let edits = swap_edits(1, 2, 1, Some(3), Picked { id: 9, into: None, out: None });
         assert_eq!(edits, vec![SetEdit::Place { track: 9, at: 1 }, SetEdit::Remove { track: 2 }]);
+    }
+
+    /// A swap the server made chooses the new track's transition; one it
+    /// refused, the set changed meanwhile, keeps the one chosen, as the
+    /// new track is not in the set.
+    #[tokio::test]
+    async fn a_refused_swap_keeps_the_choice() {
+        let picked = || Picked { id: 9, into: None, out: None };
+        let fake = Fake::new(three());
+        let (now, _) = edit_with_undo(&fake, &mut PrepUndo::default(), &three(), swap_edits(1, 2, 1, Some(3), picked())).await;
+        assert_eq!(swapped_in(&now, 9), Some(9));
+        let moved_on = SetDoc { revision: three().revision + 1, ..three() };
+        let fake = Fake::new(moved_on);
+        let (now, said) = edit_with_undo(&fake, &mut PrepUndo::default(), &three(), swap_edits(1, 2, 1, Some(3), picked())).await;
+        assert!(said.is_some(), "refused: {now:?}");
+        assert_eq!(swapped_in(&now, 9), None);
     }
 
     #[tokio::test]
