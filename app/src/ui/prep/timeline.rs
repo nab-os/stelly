@@ -80,8 +80,18 @@ pub fn drop_marker(drag: &Drag, tracks: &[i64], spot: MixSpot, fits: &Fits) -> M
 
 /// How tall a transition's bar is.
 const BAR_H: f32 = 12.0;
-/// How far above and below a bar it answers a click or a tap.
-const BAR_HIT_Y: f32 = 10.0;
+/// How far either side of a bar, over the blocks, it answers a click.
+const BAR_HIT_X: f32 = 2.0;
+
+/// Where a transition `bar` answers a click or a tap, as rects of x, y,
+/// width and height, its span `hit` wide as `hit_spans` gives it: the bar
+/// itself and a little either side, and the whole span below it, down the
+/// clock's strip. Above the bar there are blocks, which a click is for.
+fn hit_rects(bar_x: f32, (hit_x, hit_w): (f32, f32)) -> [(f32, f32, f32, f32); 2] {
+    let left = (bar_x - BAR_HIT_X).max(hit_x);
+    let right = (bar_x + BAR_W + BAR_HIT_X).min(hit_x + hit_w);
+    [(left, PLOT_H - BAR_H, right - left, BAR_H), (hit_x, PLOT_H, hit_w, AXIS_H)]
+}
 /// The narrowest block a title is written in.
 const TITLED_FROM: f32 = 40.0;
 /// About how wide a character of a block's title is.
@@ -320,7 +330,9 @@ pub(super) fn Timeline(
                             None => level_words(bar.level).to_string(),
                         }}
                     }
-                    rect { class: "prep-bar-hit", x: "{hit_x}", y: "{PLOT_H - BAR_H - BAR_HIT_Y}", width: "{hit_w}", height: "{BAR_H + 2.0 * BAR_HIT_Y}" }
+                    for (x, y, w, h) in hit_rects(bar.x, (hit_x, hit_w)) {
+                        rect { class: "prep-bar-hit", x: "{x}", y: "{y}", width: "{w}", height: "{h}" }
+                    }
                     rect { class: "prep-bar-line {level_class(bar.level)}", x: "{bar.x}", y: "{PLOT_H - BAR_H}", width: "{BAR_W}", height: "{BAR_H}", rx: "1.5" }
                 }
             }
@@ -366,6 +378,19 @@ pub(super) fn Timeline(
 
 #[cfg(test)]
 mod tests {
+    /// A transition answers a click wide only below the blocks, so even
+    /// bars close together leave a block's lowest part to click: over the
+    /// blocks it answers only where it is drawn, and a little either side.
+    #[test]
+    fn a_transition_answers_a_click_below_the_blocks() {
+        let [over, under] = hit_rects(100.0, (88.0, 24.0));
+        assert_eq!(over, (98.0, PLOT_H - BAR_H, BAR_W + 2.0 * BAR_HIT_X, BAR_H));
+        assert_eq!(under, (88.0, PLOT_H, 24.0, AXIS_H));
+        // Bars 8 px apart: the hit over the blocks keeps to its own span.
+        let [over, _] = hit_rects(100.0, (99.0, 8.0));
+        assert_eq!((over.0, over.2), (99.0, 8.0));
+    }
+
     /// A track that can't be fetched is drawn so, whatever else it is.
     #[test]
     fn an_unplayable_block_is_drawn_apart() {
