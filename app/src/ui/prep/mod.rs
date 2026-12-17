@@ -635,7 +635,8 @@ fn Night(doc: SetDoc) -> Element {
         .as_ref()
         .and_then(|set| set.unplayable)
         .filter(|unplayable| unplayable.why != stelly_core::api::Unavailable::Unknown)
-        .map(|unplayable| unplayable.track).filter(|track| doc.tracks.iter().any(|row| row.id == *track));
+        .map(|unplayable| unplayable.track)
+        .filter(|track| doc.tracks.iter().any(|row| row.id == *track));
     let failed = listed.as_ref().and_then(|set| {
         let named = set.unplayable.and_then(|unplayable| titles.get(&unplayable.track)).map(|meta| (meta.title.clone(), meta.artist.clone()));
         super::sets::failure_line(set, named.as_ref())

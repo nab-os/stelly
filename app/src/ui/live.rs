@@ -268,7 +268,7 @@ pub fn Live() -> Element {
                 if let Some(id) = open {
                     StartHere { key: "{id}", id, idle: true }
                 } else {
-                    p { class: "muted dj-empty", "Nothing is playing. Queue something, then come back here to play and steer it." }
+                    NothingPlaying {}
                 }
             }
         };
@@ -320,20 +320,59 @@ pub fn Live() -> Element {
     }
 }
 
+/// What the idle Live tab says with no set to offer.
+#[component]
+fn NothingPlaying() -> Element {
+    rsx! {
+        p { class: "muted dj-empty", "Nothing is playing. Queue something, then come back here to play and steer it." }
+    }
+}
+
+/// How often what Live says of the set it offers is asked again, as its
+/// render goes on.
+const START_LABEL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
+
 /// *Start this set*, for set `id`, the one open in Prep, as Library →
 /// Sets starts it, see `sets::start_noted`: asking first when it would
 /// replace a queue, and showing it here once started. `idle` when nothing
-/// plays, where it is the one thing to do and drawn so.
+/// plays, where it is the one thing to do and drawn so. Beside its name,
+/// how ready it is, see `sets::start_label`. A set that is gone, or not
+/// to be had, is not offered.
 #[component]
 fn StartHere(id: i64, idle: bool) -> Element {
     let player = use_context::<Player>();
     let library = use_context::<super::library::Library>();
-    let doc = use_resource(move || async move { backend().set(id).await.ok() });
+    let mut tick = use_signal(|| 0u64);
+    use_future(move || async move {
+        loop {
+            tokio::time::sleep(START_LABEL_EVERY).await;
+            tick += 1;
+        }
+    });
+    let listed = use_resource(move || async move {
+        let _ = tick();
+        backend().sets().await.ok().map(|sets| sets.into_iter().find(|set| set.id == id))
+    });
+    // The track that can't play, by its title once known.
+    let unplayable = listed.read().clone().flatten().flatten().and_then(|set| set.unplayable).map(|unplayable| unplayable.track);
+    let named = use_resource(use_reactive!(|unplayable| async move {
+        let track = unplayable?;
+        let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
+        Some((meta.title, meta.artist))
+    }));
     let mut asking = use_signal(|| false);
     let note = use_signal(|| None::<(i64, super::sets::Note)>);
-    let Some(Some(doc)) = doc.read().clone() else { return rsx! {} };
+    let set = match listed.read().clone() {
+        None => return rsx! {},
+        Some(Some(Some(set))) => set,
+        // Gone, or the list not to be had: not offered.
+        Some(_) => return if idle { rsx! { NothingPlaying {} } } else { rsx! {} },
+    };
     let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
-    let name = doc.name.clone();
+    let name = set.name.clone();
+    let state = super::sets::start_label(&set, named.read().clone().flatten().as_ref());
+    let label = if idle { state } else { format!("open in Prep · {state}") };
+    let ready = set.render.is_some_and(|done| done >= 1.0) && set.unplayable.is_none() && set.render_failed.is_none();
     let start = move || super::sets::start_noted(player, library, id, note);
 
     rsx! {
@@ -341,11 +380,11 @@ fn StartHere(id: i64, idle: bool) -> Element {
             if idle {
                 p { class: "muted", "Nothing is playing." }
             }
-            if doc.tracks.is_empty() {
+            if set.tracks == 0 {
                 p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: draft it in Prep, then start it here." }
             } else {
                 div { class: "live-start-row",
-                    span { class: "card-label", if idle { "ready" } else { "open in Prep" } }
+                    span { class: if ready { "card-label" } else { "card-label muted" }, "{label}" }
                     span { class: "title ellipsis", "{name}" }
                     button {
                         class: if idle { "live-btn primary" } else { "live-btn" },

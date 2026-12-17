@@ -64,26 +64,56 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
     if s.risky > 0 {
         parts.push(format!("{} risky", s.risky));
     }
-    // As Prep's header says it: how far into the night it is ready.
-    let rendered_to = |done: f32| {
-        let minutes = (f64::from(done) * s.seconds / 60.0).round() as i64;
-        match &s.slot {
-            Some(slot) => clock(i64::from(slot.start) + minutes),
-            None => format!("{}:{:02}", minutes / 60, minutes % 60),
-        }
-    };
     match s.render {
         _ if s.tracks == 0 => {}
         // Said on a line of its own, see `failure_line`.
         _ if s.render_failed.is_some() || s.unplayable.is_some() => {}
         Some(done) if done >= 1.0 => parts.push("rendered".into()),
-        Some(done) if done > 0.0 => parts.push(format!("rendered to {}", rendered_to(done))),
+        Some(done) if done > 0.0 => parts.push(format!("rendered to {}", rendered_to(s, done))),
         Some(_) => parts.push("waiting to render".into()),
         None => {}
     }
     if let (Some(slot), Some(short)) = (&s.slot, s.short_by) {
         parts.push(format!("ends {}", clock(i64::from(slot.end) - i64::from(short))));
         parts.push(format!("{short} min short"));
+    }
+    parts.join(" · ")
+}
+
+/// How far into the night set `s` is ready, rendered `done` of it, as
+/// Prep's header says it: a clock time with a slot, else from 0:00.
+pub fn rendered_to(s: &SetSummary, done: f32) -> String {
+    let minutes = (f64::from(done) * s.seconds / 60.0).round() as i64;
+    match &s.slot {
+        Some(slot) => clock(i64::from(slot.start) + minutes),
+        None => format!("{}:{:02}", minutes / 60, minutes % 60),
+    }
+}
+
+/// What Live says of set `s` beside its name, offering to start it:
+/// "ready" only when it is rendered whole and nothing in it can't play,
+/// else what is not, in a few words, and its risky transitions. `named`
+/// is the title and artist of its track that can't play, when known.
+pub fn start_label(s: &SetSummary, named: Option<&(String, String)>) -> String {
+    let mut parts = Vec::new();
+    if let Some(unplayable) = s.unplayable.filter(|unplayable| unplayable.why != Unavailable::Unknown) {
+        let track = match named {
+            Some((title, _)) => format!("«{title}»"),
+            None => format!("track {}", unplayable.track),
+        };
+        parts.push(format!("{track} can't play \u{2014} swap it in Prep"));
+    } else if s.render_failed.is_some() {
+        parts.push("can't render".to_string());
+    } else {
+        parts.push(match s.render {
+            Some(done) if done >= 1.0 => "ready".to_string(),
+            Some(done) if done > 0.0 => format!("rendered to {}", rendered_to(s, done)),
+            Some(_) => "waiting to render".to_string(),
+            None => "not rendered ahead".to_string(),
+        });
+    }
+    if s.risky > 0 {
+        parts.push(format!("{} risky", s.risky));
     }
     parts.join(" · ")
 }
@@ -941,6 +971,32 @@ mod tests {
         assert_eq!(failure_line(&failed, Some(&untitled)).as_deref(), Some("can't render: track 5 can't be fetched"));
         assert_eq!(failure_line(&SetSummary { tracks: 0, ..set.clone() }, None), None);
         assert_eq!(failure_line(&SetSummary { unplayable: None, render_failed: None, ..set }, None), None);
+    }
+
+    /// Live calls a set ready to start only when it is rendered whole with
+    /// nothing in it that can't play; else it says what is not so.
+    #[test]
+    fn live_says_how_ready_a_set_is() {
+        use stelly_core::api::{Unavailable, Unplayable};
+        use stelly_core::sets::Slot;
+        let slot = Slot { start: 23 * 60, end: 4 * 60, ..Slot::default() };
+        let set = SetSummary { tracks: 20, seconds: 5.0 * 3600.0, slot: Some(slot), render: Some(1.0), ..Default::default() };
+        assert_eq!(start_label(&set, None), "ready");
+        assert_eq!(start_label(&SetSummary { risky: 2, ..set.clone() }, None), "ready · 2 risky");
+        let partly = SetSummary { render: Some(0.25), ..set.clone() };
+        assert_eq!(start_label(&partly, None), "rendered to 00:15");
+        assert_eq!(start_label(&SetSummary { render: Some(0.0), ..set.clone() }, None), "waiting to render");
+        assert_eq!(start_label(&SetSummary { render: None, ..set.clone() }, None), "not rendered ahead");
+        let gone = SetSummary {
+            render_failed: Some("track 7 is no longer available".into()),
+            unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }),
+            ..partly.clone()
+        };
+        let named = ("Fascinating".to_string(), "Someone".to_string());
+        assert_eq!(start_label(&gone, Some(&named)), "«Fascinating» can't play \u{2014} swap it in Prep");
+        assert_eq!(start_label(&SetSummary { risky: 1, ..gone.clone() }, None), "track 7 can't play \u{2014} swap it in Prep · 1 risky");
+        let failed = SetSummary { render_failed: Some("track 7 can't be fetched".into()), unplayable: None, ..partly };
+        assert_eq!(start_label(&failed, None), "can't render");
     }
 
     #[test]
