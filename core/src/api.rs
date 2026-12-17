@@ -854,7 +854,8 @@ pub struct Unplayable {
 pub enum Unavailable {
     /// Its provider no longer streams it: delisted, or gone.
     Gone,
-    /// No music provider that answers has it.
+    /// No music provider that answers has it, which may be for now only:
+    /// one that has it may be down.
     NoProvider,
     /// Fetching it failed otherwise, or for a reason this build does not
     /// know.
@@ -867,7 +868,7 @@ impl Unavailable {
     pub fn words(self) -> &'static str {
         match self {
             Unavailable::Gone => "is no longer available",
-            Unavailable::NoProvider => "isn't on any music provider",
+            Unavailable::NoProvider => "isn't on any music provider right now",
             Unavailable::Unknown => "can't be fetched",
         }
     }
@@ -1190,7 +1191,7 @@ mod tests {
         let unknown: Unplayable = serde_json::from_str(r#"{"track":7,"why":"melted"}"#).unwrap();
         assert_eq!(unknown.why, Unavailable::Unknown);
         assert_eq!(Unavailable::Gone.words(), "is no longer available");
-        assert_eq!(Unavailable::NoProvider.words(), "isn't on any music provider");
+        assert_eq!(Unavailable::NoProvider.words(), "isn't on any music provider right now");
         assert_eq!(Unavailable::Unknown.words(), "can't be fetched");
         assert!(serde_json::to_value(SetSummary::default()).unwrap().get("unplayable").is_none());
     }

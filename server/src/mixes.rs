@@ -22,7 +22,7 @@
 
 use anyhow::{Context, Result};
 use diesel::prelude::*;
-use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unplayable};
+use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
 use stelly_core::mixing::{level_of_score, Level, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
@@ -303,14 +303,19 @@ fn risky_of(doc: &SetDoc) -> usize {
 
 /// A render's failure `failed` of `doc` as the set list says it: a track
 /// of the set that can't be fetched named, and why in a few words, rather
-/// than in all the provider said, which the keeper logs.
+/// than in all the provider said, which the keeper logs. Only one that is
+/// gone or on no provider is said as unplayable, to be swapped: one that
+/// failed otherwise, a timeout say, may fetch next time.
 fn failure_of(doc: &SetDoc, failed: Option<String>) -> (Option<String>, Option<Unplayable>) {
     let unplayable = failed
         .as_deref()
         .and_then(crate::render::unplayable)
         .filter(|unplayable| doc.tracks.iter().any(|row| row.id == unplayable.track));
     match unplayable {
-        Some(unplayable) => (Some(format!("track {} {}", unplayable.track, unplayable.why.words())), Some(unplayable)),
+        Some(unplayable) => {
+            let words = Some(format!("track {} {}", unplayable.track, unplayable.why.words()));
+            (words, Some(unplayable).filter(|unplayable| unplayable.why != Unavailable::Unknown))
+        }
         None => (failed, None),
     }
 }
@@ -542,6 +547,10 @@ mod tests {
         assert_eq!(failure_of(&doc, Some(other.clone())), (Some(other), None));
         assert_eq!(failure_of(&doc, Some("track 3 has no mix analysis".into())), (Some("track 3 has no mix analysis".into()), None));
         assert_eq!(failure_of(&doc, None), (None, None));
+        // A fetch that failed otherwise, a timeout say, may not fail next
+        // time: said short, but no swap asked for.
+        let timeout = "fetching track 2369922: error sending request: operation timed out";
+        assert_eq!(failure_of(&doc, Some(timeout.into())), (Some("track 2369922 can't be fetched".into()), None));
     }
 
     fn conn() -> SqliteConnection {

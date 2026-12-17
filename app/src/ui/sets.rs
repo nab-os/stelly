@@ -15,7 +15,7 @@ use crate::backend::backend;
 use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary};
+use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary, Unavailable};
 use stelly_core::sets::{days_of, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 /// A Sunday to Saturday, by days since 1970-01-01, a Thursday.
@@ -96,7 +96,7 @@ pub fn failure_line(s: &SetSummary, named: Option<&(String, String)>) -> Option<
     if s.tracks == 0 {
         return None;
     }
-    if let Some(unplayable) = s.unplayable {
+    if let Some(unplayable) = s.unplayable.filter(|unplayable| unplayable.why != Unavailable::Unknown) {
         let track = match named {
             Some((title, artist)) if !artist.is_empty() => format!("«{title}» by {artist}"),
             Some((title, _)) => format!("«{title}»"),
@@ -930,7 +930,15 @@ mod tests {
         assert_eq!(failure_line(&set, None).as_deref(), Some("can't render: track 2369922 is no longer available — swap it"));
         let nowhere = SetSummary { unplayable: Some(Unplayable { track: 5, why: Unavailable::NoProvider }), ..set.clone() };
         let untitled = ("Song".to_string(), String::new());
-        assert_eq!(failure_line(&nowhere, Some(&untitled)).as_deref(), Some("can't render: «Song» isn't on any music provider — swap it"));
+        assert_eq!(failure_line(&nowhere, Some(&untitled)).as_deref(), Some("can't render: «Song» isn't on any music provider right now — swap it"));
+        // Failing otherwise, a timeout say, it may fetch next time: no
+        // swap asked for, from a server that still said it.
+        let failed = SetSummary {
+            render_failed: Some("track 5 can't be fetched".into()),
+            unplayable: Some(Unplayable { track: 5, why: Unavailable::Unknown }),
+            ..set.clone()
+        };
+        assert_eq!(failure_line(&failed, Some(&untitled)).as_deref(), Some("can't render: track 5 can't be fetched"));
         assert_eq!(failure_line(&SetSummary { tracks: 0, ..set.clone() }, None), None);
         assert_eq!(failure_line(&SetSummary { unplayable: None, render_failed: None, ..set }, None), None);
     }
