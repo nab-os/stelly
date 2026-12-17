@@ -381,7 +381,10 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
                     let track = mix.track(way.to)?;
                     Some(bridge(way.to, track, Some(wire(way))))
                 })
-                .filter(|bridge| bridge.out.is_some() || to.is_none())
+                // Weighed again at the run's tempo, a track A's ranking
+                // found at its own may not mix in or out; once there it
+                // would be cut, and start a run of its own.
+                .filter(|bridge| bridge.fits(true, to.is_some()))
                 .collect()
         }
         // The start of a mix: every track that mixes into B.
@@ -404,7 +407,8 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
     };
     // Rated as the timeline rates the two transitions once the track is
     // in, by the weaker, then by the two as one.
-    found.sort_by(|a, b| bridge_level(a).cmp(&bridge_level(b)).then(b.score.total_cmp(&a.score)));
+    let rate = |bridge: &MixBridge| bridge_level(bridge, from.is_some(), to.is_some());
+    found.sort_by(|a, b| rate(a).cmp(&rate(b)).then(b.score.total_cmp(&a.score)));
     // One release of a song among the bridges, the one that bridges best.
     let mut kept: Vec<MixBridge> = Vec::with_capacity(ask.limit);
     for bridge in found {
@@ -520,8 +524,8 @@ pub(crate) mod tests {
     }
 
     /// Two bridges in order: the better rated first, then the better score.
-    fn best_first(pair: &[MixBridge]) -> bool {
-        (bridge_level(&pair[0]), -pair[0].score) <= (bridge_level(&pair[1]), -pair[1].score)
+    fn best_first(before: bool, after: bool) -> impl Fn(&[MixBridge]) -> bool {
+        move |pair| (bridge_level(&pair[0], before, after), -pair[0].score) <= (bridge_level(&pair[1], before, after), -pair[1].score)
     }
 
     fn ask(from: Option<i64>, to: Option<i64>) -> Ask {
@@ -599,7 +603,7 @@ pub(crate) mod tests {
             assert!(![1, 7, 13, 19].contains(&bridge.track_id));
             assert!((bridge.score - (into.score.max(0.0) * out.score.max(0.0)).sqrt()).abs() < 1e-12);
         }
-        assert!(found.windows(2).all(best_first), "best first");
+        assert!(found.windows(2).all(best_first(true, true)), "best first");
         // The way in is the one the track page ranks.
         let ranked = mix.next(1, 6.0, CANDIDATES).unwrap();
         let first = ranked.into_iter().find(|way| way.to == found[0].track_id).unwrap();
@@ -740,7 +744,7 @@ pub(crate) mod tests {
         let start = between(&mix, scale, &ask(None, Some(4))).unwrap();
         assert!(!start.is_empty());
         assert!(start.iter().all(|b| b.into.is_none() && b.out.as_ref().is_some_and(|w| w.to == 4)));
-        assert!(start.windows(2).all(best_first));
+        assert!(start.windows(2).all(best_first(false, true)));
 
         assert_eq!(between(&mix, scale, &ask(None, None)), Err(Refused::Nowhere));
         assert_eq!(between(&mix, scale, &ask(Some(9999), Some(4))), Err(Refused::Unknown(9999)));

@@ -232,7 +232,7 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
                 Some(Ok((list, ends))) => {
                     let mut list: Vec<Candidate> = list.iter().cloned().map(row).collect();
                     if let Some(curve) = curve {
-                        by_curve(&mut list, curve);
+                        by_curve(&mut list, curve, &opened);
                     }
                     rsx! {
                         ul { class: "mix-pick-list",
@@ -307,7 +307,7 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
     let into_line = into.as_ref().map(|way| way_line("in", way, ends.from.as_deref(), camelot.as_deref()));
     let out_line = out.as_ref().map(|way| way_line("out", way, camelot.as_deref(), ends.to.as_deref()));
     let lost = [&into, &out].into_iter().flatten().any(|way| drops_note(way.drop_lands, way.cuts_drop).is_some_and(|(_, lost)| lost));
-    let level = rated(bridge.as_ref());
+    let level = rated(bridge.as_ref(), &opened);
     let from = opened.from;
     let onward = onward_words(onward);
 
@@ -590,16 +590,17 @@ fn against_curve(energy: Option<f32>, curve: f32) -> Option<&'static str> {
 }
 
 /// How a candidate is rated, as the timeline rates its two transitions
-/// once it is in, see `mixing::bridge_level`; risky with no way at all.
-fn rated(bridge: Option<&MixBridge>) -> Level {
-    bridge.map_or(Level::Risky, bridge_level)
+/// once it is in, see `mixing::bridge_level`; risky with no way at all,
+/// or with none to a track either side of the spot `opened`.
+fn rated(bridge: Option<&MixBridge>, opened: &Opening) -> Level {
+    bridge.map_or(Level::Risky, |bridge| bridge_level(bridge, opened.from.is_some(), opened.to.is_some()))
 }
 
 /// `list` by how it is rated, then with the tracks near the curve's energy
 /// `curve` first, each part in the order it was in, which is how well they
-/// mix.
-fn by_curve(list: &mut [Candidate], curve: f32) {
-    list.sort_by_key(|candidate| (rated(candidate.bridge.as_ref()), against_curve(candidate.energy, curve) != Some("near the curve")));
+/// mix. `opened` is the spot they are weighed for.
+fn by_curve(list: &mut [Candidate], curve: f32, opened: &Opening) {
+    list.sort_by_key(|candidate| (rated(candidate.bridge.as_ref(), opened), against_curve(candidate.energy, curve) != Some("near the curve")));
 }
 
 /// Why track `id` cannot go in the spot, weighed there as `bridge`; `None`
@@ -650,8 +651,24 @@ mod tests {
         assert_eq!(way_line("in", &ok, Some("5A"), Some("6A")), "in · -2.0% tempo · 5A → 6A (1 step) · ok");
         let into = MixWay { score: 0.6, ratio: 1.0, ..way(7) };
         let bridge = MixBridge { track_id: 7, into: Some(into), out: Some(out), score: (0.6f64 * 0.25).sqrt() };
-        assert_eq!(rated(Some(&bridge)), Level::Risky);
-        assert_eq!(rated(None), Level::Risky);
+        let both = opened(Some(1), Some(2));
+        assert_eq!(rated(Some(&bridge), &both), Level::Risky);
+        assert_eq!(rated(None, &both), Level::Risky);
+    }
+
+    /// Weighed at a run's tempo a track may not mix in from the track
+    /// before: it is cut in once there, risky, however well it mixes out.
+    #[test]
+    fn a_candidate_with_no_way_to_a_neighbour_is_risky() {
+        let smooth = MixWay { score: 0.7, ..way(2) };
+        let no_in = MixBridge { track_id: 7, into: None, out: Some(smooth.clone()), score: 0.0 };
+        assert_eq!(rated(Some(&no_in), &opened(Some(1), Some(2))), Level::Risky);
+        assert_eq!(rated(Some(&no_in), &opened(None, Some(2))), Level::Smooth, "at the start there is no way in to want");
+        let fits = MixBridge { track_id: 8, into: Some(MixWay { score: 0.4, ..way(8) }), out: Some(smooth), score: 0.5 };
+        let candidate = |bridge: MixBridge| Candidate { id: bridge.track_id, track: None, camelot: None, bridge: Some(bridge), refused: None, energy: Some(0.5) };
+        let mut list = vec![candidate(no_in), candidate(fits)];
+        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)));
+        assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![8, 7]);
     }
 
     #[test]
@@ -697,14 +714,14 @@ mod tests {
         let bridge = |id: i64, score: f64| MixBridge { track_id: id, into: Some(MixWay { score, ..way(id) }), out: Some(MixWay { score, ..way(2) }), score };
         let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, 0.6)), refused: None, energy };
         let mut list = vec![candidate(1, Some(0.9)), candidate(2, Some(0.55)), candidate(3, None), candidate(4, Some(0.45))];
-        by_curve(&mut list, 0.5);
+        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)));
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 4, 1, 3]);
         // The rating comes first: near the curve does not lift a risky one
         // over one that mixes.
         let risky = Candidate { bridge: Some(bridge(5, 0.2)), ..candidate(5, Some(0.5)) };
         let ok = Candidate { bridge: Some(bridge(6, 0.4)), ..candidate(6, Some(0.9)) };
         let mut list = vec![risky, ok, candidate(7, Some(0.1))];
-        by_curve(&mut list, 0.5);
+        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)));
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![7, 6, 5]);
     }
 

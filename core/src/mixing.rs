@@ -97,8 +97,12 @@ pub fn level_of_score(score: f64) -> Level {
 /// transitions it makes once there, each by `level`, the weaker of its way
 /// in and its way out. A bridge's own score is their geometric mean, which
 /// a great way in lifts over a risky way out; this does not. With neither
-/// way it is cut in and out, risky.
-pub fn bridge_level(bridge: &MixBridge) -> Level {
+/// way it is cut in and out, risky; so is one with no way to a neighbour
+/// it has, a track `before` it or `after` it, as it is cut there.
+pub fn bridge_level(bridge: &MixBridge, before: bool, after: bool) -> Level {
+    if !bridge.fits(before, after) {
+        return Level::Risky;
+    }
     [&bridge.into, &bridge.out].into_iter().flatten().map(|way| level(Some(way), None)).max().unwrap_or(Level::Risky)
 }
 
@@ -377,13 +381,30 @@ mod tests {
             out: out.map(|score| scored(score, 1.0 / 0.947, Some(2))),
             score: 0.0,
         };
-        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.25))), Level::Risky);
-        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.4))), Level::Ok);
-        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.55))), Level::Smooth);
-        assert_eq!(bridge_level(&bridge(Some(0.4), None)), Level::Ok, "one side only, at an end");
-        assert_eq!(bridge_level(&bridge(None, None)), Level::Risky, "no way at all is a cut");
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.25)), true, true), Level::Risky);
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.4)), true, true), Level::Ok);
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.55)), true, true), Level::Smooth);
+        assert_eq!(bridge_level(&bridge(Some(0.4), None), true, false), Level::Ok, "one side only, at an end");
+        assert_eq!(bridge_level(&bridge(None, Some(0.55)), false, true), Level::Smooth, "at the start");
+        assert_eq!(bridge_level(&bridge(None, None), false, false), Level::Risky, "no way at all is a cut");
         let way = bridge(Some(0.6), Some(0.25)).out.unwrap();
-        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.25))), level(Some(&way), None));
+        assert_eq!(bridge_level(&bridge(Some(0.6), Some(0.25)), true, true), level(Some(&way), None));
+    }
+
+    /// A track with a neighbour it does not mix with is cut there, which
+    /// the timeline rates risky, however well its other way goes.
+    #[test]
+    fn a_bridge_missing_a_way_to_a_neighbour_is_risky() {
+        let bridge = |into: Option<f64>, out: Option<f64>| MixBridge {
+            track_id: 9,
+            into: into.map(|score| scored(score, 1.0, Some(0))),
+            out: out.map(|score| scored(score, 1.0, Some(0))),
+            score: 0.0,
+        };
+        assert_eq!(bridge_level(&bridge(None, Some(0.6)), true, true), Level::Risky, "no way in from the track before");
+        assert_eq!(bridge_level(&bridge(Some(0.6), None), true, true), Level::Risky, "no way out into the track after");
+        assert_eq!(bridge_level(&bridge(Some(0.6), None), false, true), Level::Risky);
+        assert_eq!(bridge_level(&bridge(Some(0.6), None), true, false), Level::Smooth);
     }
 
     #[test]

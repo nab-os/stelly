@@ -1456,8 +1456,6 @@ mod tests {
         assert!(way_into(&out, row).is_some(), "a way planned between them");
     }
 
-    /// An edit that puts a track in or takes one out plans the ways it
-    /// dropped in the same edit, through `mixes::edit_set`.
     /// Prep's swap picker asks `/api/mix/between` at the run's tempo for a
     /// track to swap in between two rows inside a run. Each bridge it
     /// answers is the pair of ways the set plans once the track is swapped
@@ -1481,7 +1479,7 @@ mod tests {
             .collect();
         assert!(!rows.is_empty(), "a row inside a run held off its track's own tempo");
         let mut weighed = 0;
-        for row in rows.into_iter().take(3) {
+        for row in rows {
             let (from, swapped, to) = (doc.tracks[row - 1].id, doc.tracks[row].id, doc.tracks[row + 1].id);
             let tempo = Some(bpm(doc.run_first(row - 1).unwrap()));
             let ask = bridges::Ask {
@@ -1494,9 +1492,10 @@ mod tests {
                 only: None,
             };
             let found = bridges::between(&mix, scale, &ask).unwrap();
-            let levels: Vec<_> = found.iter().map(bridge_level).collect();
+            let levels: Vec<_> = found.iter().map(|bridge| bridge_level(bridge, true, true)).collect();
             assert!(levels.windows(2).all(|pair| pair[0] <= pair[1]), "best rated first: {levels:?}");
             for bridge in &found {
+                assert!(bridge.fits(true, true), "{} mixes in and out at the run's tempo", bridge.track_id);
                 // Swapped in as the server does it: put in, the old one
                 // taken out, each edit's dropped ways planned again.
                 let mut after = doc.clone();
@@ -1510,13 +1509,15 @@ mod tests {
                 assert_eq!(bridge.into, into, "the way into {}", bridge.track_id);
                 assert_eq!(bridge.out, out, "the way out of {}", bridge.track_id);
                 let worse = [&into, &out].into_iter().flatten().map(|way| level(Some(way), None)).max();
-                assert_eq!(Some(bridge_level(bridge)), worse);
+                assert_eq!(Some(bridge_level(bridge, true, true)), worse);
                 weighed += 1;
             }
         }
         assert!(weighed >= 5, "only {weighed} bridges weighed");
     }
 
+    /// An edit that puts a track in or takes one out plans the ways it
+    /// dropped in the same edit, through `mixes::edit_set`.
     #[test]
     fn an_edit_plans_the_ways_it_dropped() {
         use crate::mixes::{edit_set, Saved};
