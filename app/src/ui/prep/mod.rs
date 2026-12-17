@@ -28,6 +28,7 @@ use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
+use dioxus::core::spawn_forever;
 use layout::{clock, first_zoom, layout, shape_of, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
 use stelly_core::mixing::Level;
@@ -330,9 +331,11 @@ impl Prepping {
 
     /// Makes edits to the open set one after the other as one undo step,
     /// reloading it if it changed elsewhere.
+    /// Not the caller's own task: an edit often closes the very editor that
+    /// asked for it, which would drop it unsaved.
     pub fn edits(self, edits: Vec<SetEdit>) {
         let mut this = self;
-        spawn(async move {
+        spawn_forever(async move {
             let _saving = SAVING.lock().await;
             let Some(doc) = this.doc.peek().clone() else { return };
             let mut undo = undo_of(doc.id);
@@ -345,7 +348,7 @@ impl Prepping {
     /// Undoes the last edit to the open set.
     pub fn undo(self) {
         let mut this = self;
-        spawn(async move {
+        spawn_forever(async move {
             let _saving = SAVING.lock().await;
             let Some(doc) = this.doc.peek().clone() else { return };
             let mut undo = undo_of(doc.id);
