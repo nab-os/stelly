@@ -193,6 +193,38 @@ fn shape_of(words: &str) -> Shape {
     SHAPES.into_iter().find(|&shape| shape_words(shape) == words).unwrap_or_default()
 }
 
+/// How long a slot is, from the form's start to its end, from which a new
+/// set starts from the whole night's arc.
+const FULL_NIGHT_FROM: u16 = 4 * 60;
+
+/// The shape a new set's curve starts from unless one is chosen, by the
+/// form's `start` and `end`: the whole night's arc for a slot of four hours
+/// or more, else steady, which surprises no slot, a warm-up's least of all.
+fn first_shape(start: &str, end: &str) -> Shape {
+    match (minutes_of(start), minutes_of(end)) {
+        (Some(start), Some(end)) if (end + 24 * 60 - start) % (24 * 60) >= FULL_NIGHT_FROM => Shape::WarmUpPeakClose,
+        _ => Shape::Steady,
+    }
+}
+
+/// The energy select of a slot's form: the shape `chosen`, else the one
+/// the slot's `start` and `end` start from, see `first_shape`.
+#[component]
+fn ShapeField(chosen: Signal<Option<String>>, start: String, end: String) -> Element {
+    let mut chosen = chosen;
+    let shown = chosen().unwrap_or_else(|| shape_words(first_shape(&start, &end)).to_string());
+    rsx! {
+        label { class: "muted", title: "the shape of the set's energy over its slot, which a draft follows; it can be reshaped in Prep",
+            "energy"
+            select { value: "{shown}", onchange: move |event| chosen.set(Some(event.value())),
+                for each in SHAPES {
+                    option { value: shape_words(each), selected: shape_words(each) == shown, "{shape_words(each)}" }
+                }
+            }
+        }
+    }
+}
+
 /// Why a new set can't be made yet, if it can't.
 fn refusal(name: &str, start: &str, end: &str) -> Option<&'static str> {
     if name.trim().is_empty() {
@@ -570,7 +602,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
     let date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
     let mut end = use_signal(|| "02:00".to_string());
-    let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
+    let shape = use_signal(|| None::<String>);
     let mut failed = use_signal(|| None::<String>);
 
     let reason = refusal(&name.read(), &start.read(), &end.read());
@@ -590,7 +622,8 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             return;
         }
         failed.set(None);
-        let ask = NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape: shape_of(&shape.peek()) };
+        let shape = shape.peek().as_deref().map_or_else(|| first_shape(&start.peek(), &end.peek()), shape_of);
+        let ask = NewSet { name: name.peek().trim().to_string(), slot: Some(slot), shape };
         spawn_forever(async move {
             let made = backend().new_set(&ask).await;
             done_making();
@@ -619,11 +652,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             DayField { date }
             label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
             label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
-            select { value: "{shape}", onchange: move |event| shape.set(event.value()),
-                for each in SHAPES {
-                    option { value: shape_words(each), "{shape_words(each)}" }
-                }
-            }
+            ShapeField { chosen: shape, start: start(), end: end() }
             button { class: "chip active", disabled: MAKING(), onclick: make, if MAKING() { "Creating…" } else { "Create" } }
             button { class: "chip", onclick: move |_| done.call(()), "never mind" }
             if let Some(message) = failed().or(reason.filter(|_| !name.read().is_empty()).map(String::from)) {
@@ -671,12 +700,13 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
     let date = use_signal(String::new);
     let mut start = use_signal(|| "22:00".to_string());
     let mut end = use_signal(|| "02:00".to_string());
-    let mut shape = use_signal(|| shape_words(Shape::default()).to_string());
+    let shape = use_signal(|| None::<String>);
     let mut failed = use_signal(|| None::<&'static str>);
     let give = move |_| match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
         Ok(slot) => {
             failed.set(None);
-            chosen.call((slot, shape_of(&shape.peek())));
+            let shape = shape.peek().as_deref().map_or_else(|| first_shape(&start.peek(), &end.peek()), shape_of);
+            chosen.call((slot, shape));
         }
         Err(why) => failed.set(Some(why)),
     };
@@ -685,11 +715,7 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
             DayField { date }
             label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
             label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
-            select { value: "{shape}", onchange: move |event| shape.set(event.value()),
-                for each in SHAPES {
-                    option { value: shape_words(each), "{shape_words(each)}" }
-                }
-            }
+            ShapeField { chosen: shape, start: start(), end: end() }
             button { class: "chip active", onclick: give, "Give it this slot" }
             button { class: "chip", onclick: move |_| close.call(()), "never mind" }
             if let Some(message) = failed() {
@@ -940,6 +966,24 @@ mod tests {
         assert_eq!(shape_of("two peaks"), Shape::TwoPeaks);
         assert_eq!(shape_of("nonsense"), Shape::WarmUpPeakClose);
         std::env::remove_var("TZ");
+    }
+
+    /// The curve a new set starts from is the whole night's arc only for a
+    /// slot of four hours or more; a shorter one, a warm-up, a peak-time or
+    /// a closing slot, starts steady unless a shape is chosen. Every shape
+    /// reads back from its words, a warm-up among them.
+    #[test]
+    fn a_short_slot_does_not_start_with_a_peak() {
+        assert_eq!(first_shape("22:00", "02:00"), Shape::WarmUpPeakClose);
+        assert_eq!(first_shape("21:00", "23:00"), Shape::Steady);
+        assert_eq!(first_shape("23:30", "03:00"), Shape::Steady);
+        assert_eq!(first_shape("", "02:00"), Shape::Steady);
+        for shape in SHAPES {
+            assert_eq!(shape_of(shape_words(shape)), shape);
+        }
+        assert!(SHAPES.contains(&Shape::WarmUp));
+        assert_eq!(shape_words(Shape::WarmUp), "warm-up: low, slowly rising");
+        assert_eq!(shape_words(Shape::WarmUpPeakClose), "full night: warm-up → peak → close");
     }
 
     #[test]

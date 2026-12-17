@@ -209,15 +209,20 @@ pub async fn stop_draft<S: SetStore>(store: &S, id: i64) -> Result<()> {
 /// A shape in words.
 pub fn shape_words(shape: Shape) -> &'static str {
     match shape {
-        Shape::WarmUpPeakClose => "warm-up → peak → close",
+        Shape::WarmUp => "warm-up: low, slowly rising",
+        Shape::PeakTime => "peak time: high all through",
+        Shape::Closing => "closing: winding down",
+        Shape::WarmUpPeakClose => "full night: warm-up → peak → close",
         Shape::Steady => "steady",
         Shape::BuildAllNight => "build all night",
         Shape::TwoPeaks => "two peaks",
     }
 }
 
-/// The shapes a curve starts from, in the order they are offered.
-pub const SHAPES: [Shape; 4] = [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
+/// The shapes a curve starts from, in the order they are offered: the
+/// slot's part of the night first, then the whole night's.
+pub const SHAPES: [Shape; 7] =
+    [Shape::WarmUp, Shape::PeakTime, Shape::Closing, Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
 /// A length of time, "1 h 10 min" or "40 min".
 fn span_words(seconds: f64) -> String {

@@ -372,9 +372,7 @@ pub fn clock(minute: u32) -> String {
 
 /// The shape a curve is, when it is still one of the presets.
 pub fn shape_of(curve: &Curve) -> Option<Shape> {
-    [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks]
-        .into_iter()
-        .find(|&shape| Curve::preset(shape) == *curve)
+    Shape::ALL.into_iter().find(|&shape| Curve::preset(shape) == *curve)
 }
 
 #[cfg(test)]

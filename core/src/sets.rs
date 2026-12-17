@@ -118,15 +118,29 @@ pub fn days_of(date: &str) -> Option<i64> {
     Some(era * 146_097 + day_of_era - 719_468)
 }
 
-/// The shape of the night's energy a curve starts from.
+/// The shape of the night's energy a curve starts from. The default, what
+/// an app that sends none asks for, is the whole night's arc.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Shape {
+    /// The whole night: a warm-up, a peak past the middle, a close.
     #[default]
     WarmUpPeakClose,
     Steady,
     BuildAllNight,
     TwoPeaks,
+    /// A warm-up slot: low, rising slowly, never peaking.
+    WarmUp,
+    /// A peak-time slot: high all through.
+    PeakTime,
+    /// A closing slot: winding down.
+    Closing,
+}
+
+impl Shape {
+    /// Every shape.
+    pub const ALL: [Shape; 7] =
+        [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks, Shape::WarmUp, Shape::PeakTime, Shape::Closing];
 }
 
 /// How many handles a curve has, at least and at most.
@@ -150,6 +164,9 @@ impl Curve {
             Shape::Steady => &[(0.0, 0.6), (0.5, 0.6), (1.0, 0.6)],
             Shape::BuildAllNight => &[(0.0, 0.25), (0.35, 0.45), (0.7, 0.75), (1.0, 0.95)],
             Shape::TwoPeaks => &[(0.0, 0.3), (0.2, 0.85), (0.45, 0.5), (0.75, 0.9), (1.0, 0.4)],
+            Shape::WarmUp => &[(0.0, 0.2), (0.5, 0.3), (1.0, 0.45)],
+            Shape::PeakTime => &[(0.0, 0.7), (0.3, 0.85), (0.7, 0.9), (1.0, 0.8)],
+            Shape::Closing => &[(0.0, 0.75), (0.5, 0.55), (1.0, 0.3)],
         };
         Curve { points: points.to_vec() }
     }
@@ -713,9 +730,24 @@ mod tests {
         assert_eq!(slot.minute_now(half_past), Some(90));
     }
 
+    /// A warm-up slot's curve starts low and rises slowly, never peaking;
+    /// peak time stays high; a closing one winds down.
+    #[test]
+    fn a_warm_up_rises_slowly_and_never_peaks() {
+        let along = |shape| (0..=20).map(|step| Curve::preset(shape).at(step as f32 / 20.0)).collect::<Vec<f32>>();
+        let warm = along(Shape::WarmUp);
+        assert!(warm.windows(2).all(|pair| pair[1] >= pair[0]), "rising: {warm:?}");
+        assert!(warm[0] <= 0.25 && warm[20] <= 0.5, "low, and no peak: {warm:?}");
+        assert!(along(Shape::PeakTime).iter().all(|&e| e >= 0.65));
+        let closing = along(Shape::Closing);
+        assert!(closing.windows(2).all(|pair| pair[1] <= pair[0]) && closing[20] < closing[0] - 0.3, "{closing:?}");
+        assert_eq!(serde_json::to_string(&Shape::WarmUp).unwrap(), "\"warm-up\"");
+        assert_eq!(serde_json::from_str::<Shape>("\"peak-time\"").unwrap(), Shape::PeakTime);
+    }
+
     #[test]
     fn presets_have_three_to_seven_points_and_stay_in_range() {
-        for shape in [Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks] {
+        for shape in Shape::ALL {
             let curve = Curve::preset(shape);
             assert!(curve.is_valid(), "{shape:?}");
             for step in 0..=100 {
