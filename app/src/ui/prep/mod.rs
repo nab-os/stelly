@@ -27,6 +27,7 @@ mod timeline;
 pub mod undo;
 
 use super::dj_shape::briefs_of;
+use super::player::Player;
 use crate::api::{MixBrief, SetEditRequest, TrackMeta};
 use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
@@ -78,6 +79,24 @@ fn choose(to: i64) {
     *BLOCK.write() = None;
     *SWAPPED.write() = None;
     reveal();
+}
+
+/// A transition to choose once a set is open, by the set and the track it
+/// goes into: Live's *Coming up* asks it of the set playing.
+static CHOOSE_ON_OPEN: GlobalSignal<Option<(i64, i64)>> = Signal::global(|| None);
+
+/// Opens set `set` in Check with the transition into `to` chosen on its
+/// night, as Live's *Coming up* does for the set playing.
+pub fn check_transition(set: i64, to: i64) {
+    *crate::ui::dj::TAB.write() = crate::ui::dj::Tab::Prep;
+    *STEP.write() = Some(Step::Check);
+    if *OPEN_SET.peek() == Some(set) {
+        choose(to);
+    } else {
+        // Chosen once it is open, see `use_prepping`.
+        *CHOOSE_ON_OPEN.write() = Some((set, to));
+        *OPEN_SET.write() = Some(set);
+    }
 }
 
 /// The track whose card shows under the timeline, clicked on it.
@@ -212,7 +231,7 @@ pub async fn follow_draft<S: SetStore>(store: &S, id: i64, mut progress: impl Fn
             DraftState::Running => progress(status.progress),
             DraftState::Done => return Ok(status.doc),
             DraftState::Cancelled => return Ok(None),
-            DraftState::Failed => anyhow::bail!("the draft failed"),
+            DraftState::Failed => anyhow::bail!("the build failed"),
         }
         tokio::time::sleep(DRAFT_POLL).await;
     }
@@ -257,12 +276,20 @@ pub struct Prepping {
     pub said: Signal<Option<String>>,
     /// 0..1 while a draft runs.
     pub drafting: Signal<Option<f32>>,
-    /// The open set's summary, as last asked of the server.
-    pub summary: Signal<Option<SetSummary>>,
+    /// The open set's summary, as last asked of the server, with the
+    /// revision of the set it was asked at; read through `summary_for`.
+    pub summary: Signal<Option<(u64, SetSummary)>>,
     /// Whether the open set's summary has been asked for, answered or not.
     pub summary_in: Signal<bool>,
     /// The last draft that ended with the set drafted, and what it changed.
     pub built: Signal<Option<build::Built>>,
+}
+
+/// The summary `held` when it is of set `doc` as it is now, asked at its
+/// revision: one asked before an edit, or of another set, is none, and the
+/// set reads as being checked until its own is in. Readiness never lies.
+pub fn summary_at(held: Option<&(u64, SetSummary)>, doc: &SetDoc) -> Option<SetSummary> {
+    held.filter(|(revision, summary)| summary.id == doc.id && *revision == doc.revision).map(|(_, summary)| summary.clone())
 }
 
 /// The open set's undo, taken out to be changed across an edit.
@@ -288,6 +315,12 @@ fn note_revision(doc: &SetDoc, own: bool) {
 }
 
 impl Prepping {
+    /// Set `doc`'s summary, when the one in is of it as it is now, see
+    /// `summary_at`.
+    pub fn summary_for(&self, doc: &SetDoc) -> Option<SetSummary> {
+        summary_at(self.summary.read().as_ref(), doc)
+    }
+
     /// Makes an edit to the open set, reloading it if it changed elsewhere.
     pub fn edit(self, edit: SetEdit) {
         self.edits(vec![edit]);
@@ -478,7 +511,7 @@ pub fn use_prepping() -> Prepping {
     let doc = use_signal(|| None::<SetDoc>);
     let said = use_signal(|| None::<String>);
     let drafting = use_signal(|| None::<f32>);
-    let summary = use_signal(|| None::<SetSummary>);
+    let summary = use_signal(|| None::<(u64, SetSummary)>);
     let summary_in = use_signal(|| false);
     let built = use_signal(|| None::<build::Built>);
     let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_in, built });
@@ -486,8 +519,14 @@ pub fn use_prepping() -> Prepping {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
         let mut prepping = prepping;
-        *CHOSEN.write() = None;
+        // Nothing chosen on a set just opened, but what Live asked for.
+        let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
+        *CHOOSE_ON_OPEN.write() = None;
+        *CHOSEN.write() = asked;
         *BLOCK.write() = None;
+        if asked.is_some() {
+            reveal();
+        }
         // Another set: its summary is not in yet.
         if prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id) {
             prepping.summary.set(None);
@@ -526,13 +565,16 @@ pub fn use_prepping() -> Prepping {
     let shown = use_memo(move || doc.read().as_ref().map(|doc| (doc.id, doc.revision)));
     use_effect(move || {
         let _ = polled();
-        let Some((id, _)) = shown() else { return };
+        let Some((id, revision)) = shown() else { return };
         let mut prepping = prepping;
         spawn(async move {
             let asked = summary_of(id).await;
             if *OPEN_SET.peek() == Some(id) {
-                if asked.is_some() {
-                    prepping.summary.set(asked);
+                // An answer about a revision since edited is dropped: the
+                // edit asks again.
+                let current = prepping.doc.peek().as_ref().map(|doc| (doc.id, doc.revision)) == Some((id, revision));
+                if let Some(asked) = asked.filter(|_| current) {
+                    prepping.summary.set(Some((revision, asked)));
                 }
                 prepping.summary_in.set(true);
             }
@@ -547,15 +589,15 @@ pub fn use_prepping() -> Prepping {
         let open = OPEN_SET();
         let doc = doc.read();
         let Some(doc) = doc.as_ref().filter(|doc| Some(doc.id) == open) else { return };
-        let summary = summary.read();
-        let left = steps::to_check(doc, summary.as_ref().filter(|summary| summary.id == doc.id));
+        let summary = summary_at(summary.read().as_ref(), doc);
+        let left = steps::to_check(doc, summary.as_ref());
         *STEP.write() = Some(steps::landing(doc, &left));
     });
     prepping
 }
 
 /// Prep: the open set at the step chosen, each step's own view, see
-/// `brief`, `build`, `check` and `ready`; nothing until it lands on one.
+/// `brief`, `build`, `check` and `ready`; "Loading…" until it lands on one.
 /// Shown only with a set open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
@@ -567,7 +609,12 @@ pub fn Prep() -> Element {
             Some(Step::Build) => rsx! { build::BuildStep { doc } },
             Some(Step::Check) => rsx! { check::CheckStep { doc } },
             Some(Step::Ready) => rsx! { ready::ReadyStep { doc } },
-            None => rsx! {},
+            // Not landed yet: waiting on the summary.
+            None => rsx! {
+                div { class: "prep",
+                    p { class: "muted prep-empty", "Loading…" }
+                }
+            },
         },
         _ => rsx! {
             div { class: "prep",
@@ -601,6 +648,16 @@ pub(super) struct NightData {
     pub summary: Option<SetSummary>,
     /// The tracks that can't be fetched to render, in row order.
     pub unplayable: Vec<i64>,
+    /// Where the clock time is drawn, while the set is the one playing.
+    pub now_x: Option<f32>,
+}
+
+/// Where set `doc`'s night, `laid` out, draws a line at the clock time
+/// `now`, unix seconds: only while it is the set `playing` and the slot
+/// holds `now`.
+fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool) -> Option<f32> {
+    let minute = doc.slot.as_ref().zip(now).and_then(|(slot, now)| slot.minute_now(now)).filter(|_| playing)?;
+    Some(laid.x_at(f64::from(minute) * 60.0))
 }
 
 /// The open set `doc`'s night, for any step that shows it: its tracks'
@@ -608,9 +665,19 @@ pub(super) struct NightData {
 /// out at the zoom chosen and the width measured, which on a phone, for a
 /// night whose bars would run together, opens an hour at a time until a
 /// zoom is chosen, unless the step keeps the `whole_night` in view; with
-/// its summary and the tracks that can't play.
+/// its summary, the tracks that can't play, and a line at the clock time
+/// while it is the set playing.
 pub(super) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
     let prepping = use_context::<Prepping>();
+    let player = use_context::<Player>();
+    // The clock, read now and every half minute after.
+    let mut now = use_signal(|| None::<i64>);
+    use_future(move || async move {
+        loop {
+            now.set(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|since| since.as_secs() as i64));
+            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
+        }
+    });
     let mut zoom = use_signal(|| Zoom::Night);
     let zoom_chosen = use_signal(|| false);
     let width = use_signal(|| FIRST_WIDTH);
@@ -640,9 +707,11 @@ pub(super) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
         }
     }));
 
-    let summary = (prepping.summary)().filter(|summary| summary.id == doc.id);
+    let summary = prepping.summary_for(doc);
     let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
-    NightData { briefs, titles, names, starts, laid, zoom, zoom_chosen, width, summary, unplayable }
+    let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
+    let now_x = now_x_of(doc, &laid, now(), playing);
+    NightData { briefs, titles, names, starts, laid, zoom, zoom_chosen, width, summary, unplayable, now_x }
 }
 
 /// The zoom a night at `zoom`, its bars laid out as `bars` at a measured
@@ -773,7 +842,7 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
     let prepping = use_context::<Prepping>();
     let drafting = (prepping.drafting)().is_some();
     let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
-    let summary = (prepping.summary)().filter(|summary| summary.id == doc.id);
+    let summary = prepping.summary_for(&doc);
     rsx! {
         div { class: "prep-head",
             h3 { class: "prep-name ellipsis", "{doc.name}" }
@@ -808,6 +877,36 @@ pub(super) mod tests {
         assert_eq!(to_reveal(Some(40.0), 1, 1), None, "tried: a click elsewhere does not scroll");
         assert_eq!(to_reveal(None, 2, 1), None, "not laid out");
         assert_eq!(to_reveal(Some(40.0), 3, 2), Some(40.0), "asked again for the same bar");
+    }
+
+    /// A summary asked before the set was edited, or of another set, is
+    /// not the set's: it reads as being checked until its own is in.
+    #[test]
+    fn a_summary_counts_only_for_the_revision_it_was_asked_at() {
+        let doc = set();
+        let summary = SetSummary { id: doc.id, tracks: 3, render: Some(1.0), ..SetSummary::default() };
+        assert_eq!(summary_at(Some(&(doc.revision, summary.clone())), &doc), Some(summary.clone()));
+        let edited = SetDoc { revision: doc.revision + 1, ..doc.clone() };
+        assert_eq!(summary_at(Some(&(doc.revision, summary.clone())), &edited), None);
+        let other = SetSummary { id: doc.id + 1, ..summary };
+        assert_eq!(summary_at(Some(&(doc.revision, other)), &doc), None);
+        assert_eq!(summary_at(None, &doc), None);
+    }
+
+    /// The night draws the clock time only while it is the set playing and
+    /// its slot holds the time.
+    #[test]
+    fn the_now_line_is_drawn_only_while_the_set_plays() {
+        let doc = set();
+        let slot = doc.slot.clone().expect("a slot");
+        let laid = layout(&doc, &starts(&doc), &|_| None, Zoom::Night, 1000.0);
+        // Ten minutes into the slot, which starts on 19 Dec 2026.
+        let dec_19 = 1_797_638_400;
+        let unix = (dec_19..dec_19 + 2 * 86_400).step_by(60).find(|&unix| slot.minute_now(unix) == Some(10)).expect("a minute of the slot");
+        assert_eq!(now_x_of(&doc, &laid, Some(unix), true), Some(laid.x_at(600.0)));
+        assert_eq!(now_x_of(&doc, &laid, Some(unix), false), None, "not the set playing");
+        assert_eq!(now_x_of(&doc, &laid, None, true), None, "the clock not read yet");
+        assert_eq!(now_x_of(&SetDoc { slot: None, ..doc }, &laid, Some(unix), true), None, "no slot to place it in");
     }
 
     /// A store holding one set, refusing edits made against an older

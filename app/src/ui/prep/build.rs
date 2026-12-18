@@ -140,7 +140,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                         Timeline {
                             laid: night.laid.clone(),
                             names: night.names.clone(),
-                            now_x: None,
+                            now_x: night.now_x,
                             chosen: None,
                             picked: None,
                             curve: doc.curve.clone(),

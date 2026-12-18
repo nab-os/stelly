@@ -2,8 +2,8 @@
 //! ready. Beside the night, *To check* lists the risky transitions not
 //! called fine as is, the tracks that can't play and the tracks asked at a
 //! time outside the slot, see `steps::to_check`; clicking one goes to it:
-//! the transition, chosen on the timeline, the track that can't play,
-//! chosen to swap it, or Brief, to change the slot. Under the night, the
+//! the transition, chosen on the timeline, the track that can't play or
+//! that the render failed on, chosen to swap it, or Brief, to change the slot. Under the night, the
 //! transition or track chosen, edited: a risky transition can be called
 //! fine as is there, and one of Stelly's picks made the person's.
 
@@ -26,6 +26,7 @@ pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackM
         ToCheck::Risky { from, to } => format!("{} → {} · risky", named(*from), named(*to)),
         ToCheck::CantPlay(unplayable) => format!("{} {}", named(unplayable.track), unplayable.why.words()),
         ToCheck::Outside { track, minute } => format!("{} at {} is outside the slot", named(*track), at_words(doc, *minute)),
+        ToCheck::CantRender { track, why } => format!("can't render: {}", why.replacen(&format!("track {track}"), &named(*track), 1)),
     }
 }
 
@@ -56,7 +57,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                         Timeline {
                             laid: laid.clone(),
                             names: night.names.clone(),
-                            now_x: None,
+                            now_x: night.now_x,
                             chosen: chosen.as_ref().map(|bar| bar.to),
                             picked,
                             curve: doc.curve.clone(),
@@ -106,12 +107,13 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 }
 
 /// Goes to what is left to check, `item` of `doc`: a risky transition,
-/// chosen; a track that can't play, chosen to swap it, see `focus_on`; a
+/// chosen; a track that can't play or can't render, chosen to swap it, see `focus_on`; a
 /// track outside the slot, to Brief.
 fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar]) {
     let track = match item {
         ToCheck::Risky { to, .. } => return go_to(zoom, bars, *to),
         ToCheck::CantPlay(unplayable) => unplayable.track,
+        ToCheck::CantRender { track, .. } => *track,
         ToCheck::Outside { .. } => {
             *STEP.write() = Some(Step::Brief);
             return;
@@ -143,5 +145,7 @@ mod tests {
         assert_eq!(to_check_words(&ToCheck::Risky { from: 1, to: 2 }, &doc, &titles), "«Intro» → «Tune» · risky");
         assert_eq!(to_check_words(&ToCheck::CantPlay(Unplayable { track: 2, why: Unavailable::Gone }), &doc, &titles), "«Tune» is no longer available");
         assert_eq!(to_check_words(&ToCheck::Outside { track: 9, minute: 150 }, &doc, &titles), "track 9 at 01:30 is outside the slot");
+        let cant_render = ToCheck::CantRender { track: 2, why: "track 2 has no mix analysis".into() };
+        assert_eq!(to_check_words(&cant_render, &doc, &titles), "can't render: «Tune» has no mix analysis");
     }
 }

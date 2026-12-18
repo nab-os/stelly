@@ -21,7 +21,7 @@
 //! see `lit`. Lighting either, or requesting, turns mixing on first, see
 //! `mixed_first`.
 
-use super::dj::{clock_at, local_seconds, mix_times, mix_times_guessed, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, Tab, AIM, TAB};
+use super::dj::{clock_at, local_seconds, mix_times, mix_times_guessed, plan_ends, ready, use_undone, MixNow, NowDeck, Ready, AIM};
 use super::player::{end_set, request, set_auto, set_mixed, set_steer, undo_edit, Player};
 use super::{icons, Cover};
 use crate::api::SpaceSort;
@@ -375,7 +375,7 @@ fn StartHere(id: i64, idle: bool) -> Element {
                 p { class: "muted", "Nothing is playing." }
             }
             if set.tracks == 0 {
-                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: draft it in Prep, then start it here." }
+                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: build it in Prep, then start it here." }
             } else {
                 div { class: "live-start-row",
                     span { class: if ready { "card-label" } else { "card-label muted" }, "{label}" }
@@ -499,8 +499,8 @@ fn NextDeck(track: RemoteTrack) -> Element {
     }
 }
 
-/// The next three transitions after Next's way in, each a tap away from
-/// Prep with its gap chosen.
+/// The next three transitions after Next's way in, each, while a set plays,
+/// a tap away from Check with its gap chosen.
 #[component]
 fn ComingUpList() -> Element {
     let player = use_context::<Player>();
@@ -518,6 +518,9 @@ fn ComingUpList() -> Element {
     if lines.is_empty() {
         return rsx! {};
     }
+    // The set playing, whose transitions a tap checks in Prep: none when
+    // the queue does not play one, and then no tap.
+    let playing = player.set.read().as_ref().filter(|set| !set.ended).map(|set| set.id);
     rsx! {
         section { class: "live-coming",
             span { class: "card-label", "coming up" }
@@ -526,13 +529,15 @@ fn ComingUpList() -> Element {
                     li { key: "{up.row}-{up.to.id}",
                         button {
                             class: "live-coming-line",
-                            title: "check this transition in Prep",
+                            disabled: playing.is_none(),
+                            title: if playing.is_some() { "check this transition in Prep" } else { "" },
                             onclick: {
-                                let from = up.from.id;
+                                let (from, to) = (up.from.id, up.to.id);
                                 move |_| {
-                                    *AIM.write() = Some(from);
-                                    *TAB.write() = Tab::Prep;
-                                    *super::prep::STEP.write() = Some(super::prep::Step::Check);
+                                    if let Some(set) = playing {
+                                        *AIM.write() = Some(from);
+                                        super::prep::check_transition(set, to);
+                                    }
                                 }
                             },
                             span { class: "ellipsis", "{tracks}" }

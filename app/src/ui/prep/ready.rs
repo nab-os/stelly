@@ -5,13 +5,13 @@
 //! Live offers it, see `sets::StartButton`, and the export for DJ
 //! software.
 
-use super::checks::{item_step, mark_class};
+use super::checks::{item_step, mark_class, use_failure};
 use super::steps::{ready_done, to_check, Step, STEP, STEPS};
 use super::{PrepHead, Prepping};
 use crate::ui::dj_export::DjExport;
 use crate::ui::sets::StartButton;
 use dioxus::prelude::*;
-use stelly_core::checklist::checklist;
+use stelly_core::checklist::{checklist, Check};
 use stelly_core::sets::SetDoc;
 
 /// A step's name, as the steps bar gives it.
@@ -32,7 +32,9 @@ fn left_words(left: usize) -> String {
 #[component]
 pub(super) fn ReadyStep(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
-    let summary = (prepping.summary)().filter(|summary| summary.id == doc.id);
+    let summary = prepping.summary_for(&doc);
+    // Why it can't render, said in full as the render item's words.
+    let failed = use_failure(summary.as_ref());
     let left = to_check(&doc, summary.as_ref());
     let ready = ready_done(summary.as_ref(), &left);
     rsx! {
@@ -42,15 +44,20 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                 if ready {
                     h3 { class: "ready-heading", "Ready to play" }
                 }
+                // Until the summary is in, the head says "checking…".
                 if let Some(summary) = summary {
                     ul { class: "ready-list",
                         for item in checklist(&summary) {
                             {
                                 let step = item_step(&item, &summary);
+                                let words = match (&failed, item.check) {
+                                    (Some(failed), Check::Rendered) => failed.clone(),
+                                    _ => item.words.clone(),
+                                };
                                 rsx! {
                                     li { class: "ready-item",
                                         span { class: "check-dot {mark_class(item.mark)}" }
-                                        span { class: "ready-words", "{item.words}" }
+                                        span { class: "ready-words", "{words}" }
                                         if let Some(step) = step {
                                             button { class: "chip", onclick: move |_| *STEP.write() = Some(step), "go to {step_name(step)}" }
                                         }
@@ -68,8 +75,6 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                             }
                         }
                     }
-                } else {
-                    p { class: "muted", "checking…" }
                 }
                 if doc.tracks.is_empty() {
                     p { class: "muted", "No tracks yet: build the night in Build, then start it here." }

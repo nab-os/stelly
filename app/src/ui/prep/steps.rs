@@ -37,17 +37,37 @@ pub enum ToCheck {
     CantPlay(Unplayable),
     /// A track asked at a minute the slot no longer holds.
     Outside { track: i64, minute: u32 },
+    /// A track of the set the render failed on otherwise, and what the
+    /// server said of it.
+    CantRender { track: i64, why: String },
 }
 
 /// What is left to check in set `doc`, with its `summary` when there is
 /// one: its risky transitions not fine as is, in row order; then its tracks
-/// that can't play for a known reason, in row order; then the tracks asked
-/// at a time outside its slot.
+/// that can't play for a known reason, in row order; then the track of the
+/// set the render failed on otherwise, when the failure names one; then the
+/// tracks asked at a time outside its slot.
 pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
     let risky = risky_transitions(doc).into_iter().filter(|&(from, to)| !doc.is_fine(from, to)).map(|(from, to)| ToCheck::Risky { from, to });
-    let cant_play = unplayables_in(doc, summary).into_iter().map(ToCheck::CantPlay);
+    let unplayables = unplayables_in(doc, summary);
+    let cant_render = summary
+        .and_then(|s| Some((failed_track(s)?, s.render_failed.clone()?)))
+        .filter(|(track, _)| doc.tracks.iter().any(|row| row.id == *track) && !unplayables.iter().any(|unplayable| unplayable.track == *track))
+        .map(|(track, why)| ToCheck::CantRender { track, why });
+    let cant_play = unplayables.into_iter().map(ToCheck::CantPlay);
     let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
-    risky.chain(cant_play).chain(outside).collect()
+    risky.chain(cant_play).chain(cant_render).chain(outside).collect()
+}
+
+/// The track set `summary`'s render failure names, as the server words
+/// it, "track 7 has no mix analysis"; none when it names none.
+pub fn failed_track(summary: &SetSummary) -> Option<i64> {
+    let failed = summary.render_failed.as_deref()?;
+    failed.match_indices("track ").find_map(|(at, word)| {
+        let after = &failed[at + word.len()..];
+        let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+        after[..digits].parse().ok()
+    })
 }
 
 /// The tracks of set `doc` that can't be fetched to render for a known
@@ -77,7 +97,8 @@ pub fn step_done(step: Step, doc: &SetDoc, summary: Option<&SetSummary>, left: &
     match step {
         Step::Brief => doc.slot.is_some(),
         Step::Build => !doc.tracks.is_empty(),
-        Step::Check => !doc.tracks.is_empty() && left.is_empty(),
+        // Not while the summary, which says what can't play, is unknown.
+        Step::Check => !doc.tracks.is_empty() && left.is_empty() && summary.is_some(),
         Step::Ready => ready_done(summary, left),
     }
 }
@@ -108,7 +129,7 @@ pub fn StepsBar() -> Element {
     let step = STEP();
     let open = OPEN_SET();
     let doc = prepping.doc.read().clone().filter(|doc| Some(doc.id) == open);
-    let summary = prepping.summary.read().clone().filter(|summary| Some(summary.id) == open);
+    let summary = doc.as_ref().and_then(|doc| prepping.summary_for(doc));
     let left = doc.as_ref().map(|doc| to_check(doc, summary.as_ref())).unwrap_or_default();
     let live = tab == Tab::Live || open.is_none();
     rsx! {
@@ -217,7 +238,27 @@ mod tests {
         assert!(step_done(Step::Ready, &doc, Some(&ready), &[]));
         assert!(!step_done(Step::Ready, &doc, Some(&SetSummary { render: None, ..ready.clone() }), &[]), "not rendered ahead is not ready");
         assert!(!step_done(Step::Ready, &doc, None, &[]));
+        assert!(!step_done(Step::Check, &doc, None, &[]), "not checked while the summary is unknown");
         assert_eq!((step_label(0, "Brief", true), step_label(3, "Ready", false)), ("1 Brief ✓".to_string(), "4 Ready".to_string()));
+    }
+
+    /// A render that failed on a track of the set, not for want of it, is
+    /// left to check, the track named, so Check is not ticked; one already
+    /// said to be unplayable, or not of the set, or naming none, is not.
+    #[test]
+    fn a_render_failed_on_a_track_is_left_to_check() {
+        let doc = night(&[0.8]);
+        let failed = |why: &str| SetSummary { tracks: 2, slot: doc.slot.clone(), render: Some(0.5), render_failed: Some(why.into()), ..SetSummary::default() };
+        let analysis = failed("track 2 has no mix analysis");
+        assert_eq!(failed_track(&analysis), Some(2));
+        let left = to_check(&doc, Some(&analysis));
+        assert_eq!(left, vec![ToCheck::CantRender { track: 2, why: "track 2 has no mix analysis".into() }]);
+        assert!(!step_done(Step::Check, &doc, Some(&analysis), &left));
+        assert_eq!(to_check(&doc, Some(&failed("track 44 has no mix analysis"))), vec![], "not of the set");
+        assert_eq!(failed_track(&failed("the disk is full")), None);
+        assert_eq!(to_check(&doc, Some(&failed("the disk is full"))), vec![]);
+        let gone = SetSummary { unplayables: vec![Unplayable { track: 2, why: Unavailable::Gone }], ..failed("track 2 is no longer available") };
+        assert_eq!(to_check(&doc, Some(&gone)), vec![ToCheck::CantPlay(Unplayable { track: 2, why: Unavailable::Gone })], "said once");
     }
 
     /// Ready is ticked only when every check is done and nothing is left to
