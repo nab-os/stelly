@@ -194,6 +194,20 @@ pub fn anywhere_edits(doc: &SetDoc, track: i64) -> Vec<SetEdit> {
     }
 }
 
+/// The edits the anywhere chip of track `track` of mine makes, asked `at`
+/// a time or not: those of `anywhere_edits` when it is asked at one; else,
+/// already anywhere, its row opened when it is locked, so Stelly may place
+/// it; else none.
+pub fn anywhere_click(doc: &SetDoc, track: i64, at: bool) -> Vec<SetEdit> {
+    if at {
+        anywhere_edits(doc, track)
+    } else if doc.tracks.iter().any(|row| row.id == track && !row.open) {
+        vec![SetEdit::Lock { track, open: true }]
+    } else {
+        Vec::new()
+    }
+}
+
 /// The edit that asks a track of mine to play about `minute` into the set:
 /// a crate entry is pinned there; a row not in the crate is moved, which
 /// the caller sends through `edit_then_draft`.
@@ -461,13 +475,14 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
                     role: "radio",
                     aria_checked: !at && !timing(),
                     class: if !at && !timing() { "active" } else { "" },
-                    title: "let the draft place it where it fits best",
+                    title: "let the build place it where it fits best",
                     onclick: {
                         let doc = doc.clone();
                         move |_| {
                             timing.set(false);
-                            if at {
-                                prepping.edits(anywhere_edits(&doc, track));
+                            let edits = anywhere_click(&doc, track, at);
+                            if !edits.is_empty() {
+                                prepping.edits(edits);
                             }
                         }
                     },
@@ -594,6 +609,19 @@ mod tests {
         doc.tracks[1].open = true;
         assert_eq!(anywhere_edits(&doc, 2), vec![SetEdit::CratePin { track: 2, anchor: None }], "already open");
         assert_eq!(anywhere_edits(&doc, 9), vec![SetEdit::CratePin { track: 9, anchor: None }], "not in the set");
+    }
+
+    /// The anywhere chip of a track already anywhere whose row is locked
+    /// opens the row; of one already anywhere and open, does nothing.
+    #[test]
+    fn anywhere_opens_a_locked_row_already_anywhere() {
+        let mut doc = doc();
+        doc.apply(SetEdit::CratePin { track: 2, anchor: None }).unwrap();
+        doc.tracks[1].open = false;
+        assert_eq!(anywhere_click(&doc, 2, true), anywhere_edits(&doc, 2));
+        assert_eq!(anywhere_click(&doc, 2, false), vec![SetEdit::Lock { track: 2, open: true }]);
+        doc.tracks[1].open = true;
+        assert_eq!(anywhere_click(&doc, 2, false), vec![]);
     }
 
     /// The "at" input offers the time asked for, else the time the track

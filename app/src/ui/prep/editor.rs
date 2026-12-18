@@ -104,14 +104,21 @@ pub fn swap_edits(from: i64, to: i64, at: usize, after: Option<i64>, picked: Pic
 /// The edits making Stelly's pick `track` of `doc` the person's, where it
 /// plays and as it mixes: asked to play at the minute it starts now, then
 /// the ways into and out of it, which the move drops, put back as they
-/// were. None when it is the person's already or not in the set.
+/// were. One starting past what the slot holds, which can't be asked to
+/// play there, is locked where it is instead, which makes it the person's
+/// too and keeps its ways. None when it is the person's already or not in
+/// the set.
 pub fn make_mine(doc: &SetDoc, track: i64) -> Vec<SetEdit> {
     let Some(at) = doc.tracks.iter().position(|row| row.id == track) else { return Vec::new() };
     if doc.is_mine(track) {
         return Vec::new();
     }
     let start = stelly_core::sets::starts(doc).get(at).copied().unwrap_or(0.0);
-    let mut edits = vec![SetEdit::Move { track, to_minute: (start / 60.0).round() as u32 }];
+    let to_minute = (start / 60.0).round() as u32;
+    if !doc.holds(to_minute) {
+        return vec![SetEdit::Lock { track, open: false }];
+    }
+    let mut edits = vec![SetEdit::Move { track, to_minute }];
     let way_into = |to: i64| doc.plan.ways.iter().find(|way| way.to == to).cloned();
     if let (Some(before), Some(way)) = (at.checked_sub(1).and_then(|before| doc.tracks.get(before)), way_into(track)) {
         edits.push(SetEdit::Way { from: before.id, to: track, way });
@@ -166,7 +173,7 @@ pub fn swap_heading(doc: &SetDoc, to: i64, title: &str) -> String {
     let crated = doc.crate_tracks.iter().any(|entry| entry.track == to);
     match (mine || crated, crated) {
         (false, _) => format!("In place of {title}"),
-        (true, true) => format!("Replacing your pick {title} — it stays in the crate"),
+        (true, true) => format!("Replacing your pick {title} — it stays in My tracks"),
         (true, false) => format!("Replacing your pick {title} — it leaves the set"),
     }
 }
@@ -482,7 +489,7 @@ mod tests {
     /// Swapping out one of the person's own picks says so, and where it
     /// goes; a drafted track is simply replaced.
     #[test]
-    fn swapping_a_pick_says_it_stays_in_the_crate() {
+    fn swapping_a_pick_says_it_stays_in_my_tracks() {
         use stelly_core::sets::{CrateEntry, SetTrack};
         let doc = SetDoc {
             tracks: vec![
@@ -494,7 +501,7 @@ mod tests {
             ..SetDoc::default()
         };
         assert_eq!(swap_heading(&doc, 1, "Intro"), "In place of Intro");
-        assert_eq!(swap_heading(&doc, 2, "Tune"), "Replacing your pick Tune — it stays in the crate");
+        assert_eq!(swap_heading(&doc, 2, "Tune"), "Replacing your pick Tune — it stays in My tracks");
         assert_eq!(swap_heading(&doc, 3, "Other"), "Replacing your pick Other — it leaves the set");
     }
 
@@ -629,6 +636,30 @@ mod tests {
         assert_eq!(mine.crate_tracks, vec![stelly_core::sets::CrateEntry { track: 2, anchor: Some(start) }]);
         assert!(make_mine(&mine, 2).is_empty(), "mine already");
         assert!(make_mine(&doc, 9).is_empty(), "not in the set");
+    }
+
+    /// A pick starting past what the slot holds can't be asked to play
+    /// there: it is locked where it is, which makes it the person's.
+    #[test]
+    fn a_pick_past_the_slot_is_locked_where_it_is() {
+        // Mixed out of the first half an hour in, so the second starts
+        // well into the night.
+        let mut doc = three();
+        doc.plan.ways[0].out_at = (1800.0, 1830.0);
+        let start = (stelly_core::sets::starts(&doc)[1] / 60.0).round() as u32;
+        assert!(start > 10, "the second track starts well into the set");
+        let slot = doc.slot.clone().expect("a slot");
+        // A slot shorter than the minute the pick starts at, slack and all.
+        doc.slot = Some(stelly_core::sets::Slot { end: ((u32::from(slot.start) + 1) % (24 * 60)) as u16, ..slot });
+        assert!(!doc.holds(start));
+        let edits = make_mine(&doc, 2);
+        assert_eq!(edits, vec![SetEdit::Lock { track: 2, open: false }]);
+        let mut mine = doc.clone();
+        for edit in edits {
+            mine.apply(edit).unwrap();
+        }
+        assert!(mine.is_mine(2));
+        assert_eq!(mine.plan.ways, doc.plan.ways, "where and how it plays unchanged");
     }
 
     #[test]
