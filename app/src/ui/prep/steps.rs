@@ -40,13 +40,16 @@ pub enum ToCheck {
     /// A track of the set the render failed on otherwise, and what the
     /// server said of it.
     CantRender { track: i64, why: String },
+    /// A render that failed naming no track, and what the server said.
+    RenderFailed { why: String },
 }
 
 /// What is left to check in set `doc`, with its `summary` when there is
 /// one: its risky transitions not fine as is, in row order; then its tracks
 /// that can't play for a known reason, in row order; then the track of the
-/// set the render failed on otherwise, when the failure names one; then the
-/// tracks asked at a time outside its slot.
+/// set the render failed on otherwise, when the failure names one, or the
+/// failure itself when it names no track; then the tracks asked at a time
+/// outside its slot.
 pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
     let risky = risky_transitions(doc).into_iter().filter(|&(from, to)| !doc.is_fine(from, to)).map(|(from, to)| ToCheck::Risky { from, to });
     let unplayables = unplayables_in(doc, summary);
@@ -54,9 +57,13 @@ pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
         .and_then(|s| Some((failed_track(s)?, s.render_failed.clone()?)))
         .filter(|(track, _)| doc.tracks.iter().any(|row| row.id == *track) && !unplayables.iter().any(|unplayable| unplayable.track == *track))
         .map(|(track, why)| ToCheck::CantRender { track, why });
+    let render_failed = summary
+        .filter(|s| failed_track(s).is_none())
+        .and_then(|s| s.render_failed.clone())
+        .map(|why| ToCheck::RenderFailed { why });
     let cant_play = unplayables.into_iter().map(ToCheck::CantPlay);
     let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
-    risky.chain(cant_play).chain(cant_render).chain(outside).collect()
+    risky.chain(cant_play).chain(cant_render).chain(render_failed).chain(outside).collect()
 }
 
 /// The track set `summary`'s render failure names, as the server words
@@ -243,8 +250,9 @@ mod tests {
     }
 
     /// A render that failed on a track of the set, not for want of it, is
-    /// left to check, the track named, so Check is not ticked; one already
-    /// said to be unplayable, or not of the set, or naming none, is not.
+    /// left to check, the track named, so Check is not ticked, and one
+    /// naming no track is too; one already said to be unplayable, or naming
+    /// a track not of the set, is not.
     #[test]
     fn a_render_failed_on_a_track_is_left_to_check() {
         let doc = night(&[0.8]);
@@ -256,7 +264,11 @@ mod tests {
         assert!(!step_done(Step::Check, &doc, Some(&analysis), &left));
         assert_eq!(to_check(&doc, Some(&failed("track 44 has no mix analysis"))), vec![], "not of the set");
         assert_eq!(failed_track(&failed("the disk is full")), None);
-        assert_eq!(to_check(&doc, Some(&failed("the disk is full"))), vec![]);
+        // Naming no track: left to check all the same, so Check is not ticked.
+        let disk = failed("the disk is full");
+        let left = to_check(&doc, Some(&disk));
+        assert_eq!(left, vec![ToCheck::RenderFailed { why: "the disk is full".into() }]);
+        assert!(!step_done(Step::Check, &doc, Some(&disk), &left));
         let gone = SetSummary { unplayables: vec![Unplayable { track: 2, why: Unavailable::Gone }], ..failed("track 2 is no longer available") };
         assert_eq!(to_check(&doc, Some(&gone)), vec![ToCheck::CantPlay(Unplayable { track: 2, why: Unavailable::Gone })], "said once");
     }

@@ -3,7 +3,8 @@
 //! called fine as is, the tracks that can't play and the tracks asked at a
 //! time outside the slot, see `steps::to_check`; clicking one goes to it:
 //! the transition, chosen on the timeline, the track that can't play or
-//! that the render failed on, chosen to swap it, or Brief, to change the slot. Under the night, the
+//! that the render failed on, chosen to swap it, Brief, to change the slot,
+//! or Ready, to see why a render failed naming no track. Under the night, the
 //! transition or track chosen, edited: a risky transition can be called
 //! fine as is there, and one of Stelly's picks made the person's.
 
@@ -27,6 +28,7 @@ pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackM
         ToCheck::CantPlay(unplayable) => format!("{} {}", named(unplayable.track), unplayable.why.words()),
         ToCheck::Outside { track, minute } => format!("{} at {} is outside the slot", named(*track), at_words(doc, *minute)),
         ToCheck::CantRender { track, why } => format!("can't render: {}", why.replacen(&format!("track {track}"), &named(*track), 1)),
+        ToCheck::RenderFailed { why } => format!("can't render: {why}"),
     }
 }
 
@@ -86,6 +88,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         class: "to-check-go",
                                         title: match &item {
                                             ToCheck::Outside { .. } => "change the slot in Brief, or the time it is asked at in My tracks",
+                                            ToCheck::RenderFailed { .. } => "see why in Ready",
                                             _ => "go to it on the night",
                                         },
                                         onclick: {
@@ -108,7 +111,8 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 
 /// Goes to what is left to check, `item` of `doc`: a risky transition,
 /// chosen; a track that can't play or can't render, chosen to swap it, see `focus_on`; a
-/// track outside the slot, to Brief.
+/// track outside the slot, to Brief; a render that failed naming no track,
+/// to Ready, which says why.
 fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar]) {
     let track = match item {
         ToCheck::Risky { to, .. } => return go_to(zoom, bars, *to),
@@ -116,6 +120,10 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar]) {
         ToCheck::CantRender { track, .. } => *track,
         ToCheck::Outside { .. } => {
             *STEP.write() = Some(Step::Brief);
+            return;
+        }
+        ToCheck::RenderFailed { .. } => {
+            *STEP.write() = Some(Step::Ready);
             return;
         }
     };
@@ -147,5 +155,6 @@ mod tests {
         assert_eq!(to_check_words(&ToCheck::Outside { track: 9, minute: 150 }, &doc, &titles), "track 9 at 01:30 is outside the slot");
         let cant_render = ToCheck::CantRender { track: 2, why: "track 2 has no mix analysis".into() };
         assert_eq!(to_check_words(&cant_render, &doc, &titles), "can't render: «Tune» has no mix analysis");
+        assert_eq!(to_check_words(&ToCheck::RenderFailed { why: "the disk is full".into() }, &doc, &titles), "can't render: the disk is full");
     }
 }

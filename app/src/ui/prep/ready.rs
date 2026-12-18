@@ -65,8 +65,8 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                                 }
                             }
                         }
-                        // What Check lists, a track outside the slot among
-                        // it, which the summary does not know of.
+                        // What Check lists, a track outside the slot and a
+                        // render failed naming no track among it.
                         if !left.is_empty() {
                             li { class: "ready-item",
                                 span { class: "check-dot todo" }
