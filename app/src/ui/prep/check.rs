@@ -10,6 +10,8 @@
 
 use super::editor::{at_words, ChosenEditor};
 use super::layout::{focus_on, Bar, Focus, Zoom};
+use super::listen_bar::{play_here, playhead_x, with_skipped, ListenBar, ListenScrub};
+use super::listen_player::{holds, Listening};
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::timeline::{note_marks, Timeline};
 use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, Prepping, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
@@ -21,7 +23,6 @@ use stelly_core::api::SetVibe;
 use stelly_core::sets::{Note, SetDoc, SetEdit, OFF_VIBE_BELOW};
 
 /// How long before a note, in seconds, listening to it starts from.
-#[allow(dead_code)] // wired in task 8
 pub const NOTE_LEAD: f64 = 10.0;
 
 /// The row of a night starting at `starts` that plays at `second`: the
@@ -32,6 +33,17 @@ pub fn row_at(starts: &[f64], second: f64) -> Option<usize> {
         return None;
     }
     Some(starts.iter().rposition(|start| *start <= second).unwrap_or(0))
+}
+
+/// The second of the set listening to a note at `minute` plays from:
+/// `NOTE_LEAD` before it, never before the top.
+pub fn note_from(minute: u32) -> f64 {
+    (f64::from(minute) * 60.0 - NOTE_LEAD).max(0.0)
+}
+
+/// Whether set `set` is being listened to: playing, waiting or paused.
+fn listening_to(listen: Option<&super::listen::Listen>, set: i64) -> bool {
+    listen.is_some_and(|listen| listen.set == set && holds(&listen.now))
 }
 
 /// What is left to check, in words: "«A» → «B» · risky", "«A» is no longer
@@ -92,9 +104,14 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     use_reveal(chosen.as_ref().map(|bar| bar.x));
+    let listening = use_context::<Listening>();
+    let listen = listening.listen.read().clone();
+    let playhead = playhead_x(laid, listen.as_ref(), doc.id);
+    let unplayable = with_skipped(&night.unplayable, listen.as_ref(), doc.id);
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
+            ListenBar { doc: doc.clone(), titles: night.titles.clone() }
             PrepHead {
                 doc: doc.clone(),
                 end: rsx! {
@@ -112,10 +129,14 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             chosen: chosen.as_ref().map(|bar| bar.to),
                             picked,
                             curve: doc.curve.clone(),
-                            unplayable: night.unplayable.clone(),
+                            unplayable,
                             off_vibe: off.clone(),
                             notes: note_marks(&doc.notes, laid),
+                            playhead,
                             shaping: false,
+                        }
+                        if playhead.is_some() {
+                            ListenScrub { width: laid.width, per_second: laid.per_second, bars: laid.bars.clone() }
                         }
                     }
                     ChosenEditor {
@@ -140,12 +161,13 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         title: match &item {
                                             ToCheck::Outside { .. } => "change the slot in Brief, or the time it is asked at in My tracks",
                                             ToCheck::RenderFailed { .. } => "see why in Ready",
+                                            ToCheck::Note { .. } if listening_to(listen.as_ref(), doc.id) => "go to the track playing then, and play from a little before it",
                                             ToCheck::Note { .. } => "go to the track playing then",
                                             _ => "go to it on the night",
                                         },
                                         onclick: {
                                             let (item, doc, bars, starts) = (item.clone(), doc.clone(), laid.bars.clone(), night.starts.clone());
-                                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts)
+                                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts, listening)
                                         },
                                         "{to_check_words(&item, &doc, &night.titles)}"
                                     }
@@ -217,8 +239,9 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 /// chosen; a track that can't play or can't render, chosen to swap it, see `focus_on`; a
 /// track outside the slot, to Brief; a render that failed naming no track,
 /// to Ready, which says why; a note, to the track playing at its minute,
-/// by the night's row `starts`, its card shown.
-fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64]) {
+/// by the night's row `starts`, its card shown, and, while the set is
+/// being listened to, played from `NOTE_LEAD` before it.
+fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64], listening: Listening) {
     let track = match item {
         ToCheck::Risky { to, .. } => return go_to(zoom, bars, *to),
         ToCheck::CantPlay(unplayable) => unplayable.track,
@@ -235,6 +258,9 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], st
             let Some(row) = row_at(starts, f64::from(*minute) * 60.0).and_then(|at| doc.tracks.get(at)) else { return };
             *BLOCK.write() = Some(row.id);
             *CHOSEN.write() = None;
+            if listening_to(listening.listen.peek().as_ref(), doc.id) {
+                play_here(listening, doc, note_from(*minute));
+            }
             return;
         }
     };
@@ -294,5 +320,7 @@ mod tests {
         assert_eq!(row_at(&[0.0, 200.0, 400.0], 250.0), Some(1));
         assert_eq!(row_at(&[0.0, 200.0], -1.0), Some(0));
         assert_eq!(row_at(&[], 10.0), None);
+        assert_eq!(note_from(40), 2390.0, "listened to from a little before it");
+        assert_eq!(note_from(0), 0.0, "never before the top");
     }
 }

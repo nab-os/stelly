@@ -2577,3 +2577,27 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .to-check-done { margin-top: 6px; }
 .to-check-done-item .to-check-go { color: var(--muted); cursor: default; }
 @media (max-width: 900px) { .to-check-note { min-height: 44px; } }
+
+/* Listening to the set on Build and Check: the bar under the steps bar,
+   the playhead on the night, and the clock's strip to seek on, which
+   leaves the transitions' own hit areas to them. */
+.listen-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--panel); }
+.listen-bar .icon-btn { color: var(--text); }
+.listen-mode button { font-size: 12px; }
+.listen-where { flex: 1 1 10em; min-width: 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.listen-note { display: flex; flex-basis: 100%; align-items: center; gap: 8px; }
+.listen-note input { flex: 1; min-width: 0; }
+.prep-scroll { position: relative; }
+.listen-scrub { position: absolute; cursor: pointer; }
+.listen-scrub:hover { background: var(--row-hover); opacity: .5; }
+.prep-playhead { stroke: var(--text); stroke-width: 2; pointer-events: none; }
+@media (max-width: 900px) {
+  .listen-where { flex-basis: 100%; order: 1; }
+  .listen-skip { order: 1; }
+  .listen-note { flex-basis: 100%; order: 2; }
+  .listen-note input { width: 100%; }
+  .listen-bar button { min-height: 36px; }
+  .listen-bar .icon-btn { width: 36px; height: 36px; }
+  .listen-bar { gap: 6px; padding: 6px 8px; }
+  .listen-mode button { padding: 4px 8px; }
+}

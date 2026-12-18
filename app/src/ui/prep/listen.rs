@@ -35,7 +35,6 @@ const CANT_FETCH: &str = "can't be fetched to render";
 pub enum Mode {
     #[default]
     Night,
-    #[allow(dead_code)] // wired in task 8
     Transitions,
 }
 
@@ -243,6 +242,16 @@ pub fn note_minute(second: f64) -> u32 {
     (second.max(0.0) / 60.0).floor() as u32
 }
 
+/// The second of the set `listen` is at, for a note there: while it plays,
+/// waits or is paused, and once stopped, where it stopped; none once the
+/// set ended or listening failed.
+pub fn position(listen: &Listen) -> Option<f64> {
+    match listen.now {
+        Now::Ended | Now::Failed(_) => None,
+        _ => Some(listen.second),
+    }
+}
+
 /// What the player does once the element says listening is over, for
 /// `reason`: the session taken back, or a transition heard on Check,
 /// pauses it where it was, the playhead kept; stopped, left or ended
@@ -299,6 +308,17 @@ mod tests {
             SetRun { tracks: vec![3], starts: vec![400.0], from: 400.0, to: 640.0, ..SetRun::default() },
             SetRun { tracks: vec![4, 5], starts: vec![640.0, 820.0], from: 640.0, to: 1000.0, key: Some("c".into()), ..SetRun::default() },
         ]
+    }
+
+    #[test]
+    fn a_note_goes_wherever_the_bar_has_a_position() {
+        let listen = Listen { set: 3, mode: Mode::Night, cursor: Cursor::Night(130.0), second: 130.0, now: Now::Playing, skipped: vec![], id: 1, renders: None };
+        for now in [Now::Playing, Now::Paused, Now::Idle, Now::Asking, Now::Rendering { ahead: 2.0 }, Now::Starting] {
+            assert_eq!(position(&Listen { now, ..listen.clone() }), Some(130.0));
+        }
+        assert_eq!(position(&Listen { now: Now::Ended, ..listen.clone() }), None);
+        assert_eq!(position(&Listen { now: Now::Failed("no".into()), ..listen }), None);
+        assert_eq!(note_minute(130.0), 2);
     }
 
     #[test]

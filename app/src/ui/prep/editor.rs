@@ -18,6 +18,9 @@
 //! energy and when it plays, to remove it or make it the person's.
 
 use super::layout::{clock, Bar};
+use super::listen::blocked;
+use super::listen_bar::play_here;
+use super::listen_player::Listening;
 use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
 use crate::api::{Blend, MixBrief, MixState, MixWay, TrackMeta};
 use crate::ui::dj_ways::ranked;
@@ -25,6 +28,7 @@ use crate::ui::mix_edit::Opening;
 use crate::ui::mix_next::{level_class, level_words};
 use crate::ui::mix_pick::{Picked, SetPick};
 use crate::ui::mix_preview::{use_previews, Hear, HearLine};
+use crate::ui::player::Player;
 use crate::ui::screens::use_mix_state;
 use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
 use crate::ui::Cover;
@@ -376,8 +380,11 @@ fn Waves(from: i64, to: i64, points: Vec<Point>) -> Element {
 /// plays, and to remove it; one of Stelly's picks, to make it the
 /// person's, see `make_mine`; theirs, saying so.
 #[component]
-pub(super) fn BlockCard(track: i64, mine: bool, at: String, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
+pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
     let prepping = use_context::<Prepping>();
+    let listening = use_context::<Listening>();
+    // Listening is off while a set is live: nothing to play from here.
+    let blocked = blocked(use_context::<Player>().set.read().as_ref()).is_some();
     let (title, artist, image) = match &meta {
         Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
         None => ("…".to_string(), String::new(), None),
@@ -401,6 +408,19 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, meta: Option<TrackMe
                 }
             }
             div { class: "prep-card-actions",
+                if !blocked {
+                    button {
+                        class: "chip",
+                        title: "listen to the set from where this track starts",
+                        onclick: move |_| {
+                            let doc = prepping.doc.peek().clone();
+                            if let Some(doc) = doc {
+                                play_here(listening, &doc, start);
+                            }
+                        },
+                        "play from here"
+                    }
+                }
                 if mine {
                     span { class: "muted prep-card-yours", title: "one of your tracks: a new build keeps it", "yours" }
                 } else {
@@ -440,16 +460,17 @@ pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     let card = picked.and_then(|id| {
         let row = doc.tracks.iter().position(|row| row.id == id)?;
-        let at = at_words(&doc, (starts.get(row).copied().unwrap_or(0.0) / 60.0).round() as u32);
+        let start = starts.get(row).copied().unwrap_or(0.0);
+        let at = at_words(&doc, (start / 60.0).round() as u32);
         let brief = briefs.iter().find(|brief| brief.track_id == id).cloned();
-        Some((id, doc.is_mine(id), at, titles.get(&id).cloned(), brief))
+        Some((id, doc.is_mine(id), at, start, titles.get(&id).cloned(), brief))
     });
     // What a swap just came to, while the track it put in is chosen.
     let swapped = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| swap_note(&title(track), &bars, track));
     rsx! {
         div { class: "prep-editor",
-            if let Some((track, mine, at, meta, brief)) = card {
-                BlockCard { key: "{track}", track, mine, at, meta, brief }
+            if let Some((track, mine, at, start, meta, brief)) = card {
+                BlockCard { key: "{track}", track, mine, at, start, meta, brief }
             } else if let Some(bar) = chosen {
                 Editor {
                     swapped,

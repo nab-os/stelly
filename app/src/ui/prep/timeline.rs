@@ -4,8 +4,9 @@
 //! thin bar coloured by how well they mix, the reason on hover, a click or
 //! a tap choosing it for the editor below; a dashed line where a long set
 //! splits into runs; the energy curve over it all with handles to drag,
-//! (while shaping) and releasing one saves the curve without drafting; and,
-//! while the set plays, a line at the clock time.
+//! (while shaping) and releasing one saves the curve without drafting;
+//! while the set plays, a line at the clock time; and while it is listened
+//! to here, the playhead.
 //!
 //! A block dragged along the clock asks its track to play where it is let
 //! go, which makes it an anchor; clicked, it shows its card below. While a
@@ -188,6 +189,9 @@ pub(super) fn Timeline(
     /// The set's notes, flagged at their minutes.
     #[props(default)]
     notes: Vec<NoteMark>,
+    /// Where listening to the set is, while it plays, waits or is paused.
+    #[props(default)]
+    playhead: Option<f32>,
     /// Whether the curve's handles are drawn to drag.
     #[props(default)]
     shaping: bool,
@@ -446,6 +450,10 @@ pub(super) fn Timeline(
                     d: "M{note.x},0 L{note.x + 7.0},4 L{note.x},8 Z",
                     title { "{note.title}" }
                 }
+            }
+            // Where listening to the set is.
+            if let Some(x) = playhead {
+                line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "0", y2: "{HEIGHT}" }
             }
             // The curve and its handles.
             if !path.is_empty() {

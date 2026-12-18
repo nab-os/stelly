@@ -20,7 +20,7 @@
 //! plays is the same run; otherwise it starts again from the playhead.
 
 use super::listen::{
-    self, after_ended, blocked, keeps_listening, key_action, note_minute, on_over, plan_changed, same_run, what_to_play, Cursor,
+    self, after_ended, blocked, keeps_listening, key_action, note_minute, on_over, plan_changed, position, same_run, what_to_play, Cursor,
     Key, Listen, Mode, Now, Play,
 };
 use super::steps::{unplayables_in, STEP};
@@ -152,7 +152,6 @@ pub fn use_listening() -> Listening {
 
 /// Have the element hear space and N, or stop hearing them. Kept for when
 /// the player is installed, if it is not yet.
-#[allow(dead_code)] // wired in task 8
 pub fn keys(on: bool) {
     KEYS.store(on, Ordering::Relaxed);
     apply_keys();
@@ -192,7 +191,7 @@ pub(super) fn said(message: &serde_json::Value) -> Option<Said> {
 }
 
 /// Whether listening holds the session, playing, paused or waiting.
-fn holds(now: &Now) -> bool {
+pub(super) fn holds(now: &Now) -> bool {
     matches!(now, Now::Asking | Now::Rendering { .. } | Now::Starting | Now::Playing | Now::Paused)
 }
 
@@ -305,7 +304,6 @@ fn resume(listening: Listening, listen: Listen) {
 }
 
 /// Play from `second` of the set: there, or the stretch nearest it.
-#[allow(dead_code)] // wired in task 8
 pub fn seek(listening: Listening, second: f64) {
     if blocked(listening.live.peek().as_ref()).is_some() {
         return;
@@ -346,7 +344,6 @@ pub fn stop(listening: Listening, reason: &str) {
 
 /// Listen to `doc` in `mode` from the playhead, see `listen::set_mode`: a
 /// play going on goes on in it, one paused resumes in it.
-#[allow(dead_code)] // wired in task 8
 pub fn set_mode(listening: Listening, doc: &SetDoc, mode: Mode) {
     let mut signal = listening.listen;
     let Some(mut listen) = signal.peek().clone().filter(|listen| listen.set == doc.id) else {
@@ -854,13 +851,14 @@ fn stopped_short(run: &SetRun) -> Option<(i64, String)> {
     cant_play(run, render.rendered)
 }
 
-/// Write a note at the playhead: its minute, for the bar's input. Not
-/// while a build runs, which any edit would cancel.
-fn note(listening: Listening, doc: &SetDoc) {
-    if listening.prepping.drafting.peek().is_some() {
+/// Write a note at the playhead: its minute, for the bar's input, wherever
+/// the bar has a position, see `listen::position`. Not while a build runs,
+/// which any edit would cancel, nor while a set is live.
+pub(super) fn note(listening: Listening, doc: &SetDoc) {
+    if listening.prepping.drafting.peek().is_some() || blocked(listening.live.peek().as_ref()).is_some() {
         return;
     }
-    let Some(minute) = listening.listen.peek().as_ref().filter(|listen| listen.set == doc.id && holds(&listen.now)).map(|listen| note_minute(listen.second)) else {
+    let Some(minute) = listening.listen.peek().as_ref().filter(|listen| listen.set == doc.id).and_then(position).map(note_minute) else {
         return;
     };
     let mut draft = listening.draft;

@@ -22,6 +22,7 @@ mod crate_panel;
 mod editor;
 pub mod layout;
 mod listen;
+mod listen_bar;
 mod listen_player;
 mod ready;
 pub mod steps;
