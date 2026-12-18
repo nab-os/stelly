@@ -483,6 +483,13 @@ impl SpaceService {
         Some(words)
     }
 
+    /// How close those of `ids` with a CLAP vector sound to `direction`, 0
+    /// to 1, against the whole space. None while no space is built.
+    pub fn closeness(&self, ids: &[i64], direction: &[f32]) -> Option<HashMap<i64, f32>> {
+        let loaded = self.loaded()?;
+        Some(loaded.engine.navigator(&HashMap::new()).closeness(ids, direction))
+    }
+
     pub fn order(&self, request: &OrderRequest) -> Option<Vec<i64>> {
         let loaded = self.loaded()?;
         let navigator = loaded.engine.navigator(&request.weights);

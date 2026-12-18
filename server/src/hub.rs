@@ -763,6 +763,21 @@ impl Hub {
             .context("the worker thread panicked")?
     }
 
+    /// The one direction a set's vibe words make together; None when the
+    /// server has no text tower or any word fails to embed, for the vibe to
+    /// be ignored rather than fail what asked.
+    pub async fn vibe_direction(&self, words: &[String]) -> Option<Vec<f32>> {
+        if !self.can_steer() {
+            return None;
+        }
+        let mut embedded = Vec::with_capacity(words.len());
+        for word in words {
+            embedded.push(self.embed(word).await.ok()?);
+        }
+        let vectors: Vec<&[f32]> = embedded.iter().map(|vector| vector.as_slice()).collect();
+        stelly_core::paths::mean_direction(&vectors)
+    }
+
     /// Every word a track can be described with, embedded. Done in the
     /// background once the tower loads, a second or so; whoever asks before
     /// it is done waits for it.

@@ -18,7 +18,8 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    ExportJob, ExportRequest, ExportTarget, Lyrics, NewSet, SaveMix, SavedMix, SetEditRequest, SetSummary, Target, TrackMeta, TracksRequest, User, Word,
+    ExportJob, ExportRequest, ExportTarget, Lyrics, NewSet, SaveMix, SavedMix, SetEditRequest, SetSummary, SetVibe, Target, TrackMeta, TracksRequest, User, Word,
+    VIBE_UNAVAILABLE,
 };
 use stelly_core::session::{Command, Session};
 use stelly_core::sets::{SetDoc, SetEdit};
@@ -125,6 +126,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets/{id}", get(get_set).delete(delete_set))
         .route("/api/sets/{id}/summary", get(get_set_summary))
         .route("/api/sets/{id}/edit", post(edit_set))
+        .route("/api/sets/{id}/vibe", get(get_set_vibe))
         .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
         .route("/api/sets/{id}/opened", post(set_opened))
@@ -1645,27 +1647,91 @@ async fn start_draft(
     // space's tracks, the account's blocked artists already out, and the
     // set's own.
     let mut asked: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
+    // The vibe as one direction, if the server can hear it: without the
+    // text tower the draft goes on as if there were none, and says so.
+    let direction = match vibe_words(&doc) {
+        Some(words) => state.hub.vibe_direction(words).await,
+        None => None,
+    };
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
-    let (space, energies) = on_space(&state, move |space| {
+    let (space, energies, closeness) = on_space(&state, move |space| {
         let space_ids = space.derived()?.index.ids.clone();
         asked.extend(space_ids.iter().copied());
         let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
-        Some((space_ids, energies))
+        let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
+        Some((space_ids, energies, closeness))
     })
     .await?;
+    let said = crate::draft::vibe_said(&doc, closeness.as_ref()).map(str::to_string);
     let (user, revision, hub) = (device.user_id, request.revision, state.hub.clone());
     let planner = planning(&state, false).await;
     let job = state.drafts.start(
         user,
         id,
+        said,
         move |cancel, progress| {
             let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, None, cancel, progress)
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), cancel, progress)
         },
         move |drafted| async move { hub.save_set(user, drafted, revision, planner).await },
     );
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
+}
+
+/// The words of a set's vibe, when it has one that counts: no words, or a
+/// strength of 0, is no vibe.
+fn vibe_words(doc: &SetDoc) -> Option<&[String]> {
+    doc.vibe.as_ref().filter(|vibe| vibe.strength > 0.0 && !vibe.words.is_empty()).map(|vibe| vibe.words.as_slice())
+}
+
+/// The most tracks one ask of a set's vibe may name.
+const VIBE_ASKED_MOST: usize = 200;
+
+#[derive(Deserialize)]
+struct VibeQuery {
+    /// Track ids, comma-separated; the set's rows when none.
+    tracks: Option<String>,
+}
+
+/// The tracks a set's vibe is asked of: those named, or else the set's rows.
+fn vibe_tracks(asked: Option<&str>, doc: &SetDoc) -> Result<Vec<i64>, &'static str> {
+    let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
+        return Ok(doc.tracks.iter().map(|row| row.id).collect());
+    };
+    let ids = asked
+        .split(',')
+        .map(|id| id.trim().parse::<i64>())
+        .collect::<Result<Vec<i64>, _>>()
+        .map_err(|_| "tracks are ids, comma-separated")?;
+    if ids.len() > VIBE_ASKED_MOST {
+        return Err("at most 200 tracks at once");
+    }
+    Ok(ids)
+}
+
+/// How close the set's tracks, or those asked of, sound to its vibe, worked
+/// out now. Nothing when the set has no vibe that counts; "vibe not
+/// available on this server" when the server can't hear it.
+async fn get_set_vibe(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Query(query): Query<VibeQuery>,
+) -> Reply<SetVibe> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    let ids = vibe_tracks(query.tracks.as_deref(), &doc).map_err(Failure::bad_request)?;
+    let Some(words) = vibe_words(&doc) else {
+        return Ok(Json(SetVibe::default()));
+    };
+    let unavailable = || Json(SetVibe { said: Some(VIBE_UNAVAILABLE.into()), ..SetVibe::default() });
+    let Some(direction) = state.hub.vibe_direction(words).await else {
+        return Ok(unavailable());
+    };
+    Ok(match on_space(&state, move |space| space.closeness(&ids, &direction)).await {
+        Ok(closeness) => Json(SetVibe { closeness, said: None }),
+        Err(_) => unavailable(),
+    })
 }
 
 /// How the set's draft is getting on; 404 if none was started since the
@@ -1889,6 +1955,18 @@ async fn mix_stop(State(state): State<AppState>, _: AdminAuth) -> Reply<stelly_m
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sets_vibe_is_asked_of_its_rows_or_of_the_tracks_named() {
+        use stelly_core::sets::SetTrack;
+        let doc = SetDoc { tracks: [3, 4].map(|id| SetTrack { id, ..SetTrack::default() }).to_vec(), ..SetDoc::default() };
+        assert_eq!(vibe_tracks(None, &doc), Ok(vec![3, 4]));
+        assert_eq!(vibe_tracks(Some(""), &doc), Ok(vec![3, 4]));
+        assert_eq!(vibe_tracks(Some("7, 8,9"), &doc), Ok(vec![7, 8, 9]));
+        assert_eq!(vibe_tracks(Some("7,x"), &doc), Err("tracks are ids, comma-separated"));
+        let many = (0..=200).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(vibe_tracks(Some(&many), &doc), Err("at most 200 tracks at once"));
+    }
 
     fn with(name: header::HeaderName, value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();

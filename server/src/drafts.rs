@@ -36,6 +36,9 @@ pub struct Status {
     /// The set as drafted and saved, once it is done.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub doc: Option<SetDoc>,
+    /// What the draft could not follow, such as a vibe the server can't hear.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 struct Job {
@@ -45,6 +48,7 @@ struct Job {
     progress: Arc<AtomicU32>,
     cancel: Arc<AtomicBool>,
     doc: Option<SetDoc>,
+    said: Option<String>,
 }
 
 /// Every account's drafts, the last one asked for of each set.
@@ -58,8 +62,9 @@ impl Drafts {
     /// Start drafting `user`'s set `set`, stopping the draft running for it.
     /// `work` plans the draft, checking the flag it is given and reporting
     /// how far it is; `save` keeps what it made and says whether the set was
-    /// still where the draft started. Returns at once, with the job's number.
-    pub fn start<W, S, F>(self: &Arc<Self>, user: i64, set: i64, work: W, save: S) -> u64
+    /// still where the draft started; `said` is what the draft could not
+    /// follow, told with its status. Returns at once, with the job's number.
+    pub fn start<W, S, F>(self: &Arc<Self>, user: i64, set: i64, said: Option<String>, work: W, save: S) -> u64
     where
         W: FnOnce(&AtomicBool, &dyn Fn(f32)) -> Result<SetDoc, Drafted> + Send + 'static,
         S: FnOnce(SetDoc) -> F + Send + 'static,
@@ -67,7 +72,7 @@ impl Drafts {
     {
         let id = self.next.fetch_add(1, Ordering::Relaxed) + 1;
         let (progress, cancel) = (Arc::new(AtomicU32::new(0f32.to_bits())), Arc::new(AtomicBool::new(false)));
-        let job = Job { id, state: State::Running, progress: progress.clone(), cancel: cancel.clone(), doc: None };
+        let job = Job { id, state: State::Running, progress: progress.clone(), cancel: cancel.clone(), doc: None, said };
         if let Some(older) = self.jobs.lock().unwrap_or_else(|e| e.into_inner()).insert((user, set), job) {
             older.cancel.store(true, Ordering::Relaxed);
         }
@@ -117,7 +122,12 @@ impl Drafts {
     pub fn status(&self, user: i64, set: i64) -> Option<Status> {
         let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
         let job = jobs.get(&(user, set))?;
-        Some(Status { state: job.state, progress: f32::from_bits(job.progress.load(Ordering::Relaxed)), doc: job.doc.clone() })
+        Some(Status {
+            state: job.state,
+            progress: f32::from_bits(job.progress.load(Ordering::Relaxed)),
+            doc: job.doc.clone(),
+            said: job.said.clone(),
+        })
     }
 
     /// Stop the draft running for the set, if one does.
@@ -134,6 +144,7 @@ impl Drafts {
 mod tests {
     use super::*;
     use std::time::Duration;
+    use stelly_core::api::VIBE_UNAVAILABLE;
 
     fn doc(revision: u64) -> SetDoc {
         SetDoc { id: 5, name: "Friday".into(), revision, ..SetDoc::default() }
@@ -178,6 +189,7 @@ mod tests {
         drafts.start(
             1,
             5,
+            None,
             move |_, progress| {
                 progress(0.5);
                 halfway.0.send(()).unwrap();
@@ -200,7 +212,7 @@ mod tests {
     async fn an_edit_cancels_a_running_draft() {
         let drafts = Arc::new(Drafts::default());
         let (seen, worker) = std::sync::mpsc::channel();
-        drafts.start(1, 5, until_cancelled(seen), saves);
+        drafts.start(1, 5, None, until_cancelled(seen), saves);
         assert_eq!(drafts.status(1, 5).unwrap().state, State::Running);
         drafts.cancel(1, 5);
         assert_eq!(drafts.status(1, 5).unwrap().state, State::Cancelled);
@@ -217,6 +229,7 @@ mod tests {
         drafts.start(
             1,
             5,
+            None,
             move |_, _| {
                 asked.0.send(()).unwrap();
                 go.1.recv().unwrap();
@@ -240,8 +253,8 @@ mod tests {
     async fn a_second_draft_replaces_the_first() {
         let drafts = Arc::new(Drafts::default());
         let (seen, first) = std::sync::mpsc::channel();
-        drafts.start(1, 5, until_cancelled(seen), saves);
-        drafts.start(1, 5, |_, _| Ok(doc(7)), saves);
+        drafts.start(1, 5, None, until_cancelled(seen), saves);
+        drafts.start(1, 5, None, |_, _| Ok(doc(7)), saves);
         first.recv_timeout(Duration::from_secs(5)).expect("the first was told to stop");
         let done = settled(&drafts, 5).await;
         assert_eq!((done.state, done.doc.unwrap().revision), (State::Done, 8));
@@ -253,15 +266,26 @@ mod tests {
     #[tokio::test(flavor = "multi_thread")]
     async fn a_draft_on_a_moved_set_is_discarded() {
         let drafts = Arc::new(Drafts::default());
-        drafts.start(1, 5, |_, _| Ok(doc(2)), moved);
+        drafts.start(1, 5, None, |_, _| Ok(doc(2)), moved);
         let status = settled(&drafts, 5).await;
         assert_eq!((status.state, status.doc), (State::Cancelled, None));
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_draft_says_what_it_could_not_follow() {
+        let drafts = Arc::new(Drafts::default());
+        drafts.start(1, 5, Some(VIBE_UNAVAILABLE.to_string()), |_, _| Ok(doc(2)), saves);
+        let done = settled(&drafts, 5).await;
+        assert_eq!((done.state, done.said.as_deref()), (State::Done, Some("vibe not available on this server")));
+        assert_eq!(serde_json::to_value(&done).unwrap()["said"], "vibe not available on this server");
+        drafts.start(1, 6, None, |_, _| Ok(doc(2)), saves);
+        assert!(serde_json::to_value(settled(&drafts, 6).await).unwrap().get("said").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_draft_that_panics_has_failed() {
         let drafts = Arc::new(Drafts::default());
-        drafts.start(1, 5, |_, _| panic!("no"), saves);
+        drafts.start(1, 5, None, |_, _| panic!("no"), saves);
         assert_eq!(settled(&drafts, 5).await.state, State::Failed);
     }
 }

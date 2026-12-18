@@ -124,7 +124,6 @@ fn rank_ways_in(found: Vec<(i64, MixWay)>, stale: &HashSet<i64>, lean: Option<&L
 
 /// What the draft says it could not follow of `doc`'s vibe: that the server
 /// cannot hear it, when it leans at all and nothing's closeness is known.
-#[allow(dead_code)] // the build route says it (Task 5)
 pub fn vibe_said(doc: &SetDoc, closeness: Option<&HashMap<i64, f32>>) -> Option<&'static str> {
     let asked = !doc.crate_only && doc.vibe.as_ref().is_some_and(|vibe| vibe.strength > 0.0);
     (asked && closeness.is_none_or(HashMap::is_empty)).then_some(VIBE_UNAVAILABLE)
