@@ -12,7 +12,7 @@
 use super::steps::Step;
 use crate::ui::dj::Tab;
 use stelly_core::api::{SetRenders, SetRun};
-use stelly_core::listen::{cant_play, place_at, ready, stretch_at, Piece, Stretch, READY_AHEAD};
+use stelly_core::listen::{cant_play, place_at, ready, stretch_at, track_named, Piece, Stretch, READY_AHEAD};
 use stelly_core::session::Playing;
 
 /// Why listening is off while a set is live on the session.
@@ -109,6 +109,8 @@ pub enum Key {
 /// play. A run the keeper refused, or a render failed at or before the
 /// place, is skipped with its track and reason; so is a run not ready yet
 /// with a track that can't be fetched to render, rather than waited for.
+/// A render that failed further on plays what it rendered, to there, and
+/// is skipped from there; a refused run's ways are skipped, not rehearsed.
 #[allow(dead_code)] // wired in task 7
 pub fn what_to_play(runs: &[SetRun], stretches: &[Stretch], cursor: Cursor, unplayable: &[i64]) -> Play {
     match cursor {
@@ -126,12 +128,30 @@ pub fn what_to_play(runs: &[SetRun], stretches: &[Stretch], cursor: Cursor, unpl
                     Some(run) => play_run(run, at_run, start, Some(end), then, unplayable),
                     None => Play::End,
                 },
-                Piece::Rehearse { from, to } => match [from, to].into_iter().find(|track| unplayable.contains(track)) {
-                    Some(track) => Play::Skip { track, why: CANT_FETCH.into(), then },
-                    None => Play::Rehearse { from, to },
-                },
+                Piece::Rehearse { from, to } => {
+                    if let Some((track, why)) = refused_way(runs, from, to) {
+                        return Play::Skip { track, why, then };
+                    }
+                    match [from, to].into_iter().find(|track| unplayable.contains(track)) {
+                        Some(track) => Play::Skip { track, why: CANT_FETCH.into(), then },
+                        None => Play::Rehearse { from, to },
+                    }
+                }
             }
         }
+    }
+}
+
+/// Why the way `from` to `to` can't be rehearsed: the keeper refused the
+/// run it lies in, for one of its two tracks, or for no track it names.
+#[allow(dead_code)] // wired in task 7
+fn refused_way(runs: &[SetRun], from: i64, to: i64) -> Option<(i64, String)> {
+    let run = runs.iter().find(|run| run.tracks.windows(2).any(|way| way == [from, to]))?;
+    let why = run.failed.as_ref()?;
+    match track_named(why) {
+        Some(track) if track == from || track == to => Some((track, why.clone())),
+        Some(_) => None,
+        None => Some((from, why.clone())),
     }
 }
 
@@ -148,8 +168,17 @@ fn play_run(run: &SetRun, index: usize, at: f64, end: Option<f64>, then: Cursor,
         }
         return Play::Track { run: index, track, at, end };
     }
-    let ahead = at + READY_AHEAD;
-    let wait_to = end.map_or(ahead, |end| end.min(ahead));
+    if let Some(render) = run.render.as_ref().filter(|render| render.failed.is_some() && at < render.rendered) {
+        let end = end.map_or(render.rendered, |end| end.min(render.rendered));
+        return Play::Stream { run: index, at, end: Some(end) };
+    }
+    let mut wait_to = at + READY_AHEAD;
+    if let Some(end) = end {
+        wait_to = wait_to.min(end);
+    }
+    if let Some(render) = run.render.as_ref().filter(|render| render.seconds > 0.0) {
+        wait_to = wait_to.min(render.seconds);
+    }
     if run.render.is_some() && ready(run, at, wait_to) {
         return Play::Stream { run: index, at, end };
     }
@@ -269,7 +298,7 @@ mod tests {
     use crate::ui::dj::Tab;
     use crate::ui::prep::steps::Step;
     use stelly_core::api::{MixCue, MixRender};
-    use stelly_core::listen::stretches;
+    use stelly_core::listen::{stretches, Piece};
     use stelly_core::session::Playing;
 
     fn cue(track_id: i64, transition: Option<(f64, f64)>) -> MixCue {
@@ -327,6 +356,57 @@ mod tests {
         assert_eq!(what_to_play(&runs, &got, Cursor::Stretch(5), &[5]),
             Play::Skip { track: 5, why: "can't be fetched to render".into(), then: Cursor::Stretch(6) }, "a rehearsal of it too");
         assert_eq!(what_to_play(&runs, &[], Cursor::Night(100.0), &[2]), Play::Stream { run: 0, at: 100.0, end: None }, "rendered already: it plays");
+    }
+
+    #[test]
+    fn a_render_that_stopped_plays_what_it_rendered_then_skips() {
+        let mut runs = runs();
+        let render = runs[0].render.as_mut().unwrap();
+        (render.rendered, render.done, render.failed) = (300.0, false, Some("HTTP 404: track 2 is not streamable".into()));
+        assert_eq!(what_to_play(&runs, &[], Cursor::Night(250.0), &[]), Play::Stream { run: 0, at: 275.0, end: Some(300.0) }, "set 250 s is stream 275 s: plays to where it stopped");
+        assert_eq!(what_to_play(&runs, &[], Cursor::Night(270.0), &[]),
+            Play::Skip { track: 2, why: "HTTP 404: track 2 is not streamable".into(), then: Cursor::Night(400.0) }, "stream 305 s: past it");
+        let render = runs[0].render.as_mut().unwrap();
+        render.rendered = 200.0;
+        let got = stretches(&runs);
+        assert_eq!(what_to_play(&runs, &got, Cursor::Stretch(0), &[]), Play::Stream { run: 0, at: 182.0, end: Some(200.0) }, "a stretch reaching into the failure");
+        render_mut(&mut runs, 0).rendered = 100.0;
+        assert!(matches!(what_to_play(&runs, &got, Cursor::Stretch(0), &[]), Play::Skip { track: 2, then: Cursor::Stretch(1), .. }));
+    }
+
+    fn render_mut(runs: &mut [SetRun], run: usize) -> &mut MixRender {
+        runs[run].render.as_mut().unwrap()
+    }
+
+    #[test]
+    fn a_wait_reaches_no_further_than_the_render() {
+        let mut runs = runs();
+        runs[2].render = Some(rendered(70.0, vec![cue(4, Some((30.0, 40.0))), cue(5, None)], 0.0, false));
+        let at_of = |second: f64| match what_to_play(&runs, &[], Cursor::Night(second), &[]) {
+            Play::Render { at, end, .. } => (at, end),
+            other => panic!("{other:?}"),
+        };
+        let (at, end) = at_of(645.0);
+        assert_eq!(end, at + READY_AHEAD);
+        let (at, end) = at_of(990.0);
+        assert!(at > 70.0 - READY_AHEAD, "{at}");
+        assert_eq!(end, 70.0, "its end is as far as there is");
+    }
+
+    #[test]
+    fn a_refused_runs_ways_are_skipped_not_rehearsed() {
+        let mut runs = runs();
+        runs.push(SetRun { tracks: vec![6, 7, 8], starts: vec![1000.0, 1100.0, 1200.0], from: 1000.0, to: 1300.0, ..SetRun::default() });
+        runs[3].failed = Some("track 8 has no mix analysis".into());
+        let got = stretches(&runs);
+        let way = |into: i64| got.iter().position(|stretch| stretch.into == into && matches!(stretch.piece, Piece::Rehearse { .. })).unwrap();
+        assert_eq!(what_to_play(&runs, &got, Cursor::Stretch(way(7)), &[]), Play::Rehearse { from: 6, to: 7 }, "a way without the track named");
+        assert_eq!(what_to_play(&runs, &got, Cursor::Stretch(way(8)), &[]),
+            Play::Skip { track: 8, why: "track 8 has no mix analysis".into(), then: Cursor::Stretch(way(8) + 1) });
+        runs[3].failed = Some("the disk is full".into());
+        assert_eq!(what_to_play(&runs, &got, Cursor::Stretch(way(7)), &[]),
+            Play::Skip { track: 6, why: "the disk is full".into(), then: Cursor::Stretch(way(7) + 1) }, "no track named: every way of it");
+        assert_eq!(what_to_play(&runs, &got, Cursor::Stretch(5), &[]), Play::Rehearse { from: 4, to: 5 }, "another run's way");
     }
 
     #[test]
