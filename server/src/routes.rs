@@ -1661,7 +1661,7 @@ async fn start_draft(
         id,
         move |cancel, progress| {
             let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, cancel, progress)
+            crate::draft::draft(&mix, &energy, &space, &doc, None, cancel, progress)
         },
         move |drafted| async move { hub.save_set(user, drafted, revision, planner).await },
     );

@@ -283,7 +283,6 @@ pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[
 pub const LIKE_FLOOR: f64 = 0.6;
 /// stelly-mix's own: what a like adds to each step's score, times the like.
 /// Source: `LIKE_WEIGHT` in stelly-mix/src/set.rs, private there; change both together.
-#[allow(dead_code)] // used by the drafter's lean (Task 4)
 pub const LIKE_WEIGHT: f64 = 0.3;
 
 /// `like` of each of `entries`, in their order, raised to `LIKE_FLOOR` so it

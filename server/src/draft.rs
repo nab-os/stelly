@@ -13,10 +13,10 @@
 //! into on time: the draft as a whole never fails, short of being cancelled.
 
 use std::cell::OnceCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use stelly_core::api::{MixFillRequest, MixPlan, MixWay, SET_STRETCH};
+use stelly_core::api::{MixFillRequest, MixPlan, MixWay, SET_STRETCH, VIBE_UNAVAILABLE};
 use stelly_core::mixing::{OK_FROM, RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetTrack};
 use stelly_mix::library::Track;
@@ -69,6 +69,66 @@ const OVERSHOOT: f64 = 1.1;
 /// The tracks that mix best into a kept one a stretch tries arriving
 /// through, before it cuts into the kept track itself.
 const THROUGH: usize = 2;
+/// The transition score a whole closeness scale is worth at full strength:
+/// a lean among ways that already mix ok, never past a clearly better one.
+const VIBE_SWING: f64 = 0.1;
+/// The energy off the curve a whole closeness scale is worth at full
+/// strength, under `BAND`, among the tracks already in it.
+const VIBE_REACH: f32 = 0.06;
+
+/// How close each track sounds to the set's vibe, 0..1, and how much that
+/// counts: what Stelly's picks lean by. A track not in `closeness` is
+/// neither for nor against.
+struct Lean<'a> {
+    closeness: &'a HashMap<i64, f32>,
+    strength: f32,
+}
+
+impl Lean<'_> {
+    fn of(&self, id: i64) -> Option<f32> {
+        self.closeness.get(&id).copied()
+    }
+}
+
+/// `score` leaned towards the vibe: up to `VIBE_SWING` times `strength`
+/// over the whole closeness scale, none for a track of unknown closeness.
+fn leaned_score(score: f64, closeness: Option<f32>, strength: f32) -> f64 {
+    score + f64::from(strength) * VIBE_SWING * f64::from(closeness.unwrap_or(0.5) - 0.5)
+}
+
+/// `off`, a track's energy off the curve, leaned towards the vibe: up to
+/// `VIBE_REACH` times `strength` over the whole closeness scale.
+fn leaned_off(off: f32, closeness: Option<f32>, strength: f32) -> f32 {
+    off - strength * VIBE_REACH * (closeness.unwrap_or(0.5) - 0.5)
+}
+
+/// The planner's like of a track for a vibe: from `LIKE_FLOOR`, which leaves
+/// none out, up to what adds `VIBE_SWING` times `strength` to a step's score.
+fn like_of(closeness: Option<f32>, strength: f32) -> f64 {
+    let closeness = f64::from(closeness.unwrap_or(0.5));
+    (bridges::LIKE_FLOOR + f64::from(strength) * (VIBE_SWING / bridges::LIKE_WEIGHT) * closeness).max(bridges::LIKE_FLOOR)
+}
+
+/// The ways of `found` that mix at least ok, on their own score, the last
+/// draft's tracks last, and among the rest the best way first, leaned by
+/// the vibe when there is one.
+fn rank_ways_in(found: Vec<(i64, MixWay)>, stale: &HashSet<i64>, lean: Option<&Lean>) -> Vec<(i64, MixWay)> {
+    let score = |(id, way): &(i64, MixWay)| match lean {
+        Some(lean) => leaned_score(way.score, lean.of(*id), lean.strength),
+        None => way.score,
+    };
+    let mut found: Vec<(i64, MixWay)> = found.into_iter().filter(|(_, way)| way.score >= OK_FROM).collect();
+    found.sort_by(|a, b| stale.contains(&a.0).cmp(&stale.contains(&b.0)).then(score(b).total_cmp(&score(a))).then(a.0.cmp(&b.0)));
+    found
+}
+
+/// What the draft says it could not follow of `doc`'s vibe: that the server
+/// cannot hear it, when it leans at all and nothing's closeness is known.
+#[allow(dead_code)] // the build route says it (Task 5)
+pub fn vibe_said(doc: &SetDoc, closeness: Option<&HashMap<i64, f32>>) -> Option<&'static str> {
+    let asked = !doc.crate_only && doc.vibe.as_ref().is_some_and(|vibe| vibe.strength > 0.0);
+    (asked && closeness.is_none_or(HashMap::is_empty)).then_some(VIBE_UNAVAILABLE)
+}
 
 /// Why a draft gave nothing back.
 #[derive(Debug, PartialEq)]
@@ -110,11 +170,11 @@ pub fn bridge_in_band(
     avoid: &[i64],
 ) -> Option<MixPlan> {
     let never = AtomicBool::new(false);
-    in_band(mix, energy, pool, from, to, minutes, band, avoid, MINUTES_A_TRACK, &never).ok().flatten()
+    in_band(mix, energy, pool, from, to, minutes, band, avoid, None, MINUTES_A_TRACK, &never).ok().flatten()
 }
 
-/// `bridge_in_band`, `per_track` minutes a track, cancellable between the
-/// counts of tracks it tries.
+/// `bridge_in_band`, leaning by `like` where given, `per_track` minutes a
+/// track, cancellable between the counts of tracks it tries.
 #[allow(clippy::too_many_arguments)]
 fn in_band(
     mix: &Mix,
@@ -125,6 +185,7 @@ fn in_band(
     minutes: f64,
     band: (f32, f32),
     avoid: &[i64],
+    like: Option<&dyn Fn(i64) -> f64>,
     per_track: f64,
     cancel: &AtomicBool,
 ) -> Result<Option<MixPlan>, Drafted> {
@@ -141,7 +202,7 @@ fn in_band(
         .collect();
     let minutes = minutes.max(0.0);
     let Some(to) = to else {
-        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, None).ok();
+        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, like).ok();
         return Ok(plan.filter(|plan| !plan.ways.is_empty()));
     };
     let target = minutes * 60.0;
@@ -151,7 +212,7 @@ fn in_band(
     let fill = |between: usize| -> Result<Option<MixPlan>, Drafted> {
         check(cancel)?;
         let ask = MixFillRequest { from, to, between, like: None, avoid: avoid.clone(), stretch: SET_STRETCH };
-        Ok(bridges::fill_among(mix, &ask, &among, None).ok())
+        Ok(bridges::fill_among(mix, &ask, &among, like).ok())
     };
     // From the likeliest count, one more track while the runs arrive early
     // or one fewer while late, until one crosses the time asked for. Where
@@ -218,13 +279,16 @@ fn band(energy: &dyn Fn(i64) -> Option<f32>, pool: &[i64], centre: f32, used: &H
 /// The set drafted again: see the module's comment. A set with no slot or
 /// no curve has nothing to draft towards and comes back as it is. A set
 /// drafted before is drawn again: the tracks its last draft chose and
-/// nobody kept are used only where nothing else mixes. `progress` hears
-/// how much of the slot is planned, 0..1, as each chunk of it is.
+/// nobody kept are used only where nothing else mixes. Stelly's picks lean
+/// towards the set's vibe by `vibe`, each track's closeness to it, among
+/// those that fit the curve and mix ok; the person's never do. `progress`
+/// hears how much of the slot is planned, 0..1, as each chunk of it is.
 pub fn draft(
     mix: &Mix,
     energy: &dyn Fn(i64) -> Option<f32>,
     space: &[i64],
     doc: &SetDoc,
+    vibe: Option<&HashMap<i64, f32>>,
     cancel: &AtomicBool,
     progress: &dyn Fn(f32),
 ) -> Result<SetDoc, Drafted> {
@@ -240,6 +304,10 @@ pub fn draft(
     } else {
         space.iter().copied().filter(|id| !used.contains(id) && !loose.contains(id)).collect()
     };
+    let strength = doc.vibe.as_ref().map_or(0.0, |vibe| vibe.strength);
+    let lean = vibe
+        .filter(|closeness| !doc.crate_only && strength > 0.0 && !closeness.is_empty())
+        .map(|closeness| Lean { closeness, strength });
     let mut drafter = Drafter {
         mix,
         energy,
@@ -249,6 +317,7 @@ pub fn draft(
         stale,
         loose: &loose,
         crate_only: doc.crate_only,
+        lean,
         used,
         cancel,
         progress,
@@ -351,6 +420,8 @@ struct Drafter<'a> {
     stale: HashSet<i64>,
     loose: &'a [i64],
     crate_only: bool,
+    /// How Stelly's picks lean towards the vibe, none when they don't.
+    lean: Option<Lean<'a>>,
     /// Every track in the night or kept for it.
     used: HashSet<i64>,
     cancel: &'a AtomicBool,
@@ -427,9 +498,11 @@ impl Drafter<'_> {
         };
         let avoid: Vec<i64> = self.used.iter().copied().collect();
         let centre = self.curve_at(centre);
+        let like = self.lean.as_ref().map(|lean| move |id: i64| like_of(lean.of(id), lean.strength));
+        let like = like.as_ref().map(|like| like as &dyn Fn(i64) -> f64);
         let plan = |pool: &[i64]| {
             let band = band(self.energy, pool, centre, &self.used);
-            in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, self.per_track(), self.cancel)
+            in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), self.cancel)
         };
         if !self.stale.is_empty() {
             let fresh: Vec<i64> = pool.iter().copied().filter(|id| !self.stale.contains(id)).collect();
@@ -442,10 +515,11 @@ impl Drafter<'_> {
 
     /// The pool track not yet used, nor another edit of one, nearest the
     /// curve at `minute` in energy that a run can start from: one within
-    /// reach of `toward` first, then one the last draft did not choose.
+    /// reach of `toward` first, then one the last draft did not choose, then
+    /// one within `BAND`, where the vibe leans.
     fn fresh(&self, minute: f64, toward: Option<f64>) -> Option<i64> {
         let at = self.curve_at(minute);
-        let mut candidates: Vec<(bool, bool, f32, i64)> = self
+        let mut candidates: Vec<(bool, bool, bool, f32, i64)> = self
             .pool
             .iter()
             .copied()
@@ -454,11 +528,12 @@ impl Drafter<'_> {
                 let track = self.mix.track(id).filter(|track| set::steady(track))?;
                 let bpm = track.bpm()?;
                 let off = ((self.energy)(id)? - at).abs();
-                Some((!toward.is_none_or(|tempo| reaches(tempo, bpm)), self.stale.contains(&id), off, id))
+                let leaned = self.lean.as_ref().map_or(off, |lean| leaned_off(off, lean.of(id), lean.strength));
+                Some((!toward.is_none_or(|tempo| reaches(tempo, bpm)), self.stale.contains(&id), off > BAND, leaned, id))
             })
             .collect();
-        candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.total_cmp(&b.2)));
-        candidates.into_iter().map(|(_, _, _, id)| id).find(|&id| !self.clashes(id))
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.total_cmp(&b.3)));
+        candidates.into_iter().map(|(_, _, _, _, id)| id).find(|&id| !self.clashes(id))
     }
 
     /// Cuts to a fresh track nearest the curve at `minute`, one within
@@ -711,21 +786,21 @@ impl Drafter<'_> {
     /// of the curve at minute `until`, that mix into `to` at their own
     /// tempo at least ok, with that way: the tracks a stretch may arrive at
     /// `to` through. The last draft's tracks come last, as they are used
-    /// only where nothing else mixes; among the rest, the best way in first.
+    /// only where nothing else mixes; among the rest, the best way in first,
+    /// leaned by the vibe.
     fn ways_into_kept(&self, to: i64, until: f64) -> Vec<(i64, MixWay)> {
         let band = band(self.energy, &self.pool, self.curve_at(until), &self.used);
-        let mut found: Vec<(i64, MixWay)> = self
+        let found: Vec<(i64, MixWay)> = self
             .pool
             .iter()
             .copied()
             .filter(|id| !self.used.contains(id) && (self.energy)(*id).is_some_and(|e| e >= band.0 && e <= band.1))
             .filter_map(|id| {
                 let way = bridges::ways(self.mix, self.sound(), id, to, None, None, false, 1).ok()?.into_iter().next()?;
-                (way.score >= OK_FROM).then_some((id, way))
+                Some((id, way))
             })
             .collect();
-        let stale = |id: &i64| self.stale.contains(id);
-        found.sort_by(|a, b| stale(&a.0).cmp(&stale(&b.0)).then(b.1.score.total_cmp(&a.1.score)).then(a.0.cmp(&b.0)));
+        let mut found = rank_ways_in(found, &self.stale, self.lean.as_ref());
         found.retain(|(id, _)| !self.clashes(*id));
         found.truncate(THROUGH);
         found
@@ -805,6 +880,7 @@ impl Drafter<'_> {
             tracks: self.rows,
             seams: Vec::new(),
             built_curve: doc.curve.clone(),
+            built_vibe: doc.vibe.clone(),
             ..doc.clone()
         };
         split_runs(&mut drafted);
@@ -908,7 +984,9 @@ mod tests {
     use crate::bridges::tests::{near, synthetic, track, DIMENSIONS};
     use rand::rngs::StdRng;
     use rand::SeedableRng;
-    use stelly_core::sets::{CrateEntry, SetEdit, Shape, Slot};
+    use stelly_core::api::VIBE_UNAVAILABLE;
+    use stelly_core::sets::{CrateEntry, SetEdit, Shape, Slot, Vibe};
+    use crate::bridges::{LIKE_FLOOR, LIKE_WEIGHT};
     use stelly_mix::transitions::{same_recording, same_song};
 
     /// Energies spread over 0..1 by id, the same every time.
@@ -934,6 +1012,108 @@ mod tests {
     }
 
     #[test]
+    fn a_closer_track_wins_where_the_mix_is_as_good() {
+        assert!(leaned_score(0.5, Some(0.9), 0.5) > leaned_score(0.5, Some(0.2), 0.5));
+        assert_eq!(leaned_score(0.5, Some(0.9), 0.0), 0.5);
+        assert_eq!(leaned_score(0.5, None, 1.0), 0.5, "no vector: neither for nor against");
+        assert!(leaned_off(0.05, Some(1.0), 1.0) < leaned_off(0.02, Some(0.0), 1.0), "within the band the vibe leans");
+        assert_eq!(like_of(Some(0.0), 1.0), LIKE_FLOOR);
+        assert!((like_of(Some(1.0), 1.0) - LIKE_FLOOR - VIBE_SWING / LIKE_WEIGHT).abs() < 1e-9);
+    }
+
+    #[test]
+    fn a_clearly_better_mix_beats_any_vibe() {
+        assert!(leaned_score(0.61, Some(0.0), 1.0) > leaned_score(0.5, Some(1.0), 1.0));
+        assert!(leaned_off(0.0, Some(0.0), 1.0) < leaned_off(0.07, Some(1.0), 1.0));
+    }
+
+    #[test]
+    fn ways_into_a_kept_track_lean_only_among_those_that_mix_ok() {
+        let closeness = HashMap::from([(1, 0.0), (2, 1.0), (3, 1.0), (4, 1.0)]);
+        let lean = Lean { closeness: &closeness, strength: 1.0 };
+        let way = |score: f64| MixWay { to: 9, score, ..MixWay::default() };
+        let found = vec![(1, way(0.52)), (2, way(0.5)), (3, way(0.34)), (4, way(0.45))];
+        let stale = HashSet::from([4]);
+        let ids = |ranked: Vec<(i64, MixWay)>| ranked.into_iter().map(|(id, _)| id).collect::<Vec<_>>();
+        assert_eq!(ids(rank_ways_in(found.clone(), &stale, Some(&lean))), vec![2, 1, 4], "below ok never; the last draft's last");
+        assert_eq!(ids(rank_ways_in(found, &stale, None)), vec![1, 2, 4]);
+    }
+
+    #[test]
+    fn a_vibe_leans_the_picks_within_the_band_and_mixing_ok() {
+        let (mix, ids) = library(400);
+        let mut doc = set(45, Shape::Steady);
+        let plain = drafted(&mix, &ids, &doc);
+        doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
+        let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
+        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        let close = |out: &SetDoc| out.tracks.iter().map(|row| closeness[&row.id]).sum::<f32>() / out.tracks.len() as f32;
+        assert!(close(&leaned) > close(&plain), "{} against {}", close(&leaned), close(&plain));
+        for row in &leaned.tracks {
+            assert!((energy(row.id).unwrap() - 0.6).abs() <= BAND + 1e-6, "{} off the band", row.id);
+        }
+        assert!(leaned.plan.ways.iter().all(|way| way.score >= OK_FROM));
+        assert_eq!(leaned.built_vibe, doc.vibe);
+    }
+
+    #[test]
+    fn a_vibe_at_no_strength_builds_as_none_would() {
+        let (mix, ids) = library(400);
+        let mut doc = set(30, Shape::WarmUpPeakClose);
+        let plain = drafted(&mix, &ids, &doc);
+        doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 0.0 });
+        let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, (id % 5) as f32 / 4.0)).collect();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        assert_eq!((out.tracks, out.plan.ways), (plain.tracks, plain.plan.ways));
+    }
+
+    #[test]
+    fn the_persons_tracks_stay_whatever_the_vibe() {
+        // As the_draft_keeps_mine_and_locked_and_replaces_only_open, with the two far from the vibe.
+        let (mix, ids) = library(300);
+        let mut doc = set(30, Shape::Steady);
+        let locked = middling(&mix, &ids, &[]);
+        let mine = middling(&mix, &ids, &[locked]);
+        doc.tracks = vec![
+            SetTrack { id: locked, open: false, ..SetTrack::default() },
+            SetTrack { id: mine, mine: true, open: true, ..SetTrack::default() },
+        ];
+        doc.lengths = vec![Some(300.0); 2];
+        doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
+        let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id == locked || id == mine { 0.0 } else { 1.0 })).collect();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        let at = |id: i64| out.tracks.iter().position(|row| row.id == id).unwrap();
+        assert!(at(locked) < at(mine));
+        assert_eq!((&out.tracks[at(locked)], &out.tracks[at(mine)]), (&doc.tracks[0], &doc.tracks[1]));
+    }
+
+    #[test]
+    fn a_set_of_only_my_tracks_ignores_the_vibe() {
+        let (mix, ids) = library(300);
+        let mut doc = set(30, Shape::Steady);
+        doc.crate_only = true;
+        doc.crate_tracks = ids.iter().take(40).map(|&track| CrateEntry { track, anchor: None }).collect();
+        let plain = drafted(&mix, &ids, &doc);
+        doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
+        let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        assert_eq!(out.tracks, plain.tracks);
+        assert_eq!(vibe_said(&doc, None), None, "nothing to lean: nothing missed");
+    }
+
+    #[test]
+    fn a_vibe_the_server_cant_hear_is_said() {
+        let mut doc = set(30, Shape::Steady);
+        assert_eq!(vibe_said(&doc, None), None, "no vibe asked");
+        doc.vibe = Some(Vibe { words: vec!["deep".into()], strength: 0.5 });
+        assert_eq!(vibe_said(&doc, None), Some(VIBE_UNAVAILABLE));
+        assert_eq!(vibe_said(&doc, Some(&HashMap::new())), Some(VIBE_UNAVAILABLE), "a space with no CLAP vectors");
+        assert_eq!(vibe_said(&doc, Some(&HashMap::from([(1, 0.7)]))), None);
+        doc.vibe = Some(Vibe { words: vec!["deep".into()], strength: 0.0 });
+        assert_eq!(vibe_said(&doc, None), None, "at no strength nothing is missed");
+    }
+
+    #[test]
     fn a_build_remembers_the_curve_it_followed() {
         let (mix, ids) = library(400);
         let doc = set(30, Shape::WarmUpPeakClose);
@@ -943,7 +1123,7 @@ mod tests {
     }
 
     fn drafted(mix: &Mix, space: &[i64], doc: &SetDoc) -> SetDoc {
-        draft(mix, &energy, space, doc, &AtomicBool::new(false), &|_| {}).unwrap()
+        draft(mix, &energy, space, doc, None, &AtomicBool::new(false), &|_| {}).unwrap()
     }
 
     /// The way into row `row`, if any.
@@ -1237,7 +1417,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let started = std::time::Instant::now();
-            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, &cancel, &|_| {}));
+            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, &cancel, &|_| {}));
             std::thread::sleep(std::time::Duration::from_secs(2));
             let asked = std::time::Instant::now();
             cancel.store(true, Ordering::Relaxed);
@@ -1290,6 +1470,7 @@ mod tests {
             stale,
             loose: &[],
             crate_only: false,
+            lean: None,
             used: HashSet::new(),
             cancel,
             progress: &|_| {},
@@ -1639,7 +1820,7 @@ mod tests {
     fn progress_moves_on_chunk_by_chunk() {
         let (mix, ids) = library(400);
         let heard = std::cell::RefCell::new(Vec::new());
-        draft(&mix, &energy, &ids, &set(60, Shape::Steady), &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
+        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
         let heard = heard.into_inner();
         assert!(heard.len() >= 4, "{heard:?}");
         assert!(heard.windows(2).all(|pair| pair[0] <= pair[1]), "{heard:?}");
@@ -1651,9 +1832,9 @@ mod tests {
     fn a_cancelled_draft_returns_cancelled() {
         let (mix, ids) = library(100);
         let doc = set(30, Shape::Steady);
-        assert_eq!(draft(&mix, &energy, &ids, &doc, &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
+        assert_eq!(draft(&mix, &energy, &ids, &doc, None, &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
         // A set with no slot has nothing to draft towards.
         let unslotted = SetDoc { slot: None, ..doc };
-        assert_eq!(draft(&mix, &energy, &ids, &unslotted, &AtomicBool::new(false), &|_| {}), Ok(unslotted));
+        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, &AtomicBool::new(false), &|_| {}), Ok(unslotted));
     }
 }
