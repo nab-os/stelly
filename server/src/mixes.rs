@@ -23,8 +23,7 @@
 use anyhow::{Context, Result};
 use diesel::prelude::*;
 use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
-use stelly_core::mixing::{level_of_score, Level};
-use stelly_core::sets::{played_seconds, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{fit, played_seconds, risky_transitions, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -281,16 +280,12 @@ impl SetRow {
     }
 }
 
-/// How many transitions are risky: a way scoring low, or a cut, which is
-/// where a way is missing.
-fn risky_of(doc: &SetDoc) -> usize {
-    doc.tracks
-        .windows(2)
-        .filter(|pair| match doc.plan.ways.iter().find(|way| way.to == pair[1].id) {
-            Some(way) => level_of_score(way.score) == Level::Risky,
-            None => true,
-        })
-        .count()
+/// How many transitions are risky, a cut among them, as
+/// `sets::risky_transitions` says: (those not called fine, those called
+/// fine as is).
+fn risky_of(doc: &SetDoc) -> (usize, usize) {
+    let (fine, risky): (Vec<_>, Vec<_>) = risky_transitions(doc).into_iter().partition(|&(from, to)| doc.is_fine(from, to));
+    (risky.len(), fine.len())
 }
 
 /// A render's failure `failed` of `doc` as the set list says it: a track
@@ -312,23 +307,39 @@ fn failure_of(doc: &SetDoc, failed: Option<String>) -> (Option<String>, Option<U
     }
 }
 
+/// Every track of `doc` that the render's failures `failed` say can't be
+/// fetched, gone or on no provider, once each, in the order they failed.
+fn unplayables_of(doc: &SetDoc, failed: &[String]) -> Vec<Unplayable> {
+    let mut unplayables: Vec<Unplayable> = Vec::new();
+    for unplayable in failed.iter().filter_map(|failed| crate::render::unplayable(failed)) {
+        let of_the_set = doc.tracks.iter().any(|row| row.id == unplayable.track);
+        if of_the_set && unplayable.why != Unavailable::Unknown && !unplayables.iter().any(|known| known.track == unplayable.track) {
+            unplayables.push(unplayable);
+        }
+    }
+    unplayables
+}
+
 fn summary(doc: &SetDoc) -> SetSummary {
     let (render, failed) = crate::set_renders::readiness(doc, crate::likes::now());
-    let (render_failed, unplayable) = failure_of(doc, failed.first().cloned());
+    let (render_failed, _) = failure_of(doc, failed.first().cloned());
+    let unplayables = unplayables_of(doc, &failed);
+    let (risky, accepted) = risky_of(doc);
+    let Fit { short_by, over_by } = fit(doc);
     SetSummary {
         id: doc.id,
         name: doc.name.clone(),
         slot: doc.slot.clone(),
         tracks: doc.tracks.len(),
         seconds: played_seconds(doc),
-        risky: risky_of(doc),
-        accepted: 0,
+        risky,
+        accepted,
         render,
         render_failed,
-        unplayable,
-        unplayables: Vec::new(),
-        short_by: doc.short_by,
-        over_by: None,
+        unplayable: unplayables.first().copied(),
+        unplayables,
+        short_by,
+        over_by,
         created_at: doc.created_at,
     }
 }
@@ -355,6 +366,12 @@ pub fn sets(conn: &mut SqliteConnection, user_id: i64, now: i64) -> Result<Vec<S
 pub fn set(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<Option<SetDoc>> {
     let row: Option<SetRow> = set_rows!().filter(mixes::id.eq(id).and(mixes::user_id.eq(user_id))).first(conn).optional()?;
     row.map(SetRow::doc).transpose()
+}
+
+/// The summary of one of `user_id`'s sets, as the set list has it; `None`
+/// when they have no such one.
+pub fn set_summary(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<Option<SetSummary>> {
+    Ok(set(conn, user_id, id)?.as_ref().map(summary))
 }
 
 /// What the server plans into a set as it keeps it, from the library: see
@@ -402,6 +419,10 @@ fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, plan
     let mut doc = doc.clone();
     doc.id = id;
     doc.revision = revision;
+    // Fine pairs no longer neighbours are forgotten, and how short it is
+    // is worked out afresh, whatever the document brought.
+    doc.tidy();
+    doc.short_by = fit(&doc).short_by;
     // The plan mirrors the tracks, as the document says.
     doc.plan.tracks = doc.tracks.iter().map(|track| track.id).collect();
     let written: Option<String> = mixes::table.find(id).select(mixes::plan_json).first(conn).optional()?;
@@ -546,6 +567,57 @@ mod tests {
         // time: said short, but no swap asked for.
         let timeout = "fetching track 2369922: error sending request: operation timed out";
         assert_eq!(failure_of(&doc, Some(timeout.into())), (Some("track 2369922 can't be fetched".into()), None));
+    }
+
+    #[test]
+    fn every_track_that_cant_be_fetched_is_listed() {
+        let doc = SetDoc { tracks: [3, 2369922, 41].map(|id| SetTrack { id, ..SetTrack::default() }).to_vec(), ..SetDoc::default() };
+        let gone = "fetching track 2369922: HTTP 404: track 2369922 is not streamable, likely delisted: no url in the answer: {} (provider 404)";
+        let nowhere = "fetching track 41: no music provider that is answering has track 41";
+        let timeout = "fetching track 3: error sending request: operation timed out";
+        let other = "fetching track 11: HTTP 404 (provider 404)";
+        assert_eq!(
+            unplayables_of(&doc, &[timeout.into(), gone.into(), nowhere.into(), gone.into(), other.into()]),
+            vec![Unplayable { track: 2369922, why: Unavailable::Gone }, Unplayable { track: 41, why: Unavailable::NoProvider }]
+        );
+        assert!(unplayables_of(&doc, &[]).is_empty());
+    }
+
+    #[test]
+    fn a_sets_summary_counts_what_is_fine_apart_and_says_how_short() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let doc = set_tracks(conn, made.id, &[4, 5, 6]);
+        let summary = set_summary(conn, 1, made.id).unwrap().unwrap();
+        // Starts 0, 127.5 and 232.5 s, the last 240 s: 7.9 of 240 minutes.
+        assert_eq!((summary.short_by, summary.over_by, summary.risky), (Some(232), None, 0));
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().short_by, Some(232), "refreshed on every save");
+        let mut doc = doc;
+        doc.plan.ways[1].score = 0.2; // 5 → 6 weak
+        doc.plan.ways.remove(0); // 4 → 5 a cut
+        let Saved::Done(doc) = save_set(conn, 1, &doc, doc.revision, &NoPlanning).unwrap() else { panic!("stale") };
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().map(|s| (s.risky, s.accepted)), Some((2, 0)));
+        edit_set(conn, 1, made.id, doc.revision, SetEdit::Fine { from: 5, to: 6, fine: true }, &NoPlanning).unwrap();
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().map(|s| (s.risky, s.accepted)), Some((1, 1)));
+        assert_eq!(sets(conn, 1, NOW).unwrap()[0].risky, 1, "the list says the same");
+        // Swapped away: fine forgotten, risky again.
+        let now = set(conn, 1, made.id).unwrap().unwrap();
+        edit_set(conn, 1, made.id, now.revision, SetEdit::Remove { track: 6 }, &NoPlanning).unwrap();
+        assert!(set(conn, 1, made.id).unwrap().unwrap().fine.is_empty());
+        assert!(set_summary(conn, 2, made.id).unwrap().is_none(), "nobody else's");
+    }
+
+    /// A whole document saved, as a draft saves one, keeps only the fine
+    /// pairs whose tracks are still neighbours.
+    #[test]
+    fn a_saved_set_forgets_fine_pairs_no_longer_neighbours() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let mut doc = set_tracks(conn, made.id, &[4, 5, 6]);
+        doc.fine = vec![(4, 5), (5, 7), (6, 4)];
+        let Saved::Done(saved) = save_set(conn, 1, &doc, doc.revision, &NoPlanning).unwrap() else { panic!("stale") };
+        assert_eq!(saved.fine, vec![(4, 5)]);
+        assert_eq!(set(conn, 1, made.id).unwrap().unwrap().fine, vec![(4, 5)]);
     }
 
     fn conn() -> SqliteConnection {

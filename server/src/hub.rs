@@ -647,6 +647,12 @@ impl Hub {
         self.db.read(move |conn| crate::mixes::set(conn, user_id, id)).await
     }
 
+    /// The summary of one of a person's sets, `None` when they have no
+    /// such one.
+    pub async fn set_summary(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::api::SetSummary>> {
+        self.db.read(move |conn| crate::mixes::set_summary(conn, user_id, id)).await
+    }
+
     /// Start a set.
     pub async fn new_set(&self, user_id: i64, new: stelly_core::api::NewSet) -> Result<stelly_core::sets::SetDoc> {
         self.db

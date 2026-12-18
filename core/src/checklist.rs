@@ -114,7 +114,7 @@ fn plays(s: &SetSummary) -> Item {
     match cant_play(s) {
         1 => Item::new(Check::CantPlay, Mark::Todo, "1 track can't play"),
         n if n > 1 => Item::new(Check::CantPlay, Mark::Todo, format!("{n} tracks can't play")),
-        _ if s.render.is_some_and(|done| done >= 1.0) => Item::new(Check::CantPlay, Mark::Done, "every track plays"),
+        _ if s.render.is_some_and(|done| done >= 1.0) && s.render_failed.is_none() => Item::new(Check::CantPlay, Mark::Done, "every track plays"),
         _ => Item::new(Check::CantPlay, Mark::Waiting, "known once rendered"),
     }
 }
@@ -204,6 +204,17 @@ mod tests {
         let old = SetSummary { unplayable: Some(Unplayable { track: 7, why: Gone }), ..summary() };
         assert_eq!((cant_play(&old), checklist(&old)[2].words.as_str()), (1, "1 track can't play"));
         assert!(!ready_to_start(&old));
+    }
+
+    /// A render that failed with no track named as unplayable says nothing
+    /// yet of whether every track plays.
+    #[test]
+    fn a_failed_render_does_not_say_every_track_plays() {
+        let s = SetSummary { render_failed: Some("track 3 has no mix analysis".into()), ..summary() };
+        let list = checklist(&s);
+        assert_eq!((list[2].mark, list[2].words.as_str()), (Mark::Waiting, "known once rendered"));
+        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Todo, "can't render"));
+        assert!(!all_done(&list) && !ready_to_start(&s));
     }
 
     #[test]

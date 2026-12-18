@@ -807,6 +807,7 @@ impl Drafter<'_> {
             ..doc.clone()
         };
         split_runs(&mut drafted);
+        drafted.tidy();
         drafted
     }
 }
@@ -1454,6 +1455,32 @@ mod tests {
         let row = out.tracks.iter().position(|row| row.id == b).unwrap();
         assert_eq!(out.tracks[row - 1].id, a);
         assert!(way_into(&out, row).is_some(), "a way planned between them");
+    }
+
+    /// A transition called fine is forgotten by the draft once its two
+    /// tracks are no longer neighbours, and kept while they are.
+    #[test]
+    fn a_draft_forgets_fine_pairs_it_parts() {
+        let (mix, ids) = library(300);
+        let a = middling(&mix, &ids, &[]);
+        let scale = bridges::Scales::default().of(&mix);
+        let b = *ids
+            .iter()
+            .find(|&&b| b != a && bridges::ways(&mix, scale, a, b, None, None, false, 1).is_ok_and(|ways| !ways.is_empty()))
+            .expect("a track that mixes out of it");
+        let mut doc = set(30, Shape::Steady);
+        doc.tracks = vec![
+            SetTrack { id: a, open: false, ..SetTrack::default() },
+            SetTrack { id: b, open: false, ..SetTrack::default() },
+            SetTrack { id: 200, open: true, ..SetTrack::default() },
+        ];
+        doc.lengths = vec![Some(300.0); 3];
+        doc.plan = MixPlan { tracks: vec![a, b, 200], ..MixPlan::default() };
+        doc.fine = vec![(a, b), (b, 200)];
+        let space: Vec<i64> = ids.iter().copied().filter(|&id| id != 200).collect();
+        let out = drafted(&mix, &space, &doc);
+        assert!(out.tracks.windows(2).any(|pair| pair[0].id == a && pair[1].id == b), "the locked pair kept together");
+        assert_eq!(out.fine, vec![(a, b)]);
     }
 
     /// Prep's swap picker asks `/api/mix/between` at the run's tempo for a

@@ -123,6 +123,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mixes/{id}/export", post(export_mix))
         .route("/api/sets", get(sets).post(new_set))
         .route("/api/sets/{id}", get(get_set).delete(delete_set))
+        .route("/api/sets/{id}/summary", get(get_set_summary))
         .route("/api/sets/{id}/edit", post(edit_set))
         .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
@@ -1577,6 +1578,13 @@ async fn sets(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Repl
 /// One set, a saved mix as one without a slot.
 async fn get_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetDoc> {
     let found = state.hub.set(device.user_id, id).await?;
+    found.map(Json).ok_or_else(|| no_set(id))
+}
+
+/// One set's summary, as the set list has it: what its checklist is read
+/// from.
+async fn get_set_summary(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetSummary> {
+    let found = state.hub.set_summary(device.user_id, id).await?;
     found.map(Json).ok_or_else(|| no_set(id))
 }
 
