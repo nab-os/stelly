@@ -51,7 +51,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                 end: rsx! {
                     ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
                 },
-                RiskyStepper { bars: laid.bars.clone(), zoom }
+                RiskyStepper { bars: laid.bars.clone(), zoom, summary: night.summary.clone() }
             }
             div { class: "prep-body",
                 div { class: "prep-main",

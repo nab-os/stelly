@@ -261,6 +261,13 @@ pub fn shape_words(shape: Shape) -> &'static str {
 pub const SHAPES: [Shape; 7] =
     [Shape::WarmUp, Shape::PeakTime, Shape::Closing, Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
+/// The count the risky stepper says beside its arrows: `risky_words`,
+/// unless the checklist row of the set's `summary` already says how many
+/// are risky.
+pub fn stepper_count(bars: &[Bar], summary: Option<&SetSummary>) -> Option<String> {
+    risky_words(bars).filter(|_| !summary.is_some_and(|s| s.risky > 0))
+}
+
 /// How many of the transitions are risky and not fine as is, "2 risky", when any are: the
 /// header's button that steps to the next.
 pub fn risky_words(bars: &[Bar]) -> Option<String> {
@@ -777,11 +784,16 @@ pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], to: i64) {
     choose(to);
 }
 
-/// How many transitions of `bars` are risky, with ‹ › to step through
-/// them, each chosen in turn, see `go_to`; nothing while none are.
+/// ‹ › to step through the risky transitions of `bars`, each chosen in
+/// turn, see `go_to`, with how many there are between them unless the
+/// checklist row of the set's `summary` says it, see `stepper_count`;
+/// nothing while none are.
 #[component]
-pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>) -> Element {
-    let Some(risky) = risky_words(&bars) else { return rsx! {} };
+pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<SetSummary>) -> Element {
+    if risky_words(&bars).is_none() {
+        return rsx! {};
+    }
+    let count = stepper_count(&bars, summary.as_ref());
     let step = move |bars: &[Bar], forward: bool| {
         if let Some(to) = step_risky(bars, CHOSEN(), forward) {
             go_to(zoom, bars, to);
@@ -791,25 +803,27 @@ pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>) -> Element {
         span { class: "prep-risky",
             button {
                 class: "chip prep-risky-step",
-                title: "the risky transition before",
+                title: "previous risky transition",
                 onclick: {
                     let bars = bars.clone();
                     move |_| step(&bars, false)
                 },
                 "‹"
             }
-            button {
-                class: "chip prep-risky-count",
-                title: "go to the next risky transition",
-                onclick: {
-                    let bars = bars.clone();
-                    move |_| step(&bars, true)
-                },
-                "{risky}"
+            if let Some(count) = count {
+                button {
+                    class: "chip prep-risky-count",
+                    title: "go to the next risky transition",
+                    onclick: {
+                        let bars = bars.clone();
+                        move |_| step(&bars, true)
+                    },
+                    "{count}"
+                }
             }
             button {
                 class: "chip prep-risky-step",
-                title: "the next risky transition",
+                title: "next risky transition",
                 onclick: move |_| step(&bars, true),
                 "›"
             }
@@ -1115,5 +1129,10 @@ pub(super) mod tests {
         let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky), fine];
         assert_eq!(risky_words(&bars), Some("2 risky".to_string()), "one called fine is not counted");
         assert_eq!(risky_words(&bars[..1]), None);
+        // Said once: not beside the arrows when the checklist row says it.
+        let counted = SetSummary { risky: 2, ..SetSummary::default() };
+        assert_eq!(stepper_count(&bars, Some(&counted)), None);
+        assert_eq!(stepper_count(&bars, None), Some("2 risky".to_string()), "while the summary is checked");
+        assert_eq!(stepper_count(&bars, Some(&SetSummary::default())), Some("2 risky".to_string()), "a summary from before the edit");
     }
 }
