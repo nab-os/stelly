@@ -2548,6 +2548,15 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block-hatch { pointer-events: none; }
 .prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }
 
-/* A set's row: name, slot and checklist dots on one line, wrapping on a phone. */
+/* A set's row: its name and slot over its size, opening it, then its
+   checklist dots and what is left in words; wrapping on a phone. */
 .set-item .row { flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.set-open { display: flex; flex-direction: column; flex: 1 1 200px; min-width: 0; cursor: pointer; }
+.set-name-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.set-name-line .title { min-width: 0; }
+.set-slot { flex: none; }
+.set-size { font-size: 12px; }
+.set-checks { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--text); }
+.set-left.ready { color: var(--path-a); }
+.set-item .set-open-btn { color: var(--text); font-weight: 600; }
 .set-more { flex-wrap: wrap; }

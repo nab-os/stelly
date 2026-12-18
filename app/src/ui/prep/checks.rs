@@ -69,14 +69,14 @@ pub fn use_failure(summary: Option<&SetSummary>) -> Option<String> {
     summary.and_then(|summary| failure_words(summary, named.as_ref()))
 }
 
-/// Set `summary`'s checklist as dots, one per item, each titled with its
-/// words.
+/// Set `summary`'s checklist as dots, one per item, each titled and
+/// labelled with its words.
 #[component]
 pub fn Dots(summary: SetSummary) -> Element {
     rsx! {
         span { class: "check-dots",
             for item in checklist(&summary) {
-                span { class: "check-dot {mark_class(item.mark)}", title: "{item.words}" }
+                span { class: "check-dot {mark_class(item.mark)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
             }
         }
     }

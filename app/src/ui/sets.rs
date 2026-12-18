@@ -15,7 +15,7 @@ use crate::backend::backend;
 use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use stelly_core::checklist::{live_warnings, ready_to_start};
+use stelly_core::checklist::{all_done, cant_play, checklist, live_warnings, ready_to_start, Check, Mark};
 use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary, Unavailable};
 use stelly_core::sets::{days_of, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
@@ -79,6 +79,52 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
         parts.push(format!("{short} min short"));
     }
     parts.join(" · ")
+}
+
+/// What a row says under a set's name, for a phone to read: its size and
+/// length, "12 tracks · 54 min", or "no tracks yet".
+pub fn size_words(s: &SetSummary) -> String {
+    let tracks = match s.tracks {
+        0 => return "no tracks yet".to_string(),
+        1 => "1 track".to_string(),
+        n => format!("{n} tracks"),
+    };
+    if s.seconds > 0.0 {
+        format!("{tracks} · {}", length(s.seconds))
+    } else {
+        tracks
+    }
+}
+
+/// Whether a row shows set `s`'s checklist as dots: not for a set with no
+/// slot, a former saved mix most often, which says "no slot" once instead.
+pub fn shows_dots(s: &SetSummary) -> bool {
+    s.slot.is_some()
+}
+
+/// What a row says after its dots: the words of the first check of set
+/// `s` not done, a track that can't play by its title when `named` and
+/// the rendering by where it is ready to, "rendered to 23:10"; "ready" when
+/// all are done. Whether every track plays waits on the render, so is not
+/// what is said while it renders.
+pub fn left_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
+    let items = checklist(s);
+    if all_done(&items) {
+        return "ready".to_string();
+    }
+    let Some(item) = items.iter().find(|item| matches!(item.mark, Mark::Todo) || (item.mark == Mark::Waiting && item.check != Check::CantPlay)) else {
+        return items.iter().find(|item| item.mark != Mark::Done).map_or_else(String::new, |item| item.words.clone());
+    };
+    match (item.check, named, s.render) {
+        (Check::CantPlay, Some((title, _)), _) if cant_play(s) == 1 && s.unplayable.is_some() => format!("«{title}» can't play"),
+        (Check::Rendered, _, Some(done)) if item.mark == Mark::Waiting && done >= 0.01 && done < 1.0 => format!("rendered to {}", rendered_to(s, done)),
+        _ => item.words.clone(),
+    }
+}
+
+/// Why set `s` can't be started from its row, if it can't.
+pub fn start_refusal(s: &SetSummary) -> Option<&'static str> {
+    (s.tracks == 0).then_some("no tracks yet: build it in Prep first")
 }
 
 /// How far into the night set `s` is ready, rendered `done` of it, as
@@ -448,9 +494,10 @@ pub fn ReplaceAsk(name: String, start: EventHandler<()>, cancel: EventHandler<()
 /// *Start this set*, for set `id` named `name`, as Live and Prep's Ready
 /// offer it, see `start_noted`: asking first when it would replace a queue,
 /// then saying how starting went. Drawn as the one thing to do when
-/// `primary`.
+/// `primary`, as a plain chip when `chip`, the sets list's; off, saying
+/// why, when `refused`.
 #[component]
-pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
+pub fn StartButton(id: i64, name: String, primary: bool, #[props(default)] chip: bool, #[props(default)] refused: Option<String>) -> Element {
     let player = use_context::<Player>();
     let library = use_context::<Library>();
     let mut asking = use_signal(|| false);
@@ -460,9 +507,9 @@ pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
     let start = move || start_noted(player, library, id, note);
     rsx! {
         button {
-            class: if primary { "live-btn primary" } else { "live-btn" },
-            title: "play the set from where the clock says",
-            disabled: asking() || starting,
+            class: if primary { "live-btn primary" } else if chip { "chip" } else { "live-btn" },
+            title: refused.clone().unwrap_or_else(|| "play the set from where the clock says".to_string()),
+            disabled: asking() || starting || refused.is_some(),
             onclick: move |_| {
                 if asks_first(player) {
                     asking.set(true);
@@ -510,7 +557,10 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
         let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
         Some((meta.title, meta.artist))
     }));
-    let failed = failure_line(&set, named.read().clone().flatten().as_ref());
+    let named = named.read().clone().flatten();
+    let failed = failure_line(&set, named.as_ref());
+    let left = left_words(&set, named.as_ref());
+    let size = size_words(&set);
     let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
     let mut do_rename = {
         move |to: String| {
@@ -534,11 +584,31 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
     rsx! {
         li { class: "set-item",
             div { class: "row", title: "{words}",
-                span { class: "title ellipsis", onclick: move |_| open_in_prep(library, id), "{set.name}" }
-                if let Some(slot) = &set.slot {
-                    span { class: "muted", "{slot_words(slot, Some(now))}" }
+                // The name and what is under it open the set.
+                div {
+                    class: "set-open",
+                    role: "button",
+                    tabindex: "0",
+                    onclick: move |_| open_in_prep(library, id),
+                    onkeydown: move |event: KeyboardEvent| {
+                        if event.key() == Key::Enter {
+                            open_in_prep(library, id);
+                        }
+                    },
+                    div { class: "set-name-line",
+                        span { class: "title ellipsis", "{set.name}" }
+                        if let Some(slot) = &set.slot {
+                            span { class: "muted set-slot", "{slot_words(slot, Some(now))}" }
+                        }
+                    }
+                    div { class: "muted set-size ellipsis", "{size}" }
                 }
-                super::prep::checks::Dots { summary: set.clone() }
+                span { class: "set-checks",
+                    if shows_dots(&set) {
+                        super::prep::checks::Dots { summary: set.clone() }
+                    }
+                    span { class: if left == "ready" { "set-left ready" } else { "set-left" }, "{left}" }
+                }
             }
             if let Some(failed) = &failed {
                 div {
@@ -549,8 +619,8 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 }
             }
             div { class: "actions",
-                button { class: "chip", onclick: move |_| open_in_prep(library, id), "Open" }
-                StartButton { id, name: set.name.clone(), primary: false }
+                button { class: "chip set-open-btn", onclick: move |_| open_in_prep(library, id), "Open" }
+                StartButton { id, name: set.name.clone(), primary: false, chip: true, refused: start_refusal(&set).map(String::from) }
                 button {
                     class: "chip",
                     title: "rename, duplicate, delete, export",
@@ -1118,5 +1188,42 @@ mod tests {
         assert_eq!(summary_words(&mix, None), "12 tracks · 54 min");
         let long = SetSummary { seconds: 72.0 * 60.0, ..mix };
         assert_eq!(summary_words(&long, Some(0)), "12 tracks · 1 h 12 min");
+    }
+
+    /// Under a set's name, its size and length, as a phone shows it.
+    #[test]
+    fn a_rows_size_reads_under_its_name() {
+        let set = SetSummary { slot: Some(slot(None, "23:00", "02:00")), tracks: 12, seconds: 54.0 * 60.0, ..Default::default() };
+        assert_eq!(size_words(&set), "12 tracks · 54 min");
+        assert_eq!(size_words(&SetSummary { tracks: 1, seconds: 0.0, ..set.clone() }), "1 track");
+        assert_eq!(size_words(&SetSummary { tracks: 0, seconds: 0.0, ..set }), "no tracks yet");
+    }
+
+    /// After the dots, the words of the first check not done, or "ready";
+    /// a set with no slot says only that, once, with no dots.
+    #[test]
+    fn a_row_says_what_is_left_after_its_dots() {
+        use stelly_core::api::Unplayable;
+        let ready = SetSummary { slot: Some(slot(None, "23:00", "02:00")), tracks: 40, seconds: 3.0 * 3600.0, render: Some(1.0), ..Default::default() };
+        assert_eq!(left_words(&ready, None), "ready");
+        assert!(shows_dots(&ready));
+        assert_eq!(left_words(&SetSummary { risky: 4, ..ready.clone() }, None), "4 risky");
+        let gone = SetSummary { unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }), ..ready.clone() };
+        let named = ("Fascinating".to_string(), "Someone".to_string());
+        assert_eq!(left_words(&gone, Some(&named)), "«Fascinating» can't play");
+        assert_eq!(left_words(&gone, None), "1 track can't play");
+        // Rendering: said as where it is ready to, not "known once rendered".
+        assert_eq!(left_words(&SetSummary { render: Some(1.0 / 18.0), ..ready.clone() }, None), "rendered to 23:10");
+        assert_eq!(left_words(&SetSummary { render: None, ..ready.clone() }, None), "not rendered ahead");
+        let mix = SetSummary { slot: None, risky: 2, render: None, ..ready };
+        assert_eq!(left_words(&mix, None), "no slot");
+        assert!(!shows_dots(&mix));
+    }
+
+    /// Start is off for a set with no tracks, saying why.
+    #[test]
+    fn a_set_with_no_tracks_cant_start() {
+        assert_eq!(start_refusal(&SetSummary { tracks: 0, ..Default::default() }), Some("no tracks yet: build it in Prep first"));
+        assert_eq!(start_refusal(&SetSummary { tracks: 3, ..Default::default() }), None);
     }
 }
