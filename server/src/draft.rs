@@ -498,8 +498,8 @@ impl Drafter<'_> {
         };
         let avoid: Vec<i64> = self.used.iter().copied().collect();
         let centre = self.curve_at(centre);
-        let like = self.lean.as_ref().map(|lean| move |id: i64| like_of(lean.of(id), lean.strength));
-        let like = like.as_ref().map(|like| like as &dyn Fn(i64) -> f64);
+        let vibe_like = |id: i64| self.lean.as_ref().map_or(bridges::LIKE_FLOOR, |lean| like_of(lean.of(id), lean.strength));
+        let like: Option<&dyn Fn(i64) -> f64> = if self.lean.is_some() { Some(&vibe_like) } else { None };
         let plan = |pool: &[i64]| {
             let band = band(self.energy, pool, centre, &self.used);
             in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), self.cancel)
@@ -528,7 +528,11 @@ impl Drafter<'_> {
                 let track = self.mix.track(id).filter(|track| set::steady(track))?;
                 let bpm = track.bpm()?;
                 let off = ((self.energy)(id)? - at).abs();
-                let leaned = self.lean.as_ref().map_or(off, |lean| leaned_off(off, lean.of(id), lean.strength));
+                // Only within the band: the vibe never pulls a pick further off the curve.
+                let leaned = match &self.lean {
+                    Some(lean) if off <= BAND => leaned_off(off, lean.of(id), lean.strength),
+                    _ => off,
+                };
                 Some((!toward.is_none_or(|tempo| reaches(tempo, bpm)), self.stale.contains(&id), off > BAND, leaned, id))
             })
             .collect();
@@ -1064,6 +1068,10 @@ mod tests {
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 0.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, (id % 5) as f32 / 4.0)).collect();
         let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
+        // A space with no CLAP vectors leans nothing either, at any strength.
+        doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
+        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((out.tracks, out.plan.ways), (plain.tracks, plain.plan.ways));
     }
 
@@ -1501,6 +1509,27 @@ mod tests {
         let again = drafter(&mix, &curve, &ids, HashSet::from([chosen]), &cancel);
         let found = again.ways_into_kept(to, 30.0);
         assert!(found.len() == THROUGH && found[0].0 != chosen, "{found:?}");
+    }
+
+    #[test]
+    fn outside_the_band_the_vibe_never_pulls_a_fresh_pick_further_off_the_curve() {
+        let (mix, ids) = library(400);
+        let (curve, cancel) = (Curve::preset(Shape::Steady), AtomicBool::new(false));
+        let at = curve.at(0.0);
+        let off = |id: i64| (energy(id).unwrap() - at).abs();
+        let mut outside: Vec<i64> = ids
+            .iter()
+            .copied()
+            .filter(|&id| mix.track(id).is_some_and(|t| set::steady(t) && t.bpm().is_some()) && off(id) > BAND)
+            .collect();
+        outside.sort_by(|&a, &b| off(a).total_cmp(&off(b)));
+        let nearest = outside[0];
+        // Further off, but by less than the vibe's whole reach.
+        let further = *outside.iter().find(|&&id| off(id) > off(nearest) + 0.005 && off(id) < off(nearest) + VIBE_REACH - 0.005).unwrap();
+        let closeness = HashMap::from([(nearest, 0.0), (further, 1.0)]);
+        let mut drafter = drafter(&mix, &curve, &[further, nearest], HashSet::new(), &cancel);
+        drafter.lean = Some(Lean { closeness: &closeness, strength: 1.0 });
+        assert_eq!(drafter.fresh(0.0, None), Some(nearest));
     }
 
     #[test]
