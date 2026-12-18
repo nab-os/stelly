@@ -484,9 +484,14 @@ impl SpaceService {
     }
 
     /// How close those of `ids` with a CLAP vector sound to `direction`, 0
-    /// to 1, against the whole space. None while no space is built.
+    /// to 1, against the whole space. None while no space is built, or when
+    /// it has no CLAP vectors of `direction`'s length to hear it by.
     pub fn closeness(&self, ids: &[i64], direction: &[f32]) -> Option<HashMap<i64, f32>> {
         let loaded = self.loaded()?;
+        let catalog = loaded.engine.catalog();
+        if catalog.clap.as_ref().is_none_or(|clap| clap.is_empty()) || catalog.clap_dims != direction.len() {
+            return None;
+        }
         Some(loaded.engine.navigator(&HashMap::new()).closeness(ids, direction))
     }
 

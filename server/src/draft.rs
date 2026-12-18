@@ -123,10 +123,10 @@ fn rank_ways_in(found: Vec<(i64, MixWay)>, stale: &HashSet<i64>, lean: Option<&L
 }
 
 /// What the draft says it could not follow of `doc`'s vibe: that the server
-/// cannot hear it, when it leans at all and nothing's closeness is known.
+/// cannot hear it, when it counts (`SetDoc::vibe_counts`) and nothing's
+/// closeness is known.
 pub fn vibe_said(doc: &SetDoc, closeness: Option<&HashMap<i64, f32>>) -> Option<&'static str> {
-    let asked = !doc.crate_only && doc.vibe.as_ref().is_some_and(|vibe| vibe.strength > 0.0);
-    (asked && closeness.is_none_or(HashMap::is_empty)).then_some(VIBE_UNAVAILABLE)
+    (doc.vibe_counts() && closeness.is_none_or(HashMap::is_empty)).then_some(VIBE_UNAVAILABLE)
 }
 
 /// Why a draft gave nothing back.
@@ -305,7 +305,7 @@ pub fn draft(
     };
     let strength = doc.vibe.as_ref().map_or(0.0, |vibe| vibe.strength);
     let lean = vibe
-        .filter(|closeness| !doc.crate_only && strength > 0.0 && !closeness.is_empty())
+        .filter(|closeness| doc.vibe_counts() && !closeness.is_empty())
         .map(|closeness| Lean { closeness, strength });
     let mut drafter = Drafter {
         mix,

@@ -1649,8 +1649,9 @@ async fn start_draft(
     let mut asked: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
     // The vibe as one direction, if the server can hear it: without the
     // text tower the draft goes on as if there were none, and says so.
-    let direction = match vibe_words(&doc) {
-        Some(words) => state.hub.vibe_direction(words).await,
+    // Not heard at all when it doesn't count, from My tracks only say.
+    let direction = match doc.vibe.as_ref().filter(|_| doc.vibe_counts()) {
+        Some(vibe) => state.hub.vibe_direction(&vibe.words).await,
         None => None,
     };
     let handle = tokio::runtime::Handle::current();
@@ -1679,12 +1680,6 @@ async fn start_draft(
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
 }
 
-/// The words of a set's vibe, when it has one that counts: no words, or a
-/// strength of 0, is no vibe.
-fn vibe_words(doc: &SetDoc) -> Option<&[String]> {
-    doc.vibe.as_ref().filter(|vibe| vibe.strength > 0.0 && !vibe.words.is_empty()).map(|vibe| vibe.words.as_slice())
-}
-
 /// The most tracks one ask of a set's vibe may name.
 const VIBE_ASKED_MOST: usize = 200;
 
@@ -1711,8 +1706,10 @@ fn vibe_tracks(asked: Option<&str>, doc: &SetDoc) -> Result<Vec<i64>, &'static s
 }
 
 /// How close the set's tracks, or those asked of, sound to its vibe, worked
-/// out now. Nothing when the set has no vibe that counts; "vibe not
-/// available on this server" when the server can't hear it.
+/// out now. Nothing when the set has no vibe that counts (`vibe_counts`);
+/// "vibe not available on this server" when the server can't hear it, its
+/// text tower or the space's CLAP vectors missing. A track asked of with no
+/// CLAP vector is left out.
 async fn get_set_vibe(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
@@ -1721,11 +1718,11 @@ async fn get_set_vibe(
 ) -> Reply<SetVibe> {
     let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
     let ids = vibe_tracks(query.tracks.as_deref(), &doc).map_err(Failure::bad_request)?;
-    let Some(words) = vibe_words(&doc) else {
+    let Some(vibe) = doc.vibe.as_ref().filter(|_| doc.vibe_counts()) else {
         return Ok(Json(SetVibe::default()));
     };
     let unavailable = || Json(SetVibe { said: Some(VIBE_UNAVAILABLE.into()), ..SetVibe::default() });
-    let Some(direction) = state.hub.vibe_direction(words).await else {
+    let Some(direction) = state.hub.vibe_direction(&vibe.words).await else {
         return Ok(unavailable());
     };
     Ok(match on_space(&state, move |space| space.closeness(&ids, &direction)).await {
@@ -1966,6 +1963,56 @@ mod tests {
         assert_eq!(vibe_tracks(Some("7,x"), &doc), Err("tracks are ids, comma-separated"));
         let many = (0..=200).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
         assert_eq!(vibe_tracks(Some(&many), &doc), Err("at most 200 tracks at once"));
+    }
+
+    /// Over HTTP, on a server with a set but no text tower: a set with no
+    /// vibe that counts is told nothing, one with a vibe is told the server
+    /// can't hear it, and too many tracks at once are refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sets_vibe_over_http() {
+        use std::sync::Arc;
+        use stelly_core::sets::{SetEdit, Vibe};
+        let root = std::env::temp_dir().join(format!("stelly-routes-vibe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::pipeline::Paths { model_dir: root.join("no-models"), ..crate::pipeline::Paths::under(&root) };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let auth = crate::auth::AuthStore::new(&paths.db_path).unwrap();
+        let user = auth.user_for_pairing(None).unwrap();
+        let grant = auth.issue("phone", stelly_core::api::Scope::Play, &user).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(paths));
+        assert!(!hub.can_steer(), "no text tower in a scratch model directory");
+        let shape = stelly_core::sets::Shape::Steady;
+        let doc = hub.new_set(user.id, stelly_core::api::NewSet { name: "Friday".into(), slot: None, shape }).await.unwrap();
+        let (listens, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState { hub: hub.clone(), auth: Arc::new(auth), playback: Arc::new(crate::playback::Sessions::recording(listens)), drafts: Arc::default() };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+
+        let client = reqwest::Client::new();
+        let ask = |query: &str| {
+            let request = client.get(format!("http://{address}/api/sets/{}/vibe{query}", doc.id)).bearer_auth(&grant.token);
+            async move { request.send().await.unwrap() }
+        };
+        let vibe = |response: reqwest::Response| async move {
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            response.json::<SetVibe>().await.unwrap()
+        };
+        assert_eq!(vibe(ask("").await).await, SetVibe::default(), "no vibe: nothing to say");
+
+        let edit = SetEdit::Vibe { vibe: Some(Vibe { words: vec!["deep".into()], strength: 0.5 }) };
+        let saved = hub.edit_set(user.id, doc.id, doc.revision, edit, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        let crate::mixes::Saved::Done(vibed) = saved else { panic!("not saved") };
+        let said = vibe(ask("?tracks=1,2").await).await;
+        assert_eq!((said.closeness.len(), said.said.as_deref()), (0, Some(VIBE_UNAVAILABLE)), "no text tower");
+
+        let only_mine = SetEdit::CrateOnly { on: true };
+        hub.edit_set(user.id, doc.id, vibed.revision, only_mine, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        assert_eq!(vibe(ask("").await).await, SetVibe::default(), "a vibe on My tracks only does not count");
+
+        let many = (0..=200).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(ask(&format!("?tracks={many}")).await.status(), reqwest::StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     fn with(name: header::HeaderName, value: &str) -> HeaderMap {

@@ -593,6 +593,13 @@ impl SetDoc {
             .collect()
     }
 
+    /// Whether the set has a vibe that counts: words, at a strength above 0,
+    /// on a set drafted from the whole library, which the vibe leans; one
+    /// built from My tracks only has nothing for it to lean.
+    pub fn vibe_counts(&self) -> bool {
+        !self.crate_only && self.vibe.as_ref().is_some_and(|vibe| vibe.strength > 0.0 && !vibe.words.is_empty())
+    }
+
     /// Whether an anchor may be asked for at `minute` into the slot: within
     /// it, or a few minutes past its end; any minute without a slot.
     pub fn holds(&self, minute: u32) -> bool {
@@ -1076,6 +1083,22 @@ mod tests {
         set.apply(SetEdit::Replace { doc: Box::new(before.clone()), whole: true }).unwrap();
         assert_eq!(set.revision, 3);
         assert_eq!(SetDoc { revision: 0, ..set }, before);
+    }
+
+    #[test]
+    fn a_vibe_counts_with_words_at_some_strength_on_a_set_from_the_library() {
+        let words = vec!["deep".to_string()];
+        let mut doc = SetDoc { vibe: Some(Vibe { words: words.clone(), strength: 0.5 }), ..SetDoc::default() };
+        assert!(doc.vibe_counts());
+        doc.crate_only = true;
+        assert!(!doc.vibe_counts(), "My tracks only");
+        doc.crate_only = false;
+        doc.vibe = Some(Vibe { words: words.clone(), strength: 0.0 });
+        assert!(!doc.vibe_counts(), "at no strength");
+        doc.vibe = Some(Vibe { words: Vec::new(), strength: 1.0 });
+        assert!(!doc.vibe_counts(), "no words");
+        doc.vibe = None;
+        assert!(!doc.vibe_counts());
     }
 
     #[test]
