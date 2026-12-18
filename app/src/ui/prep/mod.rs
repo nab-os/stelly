@@ -300,6 +300,15 @@ pub fn summary_at(held: Option<&(u64, SetSummary)>, doc: &SetDoc) -> Option<SetS
     held.filter(|(revision, summary)| summary.id == doc.id && *revision == doc.revision).map(|(_, summary)| summary.clone())
 }
 
+/// What Prep holds of set `id`'s summary, for Live to say without asking
+/// again: none when Prep does not hold set `id`, the `doc` it holds being
+/// another or not in yet; else the summary of it as it is now, none while
+/// it is being checked, see `summary_at`.
+pub fn held_for(doc: Option<&SetDoc>, held: Option<&(u64, SetSummary)>, id: i64) -> Option<Option<SetSummary>> {
+    let doc = doc.filter(|doc| doc.id == id)?;
+    Some(summary_at(held, doc))
+}
+
 /// The open set's undo, taken out to be changed across an edit.
 fn undo_of(id: i64) -> PrepUndo {
     UNDO.peek().get(&id).cloned().unwrap_or_default()
@@ -327,6 +336,11 @@ impl Prepping {
     /// `summary_at`.
     pub fn summary_for(&self, doc: &SetDoc) -> Option<SetSummary> {
         summary_at(self.summary.read().as_ref(), doc)
+    }
+
+    /// Set `id`'s summary when Prep holds that set, see `held_for`.
+    pub fn held(&self, id: i64) -> Option<Option<SetSummary>> {
+        held_for(self.doc.read().as_ref(), self.summary.read().as_ref(), id)
     }
 
     /// Makes an edit to the open set, reloading it if it changed elsewhere.
@@ -908,6 +922,19 @@ pub(super) mod tests {
         let other = SetSummary { id: doc.id + 1, ..summary };
         assert_eq!(summary_at(Some(&(doc.revision, other)), &doc), None);
         assert_eq!(summary_at(None, &doc), None);
+    }
+
+    /// Live reads the summary of the set open in Prep from Prep, being
+    /// checked included, and asks itself only of a set Prep does not hold.
+    #[test]
+    fn live_reads_the_open_sets_summary_from_prep() {
+        let doc = set();
+        let summary = SetSummary { id: doc.id, tracks: 3, render: Some(1.0), ..SetSummary::default() };
+        let held = (doc.revision, summary.clone());
+        assert_eq!(held_for(Some(&doc), Some(&held), doc.id), Some(Some(summary)));
+        assert_eq!(held_for(Some(&doc), None, doc.id), Some(None), "being checked");
+        assert_eq!(held_for(Some(&doc), Some(&held), doc.id + 1), None, "another set");
+        assert_eq!(held_for(None, None, doc.id), None, "not in yet");
     }
 
     /// The night draws the clock time only while it is the set playing and

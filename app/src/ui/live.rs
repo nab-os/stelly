@@ -336,10 +336,13 @@ const START_LABEL_EVERY: std::time::Duration = std::time::Duration::from_secs(30
 /// `sets::StartButton`: asking first when it would replace a queue, and
 /// showing it here once started. `idle` when nothing
 /// plays, where it is the one thing to do and drawn so. Beside its name,
-/// how ready it is, see `sets::start_label`. A set that is gone, or not
-/// to be had, is not offered.
+/// how ready it is, see `sets::start_label`, by the summary Prep holds
+/// once it holds the set, else asked here every `START_LABEL_EVERY`. A set
+/// that is gone, or not to be had, is not offered.
 #[component]
 fn StartHere(id: i64, idle: bool) -> Element {
+    let prepping = try_use_context::<super::prep::Prepping>();
+    let held = use_memo(move || prepping.and_then(|prepping| prepping.held(id)));
     let mut tick = use_signal(|| 0u64);
     use_future(move || async move {
         loop {
@@ -347,22 +350,32 @@ fn StartHere(id: i64, idle: bool) -> Element {
             tick += 1;
         }
     });
+    // Asked here only while Prep does not hold the set.
+    let prep_holds = use_memo(move || held().is_some());
     let listed = use_resource(move || async move {
         let _ = tick();
-        super::prep::summary_of(id).await
+        if prep_holds() {
+            return None;
+        }
+        Some(super::prep::summary_of(id).await)
     });
+    let summary = match held() {
+        Some(held) => Some(held),
+        None => listed.read().clone().flatten(),
+    };
     // The track that can't play, by its title once known.
-    let unplayable = listed.read().clone().flatten().and_then(|set| set.unplayable).map(|unplayable| unplayable.track);
+    let unplayable = summary.clone().flatten().and_then(|set| set.unplayable).map(|unplayable| unplayable.track);
     let named = use_resource(use_reactive!(|unplayable| async move {
         let track = unplayable?;
         let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
         Some((meta.title, meta.artist))
     }));
-    let set = match listed.read().clone() {
-        None => return rsx! {},
-        Some(Some(set)) => set,
+    let set = match (held().is_some(), summary) {
+        // Not in yet, or Prep's being checked.
+        (_, None) | (true, Some(None)) => return rsx! {},
+        (_, Some(Some(set))) => set,
         // Gone, or the list not to be had: not offered.
-        Some(_) => return if idle { rsx! { NothingPlaying {} } } else { rsx! {} },
+        (false, Some(None)) => return if idle { rsx! { NothingPlaying {} } } else { rsx! {} },
     };
     let name = set.name.clone();
     let state = super::sets::start_label(&set, named.read().clone().flatten().as_ref());
