@@ -133,7 +133,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             shaping: false,
                         }
                         if listened {
-                            ListenScrub { width: laid.width, per_second: laid.per_second, bars: laid.bars.clone() }
+                            ListenScrub { width: laid.width, per_second: laid.per_second }
                         }
                     }
                     ChosenEditor {

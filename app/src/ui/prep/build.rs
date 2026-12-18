@@ -172,7 +172,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             checking: true,
                         }
                         if listened {
-                            ListenScrub { width: night.laid.width, per_second: night.laid.per_second, bars: night.laid.bars.clone() }
+                            ListenScrub { width: night.laid.width, per_second: night.laid.per_second }
                         }
                     }
                 }

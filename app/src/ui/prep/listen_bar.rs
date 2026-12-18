@@ -9,10 +9,11 @@
 //! drops it, and listening plays on meanwhile.
 
 use super::editor::at_words;
-use super::layout::{hit_spans, Bar, Layout, AXIS_H, HEIGHT, PLOT_H};
+use super::layout::{Layout, AXIS_H, AXIS_Y, HEIGHT};
 use super::listen::{blocked, note_minute, position, Cursor, Listen, Mode, Now};
 use super::listen_player::{self, holds, play, seek, set_mode, stop, toggle, Listening, OLD_SERVER};
-use super::Prepping;
+use super::steps::unplayables_in;
+use super::{summary_at, Prepping};
 use crate::api::TrackMeta;
 use crate::ui::icons;
 use crate::ui::player::Player;
@@ -20,6 +21,7 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use stelly_core::listen::{place_at, stretches, READY_AHEAD};
+use stelly_core::api::Unplayable;
 use stelly_core::session::Playing;
 use stelly_core::sets::{starts, SetDoc, SetEdit};
 
@@ -60,35 +62,33 @@ pub fn scrub_second(x: f64, per_second: f32) -> f64 {
     x.max(0.0) / f64::from(per_second.max(f32::MIN_POSITIVE))
 }
 
-/// The pieces of the clock's strip, as left edge and width, that seek
-/// across a drawing `width` wide: all of it but `holes`, where the
-/// transitions answer a click, see `layout::hit_spans`.
-pub fn scrub_pieces(width: f32, holes: &[(f32, f32)]) -> Vec<(f32, f32)> {
-    let mut holes: Vec<(f32, f32)> = holes.iter().map(|(x, w)| (x.max(0.0), (x + w).min(width))).filter(|(from, to)| to > from).collect();
-    holes.sort_by(|a, b| a.0.total_cmp(&b.0));
-    let mut pieces = Vec::new();
-    let mut at = 0.0_f32;
-    for (from, to) in holes {
-        if from > at {
-            pieces.push((at, from - at));
-        }
-        at = at.max(to);
-    }
-    if width > at {
-        pieces.push((at, width - at));
-    }
-    pieces
-}
-
 /// A track by its title, «Tune», or "track 9" while it is not known.
 fn named(titles: &HashMap<i64, TrackMeta>, track: i64) -> String {
     titles.get(&track).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {track}"))
 }
 
+/// The longest a skip's reason is said, in characters.
+const SKIP_WORDS_MAX: usize = 80;
+
+/// Why `track` was skipped, said short: what the set's `unplayables` say
+/// of it, else `why` the server gave, cut before any answer it quotes and
+/// to `SKIP_WORDS_MAX`.
+pub fn skip_words(track: i64, why: &str, unplayables: &[Unplayable]) -> String {
+    if let Some(unplayable) = unplayables.iter().find(|unplayable| unplayable.track == track) {
+        return unplayable.why.words().to_string();
+    }
+    let said = why.split('{').next().unwrap_or(why).trim_end().trim_end_matches(':').trim_end();
+    if said.chars().count() <= SKIP_WORDS_MAX {
+        return said.to_string();
+    }
+    let cut: String = said.chars().take(SKIP_WORDS_MAX - 1).collect();
+    format!("{}…", cut.trim_end())
+}
+
 /// What the bar says of `listen` of set `doc`: the playhead's clock time
 /// and what plays there, is waited for, or was skipped last; the end of
 /// the set; or why listening failed.
-pub fn where_words(listen: &Listen, doc: &SetDoc, titles: &HashMap<i64, TrackMeta>) -> String {
+pub fn where_words(listen: &Listen, doc: &SetDoc, titles: &HashMap<i64, TrackMeta>, unplayables: &[Unplayable]) -> String {
     let clock = at_words(doc, note_minute(listen.second));
     let starts = starts(doc);
     let playing = starts.iter().rposition(|start| *start <= listen.second).or((!starts.is_empty()).then_some(0)).and_then(|row| doc.tracks.get(row));
@@ -106,7 +106,7 @@ pub fn where_words(listen: &Listen, doc: &SetDoc, titles: &HashMap<i64, TrackMet
         Now::Asking => format!("{clock} · asking the server for the set…"),
         Now::Starting => with_track("starting"),
         Now::Playing => match listen.skipped.last().filter(|(skipped, _)| skip_fresh(listen, *skipped)) {
-            Some((skipped, why)) => format!("{clock} · skipped {}: {why}", named(titles, *skipped)),
+            Some((skipped, why)) => format!("{clock} · skipped {}: {}", named(titles, *skipped), skip_words(*skipped, why, unplayables)),
             None => with_track(""),
         },
         Now::Paused => with_track("paused"),
@@ -217,7 +217,7 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
     let ahead = listen.as_ref().filter(|listen| matches!(listen.now, Now::Rendering { .. })).and_then(skip_ahead);
     let words = match (off, &listen) {
         (Some(off), _) => off.to_string(),
-        (None, Some(listen)) => where_words(listen, &doc, &titles),
+        (None, Some(listen)) => where_words(listen, &doc, &titles, &unplayables_in(&doc, summary_at(prepping.summary.read().as_ref(), &doc).as_ref())),
         (None, None) => "plays the set's own mix, from the top".to_string(),
     };
     let note_title = match (at, building) {
@@ -360,21 +360,18 @@ pub(super) fn use_heard(set: i64) -> Memo<(bool, Vec<i64>)> {
     }))
 }
 
-/// While the night has a playhead: the clock's strip, but where the
-/// transitions answer a click, seeks to where it is clicked. Over the
-/// drawing `width` wide at `per_second`, with the transitions `bars`.
+/// While the night has a playhead: the clock's strip, all of it, seeks
+/// to where it is clicked; the transitions keep their bars above it. Over
+/// the drawing `width` wide at `per_second`.
 #[component]
-pub(super) fn ListenScrub(width: f32, per_second: f32, bars: Vec<Bar>) -> Element {
+pub(super) fn ListenScrub(width: f32, per_second: f32) -> Element {
     let listening = use_context::<Listening>();
     rsx! {
-        for (x, w) in scrub_pieces(width, &hit_spans(&bars)) {
-            div {
-                key: "{x}",
-                class: "listen-scrub",
-                style: "left: {x}px; top: {PLOT_H}px; height: {AXIS_H}px; width: {w}px",
-                title: "click to play from here",
-                onclick: move |event: Event<MouseData>| seek(listening, scrub_second(event.element_coordinates().x + f64::from(x), per_second)),
-            }
+        div {
+            class: "listen-scrub",
+            style: "left: 0px; top: {AXIS_Y}px; height: {AXIS_H}px; width: {width}px",
+            title: "click to play from here",
+            onclick: move |event: Event<MouseData>| seek(listening, scrub_second(event.element_coordinates().x, per_second)),
         }
     }
 }
@@ -411,10 +408,10 @@ mod tests {
         let doc = set();
         let titles = HashMap::from([(3, TrackMeta { track_id: 3, title: "Tune".into(), ..TrackMeta::default() })]);
         let base = Listen { set: doc.id, mode: Mode::Night, cursor: Cursor::Night(600.0), second: 600.0, now: Now::Rendering { ahead: 4.0 }, skipped: vec![], id: 1, renders: None };
-        assert_eq!(where_words(&base, &doc, &titles), "23:10 · rendering… 4 s of 15 ready");
+        assert_eq!(where_words(&base, &doc, &titles, &[]), "23:10 · rendering… 4 s of 15 ready");
         let skipped = Listen { now: Now::Playing, skipped: vec![(3, "is no longer available".into())], ..base.clone() };
-        assert_eq!(where_words(&skipped, &doc, &titles), "23:10 · skipped «Tune»: is no longer available");
-        assert_eq!(where_words(&Listen { now: Now::Ended, ..base }, &doc, &titles), "end of the set");
+        assert_eq!(where_words(&skipped, &doc, &titles, &[]), "23:10 · skipped «Tune»: is no longer available");
+        assert_eq!(where_words(&Listen { now: Now::Ended, ..base }, &doc, &titles, &[]), "end of the set");
         let live = Playing { id: 9, ..Playing::default() };
         assert_eq!(disabled_words(&doc, Some(&live), false), Some(LIVE_NOW));
         assert_eq!(disabled_words(&doc, None, false), Some("no tracks to play yet"));
@@ -431,21 +428,23 @@ mod tests {
         let second = starts(&doc)[1] + 1.0;
         let clock = at_words(&doc, note_minute(second));
         let at = |now: Now| Listen { set: doc.id, mode: Mode::Night, cursor: Cursor::Night(second), second, now, skipped: vec![], id: 1, renders: None };
-        assert_eq!(where_words(&at(Now::Playing), &doc, &titles), format!("{clock} · track 2"), "a title not known yet");
-        assert_eq!(where_words(&at(Now::Paused), &doc, &titles), format!("{clock} · paused · track 2"));
-        assert_eq!(where_words(&at(Now::Idle), &doc, &titles), format!("{clock} · stopped · track 2"));
-        assert_eq!(where_words(&at(Now::Starting), &doc, &titles), format!("{clock} · starting · track 2"));
-        assert_eq!(where_words(&at(Now::Asking), &doc, &titles), format!("{clock} · asking the server for the set…"));
-        assert_eq!(where_words(&Listen { second: 10.0, ..at(Now::Playing) }, &doc, &titles), "23:00 · «Intro»");
-        assert_eq!(where_words(&at(Now::Failed(OLD_SERVER.into())), &doc, &titles), OLD_SERVER);
+        assert_eq!(where_words(&at(Now::Playing), &doc, &titles, &[]), format!("{clock} · track 2"), "a title not known yet");
+        assert_eq!(where_words(&at(Now::Paused), &doc, &titles, &[]), format!("{clock} · paused · track 2"));
+        assert_eq!(where_words(&at(Now::Idle), &doc, &titles, &[]), format!("{clock} · stopped · track 2"));
+        assert_eq!(where_words(&at(Now::Starting), &doc, &titles, &[]), format!("{clock} · starting · track 2"));
+        assert_eq!(where_words(&at(Now::Asking), &doc, &titles, &[]), format!("{clock} · asking the server for the set…"));
+        assert_eq!(where_words(&Listen { second: 10.0, ..at(Now::Playing) }, &doc, &titles, &[]), "23:00 · «Intro»");
+        assert_eq!(where_words(&at(Now::Failed(OLD_SERVER.into())), &doc, &titles, &[]), OLD_SERVER);
     }
 
     #[test]
-    fn the_scrub_leaves_the_transitions_to_their_clicks() {
-        assert_eq!(scrub_pieces(100.0, &[(20.0, 10.0), (60.0, 10.0)]), vec![(0.0, 20.0), (30.0, 30.0), (70.0, 30.0)]);
-        assert_eq!(scrub_pieces(100.0, &[(-5.0, 10.0), (95.0, 10.0)]), vec![(5.0, 90.0)], "holes kept inside the drawing");
-        assert_eq!(scrub_pieces(100.0, &[(50.0, 20.0), (40.0, 20.0)]), vec![(0.0, 40.0), (70.0, 30.0)], "overlapping, in any order");
-        assert_eq!(scrub_pieces(100.0, &[]), vec![(0.0, 100.0)]);
+    fn a_skip_says_why_in_a_few_words() {
+        use stelly_core::api::Unavailable;
+        let raw = r#"fetching track 7: HTTP 404: track 7 is not streamable, likely delisted: no url in the answer: {"bit_depth":16}"#;
+        assert_eq!(skip_words(7, raw, &[Unplayable { track: 7, why: Unavailable::Gone }]), "is no longer available");
+        assert_eq!(skip_words(7, raw, &[]), "fetching track 7: HTTP 404: track 7 is not streamable, likely delisted: no url…");
+        assert_eq!(skip_words(7, "the disk is full", &[Unplayable { track: 8, why: Unavailable::Gone }]), "the disk is full");
+        assert_eq!(skip_words(7, "no url: {}", &[]), "no url");
     }
 
     #[test]
@@ -474,8 +473,8 @@ mod tests {
             skipped: vec![(2, "gone".into())], id: 1, renders: Some(SetRenders { revision: 5, runs: runs.clone() }),
         };
         let titles = HashMap::new();
-        assert_eq!(where_words(&at(420.0), &doc, &titles), "23:07 · skipped track 2: gone", "just after, in the run listening went on in");
-        assert_eq!(where_words(&at(650.0), &doc, &titles), "23:10", "a run further on: the bar says what plays");
+        assert_eq!(where_words(&at(420.0), &doc, &titles, &[]), "23:07 · skipped track 2: gone", "just after, in the run listening went on in");
+        assert_eq!(where_words(&at(650.0), &doc, &titles, &[]), "23:10", "a run further on: the bar says what plays");
     }
 
     #[test]
