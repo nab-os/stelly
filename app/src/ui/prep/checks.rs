@@ -20,13 +20,17 @@ pub fn mark_class(mark: Mark) -> &'static str {
 }
 
 /// The step where `item` of set `summary`'s checklist is fixed: fitting
-/// the slot in Brief while there is no slot, else in Build, tracks and
+/// the slot in Brief while there is no slot or a track is set outside it,
+/// else in Build, tracks and
 /// all; what is risky or can't play in Check, and a render that failed on a
 /// track, which Check lists; nowhere for what the server does, rendering
 /// otherwise, or what is not offered yet.
 pub fn item_step(item: &Item, summary: &SetSummary) -> Option<Step> {
     match item.check {
         Check::Fits if summary.slot.is_none() => Some(Step::Brief),
+        // A track set outside the slot: the slot changed in Brief, as
+        // Check's own item goes.
+        Check::Fits if summary.tracks > 0 && summary.outside > 0 => Some(Step::Brief),
         Check::Fits => Some(Step::Build),
         Check::Risky | Check::CantPlay => Some(Step::Check),
         Check::Rendered if failed_track(summary).is_some() => Some(Step::Check),
@@ -149,6 +153,9 @@ mod tests {
         let failed = SetSummary { render_failed: Some("the disk is full".into()), ..summary.clone() };
         assert_eq!(item_step(&checklist(&failed)[3], &failed), None);
         assert_eq!(list.iter().map(|item| mark_class(item.mark)).collect::<Vec<_>>(), ["todo", "todo", "done", "done", "na"]);
+        // A track set outside the slot is fixed in Brief, as Check's item is.
+        let outside = SetSummary { outside: 1, ..summary.clone() };
+        assert_eq!(item_step(&checklist(&outside)[0], &outside), Some(Step::Brief));
     }
 
     /// Why a set can't render names the track, by its title once known.

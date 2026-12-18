@@ -6,12 +6,13 @@
 //! software.
 
 use super::checks::{item_step, mark_class, use_failure};
-use super::steps::{ready_done, to_check, Step, STEP, STEPS};
+use super::steps::{ready_done, to_check, Step, ToCheck, STEP, STEPS};
 use super::{PrepHead, Prepping};
 use crate::ui::dj_export::DjExport;
 use crate::ui::sets::StartButton;
 use dioxus::prelude::*;
-use stelly_core::checklist::{checklist, Check};
+use stelly_core::api::SetSummary;
+use stelly_core::checklist::{cant_play, checklist, Check};
 use stelly_core::sets::SetDoc;
 
 /// A step's name, as the steps bar gives it.
@@ -27,6 +28,21 @@ fn left_words(left: usize) -> String {
     }
 }
 
+/// How many of what Check lists, `left`, the checklist of set `summary`
+/// does not already say: a risky transition by its Risky item, a track
+/// that can't play by Can't play, one outside the slot by Fits, a failed
+/// render by Rendered. Ready lists the rest on a line of its own.
+fn unshown(left: &[ToCheck], summary: &SetSummary) -> usize {
+    left.iter()
+        .filter(|item| match item {
+            ToCheck::Risky { .. } => summary.risky == 0,
+            ToCheck::CantPlay(_) => cant_play(summary) == 0,
+            ToCheck::Outside { .. } => summary.outside == 0,
+            ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. } => summary.render_failed.is_none(),
+        })
+        .count()
+}
+
 /// Ready: the set's checklist in full, "Ready to play" once it is, then
 /// *Start this set* and the export.
 #[component]
@@ -37,6 +53,8 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
     let failed = use_failure(summary.as_ref());
     let left = to_check(&doc, summary.as_ref());
     let ready = ready_done(summary.as_ref(), &left);
+    // What Check lists that the checklist does not already say.
+    let more = summary.as_ref().map_or(0, |summary| unshown(&left, summary));
     rsx! {
         div { class: "prep",
             PrepHead { doc: doc.clone() }
@@ -65,12 +83,12 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                                 }
                             }
                         }
-                        // What Check lists, a track outside the slot and a
-                        // render failed naming no track among it.
-                        if !left.is_empty() {
+                        // What Check lists that the checklist above does
+                        // not already say, see `unshown`.
+                        if more > 0 {
                             li { class: "ready-item",
                                 span { class: "check-dot todo" }
-                                span { class: "ready-words", "{left_words(left.len())}" }
+                                span { class: "ready-words", "{left_words(more)}" }
                                 button { class: "chip", onclick: move |_| *STEP.write() = Some(Step::Check), "go to Check" }
                             }
                         }
@@ -86,5 +104,33 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                 DjExport { id: doc.id }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stelly_core::api::{SetSummary, Unavailable, Unplayable};
+
+    /// What the checklist already says is not counted again under it.
+    #[test]
+    fn what_the_checklist_shows_is_not_counted_again() {
+        let summary = SetSummary { tracks: 3, render: Some(1.0), ..SetSummary::default() };
+        let outside = ToCheck::Outside { track: 9, minute: 200 };
+        let failed = ToCheck::RenderFailed { why: "the disk is full".into() };
+        let cant_render = ToCheck::CantRender { track: 2, why: "track 2 has no mix analysis".into() };
+        let risky = ToCheck::Risky { from: 1, to: 2 };
+        let gone = ToCheck::CantPlay(Unplayable { track: 2, why: Unavailable::Gone });
+        let all = [outside.clone(), failed.clone(), cant_render.clone(), risky.clone(), gone.clone()];
+        assert_eq!(unshown(&all, &summary), 5, "the checklist says none of them");
+        let says = SetSummary {
+            outside: 1,
+            risky: 1,
+            render_failed: Some("the disk is full".into()),
+            unplayables: vec![Unplayable { track: 2, why: Unavailable::Gone }],
+            ..summary
+        };
+        assert_eq!(unshown(&all, &says), 0);
+        assert_eq!(unshown(&[outside], &SetSummary { risky: 1, ..SetSummary::default() }), 1);
     }
 }
