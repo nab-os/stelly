@@ -851,6 +851,10 @@ pub struct SetSummary {
     /// works it out.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub over_by: Option<u32>,
+    /// How many of the person's tracks are set at a time the slot no longer
+    /// holds, as `sets::outside_the_slot` finds them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub outside: usize,
     /// Unix seconds.
     pub created_at: i64,
 }

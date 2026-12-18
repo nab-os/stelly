@@ -23,7 +23,7 @@
 use anyhow::{Context, Result};
 use diesel::prelude::*;
 use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
-use stelly_core::sets::{fit, played_seconds, risky_transitions, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{fit, outside_the_slot, played_seconds, risky_transitions, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -340,6 +340,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         unplayables,
         short_by,
         over_by,
+        outside: outside_the_slot(doc).len(),
         created_at: doc.created_at,
     }
 }
@@ -605,6 +606,22 @@ mod tests {
         edit_set(conn, 1, made.id, now.revision, SetEdit::Remove { track: 6 }, &NoPlanning).unwrap();
         assert!(set(conn, 1, made.id).unwrap().unwrap().fine.is_empty());
         assert!(set_summary(conn, 2, made.id).unwrap().is_none(), "nobody else's");
+    }
+
+    /// A track of the person's set at a time the slot no longer holds is
+    /// counted in the summary, as Prep lists it.
+    #[test]
+    fn a_sets_summary_counts_tracks_set_outside_the_slot() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let doc = set_tracks(conn, made.id, &[4, 5, 6]);
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().outside, 0);
+        let doc = edit_set(conn, 1, made.id, doc.revision, SetEdit::CrateAdd { track: 9, anchor: Some(200) }, &NoPlanning).unwrap();
+        let Saved::Done(doc) = doc else { panic!("stale") };
+        let slot = Slot { end: 23 * 60, ..dated("2026-12-18").unwrap() };
+        edit_set(conn, 1, made.id, doc.revision, SetEdit::Slot { slot: Some(slot) }, &NoPlanning).unwrap();
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().outside, 1);
+        assert_eq!(sets(conn, 1, NOW).unwrap()[0].outside, 1, "the list says the same");
     }
 
     /// A whole document saved, as a draft saves one, keeps only the fine

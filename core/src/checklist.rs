@@ -82,6 +82,11 @@ fn fits(s: &SetSummary) -> Item {
     if s.tracks == 0 {
         return Item::new(Check::Fits, Mark::Todo, "no tracks yet");
     }
+    match s.outside {
+        0 => {}
+        1 => return Item::new(Check::Fits, Mark::Todo, "1 track set outside the slot"),
+        n => return Item::new(Check::Fits, Mark::Todo, format!("{n} tracks set outside the slot")),
+    }
     match short_or_over(s) {
         Some(words) => Item::new(Check::Fits, Mark::Todo, words),
         None => Item::new(Check::Fits, Mark::Done, "fits the slot"),
@@ -243,5 +248,28 @@ mod tests {
         assert_eq!(checklist(&unslotted)[0], Item { check: Check::Fits, mark: Mark::Todo, words: "no slot".into() });
         assert!(ready_to_start(&unslotted), "a former mix still starts; only Ready waits for a slot");
         assert!(live_warnings(&unslotted).is_empty());
+    }
+
+    /// A track set at a time the slot no longer holds is said in Fits, as
+    /// Prep lists it, so the sets list, Prep and Ready agree.
+    #[test]
+    fn a_track_set_outside_the_slot_does_not_fit() {
+        let one = SetSummary { outside: 1, ..summary() };
+        assert_eq!(checklist(&one)[0], Item { check: Check::Fits, mark: Mark::Todo, words: "1 track set outside the slot".into() });
+        assert!(!all_done(&checklist(&one)));
+        assert_eq!(checklist(&SetSummary { outside: 2, short_by: Some(5), ..summary() })[0].words, "2 tracks set outside the slot");
+        assert_eq!(checklist(&SetSummary { outside: 1, slot: None, ..summary() })[0].words, "no slot");
+    }
+
+    /// `outside` is new: an old server's summary has none, and a summary
+    /// with none says nothing of it, for old apps.
+    #[test]
+    fn outside_is_left_out_when_none() {
+        let json = serde_json::to_value(summary()).unwrap();
+        assert!(json.get("outside").is_none());
+        let back: SetSummary = serde_json::from_value(json).unwrap();
+        assert_eq!(back.outside, 0);
+        let json = serde_json::to_value(SetSummary { outside: 3, ..summary() }).unwrap();
+        assert_eq!(json["outside"], 3);
     }
 }
