@@ -2032,6 +2032,62 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// `/api/sets/{id}/renders`: 404 for no set and for another user's, a
+    /// set the keeper has not seen says its runs with no key, and one with
+    /// no tracks has no runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sets_renders_over_http() {
+        use std::sync::Arc;
+        use stelly_core::sets::{SetEdit, SetTrack};
+        let root = std::env::temp_dir().join(format!("stelly-routes-renders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::pipeline::Paths { model_dir: root.join("no-models"), ..crate::pipeline::Paths::under(&root) };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let auth = crate::auth::AuthStore::new(&paths.db_path).unwrap();
+        let user = auth.user_for_pairing(None).unwrap();
+        let other = auth.add_user("guest").unwrap();
+        let grant = auth.issue("phone", stelly_core::api::Scope::Play, &user).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(paths));
+        let shape = stelly_core::sets::Shape::Steady;
+        let empty = hub.new_set(user.id, stelly_core::api::NewSet { name: "Empty".into(), slot: None, shape }).await.unwrap();
+        let mut full = hub.new_set(user.id, stelly_core::api::NewSet { name: "Friday".into(), slot: None, shape }).await.unwrap();
+        let theirs = hub.new_set(other.id, stelly_core::api::NewSet { name: "Theirs".into(), slot: None, shape }).await.unwrap();
+        let mut with_tracks = full.clone();
+        with_tracks.tracks = [20, 21].iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect();
+        with_tracks.lengths = vec![Some(240.0); 2];
+        let edit = SetEdit::Replace { doc: Box::new(with_tracks), whole: true };
+        let saved = hub.edit_set(user.id, full.id, full.revision, edit, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        let crate::mixes::Saved::Done(done) = saved else { panic!("not saved") };
+        full = done;
+        let (listens, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState { hub: hub.clone(), auth: Arc::new(auth), playback: Arc::new(crate::playback::Sessions::recording(listens)), drafts: Arc::default() };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+
+        let client = reqwest::Client::new();
+        let ask = |id: i64| {
+            let request = client.get(format!("http://{address}/api/sets/{id}/renders")).bearer_auth(&grant.token);
+            async move { request.send().await.unwrap() }
+        };
+        assert_eq!(ask(999_999).await.status(), reqwest::StatusCode::NOT_FOUND, "no such set");
+        assert_eq!(ask(theirs.id).await.status(), reqwest::StatusCode::NOT_FOUND, "another user's set");
+
+        let response = ask(full.id).await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["revision"], full.revision);
+        let runs = body["runs"].as_array().unwrap();
+        assert!(!runs.is_empty(), "a set with tracks has runs");
+        assert_eq!(runs.iter().map(|run| run["tracks"].clone()).collect::<Vec<_>>(), vec![serde_json::json!([20]), serde_json::json!([21])], "no way between them: a run each");
+        assert_eq!(runs[0]["from"], 0.0);
+        assert!(runs.iter().all(|run| run.get("key").is_none() && run.get("render").is_none()), "the keeper has not seen it");
+
+        let nothing = ask(empty.id).await.json::<SetRenders>().await.unwrap();
+        assert_eq!((nothing.revision, nothing.runs.len()), (empty.revision, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn with(name: header::HeaderName, value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(name, value.parse().unwrap());

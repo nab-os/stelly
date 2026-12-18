@@ -104,9 +104,11 @@ pub(crate) fn seen_runs(doc: &SetDoc) -> Vec<Seen> {
 pub(crate) fn runs_of(doc: &SetDoc, seen: &[Seen], status: impl Fn(&str) -> Option<MixRender>) -> Vec<SetRun> {
     let all = starts(doc);
     let spans = spans(doc);
+    let runs = render_runs(doc);
+    debug_assert_eq!(spans.len(), runs.len());
+    debug_assert_eq!(all.len(), doc.tracks.len());
     let mut row = 0;
-    render_runs(doc)
-        .into_iter()
+    runs.into_iter()
         .enumerate()
         .map(|(i, plan)| {
             let rows = row..row + plan.tracks.len();
