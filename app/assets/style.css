@@ -2438,6 +2438,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .brief-shapes { display: flex; flex-wrap: wrap; gap: 6px; }
 .brief-part .prep-scroll { background: var(--row); }
 .brief-hint { font-size: 12px; }
+.brief-vibe-words { width: 100%; box-sizing: border-box; }
+.brief-vibe-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.brief-vibe-strength input { flex: 1 1 120px; min-width: 0; }
 .brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .brief-warning p { flex-basis: 100%; color: #e0af68; font-size: 13px; }
 

@@ -5,7 +5,8 @@
 //! is made anyway if asked, the tracks staying where they are asked for
 //! and Check listing them. A set with no slot, a former mix, is given one.
 //! The energy is a preset or the curve drawn on the night; changing it only
-//! saves it, and Build rebuilds the night to follow it.
+//! saves it, and Build rebuilds the night to follow it. The vibe is chips
+//! and the person's own words, and how much it counts; it only saves too.
 
 use super::crate_panel::MyTracks;
 use super::editor::at_words;
@@ -16,7 +17,7 @@ use crate::api::TrackMeta;
 use crate::ui::sets::{slot_from_form, DayField, SlotForm};
 use dioxus::prelude::*;
 use std::collections::HashMap;
-use stelly_core::sets::{outside_the_slot, Curve, SetDoc, SetEdit, Shape, Slot};
+use stelly_core::sets::{outside_the_slot, Curve, SetDoc, SetEdit, Shape, Slot, Vibe, VIBE_STRENGTH};
 
 /// A slot as its form's fields show it: its day or "", its start and its
 /// end as "HH:MM".
@@ -51,6 +52,68 @@ pub fn preset_edit(shape: Shape) -> SetEdit {
 
 /// What Brief says of changing the energy.
 const ENERGY_HINT: &str = "Changing the energy only saves it: Rebuild in Build to follow it.";
+
+/// The words offered as chips for the vibe.
+pub const VIBE_SUGGESTIONS: [&str; 7] = ["dark", "hypnotic", "warm", "groovy", "euphoric", "melancholic", "deep"];
+
+/// How much the vibe counts, as the slider steps.
+pub const STRENGTHS: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
+
+/// What Brief says of changing the vibe.
+const VIBE_HINT: &str = "Changing the vibe only saves it: Rebuild in Build to follow it. It leans Stelly's picks; your own tracks stay.";
+
+fn is_suggestion(word: &str) -> bool {
+    VIBE_SUGGESTIONS.iter().any(|each| each.eq_ignore_ascii_case(word))
+}
+
+/// The edit that sets `words` as the vibe, at the strength of `vibe` or the
+/// default; none left means no vibe.
+fn vibe_of(vibe: Option<&Vibe>, words: Vec<String>) -> SetEdit {
+    let strength = vibe.map_or(VIBE_STRENGTH, |vibe| vibe.strength);
+    SetEdit::Vibe { vibe: (!words.is_empty()).then_some(Vibe { words, strength }) }
+}
+
+/// The edit a chip sends: `word` added to the vibe, or taken out when it
+/// is there already, whatever its case.
+pub fn vibe_toggled(vibe: Option<&Vibe>, word: &str) -> SetEdit {
+    let mut words = vibe.map(|vibe| vibe.words.clone()).unwrap_or_default();
+    match words.iter().position(|each| each.eq_ignore_ascii_case(word)) {
+        Some(at) => {
+            words.remove(at);
+        }
+        None => words.push(word.to_string()),
+    }
+    vibe_of(vibe, words)
+}
+
+/// The edit the words input sends: the chips' words kept, then each typed
+/// phrase, comma-separated and trimmed.
+pub fn vibe_typed(vibe: Option<&Vibe>, typed: &str) -> SetEdit {
+    let mut words: Vec<String> = vibe.map(|vibe| vibe.words.iter().filter(|word| is_suggestion(word)).cloned().collect()).unwrap_or_default();
+    words.extend(typed.split(',').map(str::trim).filter(|phrase| !phrase.is_empty()).map(str::to_string));
+    vibe_of(vibe, words)
+}
+
+/// The edit the slider sends: the vibe at `strength`.
+pub fn vibe_strength(vibe: &Vibe, strength: f32) -> SetEdit {
+    SetEdit::Vibe { vibe: Some(Vibe { strength, ..vibe.clone() }) }
+}
+
+/// The words input's text: the vibe's words that are not chips.
+pub fn typed_words(vibe: Option<&Vibe>) -> String {
+    vibe.map(|vibe| vibe.words.iter().filter(|word| !is_suggestion(word)).cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()
+}
+
+/// How a strength reads beside the slider.
+pub fn strength_words(strength: f32) -> &'static str {
+    match strength {
+        s if s <= 0.0 => "off",
+        s if s <= 0.25 => "a hint",
+        s if s <= 0.5 => "some",
+        s if s <= 0.75 => "clearly",
+        _ => "strongly",
+    }
+}
 
 /// Brief: the set's slot, its energy over the night, and My tracks.
 #[component]
@@ -118,6 +181,71 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                             }
                         }
                         p { class: "muted brief-hint", "{ENERGY_HINT}" }
+                    }
+                    section { class: "brief-part brief-vibe",
+                        h4 { class: "muted", "Vibe" }
+                        div { class: "brief-shapes",
+                            for word in VIBE_SUGGESTIONS {
+                                {
+                                    let on = doc.vibe.as_ref().is_some_and(|vibe| vibe.words.iter().any(|each| each.eq_ignore_ascii_case(word)));
+                                    let current = doc.vibe.clone();
+                                    rsx! {
+                                        button {
+                                            class: if on { "chip active" } else { "chip" },
+                                            aria_pressed: on,
+                                            onclick: move |_| prepping.edit(vibe_toggled(current.as_ref(), word)),
+                                            "{word}"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        {
+                            let typed = typed_words(doc.vibe.as_ref());
+                            let current = doc.vibe.clone();
+                            rsx! {
+                                input {
+                                    key: "{doc.revision}",
+                                    class: "brief-vibe-words",
+                                    r#type: "text",
+                                    placeholder: "or your own words, comma-separated: 90s French house",
+                                    value: "{typed}",
+                                    onchange: move |event: Event<FormData>| {
+                                        let asked = event.value();
+                                        if asked.trim() != typed {
+                                            prepping.edit(vibe_typed(current.as_ref(), &asked));
+                                        }
+                                    },
+                                }
+                            }
+                        }
+                        if let Some(vibe) = doc.vibe.clone() {
+                            div { class: "brief-vibe-strength",
+                                label { class: "muted", "how much it counts" }
+                                input {
+                                    key: "{doc.revision}",
+                                    r#type: "range",
+                                    min: "0.25",
+                                    max: "1",
+                                    step: "0.25",
+                                    value: "{vibe.strength}",
+                                    // On release only, so a drag is one undo step.
+                                    onchange: {
+                                        let vibe = vibe.clone();
+                                        move |event: Event<FormData>| {
+                                            if let Ok(asked) = event.value().parse::<f32>() {
+                                                let nearest = STRENGTHS.into_iter().min_by(|a, b| (a - asked).abs().total_cmp(&(b - asked).abs())).unwrap_or(VIBE_STRENGTH);
+                                                if nearest != vibe.strength {
+                                                    prepping.edit(vibe_strength(&vibe, nearest));
+                                                }
+                                            }
+                                        }
+                                    },
+                                }
+                                span { "{strength_words(vibe.strength)}" }
+                            }
+                        }
+                        p { class: "muted brief-hint", "{VIBE_HINT}" }
                     }
                 }
                 aside { class: "prep-crate brief-mine",
@@ -234,5 +362,33 @@ mod tests {
         let (doc, said) = edit_with_undo(&store, &mut PrepUndo::default(), &super::super::tests::set(), vec![preset_edit(Shape::Closing)]).await;
         assert_eq!((doc.curve, said), (Some(Curve::preset(Shape::Closing)), None));
         assert_eq!(*store.asked.borrow(), ["edit at 5"], "no build");
+    }
+
+    #[test]
+    fn a_vibe_is_picked_from_chips_and_typed_words() {
+        let words = |w: &[&str]| w.iter().map(|w| w.to_string()).collect::<Vec<_>>();
+        assert_eq!(vibe_toggled(None, "dark"), SetEdit::Vibe { vibe: Some(Vibe { words: words(&["dark"]), strength: 0.5 }) });
+        let vibe = Vibe { words: words(&["dark", "90s French house"]), strength: 0.75 };
+        assert_eq!(vibe_toggled(Some(&vibe), "deep"), SetEdit::Vibe { vibe: Some(Vibe { words: words(&["dark", "90s French house", "deep"]), strength: 0.75 }) });
+        assert_eq!(vibe_toggled(Some(&vibe), "Dark"), SetEdit::Vibe { vibe: Some(Vibe { words: words(&["90s French house"]), strength: 0.75 }) });
+        assert_eq!(typed_words(Some(&vibe)), "90s French house");
+        assert_eq!(vibe_typed(Some(&vibe), " rainy Sunday, , warm disco "), SetEdit::Vibe { vibe: Some(Vibe { words: words(&["dark", "rainy Sunday", "warm disco"]), strength: 0.75 }) });
+        assert_eq!(vibe_toggled(Some(&Vibe { words: words(&["dark"]), strength: 0.5 }), "dark"), SetEdit::Vibe { vibe: None });
+        assert_eq!(vibe_typed(None, "   "), SetEdit::Vibe { vibe: None });
+        assert_eq!(vibe_strength(&vibe, 1.0), SetEdit::Vibe { vibe: Some(Vibe { strength: 1.0, ..vibe.clone() }) });
+        assert_eq!(STRENGTHS.map(strength_words), ["a hint", "some", "clearly", "strongly"]);
+        assert_eq!(strength_words(0.0), "off");
+    }
+
+    #[tokio::test]
+    async fn a_vibe_only_saves_and_is_one_undo_step() {
+        let store = super::super::tests::Fake::new(super::super::tests::set());
+        let mut undo = PrepUndo::default();
+        let (doc, said) = edit_with_undo(&store, &mut undo, &super::super::tests::set(), vec![vibe_toggled(None, "deep")]).await;
+        assert_eq!((doc.vibe.map(|vibe| vibe.words), said), (Some(vec!["deep".to_string()]), None));
+        // No build holds by construction: Brief's vibe handlers call
+        // `prepping.edit` / `prepping.edits`, never `edit_then_draft`.
+        assert_eq!(*store.asked.borrow(), ["edit at 5"], "no build");
+        assert_eq!(undo.len(), 1);
     }
 }
