@@ -6,7 +6,7 @@
 //!   heard, see `next_state`.
 //! - **Coming up**: the next three transitions after Next's way in, each
 //!   with its clock time and a level, *smooth*, *ok* or *risky*, and why
-//!   when it is not smooth, see `coming_up`. A tap opens that gap in Prep.
+//!   when it is not smooth, see `coming_up`. A tap opens Prep at Check.
 //! - **Controls**: Auto, the three steer buttons, *mix now*, *request…*,
 //!   which puts a track where it mixes best after the lock row, see
 //!   `request_spot`, and *undo*.
@@ -559,12 +559,13 @@ fn ComingUpList() -> Element {
                     li { key: "{up.row}-{up.to.id}",
                         button {
                             class: "live-coming-line",
-                            title: "open this transition in Prep",
+                            title: "check this transition in Prep",
                             onclick: {
                                 let from = up.from.id;
                                 move |_| {
                                     *AIM.write() = Some(from);
                                     *TAB.write() = Tab::Prep;
+                                    *super::prep::STEP.write() = Some(super::prep::Step::Check);
                                 }
                             },
                             span { class: "ellipsis", "{tracks}" }

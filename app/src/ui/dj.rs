@@ -1,7 +1,8 @@
 //! The Set screen: a page of the main area of its own, reached from the
-//! queue head's "Set ▸" chip and a mix card's actions, with two tabs. *Live*
-//! is for playing a night, see `live`; *Prep* for planning a set ahead of
-//! time, see `prep`. While it shows, the queue panel steps aside; the queue
+//! queue head's "Set ▸" chip and a mix card's actions. Across its top, the
+//! steps a set is prepared in, Brief, Build, Check and Ready, see
+//! `prep::steps`, for planning a set ahead of time in Prep, see `prep`;
+//! beside them *Live*, for playing a night, see `live`. While it shows, the queue panel steps aside; the queue
 //! stays the calm list of segments, and how the tracks go into each other,
 //! and what to put where, is handled here.
 //!
@@ -39,8 +40,8 @@ use stelly_core::mixing::{CutWhy, UNKNOWN_LENGTH};
 /// see `dj_ways`.
 pub static AIM: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
-/// The Set screen's two tabs: Live, to play and steer the night, and Prep,
-/// to plan it, which holds the DJ view's tools.
+/// What the Set screen shows: Live, to play and steer the night, or Prep,
+/// to plan it, at the step chosen on the steps bar.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Tab {
     Prep,
@@ -48,7 +49,7 @@ pub enum Tab {
     Live,
 }
 
-/// The tab the Set screen shows.
+/// What the Set screen shows.
 pub static TAB: GlobalSignal<Tab> = Signal::global(Tab::default);
 
 /// How long what an undo came to stays in the controls.
@@ -391,26 +392,19 @@ pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
     Ok(Some(MixNowFrom { row, from: session.queue[row].id, to: session.queue[row + 1].id, position, current }))
 }
 
-/// The Set screen: its tabs, and the one shown.
+/// The Set screen: the steps bar, and Prep at the step chosen, or Live,
+/// which it falls back to with no set open.
 #[component]
 pub fn DjScreen() -> Element {
-    let tab = TAB();
+    super::prep::use_prepping();
+    let prep = TAB() == Tab::Prep && super::prep::OPEN_SET().is_some();
     rsx! {
         div { class: "set",
-            div { class: "set-tabs", role: "tablist",
-                for (each, name) in [(Tab::Prep, "Prep"), (Tab::Live, "Live")] {
-                    button {
-                        class: if tab == each { "set-tab active" } else { "set-tab" },
-                        role: "tab",
-                        aria_selected: tab == each,
-                        onclick: move |_| *TAB.write() = each,
-                        "{name}"
-                    }
-                }
-            }
-            match tab {
-                Tab::Live => rsx! { super::live::Live {} },
-                Tab::Prep => rsx! { super::prep::Prep {} },
+            super::prep::StepsBar {}
+            if prep {
+                super::prep::Prep {}
+            } else {
+                super::live::Live {}
             }
         }
     }

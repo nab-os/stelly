@@ -1,0 +1,230 @@
+//! The steps a set is prepared in, across the top of the Set screen in
+//! place of tabs: *Brief*, its slot and shape; *Build*, its tracks; *Check*,
+//! what is left to look at; *Ready*, every check done. Each is ticked when
+//! done by its own rule, see `step_done`, and any can be opened at any time;
+//! *Live* sits beside them. Opening a set lands on the first step with
+//! something to do, see `landing`. With no set open, only *Live* shows.
+
+use super::{Prepping, OPEN_SET};
+use crate::ui::dj::{Tab, TAB};
+use dioxus::prelude::*;
+use stelly_core::api::{SetSummary, Unavailable, Unplayable};
+use stelly_core::checklist::{all_done, checklist};
+use stelly_core::sets::{outside_the_slot, risky_transitions, SetDoc};
+
+/// A step of preparing a set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Step {
+    Brief,
+    Build,
+    Check,
+    Ready,
+}
+
+/// The steps in order, with their names.
+pub const STEPS: [(Step, &str); 4] = [(Step::Brief, "Brief"), (Step::Build, "Build"), (Step::Check, "Check"), (Step::Ready, "Ready")];
+
+/// The step Prep shows; `None` until the open set is loaded, when it lands
+/// where there is something to do.
+pub static STEP: GlobalSignal<Option<Step>> = Signal::global(|| None);
+
+/// Something left to look at in a set before it is ready.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ToCheck {
+    /// A risky transition not called fine as is.
+    Risky { from: i64, to: i64 },
+    /// A track of the set that can't be fetched to render.
+    CantPlay(Unplayable),
+    /// A track asked at a minute the slot no longer holds.
+    Outside { track: i64, minute: u32 },
+}
+
+/// What is left to check in set `doc`, with its `summary` when there is
+/// one: its risky transitions not fine as is, in row order; then its tracks
+/// that can't play for a known reason, in row order; then the tracks asked
+/// at a time outside its slot.
+pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
+    let risky = risky_transitions(doc).into_iter().filter(|&(from, to)| !doc.is_fine(from, to)).map(|(from, to)| ToCheck::Risky { from, to });
+    let unplayables: Vec<Unplayable> = match summary {
+        Some(s) if !s.unplayables.is_empty() => s.unplayables.clone(),
+        Some(s) => s.unplayable.into_iter().collect(),
+        None => Vec::new(),
+    };
+    let cant_play = doc
+        .tracks
+        .iter()
+        .filter_map(|row| unplayables.iter().find(|unplayable| unplayable.track == row.id && unplayable.why != Unavailable::Unknown))
+        .map(|unplayable| ToCheck::CantPlay(*unplayable));
+    let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
+    risky.chain(cant_play).chain(outside).collect()
+}
+
+/// Whether the set is ready, Ready ticked: every check of its `summary`
+/// done and nothing `left` to check in the set itself. The one rule for
+/// Ready's tick and its heading.
+pub fn ready_done(summary: Option<&SetSummary>, left: &[ToCheck]) -> bool {
+    left.is_empty() && summary.is_some_and(|s| all_done(&checklist(s)))
+}
+
+/// Whether `step` of set `doc` is done, with what is `left` to check.
+pub fn step_done(step: Step, doc: &SetDoc, summary: Option<&SetSummary>, left: &[ToCheck]) -> bool {
+    match step {
+        Step::Brief => doc.slot.is_some(),
+        Step::Build => !doc.tracks.is_empty(),
+        Step::Check => !doc.tracks.is_empty() && left.is_empty(),
+        Step::Ready => ready_done(summary, left),
+    }
+}
+
+/// Where opening set `doc` lands: Brief while it has no tracks, else Check
+/// while anything is `left`, else Ready.
+pub fn landing(doc: &SetDoc, left: &[ToCheck]) -> Step {
+    if doc.tracks.is_empty() {
+        Step::Brief
+    } else if !left.is_empty() {
+        Step::Check
+    } else {
+        Step::Ready
+    }
+}
+
+/// A step in words, the `at`th from 0: "1 Brief ✓", "4 Ready".
+pub fn step_label(at: usize, name: &str, done: bool) -> String {
+    format!("{} {name}{}", at + 1, if done { " ✓" } else { "" })
+}
+
+/// The steps of the open set, each ticked when done, then Live; only Live
+/// with no set open.
+#[component]
+pub fn StepsBar() -> Element {
+    let prepping = use_context::<Prepping>();
+    let tab = TAB();
+    let step = STEP();
+    let open = OPEN_SET();
+    let doc = prepping.doc.read().clone().filter(|doc| Some(doc.id) == open);
+    let summary = prepping.summary.read().clone().filter(|summary| Some(summary.id) == open);
+    let left = doc.as_ref().map(|doc| to_check(doc, summary.as_ref())).unwrap_or_default();
+    let live = tab == Tab::Live || open.is_none();
+    rsx! {
+        div { class: "set-tabs", role: "tablist",
+            if open.is_some() {
+                for (at, (each, name)) in STEPS.into_iter().enumerate() {
+                    {
+                        let done = doc.as_ref().is_some_and(|doc| step_done(each, doc, summary.as_ref(), &left));
+                        let label = step_label(at, name, done);
+                        let active = !live && step == Some(each);
+                        rsx! {
+                            button {
+                                class: if active { "set-tab active" } else { "set-tab" },
+                                role: "tab",
+                                aria_selected: active,
+                                aria_label: "{label}",
+                                title: "{label}",
+                                onclick: move |_| {
+                                    *TAB.write() = Tab::Prep;
+                                    *STEP.write() = Some(each);
+                                },
+                                span { class: "step-at", "{at + 1}" }
+                                span { class: "step-name", "{name}" }
+                                if done {
+                                    span { class: "step-done", "✓" }
+                                }
+                            }
+                        }
+                    }
+                }
+                span { class: "set-tabs-gap" }
+            }
+            button {
+                class: if live { "set-tab active" } else { "set-tab" },
+                role: "tab",
+                aria_selected: live,
+                onclick: move |_| *TAB.write() = Tab::Live,
+                "Live"
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stelly_core::api::{MixPlan, MixWay, Unavailable};
+    use stelly_core::sets::{CrateEntry, SetTrack, Slot};
+
+    fn night(scores: &[f64]) -> SetDoc {
+        let ids: Vec<i64> = (1..=scores.len() as i64 + 1).collect();
+        SetDoc {
+            tracks: ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect(),
+            plan: MixPlan { tracks: ids.clone(), ways: ids[1..].iter().zip(scores).map(|(&to, &score)| MixWay { to, score, ..MixWay::default() }).collect(), ..MixPlan::default() },
+            ..super::super::tests::set()
+        }
+    }
+
+    #[test]
+    fn a_set_lands_where_there_is_something_to_do() {
+        let empty = super::super::tests::set();
+        assert_eq!(landing(&empty, &to_check(&empty, None)), Step::Brief);
+        let mut doc = night(&[0.8, 0.2]);
+        let left = to_check(&doc, None);
+        assert_eq!(left, vec![ToCheck::Risky { from: 2, to: 3 }]);
+        assert_eq!(landing(&doc, &left), Step::Check);
+        doc.fine = vec![(2, 3)];
+        assert_eq!(landing(&doc, &to_check(&doc, None)), Step::Ready);
+    }
+
+    #[test]
+    fn what_is_left_to_check_comes_from_the_set_and_its_summary() {
+        let mut doc = night(&[0.8, 0.2]);
+        doc.crate_tracks = vec![CrateEntry { track: 9, anchor: Some(200) }];
+        doc.slot = Some(Slot { end: 0, ..doc.slot.clone().unwrap() }); // 23:00–00:00
+        let summary = SetSummary {
+            unplayables: vec![
+                Unplayable { track: 1, why: Unavailable::Gone },
+                Unplayable { track: 44, why: Unavailable::Gone },
+                Unplayable { track: 2, why: Unavailable::Unknown },
+            ],
+            ..SetSummary::default()
+        };
+        assert_eq!(
+            to_check(&doc, Some(&summary)),
+            vec![
+                ToCheck::Risky { from: 2, to: 3 },
+                ToCheck::CantPlay(Unplayable { track: 1, why: Unavailable::Gone }),
+                ToCheck::Outside { track: 9, minute: 200 },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_step_is_done_by_its_own_rule() {
+        let empty = super::super::tests::set();
+        let none = to_check(&empty, None);
+        assert!(step_done(Step::Brief, &empty, None, &none));
+        assert!(!step_done(Step::Build, &empty, None, &none));
+        assert!(!step_done(Step::Check, &empty, None, &none), "nothing to check in an empty set is not checked");
+        assert!(!step_done(Step::Ready, &empty, None, &none));
+        assert!(!step_done(Step::Brief, &SetDoc { slot: None, ..night(&[0.8]) }, None, &[]));
+        let doc = night(&[0.8]);
+        let ready = SetSummary { tracks: 2, slot: doc.slot.clone(), render: Some(1.0), ..SetSummary::default() };
+        assert!(step_done(Step::Check, &doc, Some(&ready), &[]));
+        assert!(step_done(Step::Ready, &doc, Some(&ready), &[]));
+        assert!(!step_done(Step::Ready, &doc, Some(&SetSummary { render: None, ..ready.clone() }), &[]), "not rendered ahead is not ready");
+        assert!(!step_done(Step::Ready, &doc, None, &[]));
+        assert_eq!((step_label(0, "Brief", true), step_label(3, "Ready", false)), ("1 Brief ✓".to_string(), "4 Ready".to_string()));
+    }
+
+    /// Ready is ticked only when every check is done and nothing is left to
+    /// check in the set itself, a track set at a time outside the slot
+    /// included, which the summary does not know of.
+    #[test]
+    fn ready_is_done_only_with_nothing_left_to_check() {
+        let doc = night(&[0.8]);
+        let ready = SetSummary { tracks: 2, slot: doc.slot.clone(), render: Some(1.0), ..SetSummary::default() };
+        assert!(ready_done(Some(&ready), &[]));
+        let outside = [ToCheck::Outside { track: 9, minute: 200 }];
+        assert!(!ready_done(Some(&ready), &outside));
+        assert!(!step_done(Step::Ready, &doc, Some(&ready), &outside));
+        assert!(!ready_done(None, &[]));
+    }
+}

@@ -1,4 +1,5 @@
-//! Prep, the Set screen's planning tab: the open set's night laid out
+//! Prep, the Set screen's planning, at the step chosen on the steps bar,
+//! see `steps`: the open set's night laid out
 //! against the clock, see `timeline`, under a header that sums it up
 //! ("23:00–02:00 · 41 tracks"), the risky transitions counted with ‹ ›
 //! to step through them, its shape, *Draft the set* or *Draft again* and
@@ -18,6 +19,7 @@
 mod crate_panel;
 mod editor;
 pub mod layout;
+pub mod steps;
 mod timeline;
 pub mod undo;
 
@@ -31,10 +33,13 @@ use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
 use layout::{clock, first_zoom, layout, shape_of, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
+use stelly_core::api::SetSummary;
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use timeline::Timeline;
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
+
+pub use steps::{Step, StepsBar, STEP};
 
 /// The set Prep shows, by its id; Library → Sets opens one here.
 pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
@@ -104,6 +109,9 @@ const DRAFT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
 /// The zooms offered: the whole night, an hour, and about twenty minutes.
 const ZOOMS: [(Zoom, &str); 3] = [(Zoom::Night, "night"), (Zoom::Minutes(60), "1 h"), (Zoom::Minutes(20), "20 min")];
+
+/// How often the open set's summary is asked again, besides on every edit.
+const SUMMARY_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 
 /// The width the timeline lays out to until it has been measured.
 const FIRST_WIDTH: f32 = 1000.0;
@@ -305,14 +313,18 @@ pub fn editor_hint(doc: &SetDoc) -> &'static str {
     }
 }
 
-/// The open set, what Prep says of it, and how far its draft has got:
-/// shared by the timeline, the editor and the crate.
+/// The open set, what Prep says of it, how far its draft has got, and its
+/// summary: shared by the steps bar, the timeline, the editor and the crate.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Prepping {
     pub doc: Signal<Option<SetDoc>>,
     pub said: Signal<Option<String>>,
     /// 0..1 while a draft runs.
     pub drafting: Signal<Option<f32>>,
+    /// The open set's summary, as last asked of the server.
+    pub summary: Signal<Option<SetSummary>>,
+    /// Whether the open set's summary has been asked for, answered or not.
+    pub summary_in: Signal<bool>,
 }
 
 /// The open set's undo, taken out to be changed across an edit.
@@ -506,20 +518,39 @@ pub fn drop_edit(doc: &SetDoc, track: i64, at: usize) -> Option<SetEdit> {
     }
 }
 
-/// The Prep tab: the open set's night, or how to open one.
-#[component]
-pub fn Prep() -> Element {
+/// Set `id`'s summary: asked for on its own, or, from a server that does
+/// not answer that, found among all the sets.
+pub async fn summary_of(id: i64) -> Option<SetSummary> {
+    match backend().set_summary(id).await {
+        Ok(summary) => Some(summary),
+        // Asked every `SUMMARY_POLL`, so an old server's refusal is not logged.
+        Err(_) => backend().sets().await.ok()?.into_iter().find(|set| set.id == id),
+    }
+}
+
+/// The open set, read whenever another is opened or it changed elsewhere,
+/// and its summary, asked again on every edit and every `SUMMARY_POLL`;
+/// once both are in, with no step chosen, Prep lands on the step with
+/// something to do. Provided to the Set screen, so the steps bar, Prep and
+/// its parts share it.
+pub fn use_prepping() -> Prepping {
     let doc = use_signal(|| None::<SetDoc>);
     let said = use_signal(|| None::<String>);
     let drafting = use_signal(|| None::<f32>);
-    let prepping = use_context_provider(|| Prepping { doc, said, drafting });
-    let open = OPEN_SET();
+    let summary = use_signal(|| None::<SetSummary>);
+    let summary_in = use_signal(|| false);
+    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_in });
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
         let mut prepping = prepping;
         *CHOSEN.write() = None;
         *BLOCK.write() = None;
+        // Another set: its summary is not in yet.
+        if prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id) {
+            prepping.summary.set(None);
+            prepping.summary_in.set(false);
+        }
         spawn(async move {
             match open_set(backend(), id).await {
                 Ok(loaded) if *OPEN_SET.peek() == Some(id) => {
@@ -542,21 +573,51 @@ pub fn Prep() -> Element {
             }
         }
     });
-    let mut creating = use_signal(|| false);
-    let Some(_) = open else {
-        return rsx! {
-            div { class: "prep",
-                p { class: "muted prep-empty", "Open a set from Library → Sets, or start one." }
-                div { class: "actions",
-                    button { class: if creating() { "chip active" } else { "chip" }, onclick: move |_| creating.toggle(), "New set" }
+    // The summary, asked again on every edit and every `SUMMARY_POLL`.
+    let mut polled = use_signal(|| 0u64);
+    use_future(move || async move {
+        loop {
+            tokio::time::sleep(SUMMARY_POLL).await;
+            *polled.write() += 1;
+        }
+    });
+    let shown = use_memo(move || doc.read().as_ref().map(|doc| (doc.id, doc.revision)));
+    use_effect(move || {
+        let _ = polled();
+        let Some((id, _)) = shown() else { return };
+        let mut prepping = prepping;
+        spawn(async move {
+            let asked = summary_of(id).await;
+            if *OPEN_SET.peek() == Some(id) {
+                if asked.is_some() {
+                    prepping.summary.set(asked);
                 }
-                // Making one opens it here, see `sets::open_in_prep`.
-                if creating() {
-                    super::sets::NewSetForm { done: move |_| creating.set(false) }
-                }
+                prepping.summary_in.set(true);
             }
-        };
-    };
+        });
+    });
+    // Once the open set and its summary are in, with no step chosen, land
+    // where there is something to do.
+    use_effect(move || {
+        if STEP().is_some() || !summary_in() {
+            return;
+        }
+        let open = OPEN_SET();
+        let doc = doc.read();
+        let Some(doc) = doc.as_ref().filter(|doc| Some(doc.id) == open) else { return };
+        let summary = summary.read();
+        let left = steps::to_check(doc, summary.as_ref().filter(|summary| summary.id == doc.id));
+        *STEP.write() = Some(steps::landing(doc, &left));
+    });
+    prepping
+}
+
+/// Prep: the open set's night, for every step until each has a view of its
+/// own. Shown only with a set open, see `dj::DjScreen`.
+#[component]
+pub fn Prep() -> Element {
+    let Prepping { doc, said, .. } = use_context::<Prepping>();
+    let open = OPEN_SET();
     match doc() {
         Some(doc) if Some(doc.id) == open => rsx! { Night { doc } },
         _ => rsx! {
@@ -618,16 +679,9 @@ fn Night(doc: SetDoc) -> Element {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
-    // How far the server has rendered the set, asked again as the clock is
-    // and whenever the set changes, so a render of what it was is not said
-    // of what it is.
-    let revision = doc.revision;
-    let rendered = use_resource(use_reactive!(|revision| async move {
-        let _ = (now(), revision);
-        let id = OPEN_SET()?;
-        backend().sets().await.ok()?.into_iter().find(|set| set.id == id)
-    }));
-    let listed = rendered.read().clone().flatten();
+    // How far the server has rendered the set, from its summary, asked
+    // again every so often and whenever the set changes.
+    let listed = (prepping.summary)().filter(|summary| summary.id == doc.id);
     let summary = header_words(&doc, &starts, listed.as_ref().and_then(|set| set.render));
     // Why it can't be rendered, a track that can't be fetched named, to
     // choose it on the timeline and swap it.

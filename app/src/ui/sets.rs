@@ -272,6 +272,7 @@ fn now_unix() -> i64 {
 /// found from a spawned task or a handler outside its subtree.
 pub fn open_in_prep(library: Library, id: i64) {
     *super::prep::OPEN_SET.write() = Some(id);
+    *super::prep::STEP.write() = None;
     *super::dj::TAB.write() = super::dj::Tab::Prep;
     library.go(View::Dj);
 }

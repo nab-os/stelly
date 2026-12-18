@@ -2256,13 +2256,16 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .dj-countdown-time { font-size: 15px; }
 }
 
-/* The Set screen: its Prep and Live tabs over the page. */
+/* The Set screen: the steps of a set and Live over the page. */
 .set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .set-tabs { display: flex; gap: 4px; }
 .set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 /* The tab chosen stays lit under the pointer too: `button:hover` would
    otherwise grey it, the pointer still over it from the click. */
 .set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: #12131a; }
+.set-tab .step-name { margin-left: 6px; }
+.set-tab .step-done { margin-left: 4px; }
+.set-tabs-gap { width: 1px; background: var(--row-hover); margin: 4px 6px; }
 
 /* Live: the two decks side by side, what comes up, and big controls. */
 .live { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 28px; min-width: 0; }
@@ -2324,6 +2327,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .live-why { max-width: none; text-align: center; }
   .live-coming-line { min-height: 48px; }
   .set-tab { min-height: 44px; flex: 1; }
+  .set-tab:not(.active) .step-name { display: none; }
 }
 
 /* Prep: a set's night against the clock. The header sums it up; under it
