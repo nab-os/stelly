@@ -24,7 +24,7 @@ use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
 use crate::ui::mix_next::{level_class, level_words};
 use dioxus::prelude::*;
 use std::collections::HashMap;
-use stelly_core::sets::{Curve, SetEdit};
+use stelly_core::sets::{Curve, Note, SetEdit};
 
 /// How far a block is dragged, in pixels, before it moves rather than is
 /// clicked.
@@ -100,6 +100,31 @@ pub fn drop_marker(drag: &Drag, tracks: &[i64], spot: MixSpot, fits: &Fits) -> M
     marker(&weighed, spot, false)
 }
 
+/// A note's flag on the night.
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteMark {
+    pub id: u32,
+    pub x: f32,
+    /// Not done yet.
+    pub open: bool,
+    /// Its text on hover, or "a note".
+    pub title: String,
+}
+
+/// The flags for `notes` on the night `laid`: each at its minute, kept
+/// inside the drawing however far past the night it was dropped.
+pub fn note_marks(notes: &[Note], laid: &Layout) -> Vec<NoteMark> {
+    notes
+        .iter()
+        .map(|note| NoteMark {
+            id: note.id,
+            x: laid.x_at(f64::from(note.minute) * 60.0).clamp(0.0, laid.width),
+            open: !note.done,
+            title: note.text.clone().unwrap_or_else(|| "a note".into()),
+        })
+        .collect()
+}
+
 /// How tall a transition's bar is.
 const BAR_H: f32 = 12.0;
 /// How far either side of a bar, over the blocks, it answers a click.
@@ -160,6 +185,9 @@ pub(super) fn Timeline(
     /// Stelly's picks far from the vibe, marked.
     #[props(default)]
     off_vibe: Vec<i64>,
+    /// The set's notes, flagged at their minutes.
+    #[props(default)]
+    notes: Vec<NoteMark>,
     /// Whether the curve's handles are drawn to drag.
     #[props(default)]
     shaping: bool,
@@ -410,6 +438,15 @@ pub(super) fn Timeline(
                     rect { class: "prep-bar-line {level_class(bar.level)}", x: "{bar.x}", y: "{PLOT_H - BAR_H}", width: "{BAR_W}", height: "{BAR_H}", rx: "1.5" }
                 }
             }
+            // The notes, flagged at the top.
+            for note in notes {
+                path {
+                    key: "note-{note.id}",
+                    class: if note.open { "prep-note open" } else { "prep-note done" },
+                    d: "M{note.x},0 L{note.x + 7.0},4 L{note.x},8 Z",
+                    title { "{note.title}" }
+                }
+            }
             // The curve and its handles.
             if !path.is_empty() {
                 path { class: "prep-curve", d: "{path}" }
@@ -573,5 +610,19 @@ mod tests {
         assert_eq!(fitted("Spirit Estuary", 20.0), "");
         assert_eq!(fitted("Spirit Estuary", 200.0), "Spirit Estuary");
         assert_eq!(fitted("Spirit Estuary", 48.0), "Spirit…");
+    }
+
+    #[test]
+    fn a_note_past_the_night_is_marked_at_its_edge() {
+        use stelly_core::sets::Note;
+        let doc = SetDoc { tracks: [1, 2].map(|id| SetTrack { id, open: true, ..SetTrack::default() }).to_vec(), lengths: vec![Some(240.0); 2], ..set() };
+        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), Zoom::Night, 1800.0);
+        let notes = [
+            Note { id: 1, minute: 30, text: Some("muddy".into()), done: false },
+            Note { id: 2, minute: 9_000, text: None, done: true },
+        ];
+        let marks = note_marks(&notes, &laid);
+        assert_eq!(marks[0], NoteMark { id: 1, x: laid.x_at(1800.0), open: true, title: "muddy".into() });
+        assert_eq!((marks[1].x, marks[1].open, marks[1].title.as_str()), (laid.width, false, "a note"));
     }
 }

@@ -2566,3 +2566,14 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 .prep-block.off-vibe { fill-opacity: 0.55; }
 .vibe-note { font-size: 12px; margin: 6px 0 0; }
+
+.prep-note.open { fill: var(--accent); }
+.prep-note.done { fill: var(--muted); opacity: .45; }
+.to-check-item { display: flex; flex-wrap: wrap; align-items: center; }
+.to-check-item .to-check-go { flex: 1 1 8em; width: auto; }
+.to-check-item .to-check-fix { flex-basis: 100%; }
+.to-check-note { min-height: 28px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.to-check-note:hover { background: var(--row-hover); color: inherit; }
+.to-check-done { margin-top: 6px; }
+.to-check-done-item .to-check-go { color: var(--muted); cursor: default; }
+@media (max-width: 900px) { .to-check-note { min-height: 44px; } }

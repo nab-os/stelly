@@ -10,7 +10,8 @@ use crate::ui::dj::{Tab, TAB};
 use dioxus::prelude::*;
 use stelly_core::api::{SetSummary, Unavailable, Unplayable};
 use stelly_core::checklist::{all_done, checklist};
-use stelly_core::sets::{outside_the_slot, risky_transitions, SetDoc};
+use stelly_core::listen::track_named;
+use stelly_core::sets::{open_notes, outside_the_slot, risky_transitions, SetDoc};
 
 /// A step of preparing a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -42,6 +43,8 @@ pub enum ToCheck {
     CantRender { track: i64, why: String },
     /// A render that failed naming no track, and what the server said.
     RenderFailed { why: String },
+    /// A note dropped at a minute of the set, not done yet.
+    Note { id: u32, minute: u32, text: Option<String> },
 }
 
 /// What is left to check in set `doc`, with its `summary` when there is
@@ -49,7 +52,7 @@ pub enum ToCheck {
 /// that can't play for a known reason, in row order; then the track of the
 /// set the render failed on otherwise, when the failure names one, or the
 /// failure itself when it names no track; then the tracks asked at a time
-/// outside its slot.
+/// outside its slot; then its open notes, by minute.
 pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
     let risky = risky_transitions(doc).into_iter().filter(|&(from, to)| !doc.is_fine(from, to)).map(|(from, to)| ToCheck::Risky { from, to });
     let unplayables = unplayables_in(doc, summary);
@@ -63,18 +66,14 @@ pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
         .map(|why| ToCheck::RenderFailed { why });
     let cant_play = unplayables.into_iter().map(ToCheck::CantPlay);
     let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
-    risky.chain(cant_play).chain(cant_render).chain(render_failed).chain(outside).collect()
+    let notes = open_notes(doc).into_iter().map(|note| ToCheck::Note { id: note.id, minute: note.minute, text: note.text.clone() });
+    risky.chain(cant_play).chain(cant_render).chain(render_failed).chain(outside).chain(notes).collect()
 }
 
 /// The track set `summary`'s render failure names, as the server words
 /// it, "track 7 has no mix analysis"; none when it names none.
 pub fn failed_track(summary: &SetSummary) -> Option<i64> {
-    let failed = summary.render_failed.as_deref()?;
-    failed.match_indices("track ").find_map(|(at, word)| {
-        let after = &failed[at + word.len()..];
-        let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
-        after[..digits].parse().ok()
-    })
+    track_named(summary.render_failed.as_deref()?)
 }
 
 /// The tracks of set `doc` that can't be fetched to render for a known
@@ -323,5 +322,29 @@ mod tests {
         assert!(!ready_done(Some(&ready), &outside));
         assert!(!step_done(Step::Ready, &doc, Some(&ready), &outside));
         assert!(!ready_done(None, &[]));
+    }
+
+    #[test]
+    fn open_notes_are_left_to_check_after_the_rest() {
+        use stelly_core::sets::Note;
+        let mut doc = night(&[0.2]);
+        doc.notes = vec![
+            Note { id: 1, minute: 40, text: Some("muddy".into()), done: false },
+            Note { id: 2, minute: 10, text: None, done: true },
+            Note { id: 3, minute: 5, text: None, done: false },
+        ];
+        assert_eq!(to_check(&doc, None), vec![
+            ToCheck::Risky { from: 1, to: 2 },
+            ToCheck::Note { id: 3, minute: 5, text: None },
+            ToCheck::Note { id: 1, minute: 40, text: Some("muddy".into()) },
+        ]);
+        let ready = SetSummary { tracks: 2, slot: doc.slot.clone(), render: Some(1.0), ..SetSummary::default() };
+        let calm = SetDoc { fine: vec![(1, 2)], ..doc.clone() };
+        let left = to_check(&calm, Some(&ready));
+        assert!(!step_done(Step::Check, &calm, Some(&ready), &left), "an open note keeps Check open");
+        assert!(!ready_done(Some(&ready), &left));
+        assert_eq!(landing(&calm, &left), Step::Check);
+        let noted = SetDoc { notes: vec![], ..calm };
+        assert!(step_done(Step::Check, &noted, Some(&ready), &to_check(&noted, Some(&ready))));
     }
 }

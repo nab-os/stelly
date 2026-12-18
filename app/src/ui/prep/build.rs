@@ -8,7 +8,7 @@
 
 use super::crate_panel::MyTracks;
 use super::layout::Zoom;
-use super::timeline::Timeline;
+use super::timeline::{note_marks, Timeline};
 use super::{draftable, use_night, NightScroll, PrepHead, Prepping, ZoomPicker};
 use dioxus::prelude::*;
 use std::collections::HashSet;
@@ -162,6 +162,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             picked: None,
                             curve: doc.curve.clone(),
                             unplayable: night.unplayable.clone(),
+                            notes: note_marks(&doc.notes, &night.laid),
                             shaping: false,
                             checking: true,
                         }

@@ -39,6 +39,7 @@ fn unshown(left: &[ToCheck], summary: &SetSummary) -> usize {
             ToCheck::CantPlay(_) => cant_play(summary) == 0,
             ToCheck::Outside { .. } => summary.outside == 0,
             ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. } => summary.render_failed.is_none(),
+            ToCheck::Note { .. } => true,
         })
         .count()
 }

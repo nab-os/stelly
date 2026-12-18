@@ -11,17 +11,31 @@
 use super::editor::{at_words, ChosenEditor};
 use super::layout::{focus_on, Bar, Focus, Zoom};
 use super::steps::{to_check, Step, ToCheck, STEP};
-use super::timeline::Timeline;
-use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
+use super::timeline::{note_marks, Timeline};
+use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, Prepping, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::api::SetVibe;
-use stelly_core::sets::{SetDoc, OFF_VIBE_BELOW};
+use stelly_core::sets::{Note, SetDoc, SetEdit, OFF_VIBE_BELOW};
+
+/// How long before a note, in seconds, listening to it starts from.
+#[allow(dead_code)] // wired in task 8
+pub const NOTE_LEAD: f64 = 10.0;
+
+/// The row of a night starting at `starts` that plays at `second`: the
+/// last to start by then, the first before the night starts; none for a
+/// night with no rows.
+pub fn row_at(starts: &[f64], second: f64) -> Option<usize> {
+    if starts.is_empty() {
+        return None;
+    }
+    Some(starts.iter().rposition(|start| *start <= second).unwrap_or(0))
+}
 
 /// What is left to check, in words: "«A» → «B» · risky", "«A» is no longer
-/// available", "«A» at 01:30 is outside the slot"; a track whose title is
+/// available", "«A» at 01:30 is outside the slot", "note at 23:40 · muddy"; a track whose title is
 /// not known yet is "track 9".
 pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackMeta>) -> String {
     let named = |id: i64| titles.get(&id).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {id}"));
@@ -31,6 +45,10 @@ pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackM
         ToCheck::Outside { track, minute } => format!("{} at {} is outside the slot", named(*track), at_words(doc, *minute)),
         ToCheck::CantRender { track, why } => format!("can't render: {}", why.replacen(&format!("track {track}"), &named(*track), 1)),
         ToCheck::RenderFailed { why } => format!("can't render: {why}"),
+        ToCheck::Note { minute, text, .. } => match text {
+            Some(text) => format!("note at {} · {text}", at_words(doc, *minute)),
+            None => format!("note at {}", at_words(doc, *minute)),
+        },
     }
 }
 
@@ -54,6 +72,8 @@ pub fn off_vibe_words(count: usize) -> Option<String> {
 #[component]
 pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let night = use_night(&doc, false);
+    let prepping = use_context::<Prepping>();
+    let mut show_done = use_signal(|| false);
     let zoom = night.zoom;
     let laid = &night.laid;
     let (id, revision, wanted) = (doc.id, doc.revision, doc.vibe.clone());
@@ -68,6 +88,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let off = off_vibe(&doc, &vibe.closeness);
     let vibe_note = vibe.said.clone().or_else(|| off_vibe_words(off.len()));
     let left = to_check(&doc, night.summary.as_ref());
+    let done_notes: Vec<Note> = doc.notes.iter().filter(|note| note.done).cloned().collect();
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     use_reveal(chosen.as_ref().map(|bar| bar.x));
@@ -93,6 +114,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             curve: doc.curve.clone(),
                             unplayable: night.unplayable.clone(),
                             off_vibe: off.clone(),
+                            notes: note_marks(&doc.notes, laid),
                             shaping: false,
                         }
                     }
@@ -118,16 +140,66 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         title: match &item {
                                             ToCheck::Outside { .. } => "change the slot in Brief, or the time it is asked at in My tracks",
                                             ToCheck::RenderFailed { .. } => "see why in Ready",
+                                            ToCheck::Note { .. } => "go to the track playing then",
                                             _ => "go to it on the night",
                                         },
                                         onclick: {
-                                            let (item, doc, bars) = (item.clone(), doc.clone(), laid.bars.clone());
-                                            move |_| go_to_item(&item, &doc, zoom, &bars)
+                                            let (item, doc, bars, starts) = (item.clone(), doc.clone(), laid.bars.clone(), night.starts.clone());
+                                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts)
                                         },
                                         "{to_check_words(&item, &doc, &night.titles)}"
                                     }
+                                    if let ToCheck::Note { id, .. } = &item {
+                                        {
+                                            let id = *id;
+                                            rsx! {
+                                                button {
+                                                    class: "to-check-note",
+                                                    title: "mark this note done",
+                                                    onclick: move |_| prepping.edit(SetEdit::NoteDone { id, done: true }),
+                                                    "done"
+                                                }
+                                                button {
+                                                    class: "to-check-note",
+                                                    title: "remove this note",
+                                                    onclick: move |_| prepping.edit(SetEdit::NoteRemove { id }),
+                                                    "×"
+                                                }
+                                            }
+                                        }
+                                    }
                                     // Where a suggested fix will go.
                                     div { class: "to-check-fix" }
+                                }
+                            }
+                        }
+                    }
+                    if !done_notes.is_empty() {
+                        button {
+                            class: "to-check-note to-check-done",
+                            onclick: move |_| show_done.set(!show_done()),
+                            {format!("{} {} done · {}", done_notes.len(), if done_notes.len() == 1 { "note" } else { "notes" }, if show_done() { "hide" } else { "show" })}
+                        }
+                        if show_done() {
+                            ul {
+                                for note in done_notes {
+                                    li { key: "{note.id}", class: "to-check-item to-check-done-item",
+                                        span { class: "to-check-go",
+                                            {to_check_words(&ToCheck::Note { id: note.id, minute: note.minute, text: note.text.clone() }, &doc, &night.titles)}
+                                        }
+                                        button {
+                                            class: "to-check-note",
+                                            title: "open this note again",
+                                            onclick: move |_| prepping.edit(SetEdit::NoteDone { id: note.id, done: false }),
+                                            "reopen"
+                                        }
+                                        button {
+                                            class: "to-check-note",
+                                            title: "remove this note",
+                                            onclick: move |_| prepping.edit(SetEdit::NoteRemove { id: note.id }),
+                                            "×"
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -144,8 +216,9 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 /// Goes to what is left to check, `item` of `doc`: a risky transition,
 /// chosen; a track that can't play or can't render, chosen to swap it, see `focus_on`; a
 /// track outside the slot, to Brief; a render that failed naming no track,
-/// to Ready, which says why.
-fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar]) {
+/// to Ready, which says why; a note, to the track playing at its minute,
+/// by the night's row `starts`, its card shown.
+fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64]) {
     let track = match item {
         ToCheck::Risky { to, .. } => return go_to(zoom, bars, *to),
         ToCheck::CantPlay(unplayable) => unplayable.track,
@@ -156,6 +229,12 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar]) {
         }
         ToCheck::RenderFailed { .. } => {
             *STEP.write() = Some(Step::Ready);
+            return;
+        }
+        ToCheck::Note { minute, .. } => {
+            let Some(row) = row_at(starts, f64::from(*minute) * 60.0).and_then(|at| doc.tracks.get(at)) else { return };
+            *BLOCK.write() = Some(row.id);
+            *CHOSEN.write() = None;
             return;
         }
     };
@@ -204,5 +283,16 @@ mod tests {
         let cant_render = ToCheck::CantRender { track: 2, why: "track 2 has no mix analysis".into() };
         assert_eq!(to_check_words(&cant_render, &doc, &titles), "can't render: «Tune» has no mix analysis");
         assert_eq!(to_check_words(&ToCheck::RenderFailed { why: "the disk is full".into() }, &doc, &titles), "can't render: the disk is full");
+    }
+
+    #[test]
+    fn a_note_says_when_it_is_and_what_it_says() {
+        let doc = super::super::tests::set(); // slot from 23:00
+        let titles = HashMap::new();
+        assert_eq!(to_check_words(&ToCheck::Note { id: 1, minute: 40, text: Some("muddy".into()) }, &doc, &titles), "note at 23:40 · muddy");
+        assert_eq!(to_check_words(&ToCheck::Note { id: 2, minute: 5, text: None }, &doc, &titles), "note at 23:05");
+        assert_eq!(row_at(&[0.0, 200.0, 400.0], 250.0), Some(1));
+        assert_eq!(row_at(&[0.0, 200.0], -1.0), Some(0));
+        assert_eq!(row_at(&[], 10.0), None);
     }
 }
