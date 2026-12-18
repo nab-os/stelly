@@ -139,7 +139,7 @@ fn Picker(group: u64, spot: Spot) -> Element {
     let title = |id: i64| known_title(player, id);
     let (heading, place) = headings(spot, &opened, title);
     rsx! {
-        PickBody { opened, heading, place, anchor, curve: None, put: Put::Queue { group, spot }, close: move |_| close_pickers() }
+        PickBody { opened, heading, place, anchor, curve: None, vibe_of: None, put: Put::Queue { group, spot }, close: move |_| close_pickers() }
     }
 }
 
@@ -147,7 +147,8 @@ fn Picker(group: u64, spot: Spot) -> Element {
 /// `opened`'s two tracks, and a search, any track not in `opened.except`
 /// handed to `chosen`. `anchor` is the track whose tempo the run plays at.
 /// `curve` is the set's energy curve at the spot: each candidate says where
-/// it sits against it, those near it first.
+/// it sits against it, those near it first. `vibe_of` is the set whose vibe
+/// breaks ties after that.
 #[component]
 pub fn SetPick(
     opened: Opening,
@@ -155,11 +156,12 @@ pub fn SetPick(
     place: String,
     anchor: Option<i64>,
     curve: Option<f32>,
+    #[props(default)] vibe_of: Option<i64>,
     chosen: EventHandler<Picked>,
     close: EventHandler<()>,
 ) -> Element {
     rsx! {
-        PickBody { opened, heading, place, anchor, curve, put: Put::Chosen(chosen), close }
+        PickBody { opened, heading, place, anchor, curve, vibe_of, put: Put::Chosen(chosen), close }
     }
 }
 
@@ -167,7 +169,7 @@ pub fn SetPick(
 /// `place`, each track picked going where `put` says; in a set, ranked
 /// against the `curve` there.
 #[component]
-fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>, curve: Option<f32>, put: Put, close: EventHandler<()>) -> Element {
+fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>, curve: Option<f32>, #[props(default)] vibe_of: Option<i64>, put: Put, close: EventHandler<()>) -> Element {
     let generator = use_context::<Generator>();
     use_previews();
     let mut query = use_signal(String::new);
@@ -185,6 +187,20 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
             searched(&asked, &text, anchor).await.map(Some)
         }
     }));
+
+    // How close each ranked track is to the set's vibe; empty when the set
+    // has none, or the server cannot say.
+    let mut vibed: Vec<i64> = Vec::new();
+    if let Some(Ok((list, _))) = &*ranked.read() {
+        vibed.extend(list.iter().map(|candidate| candidate.id));
+    }
+    let closeness = use_resource(use_reactive!(|vibed, vibe_of| async move {
+        match vibe_of {
+            Some(set) if !vibed.is_empty() => backend().set_vibe(set, Some(&vibed)).await.map(|vibe| vibe.closeness).unwrap_or_default(),
+            _ => HashMap::new(),
+        }
+    }));
+    let closeness: HashMap<i64, f32> = closeness.read().clone().unwrap_or_default();
 
     // How many ways lead on from each candidate listed, asked for those
     // listed only.
@@ -232,7 +248,7 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
                 Some(Ok((list, ends))) => {
                     let mut list: Vec<Candidate> = list.iter().cloned().map(row).collect();
                     if let Some(curve) = curve {
-                        by_curve(&mut list, curve, &opened);
+                        by_curve(&mut list, curve, &opened, &closeness);
                     }
                     rsx! {
                         ul { class: "mix-pick-list",
@@ -597,10 +613,21 @@ fn rated(bridge: Option<&MixBridge>, opened: &Opening) -> Level {
 }
 
 /// `list` by how it is rated, then with the tracks near the curve's energy
-/// `curve` first, each part in the order it was in, which is how well they
-/// mix. `opened` is the spot they are weighed for.
-fn by_curve(list: &mut [Candidate], curve: f32, opened: &Opening) {
-    list.sort_by_key(|candidate| (rated(candidate.bridge.as_ref(), opened), against_curve(candidate.energy, curve) != Some("near the curve")));
+/// `curve` first, then by the bridge's score in tenths, best first, then by
+/// how close each is to the set's vibe (`closeness`, the middle when
+/// unknown): a clearly better mix always comes before a closer vibe, which
+/// only breaks near-ties. The rest stay in the order they were in. `opened`
+/// is the spot they are weighed for.
+fn by_curve(list: &mut [Candidate], curve: f32, opened: &Opening, closeness: &HashMap<i64, f32>) {
+    let tenths = |candidate: &Candidate| candidate.bridge.as_ref().map_or(0, |bridge| (bridge.score * 10.0).round() as i64);
+    let close = |candidate: &Candidate| closeness.get(&candidate.id).copied().unwrap_or(0.5);
+    list.sort_by(|a, b| {
+        rated(a.bridge.as_ref(), opened)
+            .cmp(&rated(b.bridge.as_ref(), opened))
+            .then_with(|| (against_curve(a.energy, curve) != Some("near the curve")).cmp(&(against_curve(b.energy, curve) != Some("near the curve"))))
+            .then_with(|| tenths(b).cmp(&tenths(a)))
+            .then_with(|| close(b).total_cmp(&close(a)))
+    });
 }
 
 /// Why track `id` cannot go in the spot, weighed there as `bridge`; `None`
@@ -667,7 +694,7 @@ mod tests {
         let fits = MixBridge { track_id: 8, into: Some(MixWay { score: 0.4, ..way(8) }), out: Some(smooth), score: 0.5 };
         let candidate = |bridge: MixBridge| Candidate { id: bridge.track_id, track: None, camelot: None, bridge: Some(bridge), refused: None, energy: Some(0.5) };
         let mut list = vec![candidate(no_in), candidate(fits)];
-        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)));
+        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)), &HashMap::new());
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![8, 7]);
     }
 
@@ -714,15 +741,38 @@ mod tests {
         let bridge = |id: i64, score: f64| MixBridge { track_id: id, into: Some(MixWay { score, ..way(id) }), out: Some(MixWay { score, ..way(2) }), score };
         let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, 0.6)), refused: None, energy };
         let mut list = vec![candidate(1, Some(0.9)), candidate(2, Some(0.55)), candidate(3, None), candidate(4, Some(0.45))];
-        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)));
+        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)), &HashMap::new());
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 4, 1, 3]);
         // The rating comes first: near the curve does not lift a risky one
         // over one that mixes.
         let risky = Candidate { bridge: Some(bridge(5, 0.2)), ..candidate(5, Some(0.5)) };
         let ok = Candidate { bridge: Some(bridge(6, 0.4)), ..candidate(6, Some(0.9)) };
         let mut list = vec![risky, ok, candidate(7, Some(0.1))];
-        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)));
+        by_curve(&mut list, 0.5, &opened(Some(1), Some(2)), &HashMap::new());
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![7, 6, 5]);
+    }
+
+    /// After the rating and the curve, a clearly better bridge still comes
+    /// first; the vibe only orders bridges within a tenth of each other.
+    #[test]
+    fn a_sets_candidates_lean_to_the_vibe_after_the_rating_and_the_curve() {
+        let bridge = |id: i64, score: f64| MixBridge { track_id: id, into: Some(MixWay { score, ..way(id) }), out: Some(MixWay { score, ..way(2) }), score };
+        let candidate = |id: i64, energy: Option<f32>, score: f64| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, score)), refused: None, energy };
+        let ids = |list: &[Candidate]| list.iter().map(|c| c.id).collect::<Vec<_>>();
+        let both = opened(Some(1), Some(2));
+        let mut list = vec![candidate(1, Some(0.5), 0.6), candidate(2, Some(0.5), 0.6), candidate(3, Some(0.9), 0.6), candidate(4, Some(0.5), 0.6)];
+        let closeness = HashMap::from([(1, 0.2), (2, 0.9), (3, 1.0)]);
+        by_curve(&mut list, 0.5, &both, &closeness);
+        assert_eq!(ids(&list), vec![2, 4, 1, 3], "near the curve first, then closer to the vibe; unknown is the middle");
+        let mut list = vec![candidate(5, Some(0.5), 0.2), candidate(6, Some(0.5), 0.4)];
+        by_curve(&mut list, 0.5, &both, &HashMap::from([(5, 1.0), (6, 0.0)]));
+        assert_eq!(ids(&list), vec![6, 5], "the rating comes first");
+        let mut list = vec![candidate(7, Some(0.5), 0.7), candidate(8, Some(0.5), 0.9)];
+        by_curve(&mut list, 0.5, &both, &HashMap::from([(7, 1.0), (8, 0.0)]));
+        assert_eq!(ids(&list), vec![8, 7], "a clearly better bridge beats a closer vibe");
+        let mut list = vec![candidate(9, Some(0.5), 0.84), candidate(10, Some(0.5), 0.82)];
+        by_curve(&mut list, 0.5, &both, &HashMap::from([(9, 0.1), (10, 0.9)]));
+        assert_eq!(ids(&list), vec![10, 9], "near-equal bridges are ordered by the vibe");
     }
 
     #[test]

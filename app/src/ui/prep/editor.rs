@@ -311,6 +311,7 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 place,
                 anchor,
                 curve: curve_at_row(&doc, at),
+                vibe_of: doc.vibe.is_some().then_some(doc.id),
                 chosen: move |picked: Picked| {
                     swapping.set(false);
                     // Once in, the transition into the new track is chosen,
