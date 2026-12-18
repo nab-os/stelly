@@ -250,7 +250,8 @@ pub fn fill(mix: &Mix, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<M
 }
 
 /// `fill` over `among` alone, with the run's two ends: what a set's draft
-/// plans a stretch from, the tracks whose energy suits it there.
+/// plans a stretch from, the tracks whose energy suits it there. `like`
+/// leans the run towards the tracks it rates higher, see `liked`.
 pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64], like: Option<&dyn Fn(i64) -> f64>) -> Result<MixPlan, Refused> {
     let entries = subset(mix, among, &[ask.from, ask.to]);
     let like = like.map(|like| liked(&entries, like));
@@ -278,7 +279,9 @@ pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[
     Ok(wired(&entries, &plan))
 }
 
-/// stelly-mix's own: a like under this leaves the track out; mirrored, and pinned by the test below.
+/// stelly-mix's own: a like under this leaves the track out; mirrored. The
+/// test below (`a_like_at_the_floor_leaves_no_track_out`) only catches
+/// stelly-mix's floor rising above 0.6, not falling under it.
 /// Source: `LIKE_FLOOR` in stelly-mix/src/set.rs (the path-patched stelly-mix crate), private there.
 pub const LIKE_FLOOR: f64 = 0.6;
 /// stelly-mix's own: what a like adds to each step's score, times the like.
