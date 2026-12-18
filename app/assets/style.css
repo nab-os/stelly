@@ -2429,6 +2429,18 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
 .prep-undo + .prep-zoom { margin-left: 0; }
 
+/* Check: what is left to check beside the night, each a line to click to
+   go to it, with room under it for a suggested fix. */
+.to-check { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.to-check h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.to-check p { margin: 0; }
+.to-check ul { margin: 0; padding: 0; list-style: none; }
+.to-check-item { padding: 2px 0; border-bottom: 1px solid var(--row); }
+.to-check-go { display: block; width: 100%; min-height: 32px; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.to-check-go:hover { background: var(--row-hover); }
+.to-check-fix:empty { display: none; }
+.prep-card-yours { font-size: 12px; align-self: center; }
+
 /* The transition editor: the two waveforms with the ways as mix points on
    them, a colour a way, the chosen one bolder; the blend, hearing, swapping
    and locking under them. */
@@ -2462,7 +2474,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block-g { cursor: grab; }
 .prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
 .prep-block-g.landing { opacity: 0.6; }
-/* Where blocks don't move (Brief) or nothing is chosen by a click (Build). */
+/* Where blocks don't move and nothing is chosen by a click (Brief). */
 .prep-night.fixed .prep-block-g { cursor: default; }
 .prep-night.unchosen .prep-bar { cursor: default; }
 .prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }
@@ -2477,6 +2489,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
   .prep-card { flex-wrap: wrap; }
+  .to-check-go { min-height: 44px; }
 }
 
 /* Library, Sets: a set's line over its actions. */

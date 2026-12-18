@@ -12,10 +12,12 @@
 //! track is dragged from the crate or anywhere else, each gap between two
 //! blocks glows by how well the track goes in there, see `mix_drag`, and
 //! let go on one it goes in there. A step can keep its night from being
-//! moved or clicked into (`moving`, `choosing`): Brief's only shapes.
+//! moved or clicked into (`moving`, `choosing`): Brief's only shapes. A
+//! step with no editor of its own opens what a click chooses in Check
+//! (`checking`): Build's.
 
 use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
-use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
+use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
 use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
@@ -164,6 +166,10 @@ pub(super) fn Timeline(
     /// Whether a click chooses a transition or a block's card.
     #[props(default = true)]
     choosing: bool,
+    /// Whether what a click chooses opens in Check, from a step with no
+    /// editor of its own (Build).
+    #[props(default)]
+    checking: bool,
 ) -> Element {
     let prepping = use_context::<Prepping>();
     // The handle being dragged and the curve as it is dragged to, with
@@ -226,6 +232,9 @@ pub(super) fn Timeline(
             LetGo::Card => {
                 *BLOCK.write() = Some(track);
                 *CHOSEN.write() = None;
+                if checking {
+                    *STEP.write() = Some(Step::Check);
+                }
                 return;
             }
             LetGo::Move => {}
@@ -378,6 +387,10 @@ pub(super) fn Timeline(
                             *CHOSEN.write() = Some(to);
                             *BLOCK.write() = None;
                             *SWAPPED.write() = None;
+                            if checking {
+                                *STEP.write() = Some(Step::Check);
+                                super::reveal();
+                            }
                         }
                     },
                     title {

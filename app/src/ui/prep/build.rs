@@ -4,12 +4,12 @@
 //! done, what it kept, picked and took out, with undo. The night is shown
 //! under it with My tracks beside it, to drag onto it; a block dragged to
 //! a new time is asked to play there, and the night is built again around
-//! it.
+//! it. A click on a block or a transition opens it in Check.
 
 use super::crate_panel::MyTracks;
 use super::layout::Zoom;
 use super::timeline::Timeline;
-use super::{draftable, header_words, use_night, NightScroll, PrepHead, Prepping, ZOOMS};
+use super::{draftable, header_words, use_night, NightScroll, PrepHead, Prepping, ZoomPicker};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use stelly_core::sets::SetDoc;
@@ -80,7 +80,7 @@ pub struct Built {
 pub(super) fn BuildStep(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let night = use_night(&doc, false);
-    let (mut zoom, mut zoom_chosen) = (night.zoom, night.zoom_chosen);
+    let zoom = night.zoom;
     let drafting = (prepping.drafting)();
     let can_build = draftable(&doc);
     let summary = header_words(&doc, &night.starts, night.summary.as_ref().and_then(|set| set.render));
@@ -91,18 +91,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
             PrepHead {
                 doc: doc.clone(),
                 end: rsx! {
-                    div { class: "segmented prep-zoom",
-                        for (each, name) in ZOOMS {
-                            button {
-                                class: if zoom() == each { "active" } else { "" },
-                                onclick: move |_| {
-                                    zoom_chosen.set(true);
-                                    zoom.set(each);
-                                },
-                                "{name}"
-                            }
-                        }
-                    }
+                    ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
                 },
                 span { class: "prep-summary muted", "{summary}" }
             }
@@ -159,7 +148,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             curve: doc.curve.clone(),
                             unplayable: night.unplayable.clone(),
                             shaping: false,
-                            choosing: false,
+                            checking: true,
                         }
                     }
                 }

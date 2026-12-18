@@ -9,10 +9,11 @@
 //! a way in one colour and the chosen one drawn bolder. A click on one
 //! chooses it. Under the waveforms, the blend, to hear the transition, to
 //! swap the track coming in for another that goes between its neighbours,
-//! see `mix_pick`, and to lock it or leave it open to a new draft.
+//! see `mix_pick`, to call a risky one fine as is, and to make the track
+//! coming in the person's, when it is Stelly's pick, see `make_mine`.
 //!
 //! A track's card shows its cover, title and artist, its tempo, key and
-//! energy and when it plays, to remove it or lock it.
+//! energy and when it plays, to remove it or make it the person's.
 
 use super::layout::{clock, Bar};
 use super::Prepping;
@@ -26,6 +27,7 @@ use crate::ui::screens::use_mix_state;
 use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
 use crate::ui::Cover;
 use dioxus::prelude::*;
+use stelly_core::mixing::Level;
 use stelly_core::sets::{SetDoc, SetEdit};
 
 /// How many ways besides the chosen one are offered as mix points.
@@ -96,6 +98,40 @@ pub fn swap_edits(from: i64, to: i64, at: usize, after: Option<i64>, picked: Pic
     edits
 }
 
+/// The edits making Stelly's pick `track` of `doc` the person's, where it
+/// plays and as it mixes: asked to play at the minute it starts now, then
+/// the ways into and out of it, which the move drops, put back as they
+/// were. None when it is the person's already or not in the set.
+pub fn make_mine(doc: &SetDoc, track: i64) -> Vec<SetEdit> {
+    let Some(at) = doc.tracks.iter().position(|row| row.id == track) else { return Vec::new() };
+    if doc.is_mine(track) {
+        return Vec::new();
+    }
+    let start = stelly_core::sets::starts(doc).get(at).copied().unwrap_or(0.0);
+    let mut edits = vec![SetEdit::Move { track, to_minute: (start / 60.0).round() as u32 }];
+    let way_into = |to: i64| doc.plan.ways.iter().find(|way| way.to == to).cloned();
+    if let (Some(before), Some(way)) = (at.checked_sub(1).and_then(|before| doc.tracks.get(before)), way_into(track)) {
+        edits.push(SetEdit::Way { from: before.id, to: track, way });
+    }
+    if let Some(after) = doc.tracks.get(at + 1) {
+        if let Some(way) = way_into(after.id) {
+            edits.push(SetEdit::Way { from: track, to: after.id, way });
+        }
+    }
+    edits
+}
+
+/// The edit calling the transition `bar` of `doc` fine as is, for a risky
+/// one, or no longer, for one called so, whatever it is now.
+pub fn fine_edit(doc: &SetDoc, bar: &Bar) -> Option<SetEdit> {
+    let (from, to) = (bar.from, bar.to);
+    if doc.is_fine(from, to) {
+        Some(SetEdit::Fine { from, to, fine: false })
+    } else {
+        (bar.level == Level::Risky).then_some(SetEdit::Fine { from, to, fine: true })
+    }
+}
+
 /// The transition to choose once a swap for `track` settled as `doc`: the
 /// one into it when it went in, none when the swap was refused.
 pub fn swapped_in(doc: &SetDoc, track: i64) -> Option<i64> {
@@ -162,12 +198,14 @@ pub fn swap_note(title: &str, bars: &[Bar], track: i64) -> String {
 }
 
 /// The transition `bar` of `doc`, with its two waveforms, blend, hearing,
-/// swapping and locking; over it, what a swap just came to, `swapped`.
+/// swapping, fine as is and making the track coming in the person's; over
+/// it, what a swap just came to, `swapped`.
 #[component]
 pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String, next_title: Option<String>, swapped: Option<String>) -> Element {
     let prepping = use_context::<Prepping>();
     use_previews();
-    let Bar { from, to, level, why, .. } = bar;
+    let Bar { from, to, level, .. } = bar;
+    let why = bar.why.clone();
     let row = doc.tracks.iter().position(|row| row.id == from).unwrap_or(0);
     let tempo = run_first(&doc, row).filter(|first| *first != from);
     let chosen = doc.plan.ways.iter().find(|way| way.to == to).cloned();
@@ -182,7 +220,9 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
         Some(Ok(_)) => None,
     };
     let hint = ways_hint(asking, chosen.is_some(), offered.len());
-    let open = doc.tracks.iter().find(|row| row.id == to).is_some_and(|row| row.open);
+    let fine = fine_edit(&doc, &bar);
+    let called_fine = doc.is_fine(from, to);
+    let mine = make_mine(&doc, to);
     let mut swapping = use_signal(|| false);
     let why = why.map(|why| format!(": {why}")).unwrap_or_default();
 
@@ -236,11 +276,21 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 onclick: move |_| swapping.toggle(),
                 "swap the track…"
             }
-            button {
-                class: if open { "chip" } else { "chip active" },
-                title: if open { "open: a new draft may swap it. Click to lock it" } else { "locked: a new draft keeps it. Click to leave it open" },
-                onclick: move |_| prepping.edit(SetEdit::Lock { track: to, open: !open }),
-                if open { "open" } else { "locked" }
+            if let Some(edit) = fine {
+                button {
+                    class: if called_fine { "chip active" } else { "chip" },
+                    title: if called_fine { "called fine as is: not counted as risky. Click to count it again" } else { "it sounds fine to you: stop counting it as risky" },
+                    onclick: move |_| prepping.edit(edit.clone()),
+                    "fine as is"
+                }
+            }
+            if !mine.is_empty() {
+                button {
+                    class: "chip",
+                    title: "make it one of your tracks, where it plays and as it mixes: a new build keeps it",
+                    onclick: move |_| prepping.edits(mine.clone()),
+                    "make it mine"
+                }
             }
         }
         HearLine { to }
@@ -312,9 +362,10 @@ fn Waves(from: i64, to: i64, points: Vec<Point>) -> Element {
 }
 
 /// A track's card: cover, title and artist, tempo, key and energy, when it
-/// plays, and to remove it or lock it.
+/// plays, and to remove it; one of Stelly's picks, to make it the
+/// person's, see `make_mine`; theirs, saying so.
 #[component]
-pub(super) fn BlockCard(track: i64, open: bool, at: String, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
+pub(super) fn BlockCard(track: i64, mine: bool, at: String, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
     let prepping = use_context::<Prepping>();
     let (title, artist, image) = match &meta {
         Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
@@ -339,11 +390,20 @@ pub(super) fn BlockCard(track: i64, open: bool, at: String, meta: Option<TrackMe
                 }
             }
             div { class: "prep-card-actions",
-                button {
-                    class: if open { "chip" } else { "chip active" },
-                    title: if open { "open: a new draft may swap it. Click to lock it" } else { "locked: a new draft keeps it. Click to leave it open" },
-                    onclick: move |_| prepping.edit(SetEdit::Lock { track, open: !open }),
-                    if open { "open" } else { "locked" }
+                if mine {
+                    span { class: "muted prep-card-yours", title: "one of your tracks: a new build keeps it", "yours" }
+                } else {
+                    button {
+                        class: "chip",
+                        title: "make it one of your tracks, where it plays and as it mixes: a new build keeps it",
+                        onclick: move |_| {
+                            let edits = prepping.doc.peek().as_ref().map(|doc| make_mine(doc, track)).unwrap_or_default();
+                            if !edits.is_empty() {
+                                prepping.edits(edits);
+                            }
+                        },
+                        "make it mine"
+                    }
                 }
                 button {
                     class: "chip",
@@ -512,6 +572,36 @@ mod tests {
         assert_eq!(now, elsewhere, "the set as it is now, nothing merged");
         assert!(store.edits.borrow().is_empty());
         assert!(undo.is_empty(), "what came before the other edit is not restored");
+    }
+
+    #[test]
+    fn making_a_pick_mine_keeps_it_where_it_plays_and_how_it_mixes() {
+        let doc = three();
+        let start = (stelly_core::sets::starts(&doc)[1] / 60.0).round() as u32;
+        let edits = make_mine(&doc, 2);
+        assert_eq!(edits[0], SetEdit::Move { track: 2, to_minute: start });
+        let mut mine = doc.clone();
+        for edit in edits {
+            mine.apply(edit).unwrap();
+        }
+        assert_eq!(mine.plan.ways, doc.plan.ways, "the ways in and out are put back, blend and all");
+        assert!(mine.is_mine(2));
+        assert_eq!(mine.crate_tracks, vec![stelly_core::sets::CrateEntry { track: 2, anchor: Some(start) }]);
+        assert!(make_mine(&mine, 2).is_empty(), "mine already");
+        assert!(make_mine(&doc, 9).is_empty(), "not in the set");
+    }
+
+    #[test]
+    fn a_risky_transition_can_be_called_fine_and_back() {
+        use stelly_core::mixing::Level;
+        let mut doc = three();
+        doc.plan.ways[1].score = 0.2;
+        let bar = |level| Bar { from: 2, to: 3, x: 0.0, level, why: None, seam: false, fine: false };
+        assert_eq!(fine_edit(&doc, &bar(Level::Smooth)), None);
+        let edit = fine_edit(&doc, &bar(Level::Risky)).unwrap();
+        assert_eq!(edit, SetEdit::Fine { from: 2, to: 3, fine: true });
+        doc.apply(edit).unwrap();
+        assert_eq!(fine_edit(&doc, &bar(Level::Risky)), Some(SetEdit::Fine { from: 2, to: 3, fine: false }));
     }
 
     #[test]

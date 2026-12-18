@@ -3,7 +3,8 @@
 //! against the clock, see `timeline`, under a header that sums it up
 //! ("23:00–02:00 · 41 tracks"), the risky transitions counted with ‹ ›
 //! to step through them, *Draft the set* or *Draft again*, and the zoom.
-//! Brief and Build have views of their own, see `brief` and `build`.
+//! Brief, Build and Check have views of their own, see `brief`, `build`
+//! and `check`.
 //! Under the timeline, the
 //! transition chosen on it; beside it, the set's crate. A set without a
 //! slot, a former saved mix, counts from 0:00 and has no curve to draft to
@@ -19,6 +20,7 @@
 
 mod brief;
 mod build;
+mod check;
 mod crate_panel;
 mod editor;
 pub mod layout;
@@ -615,9 +617,9 @@ pub fn use_prepping() -> Prepping {
     prepping
 }
 
-/// Prep: the open set at the step chosen, Brief's and Build's own views,
-/// see `brief` and `build`, or the whole night for the steps not yet given
-/// one. Shown only with a set
+/// Prep: the open set at the step chosen, Brief's, Build's and Check's own
+/// views, see `brief`, `build` and `check`, or the whole night for the step
+/// not yet given one. Shown only with a set
 /// open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
@@ -627,6 +629,7 @@ pub fn Prep() -> Element {
         Some(doc) if Some(doc.id) == open => match STEP() {
             Some(Step::Brief) => rsx! { brief::BriefStep { doc } },
             Some(Step::Build) => rsx! { build::BuildStep { doc } },
+            Some(Step::Check) => rsx! { check::CheckStep { doc } },
             _ => rsx! { Night { doc } },
         },
         _ => rsx! {
@@ -661,17 +664,6 @@ pub(super) struct NightData {
     pub summary: Option<SetSummary>,
     /// The tracks that can't be fetched to render, in row order.
     pub unplayable: Vec<i64>,
-}
-
-impl NightData {
-    pub fn brief(&self, id: i64) -> Option<&MixBrief> {
-        self.briefs.iter().find(|brief| brief.track_id == id)
-    }
-
-    /// A track's title, "…" until it is known.
-    pub fn title(&self, id: i64) -> String {
-        self.titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into())
-    }
 }
 
 /// The open set `doc`'s night, for any step that shows it: its tracks'
@@ -747,6 +739,95 @@ pub(super) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> E
     }
 }
 
+/// The zooms of a step's night, `zoom`; choosing one is kept, see
+/// `use_night`.
+#[component]
+pub(super) fn ZoomPicker(zoom: Signal<Zoom>, zoom_chosen: Signal<bool>) -> Element {
+    let (mut zoom, mut zoom_chosen) = (zoom, zoom_chosen);
+    rsx! {
+        div { class: "segmented prep-zoom",
+            for (each, name) in ZOOMS {
+                button {
+                    class: if zoom() == each { "active" } else { "" },
+                    onclick: move |_| {
+                        zoom_chosen.set(true);
+                        zoom.set(each);
+                    },
+                    "{name}"
+                }
+            }
+        }
+    }
+}
+
+/// Chooses the transition into `to` from elsewhere than the timeline, as
+/// `choose` does; on a night at `zoom` whose transitions `bars` run
+/// together, an hour at a time first, so it can be told apart.
+pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], to: i64) {
+    let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
+    if *zoom.peek() == Zoom::Night && crowded {
+        zoom.set(Zoom::Minutes(60));
+    }
+    choose(to);
+}
+
+/// How many transitions of `bars` are risky, with ‹ › to step through
+/// them, each chosen in turn, see `go_to`; nothing while none are.
+#[component]
+pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>) -> Element {
+    let Some(risky) = risky_words(&bars) else { return rsx! {} };
+    let step = move |bars: &[Bar], forward: bool| {
+        if let Some(to) = step_risky(bars, CHOSEN(), forward) {
+            go_to(zoom, bars, to);
+        }
+    };
+    rsx! {
+        span { class: "prep-risky",
+            button {
+                class: "chip prep-risky-step",
+                title: "the risky transition before",
+                onclick: {
+                    let bars = bars.clone();
+                    move |_| step(&bars, false)
+                },
+                "‹"
+            }
+            button {
+                class: "chip prep-risky-count",
+                title: "go to the next risky transition",
+                onclick: {
+                    let bars = bars.clone();
+                    move |_| step(&bars, true)
+                },
+                "{risky}"
+            }
+            button {
+                class: "chip prep-risky-step",
+                title: "the next risky transition",
+                onclick: move |_| step(&bars, true),
+                "›"
+            }
+        }
+    }
+}
+
+/// Once the chosen transition is laid out at `chosen_x` where it is asked
+/// to be shown, see `reveal`, scrolls the timeline to have it in the
+/// middle, once an ask.
+pub(super) fn use_reveal(chosen_x: Option<f32>) {
+    let asked = REVEAL();
+    use_effect(use_reactive!(|chosen_x, asked| {
+        let tried = *REVEALED.peek();
+        if asked == tried {
+            return;
+        }
+        *REVEALED.write() = asked;
+        if let Some(x) = to_reveal(chosen_x, asked, tried) {
+            document::eval(&format!("const s = document.querySelector('.prep-scroll'); if (s) s.scrollTo({{ left: {x} - s.clientWidth / 2, behavior: 'smooth' }});"));
+        }
+    }));
+}
+
 /// The head of every step: the set's name, what the step puts beside it,
 /// undo, then `end`; and under it what Prep last said.
 #[component]
@@ -780,7 +861,7 @@ fn Night(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
     let mut giving = use_signal(|| false);
     let night = use_night(&doc, false);
-    let (mut zoom, mut zoom_chosen) = (night.zoom, night.zoom_chosen);
+    let zoom = night.zoom;
     let (titles, starts, laid, unplayable) = (&night.titles, &night.starts, &night.laid, &night.unplayable);
 
     // A line at the clock time, while the night is on and this set is the
@@ -813,96 +894,20 @@ fn Night(doc: SetDoc) -> Element {
 
     let drafting = (prepping.drafting)();
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
-    let title = |id: i64| night.title(id);
-    // The card of the track clicked, while it is still in the set.
+    // The track clicked, while it is still in the set.
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
-    let card = picked.and_then(|id| {
-        let row = doc.tracks.iter().position(|row| row.id == id)?;
-        let at = editor::at_words(&doc, (starts.get(row).copied().unwrap_or(0.0) / 60.0).round() as u32);
-        Some((id, doc.tracks[row].open, at, titles.get(&id).cloned(), night.brief(id).cloned()))
-    });
-    // What a swap just came to, while the track it put in is chosen.
-    let swapped_note = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| editor::swap_note(&title(track), &laid.bars, track));
 
-    // Stepping to a risky transition chooses it; on a night whose
-    // transitions run together, an hour at a time, so it can be told apart.
-    let crowded = laid.bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
-    let mut go_to = move |to: i64| {
-        if zoom() == Zoom::Night && crowded {
-            zoom.set(Zoom::Minutes(60));
-        }
-        choose(to);
-    };
-    let mut step = move |bars: &[Bar], forward: bool| {
-        if let Some(to) = step_risky(bars, CHOSEN(), forward) {
-            go_to(to);
-        }
-    };
-    // Once the chosen transition is laid out where it is asked to be shown,
-    // the timeline is scrolled to have it in the middle, once an ask.
-    let chosen_x = chosen.as_ref().map(|bar| bar.x);
-    let asked = REVEAL();
-    use_effect(use_reactive!(|chosen_x, asked| {
-        let tried = *REVEALED.peek();
-        if asked == tried {
-            return;
-        }
-        *REVEALED.write() = asked;
-        if let Some(x) = to_reveal(chosen_x, asked, tried) {
-            document::eval(&format!("const s = document.querySelector('.prep-scroll'); if (s) s.scrollTo({{ left: {x} - s.clientWidth / 2, behavior: 'smooth' }});"));
-        }
-    }));
+    use_reveal(chosen.as_ref().map(|bar| bar.x));
 
     rsx! {
         div { class: "prep",
             PrepHead {
                 doc: doc.clone(),
                 end: rsx! {
-                    div { class: "segmented prep-zoom",
-                        for (each, name) in ZOOMS {
-                            button {
-                                class: if zoom() == each { "active" } else { "" },
-                                onclick: move |_| {
-                                    zoom_chosen.set(true);
-                                    zoom.set(each);
-                                },
-                                "{name}"
-                            }
-                        }
-                    }
+                    ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
                 },
                 span { class: "prep-summary muted", "{summary}" }
-                if let Some(risky) = risky_words(&laid.bars) {
-                    span { class: "prep-risky",
-                        button {
-                            class: "chip prep-risky-step",
-                            title: "the risky transition before",
-                            onclick: {
-                                let bars = laid.bars.clone();
-                                move |_| step(&bars, false)
-                            },
-                            "‹"
-                        }
-                        button {
-                            class: "chip prep-risky-count",
-                            title: "go to the next risky transition",
-                            onclick: {
-                                let bars = laid.bars.clone();
-                                move |_| step(&bars, true)
-                            },
-                            "{risky}"
-                        }
-                        button {
-                            class: "chip prep-risky-step",
-                            title: "the next risky transition",
-                            onclick: {
-                                let bars = laid.bars.clone();
-                                move |_| step(&bars, true)
-                            },
-                            "›"
-                        }
-                    }
-                }
+                RiskyStepper { bars: laid.bars.clone(), zoom }
                 if doc.slot.is_some() {
                     button {
                         class: "chip primary prep-draft",
@@ -943,8 +948,9 @@ fn Night(doc: SetDoc) -> Element {
                         title: "choose it on the timeline, to swap it",
                         onclick: {
                             let doc = doc.clone();
+                            let bars = laid.bars.clone();
                             move |_| match layout::focus_on(&doc, track) {
-                                layout::Focus::Transition(to) => go_to(to),
+                                layout::Focus::Transition(to) => go_to(zoom, &bars, to),
                                 layout::Focus::Card(track) => *BLOCK.write() = Some(track),
                                 layout::Focus::Nothing => {}
                             }
@@ -962,22 +968,13 @@ fn Night(doc: SetDoc) -> Element {
                     }
                     // The editor of the chosen transition, or the card of
                     // the track clicked.
-                    div { class: "prep-editor",
-                        if let Some((track, open, at, meta, brief)) = card {
-                            editor::BlockCard { key: "{track}", track, open, at, meta, brief }
-                        } else if let Some(bar) = chosen {
-                            editor::Editor {
-                                swapped: swapped_note,
-                                key: "{bar.from}-{bar.to}",
-                                from_title: title(bar.from),
-                                to_title: title(bar.to),
-                                next_title: doc.tracks.iter().position(|row| row.id == bar.to).and_then(|at| doc.tracks.get(at + 1)).map(|row| title(row.id)),
-                                bar,
-                                doc: doc.clone(),
-                            }
-                        } else {
-                            p { class: "muted", "{editor_hint(&doc)}" }
-                        }
+                    check::ChosenEditor {
+                        doc: doc.clone(),
+                        bars: laid.bars.clone(),
+                        starts: starts.clone(),
+                        titles: titles.clone(),
+                        briefs: night.briefs.clone(),
+                        hint: editor_hint(&doc),
                     }
                 }
                 aside { class: "prep-crate",
