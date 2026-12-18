@@ -400,9 +400,10 @@ impl Prepping {
     }
 
     /// Drafts the open set again, following the draft until it is done; the
-    /// set before it is one undo step.
+    /// set before it is one undo step. Followed outside the step that asked,
+    /// which may be left while it runs.
     pub fn draft(self) {
-        spawn(async move {
+        spawn_forever(async move {
             let Some(doc) = self.doc.peek().clone() else { return };
             let started = backend().draft(doc.id, doc.revision).await;
             if matches!(started, Ok(None)) {
@@ -418,7 +419,7 @@ impl Prepping {
     /// two one undo step: see `edit_then_draft`.
     pub fn edit_then_draft(self, edit: SetEdit) {
         let mut this = self;
-        spawn(async move {
+        spawn_forever(async move {
             let saving = SAVING.lock().await;
             let Some(doc) = this.doc.peek().clone() else { return };
             let mut undo = undo_of(doc.id);
@@ -438,7 +439,7 @@ impl Prepping {
     /// Stops the open set's draft, if one runs.
     pub fn stop_draft(self) {
         let mut said = self.said;
-        spawn(async move {
+        spawn_forever(async move {
             let Some(id) = self.doc.peek().as_ref().map(|doc| doc.id) else { return };
             if let Err(err) = stop_draft(backend(), id).await {
                 said.set(Some(format!("{err:#}")));
