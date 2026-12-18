@@ -104,13 +104,18 @@ pub fn shows_dots(s: &SetSummary) -> bool {
 
 /// What a row says after its dots: the words of the first check of set
 /// `s` not done, a track that can't play by its title when `named` and
-/// the rendering by where it is ready to, "rendered to 23:10"; "ready" when
-/// all are done. Whether every track plays waits on the render, so is not
-/// what is said while it renders.
+/// the rendering by where it is ready to, "rendered to 23:10"; its open
+/// notes when all are done but those, "2 open notes"; "ready" when all are
+/// done and no note is open. Whether every track plays waits on the render,
+/// so is not what is said while it renders.
 pub fn left_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
     let items = checklist(s);
     if all_done(&items) {
-        return "ready".to_string();
+        return match s.open_notes {
+            0 => "ready".to_string(),
+            1 => "1 open note".to_string(),
+            n => format!("{n} open notes"),
+        };
     }
     let Some(item) = items.iter().find(|item| matches!(item.mark, Mark::Todo) || (item.mark == Mark::Waiting && item.check != Check::CantPlay)) else {
         return items.iter().find(|item| item.mark != Mark::Done).map_or_else(String::new, |item| item.words.clone());
@@ -1209,6 +1214,10 @@ mod tests {
         let ready = SetSummary { slot: Some(slot(None, "23:00", "02:00")), tracks: 40, seconds: 3.0 * 3600.0, render: Some(1.0), ..Default::default() };
         assert_eq!(left_words(&ready, None), "ready");
         assert!(shows_dots(&ready));
+        assert_eq!(left_words(&SetSummary { open_notes: 1, ..ready.clone() }, None), "1 open note", "not ready while a note is open");
+        assert_eq!(left_words(&SetSummary { open_notes: 3, ..ready.clone() }, None), "3 open notes");
+        assert_eq!(left_words(&SetSummary { open_notes: 3, risky: 4, ..ready.clone() }, None), "4 risky", "the checklist first");
+        assert_eq!(start_label(&SetSummary { open_notes: 3, ..ready.clone() }, None), start_label(&ready, None), "Live's label as it was");
         assert_eq!(left_words(&SetSummary { risky: 4, ..ready.clone() }, None), "4 risky");
         let gone = SetSummary { unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }), ..ready.clone() };
         let named = ("Fascinating".to_string(), "Someone".to_string());

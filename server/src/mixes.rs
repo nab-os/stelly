@@ -23,7 +23,7 @@
 use anyhow::{Context, Result};
 use diesel::prelude::*;
 use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
-use stelly_core::sets::{fit, outside_the_slot, played_seconds, risky_transitions, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{fit, open_notes, outside_the_slot, played_seconds, risky_transitions, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -341,6 +341,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         short_by,
         over_by,
         outside: outside_the_slot(doc).len(),
+        open_notes: open_notes(doc).len(),
         created_at: doc.created_at,
     }
 }
@@ -622,6 +623,22 @@ mod tests {
         edit_set(conn, 1, made.id, doc.revision, SetEdit::Slot { slot: Some(slot) }, &NoPlanning).unwrap();
         assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().outside, 1);
         assert_eq!(sets(conn, 1, NOW).unwrap()[0].outside, 1, "the list says the same");
+    }
+
+    /// The set's open notes are counted in the summary, a note done no more.
+    #[test]
+    fn a_sets_summary_counts_its_open_notes() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let doc = set_tracks(conn, made.id, &[4, 5, 6]);
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().open_notes, 0);
+        let Saved::Done(doc) = edit_set(conn, 1, made.id, doc.revision, SetEdit::NoteAdd { minute: 3, text: None }, &NoPlanning).unwrap() else { panic!("stale") };
+        let Saved::Done(doc) = edit_set(conn, 1, made.id, doc.revision, SetEdit::NoteAdd { minute: 9, text: Some("muddy".into()) }, &NoPlanning).unwrap() else { panic!("stale") };
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().open_notes, 2);
+        let id = doc.notes[0].id;
+        edit_set(conn, 1, made.id, doc.revision, SetEdit::NoteDone { id, done: true }, &NoPlanning).unwrap();
+        assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().open_notes, 1);
+        assert_eq!(sets(conn, 1, NOW).unwrap()[0].open_notes, 1, "the list says the same");
     }
 
     /// A whole document saved, as a draft saves one, keeps only the fine
