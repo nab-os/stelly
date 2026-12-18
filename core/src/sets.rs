@@ -379,7 +379,7 @@ impl SetDoc {
             }
             SetEdit::CrateAdd { track, anchor } => {
                 if self.crate_tracks.iter().any(|entry| entry.track == track) {
-                    return Err("already in the crate");
+                    return Err("already in My tracks");
                 }
                 self.crate_tracks.push(CrateEntry { track, anchor });
             }
@@ -387,11 +387,11 @@ impl SetDoc {
                 let before = self.crate_tracks.len();
                 self.crate_tracks.retain(|entry| entry.track != track);
                 if self.crate_tracks.len() == before {
-                    return Err("not in the crate");
+                    return Err("not in My tracks");
                 }
             }
             SetEdit::CratePin { track, anchor } => {
-                let entry = self.crate_tracks.iter_mut().find(|entry| entry.track == track).ok_or("not in the crate")?;
+                let entry = self.crate_tracks.iter_mut().find(|entry| entry.track == track).ok_or("not in My tracks")?;
                 entry.anchor = anchor;
                 if let Some(row) = self.tracks.iter_mut().find(|row| row.id == track) {
                     row.asked_at = anchor;
@@ -967,6 +967,15 @@ mod tests {
         assert!(set.plan.ways.is_empty(), "the ways into and out of it are dropped");
         assert_eq!(set.apply(SetEdit::Move { track: 9, to_minute: 5 }), Err("not in the set"));
         assert_eq!(set.revision, 1, "a refused edit changes nothing");
+    }
+
+    #[test]
+    fn my_tracks_refusals_say_my_tracks() {
+        let mut set = doc(&[1, 2]);
+        set.apply(SetEdit::CrateAdd { track: 5, anchor: None }).unwrap();
+        assert_eq!(set.apply(SetEdit::CrateAdd { track: 5, anchor: None }), Err("already in My tracks"));
+        assert_eq!(set.apply(SetEdit::CrateRemove { track: 9 }), Err("not in My tracks"));
+        assert_eq!(set.apply(SetEdit::CratePin { track: 9, anchor: None }), Err("not in My tracks"));
     }
 
     #[test]

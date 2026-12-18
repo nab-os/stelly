@@ -727,7 +727,7 @@ fn CrateItem(track: RemoteTrack) -> Element {
                 }
                 menu.set(None);
             },
-            if kept { "Out of the crate" } else { "To the crate" }
+            if kept { "Out of My tracks" } else { "To My tracks" }
         }
     }
 }
