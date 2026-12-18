@@ -2421,6 +2421,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .brief-hint { font-size: 12px; }
 .brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .brief-warning p { flex-basis: 100%; color: #e0af68; font-size: 13px; }
+
+/* Build: the build button with what it says beside it, and what the last
+   build changed, with undo. */
+.build-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.build-hint { font-size: 12px; }
+.build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
 .prep-undo + .prep-zoom { margin-left: 0; }
 
 /* The transition editor: the two waveforms with the ways as mix points on
@@ -2456,6 +2462,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block-g { cursor: grab; }
 .prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
 .prep-block-g.landing { opacity: 0.6; }
+/* Where blocks don't move (Brief) or nothing is chosen by a click (Build). */
+.prep-night.fixed .prep-block-g { cursor: default; }
+.prep-night.unchosen .prep-bar { cursor: default; }
 .prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }
 .prep-gap rect { fill: currentColor; fill-opacity: 0.3; stroke: currentColor; stroke-width: 1; }
 .prep-gap.drop-gap.target { transform: none; }

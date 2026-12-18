@@ -2,8 +2,9 @@
 //! see `steps`: the open set's night laid out
 //! against the clock, see `timeline`, under a header that sums it up
 //! ("23:00–02:00 · 41 tracks"), the risky transitions counted with ‹ ›
-//! to step through them, its shape, *Draft the set* or *Draft again* and
-//! *crate only*, and the zoom. Under the timeline, the
+//! to step through them, *Draft the set* or *Draft again*, and the zoom.
+//! Brief and Build have views of their own, see `brief` and `build`.
+//! Under the timeline, the
 //! transition chosen on it; beside it, the set's crate. A set without a
 //! slot, a former saved mix, counts from 0:00 and has no curve to draft to
 //! until it is given one.
@@ -17,6 +18,7 @@
 //! app and a fake in the tests.
 
 mod brief;
+mod build;
 mod crate_panel;
 mod editor;
 pub mod layout;
@@ -32,7 +34,7 @@ use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
-use layout::{clock, first_zoom, layout, shape_of, step_risky, Bar, Zoom, BARS_APART};
+use layout::{clock, first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
 use stelly_core::api::SetSummary;
 use stelly_core::mixing::Level;
@@ -185,19 +187,13 @@ pub async fn send<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result
     })
 }
 
-/// Gives the set a new curve and, once that is saved, drafts it again to
-/// follow it; a set changed meanwhile is reloaded and not drafted.
-pub async fn reshape<S: SetStore>(store: &S, doc: &SetDoc, curve: Curve) -> Result<(SetDoc, Option<&'static str>)> {
-    edit_then_draft(store, doc, SetEdit::Curve { curve: Some(curve) }).await
-}
-
 /// Whether the set has what a draft needs, a slot and a curve.
 pub fn draftable(doc: &SetDoc) -> bool {
     doc.slot.is_some() && doc.curve.is_some()
 }
 
 /// Makes `edit` and, once it is saved, drafts the set again around it, as
-/// a curve reshaped or a track moved to a time asks; a set changed
+/// a track moved to a time asks; a set changed
 /// meanwhile is reloaded and not drafted, nor one with no slot to draft.
 pub async fn edit_then_draft<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result<(SetDoc, Option<&'static str>)> {
     let (doc, said) = send(store, doc, edit).await?;
@@ -326,6 +322,8 @@ pub struct Prepping {
     pub summary: Signal<Option<SetSummary>>,
     /// Whether the open set's summary has been asked for, answered or not.
     pub summary_in: Signal<bool>,
+    /// The last draft that ended with the set drafted, and what it changed.
+    pub built: Signal<Option<build::Built>>,
 }
 
 /// The open set's undo, taken out to be changed across an edit.
@@ -418,14 +416,8 @@ impl Prepping {
                 undo.push(doc.clone());
                 keep_undo(doc.id, undo);
             }
-            self.follow(doc.id, started).await;
+            self.follow(doc, started).await;
         });
-    }
-
-    /// Gives the open set a new curve, then drafts it to follow it, the two
-    /// one undo step.
-    pub fn reshape(self, curve: Curve) {
-        self.edit_then_draft(SetEdit::Curve { curve: Some(curve) });
     }
 
     /// Makes `edit` to the open set, then drafts it again around it, the
@@ -438,13 +430,13 @@ impl Prepping {
             let mut undo = undo_of(doc.id);
             let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
             keep_undo(doc.id, undo);
-            let reshaped = said.is_none() && draftable(&now);
+            let redraft = said.is_none() && draftable(&now);
             let (id, revision) = (now.id, now.revision);
             this.settle(now, said);
             drop(saving);
-            if reshaped {
+            if redraft {
                 let started = backend().draft(id, revision).await;
-                this.follow(id, started).await;
+                this.follow(doc, started).await;
             }
         });
     }
@@ -460,7 +452,10 @@ impl Prepping {
         });
     }
 
-    async fn follow(mut self, id: i64, started: Result<Option<SetDoc>>) {
+    /// Follows the draft started of the set that was `before` it, or before
+    /// the edit it drafts around; once drafted, notes what it changed.
+    async fn follow(mut self, before: SetDoc, started: Result<Option<SetDoc>>) {
+        let id = before.id;
         match started {
             Err(err) => {
                 self.said.set(Some(format!("{err:#}")));
@@ -480,11 +475,17 @@ impl Prepping {
         let mut drafting = self.drafting;
         let drafted = follow_draft(backend(), id, |done| drafting.set(Some(done))).await;
         self.drafting.set(None);
+        let built = matches!(drafted, Ok(Some(_)));
         let mut undo = undo_of(id);
         let drafted = finish_draft(backend(), id, drafted, &mut undo).await;
         keep_undo(id, undo);
         match drafted {
-            Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => self.doc.set(Some(doc)),
+            Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => {
+                if built {
+                    self.built.set(Some(build::Built { id, revision: doc.revision, changed: build::what_changed(&before, &doc) }));
+                }
+                self.doc.set(Some(doc));
+            }
             Ok(_) => {}
             Err(err) => self.said.set(Some(format!("{err:#}"))),
         }
@@ -540,7 +541,8 @@ pub fn use_prepping() -> Prepping {
     let drafting = use_signal(|| None::<f32>);
     let summary = use_signal(|| None::<SetSummary>);
     let summary_in = use_signal(|| false);
-    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_in });
+    let built = use_signal(|| None::<build::Built>);
+    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_in, built });
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
@@ -613,8 +615,9 @@ pub fn use_prepping() -> Prepping {
     prepping
 }
 
-/// Prep: the open set at the step chosen, Brief's own view, see `brief`, or
-/// the whole night for the steps not yet given one. Shown only with a set
+/// Prep: the open set at the step chosen, Brief's and Build's own views,
+/// see `brief` and `build`, or the whole night for the steps not yet given
+/// one. Shown only with a set
 /// open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
@@ -623,6 +626,7 @@ pub fn Prep() -> Element {
     match doc() {
         Some(doc) if Some(doc.id) == open => match STEP() {
             Some(Step::Brief) => rsx! { brief::BriefStep { doc } },
+            Some(Step::Build) => rsx! { build::BuildStep { doc } },
             _ => rsx! { Night { doc } },
         },
         _ => rsx! {
@@ -674,8 +678,9 @@ impl NightData {
 /// energy, key and titles, asked for, when each starts, and the night laid
 /// out at the zoom chosen and the width measured, which on a phone, for a
 /// night whose bars would run together, opens an hour at a time until a
-/// zoom is chosen; with its summary and the tracks that can't play.
-pub(super) fn use_night(doc: &SetDoc) -> NightData {
+/// zoom is chosen, unless the step keeps the `whole_night` in view; with
+/// its summary and the tracks that can't play.
+pub(super) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
     let prepping = use_context::<Prepping>();
     let mut zoom = use_signal(|| Zoom::Night);
     let zoom_chosen = use_signal(|| false);
@@ -697,9 +702,9 @@ pub(super) fn use_night(doc: &SetDoc) -> NightData {
     let laid = layout(doc, &starts, &energy, zoom(), width());
     // On a phone, a night whose bars would run together opens an hour at
     // a time, once the timeline's width is known, until a zoom is chosen.
-    let opens_on = (zoom() == Zoom::Night && width() != FIRST_WIDTH).then(|| first_zoom(&laid.bars, width()));
-    use_effect(use_reactive!(|opens_on| {
-        if let Some(first) = opens_on.filter(|first| *first != Zoom::Night) {
+    let opening = opens_on(whole_night, zoom(), width(), &laid.bars);
+    use_effect(use_reactive!(|opening| {
+        if let Some(first) = opening {
             if !*zoom_chosen.peek() {
                 zoom.set(first);
             }
@@ -709,6 +714,17 @@ pub(super) fn use_night(doc: &SetDoc) -> NightData {
     let summary = (prepping.summary)().filter(|summary| summary.id == doc.id);
     let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
     NightData { briefs, titles, names, starts, laid, zoom, zoom_chosen, width, summary, unplayable }
+}
+
+/// The zoom a night at `zoom`, its bars laid out as `bars` at a measured
+/// `width`, opens on instead: on a phone, a night whose bars would run
+/// together an hour at a time; never for a step that keeps the
+/// `whole_night` in view. `None` to stay.
+fn opens_on(whole_night: bool, zoom: Zoom, width: f32, bars: &[Bar]) -> Option<Zoom> {
+    if whole_night || zoom != Zoom::Night || width == FIRST_WIDTH {
+        return None;
+    }
+    Some(first_zoom(bars, width)).filter(|first| *first != Zoom::Night)
 }
 
 /// The timeline's scroller, which measures the width the night is laid out
@@ -763,7 +779,7 @@ fn Night(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let mut giving = use_signal(|| false);
-    let night = use_night(&doc);
+    let night = use_night(&doc, false);
     let (mut zoom, mut zoom_chosen) = (night.zoom, night.zoom_chosen);
     let (titles, starts, laid, unplayable) = (&night.titles, &night.starts, &night.laid, &night.unplayable);
 
@@ -795,9 +811,7 @@ fn Night(doc: SetDoc) -> Element {
         .filter(|_| started)
         .map(|minute| laid.x_at(f64::from(minute) * 60.0));
 
-    let shape = doc.curve.as_ref().and_then(shape_of);
     let drafting = (prepping.drafting)();
-    let crate_only = doc.crate_only;
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let title = |id: i64| night.title(id);
     // The card of the track clicked, while it is still in the set.
@@ -890,22 +904,6 @@ fn Night(doc: SetDoc) -> Element {
                     }
                 }
                 if doc.slot.is_some() {
-                    select {
-                        class: "source-select prep-shape",
-                        title: "the shape of the night's energy: choosing one drafts the set again to follow it",
-                        disabled: drafting.is_some(),
-                        onchange: move |event| {
-                            if let Some(shape) = SHAPES.into_iter().find(|shape| shape_words(*shape) == event.value()) {
-                                prepping.reshape(Curve::preset(shape));
-                            }
-                        },
-                        if shape.is_none() {
-                            option { selected: true, disabled: true, "drawn by hand" }
-                        }
-                        for each in SHAPES {
-                            option { selected: shape == Some(each), value: shape_words(each), "{shape_words(each)}" }
-                        }
-                    }
                     button {
                         class: "chip primary prep-draft",
                         disabled: drafting.is_some(),
@@ -924,12 +922,6 @@ fn Night(doc: SetDoc) -> Element {
                             onclick: move |_| prepping.stop_draft(),
                             "cancel"
                         }
-                    }
-                    button {
-                        class: if crate_only { "chip active" } else { "chip" },
-                        title: if crate_only { "drafting from the crate alone: click to draft from the whole space too" } else { "draft from the crate alone, not the whole space" },
-                        onclick: move |_| prepping.edit(SetEdit::CrateOnly { on: !crate_only }),
-                        "crate only"
                     }
                 } else if giving() {
                     super::sets::SlotForm {
@@ -1076,16 +1068,6 @@ pub(super) mod tests {
         }
     }
 
-    #[tokio::test]
-    async fn releasing_a_handle_saves_the_curve_then_drafts() {
-        let store = Fake::new(set());
-        let mut curve = Curve::preset(Shape::WarmUpPeakClose);
-        curve.set_point(2, 0.6, 1.0);
-        let (doc, said) = reshape(&store, &set(), curve.clone()).await.unwrap();
-        assert_eq!((doc.curve, doc.revision, said), (Some(curve), 6, None));
-        assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
-    }
-
     /// A block dragged to a new time is an anchor there, and the night is
     /// drafted again around it, so it moves rather than snapping back
     /// with a cut either side.
@@ -1127,9 +1109,10 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_curve_on_a_set_changed_elsewhere_reloads_and_does_not_draft() {
-        let store = Fake::new(SetDoc { revision: 8, name: "Saturday, moved".into(), ..set() });
-        let (doc, said) = reshape(&store, &set(), Curve::preset(Shape::Steady)).await.unwrap();
+    async fn a_move_on_a_set_changed_elsewhere_reloads_and_does_not_draft() {
+        let tracks = (1..=3).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect::<Vec<_>>();
+        let store = Fake::new(SetDoc { revision: 8, name: "Saturday, moved".into(), tracks: tracks.clone(), ..set() });
+        let (doc, said) = edit_then_draft(&store, &SetDoc { tracks, ..set() }, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
         assert_eq!((doc.name.as_str(), doc.revision, said), ("Saturday, moved", 8, Some(CHANGED_ELSEWHERE)));
         assert_eq!(*store.asked.borrow(), ["edit at 5"]);
     }
@@ -1214,6 +1197,19 @@ pub(super) mod tests {
         assert_eq!(editor_hint(&SetDoc { slot: None, curve: None, ..set() }), "No tracks yet: add your picks to the crate, and give the set a slot to draft it.");
         let filled = SetDoc { tracks: vec![SetTrack { id: 1, ..SetTrack::default() }], ..set() };
         assert_eq!(editor_hint(&filled), "Click a transition to edit how it goes, or a track for its card.");
+    }
+
+    /// A crowded night on a phone opens an hour at a time, except on
+    /// Brief, which keeps the whole night in view to shape it.
+    #[test]
+    fn brief_keeps_the_whole_night_in_view() {
+        let bar = |x| Bar { from: 1, to: 2, x, level: Level::Ok, why: None, seam: false, fine: false };
+        let crowded = [bar(0.0), bar(3.0)];
+        assert_eq!(opens_on(false, Zoom::Night, 360.0, &crowded), Some(Zoom::Minutes(60)));
+        assert_eq!(opens_on(true, Zoom::Night, 360.0, &crowded), None);
+        assert_eq!(opens_on(false, Zoom::Night, FIRST_WIDTH, &crowded), None, "not measured yet");
+        assert_eq!(opens_on(false, Zoom::Minutes(20), 360.0, &crowded), None, "a zoom already taken");
+        assert_eq!(opens_on(false, Zoom::Night, 360.0, &[bar(0.0), bar(300.0)]), None);
     }
 
     #[test]

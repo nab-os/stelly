@@ -11,7 +11,8 @@
 //! go, which makes it an anchor; clicked, it shows its card below. While a
 //! track is dragged from the crate or anywhere else, each gap between two
 //! blocks glows by how well the track goes in there, see `mix_drag`, and
-//! let go on one it goes in there.
+//! let go on one it goes in there. A step can keep its night from being
+//! moved or clicked into (`moving`, `choosing`): Brief's only shapes.
 
 use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
 use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
@@ -59,6 +60,25 @@ pub fn landing_shift(landing: Option<Landing>, track: i64, x: f32) -> Option<f32
 /// let go, which the set is drafted again around.
 pub fn moved(laid: &Layout, track: i64, x: f32) -> SetEdit {
     SetEdit::Move { track, to_minute: laid.minute_at(x) }
+}
+
+/// What letting go of a block does.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LetGo {
+    Nothing,
+    Card,
+    Move,
+}
+
+/// What letting go of a block dragged `dx` pixels does: shows its card,
+/// for a click, where the step is `choosing`; moves the track to where it
+/// was let go, where the step lets blocks be `moving`.
+pub fn let_go_as(dx: f32, moving: bool, choosing: bool) -> LetGo {
+    match (dx.abs() < MOVE_SLOP, moving, choosing) {
+        (true, _, true) => LetGo::Card,
+        (false, true, _) => LetGo::Move,
+        _ => LetGo::Nothing,
+    }
 }
 
 /// The set's gaps a dragged track could go in, before each row and after
@@ -137,6 +157,13 @@ pub(super) fn Timeline(
     /// Whether the curve's handles are drawn to drag.
     #[props(default)]
     shaping: bool,
+    /// Whether blocks can be dragged to a new time, the night drafted
+    /// again around them, and tracks dragged from elsewhere let go on it.
+    #[props(default = true)]
+    moving: bool,
+    /// Whether a click chooses a transition or a block's card.
+    #[props(default = true)]
+    choosing: bool,
 ) -> Element {
     let prepping = use_context::<Prepping>();
     // The handle being dragged and the curve as it is dragged to, with
@@ -152,6 +179,7 @@ pub(super) fn Timeline(
     let held = laid.clone();
     // The block being dragged: its track, where the pointer went down on
     // screen, and how far it has gone.
+    let can_move = moving;
     let mut moving = use_signal(|| None::<(i64, f64, f32)>);
     // A block let go somewhere new, drawn there until the redraft lands;
     // and whether that redraft has been seen under way, so the block goes
@@ -173,7 +201,7 @@ pub(super) fn Timeline(
     let tracks: Vec<i64> = laid.blocks.iter().map(|block| block.track).collect();
     // A track dragged from elsewhere, weighed at every gap of the set once
     // a drag, as the queue weighs its own.
-    let dragged = DRAG.read().clone();
+    let dragged = DRAG.read().clone().filter(|_| can_move);
     let weighing = dragged.as_ref().map(|drag| (drag.id, drag.track_id));
     let spots = drop_spots(&tracks);
     let asked = spots.clone();
@@ -193,10 +221,14 @@ pub(super) fn Timeline(
     let dropping = held.clone();
     let mut let_go = move || {
         let Some((track, _, dx)) = moving.take() else { return };
-        if dx.abs() < MOVE_SLOP {
-            *BLOCK.write() = Some(track);
-            *CHOSEN.write() = None;
-            return;
+        match let_go_as(dx, can_move, choosing) {
+            LetGo::Nothing => return,
+            LetGo::Card => {
+                *BLOCK.write() = Some(track);
+                *CHOSEN.write() = None;
+                return;
+            }
+            LetGo::Move => {}
         }
         if let Some(block) = dropping.blocks.iter().find(|block| block.track == track) {
             if drafts {
@@ -218,7 +250,12 @@ pub(super) fn Timeline(
 
     rsx! {
         svg {
-            class: if dragging().is_some() { "prep-night dragging" } else { "prep-night" },
+            class: format!(
+                "prep-night{}{}{}",
+                if dragging().is_some() { " dragging" } else { "" },
+                if can_move { "" } else { " fixed" },
+                if choosing { "" } else { " unchosen" }
+            ),
             width: "{width}",
             height: "{HEIGHT}",
             view_box: "0 0 {width} {HEIGHT}",
@@ -266,13 +303,16 @@ pub(super) fn Timeline(
                         (false, false) => "prep-block-g",
                     },
                     transform: match (moving(), landing_shift(landing(), block.track, block.x)) {
-                        (Some((track, _, dx)), _) if track == block.track => format!("translate({dx} 0)"),
+                        (Some((track, _, dx)), _) if track == block.track && can_move => format!("translate({dx} 0)"),
                         (_, Some(dx)) => format!("translate({dx} 0)"),
                         _ => String::new(),
                     },
                     onpointerdown: {
                         let track = block.track;
                         move |event: Event<PointerData>| {
+                            if !can_move && !choosing {
+                                return;
+                            }
                             event.stop_propagation();
                             moving.set(Some((track, event.client_coordinates().x, 0.0)));
                         }
@@ -286,11 +326,17 @@ pub(super) fn Timeline(
                         rx: "2",
                         title {
                             {format!(
-                                "{}{}{}{} · drag to move it, click for its card",
+                                "{}{}{}{}{}",
                                 names.get(&block.track).map(String::as_str).unwrap_or("…"),
                                 if unplayable.contains(&block.track) { " · can't be fetched to render: swap it" } else { "" },
                                 if block.mine { "" } else { " · Stelly's" },
-                                if block.open { " · open" } else { " · locked" }
+                                if block.open { " · open" } else { " · locked" },
+                                match (can_move, choosing) {
+                                    (true, true) => " · drag to move it, click for its card",
+                                    (true, false) => " · drag to move it",
+                                    (false, true) => " · click for its card",
+                                    (false, false) => "",
+                                }
                             )}
                         }
                     }
@@ -326,6 +372,9 @@ pub(super) fn Timeline(
                     onclick: {
                         let to = bar.to;
                         move |_| {
+                            if !choosing {
+                                return;
+                            }
                             *CHOSEN.write() = Some(to);
                             *BLOCK.write() = None;
                             *SWAPPED.write() = None;
@@ -486,6 +535,19 @@ mod tests {
         assert_eq!(drop_marker(&drag, &[1, 2], spots[1], &fits).class, "good");
         assert_eq!(drop_marker(&drag, &[1, 2], spots[2], &fits).label, "cut");
         assert_eq!(drop_marker(&drag, &[1, 9], spots[1], &fits).label, "in the set");
+    }
+
+    /// Brief's night is only for shaping: there a block neither moves nor
+    /// shows its card; Build's moves but has no card to show.
+    #[test]
+    fn a_block_let_go_moves_or_shows_its_card_only_where_the_step_allows() {
+        assert_eq!(let_go_as(1.0, true, true), LetGo::Card);
+        assert_eq!(let_go_as(30.0, true, true), LetGo::Move);
+        assert_eq!(let_go_as(-30.0, true, false), LetGo::Move);
+        assert_eq!(let_go_as(1.0, true, false), LetGo::Nothing);
+        assert_eq!(let_go_as(1.0, false, false), LetGo::Nothing);
+        assert_eq!(let_go_as(30.0, false, false), LetGo::Nothing);
+        assert_eq!(let_go_as(30.0, false, true), LetGo::Nothing);
     }
 
     #[test]

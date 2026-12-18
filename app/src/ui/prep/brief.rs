@@ -9,7 +9,7 @@
 
 use super::crate_panel::MyTracks;
 use super::editor::at_words;
-use super::layout::{clock, shape_of, Zoom};
+use super::layout::{clock, shape_of};
 use super::timeline::Timeline;
 use super::{shape_words, slot_edits, use_night, NightScroll, PrepHead, Prepping, SHAPES};
 use crate::api::TrackMeta;
@@ -56,7 +56,8 @@ const ENERGY_HINT: &str = "Changing the energy only saves it: Rebuild in Build t
 #[component]
 pub(super) fn BriefStep(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
-    let night = use_night(&doc);
+    // Brief keeps the whole night in view, to shape it.
+    let night = use_night(&doc, true);
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
     rsx! {
@@ -102,7 +103,7 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                                 p { class: "muted", "Drawn by hand: drag the handles on the night, or pick a preset." }
                             }
                         }
-                        NightScroll { width: night.width, fit: (night.zoom)() == Zoom::Night,
+                        NightScroll { width: night.width, fit: true,
                             Timeline {
                                 laid: night.laid.clone(),
                                 names: night.names.clone(),
@@ -112,6 +113,8 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                                 curve: doc.curve.clone(),
                                 unplayable: night.unplayable.clone(),
                                 shaping: true,
+                                moving: false,
+                                choosing: false,
                             }
                         }
                         p { class: "muted brief-hint", "{ENERGY_HINT}" }
