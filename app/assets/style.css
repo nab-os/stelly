@@ -2407,6 +2407,20 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-search .icon { width: 14px; height: 14px; }
 .prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
 .prep-undo { margin-left: auto; }
+
+/* Brief: the slot and the energy over the night, My tracks beside them;
+   one column on a narrow screen, see the `@media` block. */
+.brief { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 10px; align-items: start; }
+.brief-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.brief-part { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.brief-part h4 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.brief-part p { margin: 0; }
+.brief-part .new-set { margin: 0; }
+.brief-shapes { display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-part .prep-scroll { background: var(--row); }
+.brief-hint { font-size: 12px; }
+.brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.brief-warning p { flex-basis: 100%; color: #e0af68; font-size: 13px; }
 .prep-undo + .prep-zoom { margin-left: 0; }
 
 /* The transition editor: the two waveforms with the ways as mix points on
@@ -2449,6 +2463,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 @media (max-width: 900px) {
   .prep-body { grid-template-columns: minmax(0, 1fr); }
+  .brief { grid-template-columns: minmax(0, 1fr); }
   .prep-name { max-width: 100%; }
   .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }

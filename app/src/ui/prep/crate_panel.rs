@@ -179,10 +179,16 @@ fn in_crate(doc: &SetDoc, track: i64) -> bool {
 }
 
 /// The edits that let a track of mine play anywhere, one undo step: a
-/// crate entry is unpinned; a row is put in the crate, loose, and opened.
+/// crate entry is unpinned, and its row opened when locked, so Stelly may
+/// place it; a row is put in the crate, loose, and opened.
 pub fn anywhere_edits(doc: &SetDoc, track: i64) -> Vec<SetEdit> {
     if in_crate(doc, track) {
-        vec![SetEdit::CratePin { track, anchor: None }]
+        let locked = doc.tracks.iter().any(|row| row.id == track && !row.open);
+        let mut edits = vec![SetEdit::CratePin { track, anchor: None }];
+        if locked {
+            edits.push(SetEdit::Lock { track, open: true });
+        }
+        edits
     } else {
         vec![SetEdit::CrateAdd { track, anchor: None }, SetEdit::Lock { track, open: true }]
     }
@@ -196,6 +202,19 @@ pub fn at_edit(doc: &SetDoc, track: i64, minute: u32) -> SetEdit {
         SetEdit::CratePin { track, anchor: Some(minute) }
     } else {
         SetEdit::Move { track, to_minute: minute }
+    }
+}
+
+/// The clock time the "at" input of `mine` offers, "HH:MM": the minute it
+/// is asked for, else the minute it plays now in the set, else the slot's
+/// start.
+pub fn time_offered(doc: &SetDoc, starts: &[f64], mine: &MyTrack) -> String {
+    let plays = || doc.tracks.iter().position(|row| row.id == mine.track).map(|row| (starts.get(row).copied().unwrap_or(0.0) / 60.0).round().max(0.0) as u32);
+    let offered = at_words(doc, mine.at.or_else(plays).unwrap_or(0));
+    if offered.len() == 4 {
+        format!("0{offered}")
+    } else {
+        offered
     }
 }
 
@@ -373,7 +392,7 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
         }
         ul {
             for (mine, said) in rows {
-                MyRow { key: "{mine.track}", mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
+                MyRow { key: "{mine.track}", offered: time_offered(&doc, &starts, &mine), mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
             }
         }
         label { class: "prep-crate-only",
@@ -419,7 +438,7 @@ pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, String> {
 /// an anywhere | at switch, and a way to take it out. It drags onto the
 /// timeline.
 #[component]
-fn MyRow(mine: MyTrack, said: String, meta: Option<TrackMeta>, doc: SetDoc) -> Element {
+fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let mut timing = use_signal(|| false);
     let track = mine.track;
@@ -429,9 +448,6 @@ fn MyRow(mine: MyTrack, said: String, meta: Option<TrackMeta>, doc: SetDoc) -> E
     };
     let doesnt = said == "doesn't fit";
     let at = mine.at.is_some();
-    // The time input offers the time it is asked for, else the slot's start.
-    let offered = at_words(&doc, mine.at.unwrap_or(0));
-    let offered = if offered.len() == 4 { format!("0{offered}") } else { offered };
     let (take_out, taken) = if mine.in_crate { ("take it out of my tracks", SetEdit::CrateRemove { track }) } else { ("take it out of the set", SetEdit::Remove { track }) };
     rsx! {
         li { class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track}", title: "{title} — {artist}: drag it onto the night",
@@ -557,7 +573,7 @@ mod tests {
     #[test]
     fn a_track_of_mine_is_let_go_anywhere_without_leaving_the_set() {
         let mut doc = doc();
-        assert_eq!(anywhere_edits(&doc, 2), vec![SetEdit::CratePin { track: 2, anchor: None }]);
+        assert_eq!(anywhere_edits(&doc, 3)[0], SetEdit::CratePin { track: 3, anchor: None });
         assert_eq!(at_edit(&doc, 1, 30), SetEdit::Move { track: 1, to_minute: 30 });
         assert_eq!(at_edit(&doc, 3, 30), SetEdit::CratePin { track: 3, anchor: Some(30) });
         let edits = anywhere_edits(&doc, 1);
@@ -567,6 +583,35 @@ mod tests {
         }
         assert_eq!(my_tracks(&doc, &starts(&doc)).last(), Some(&MyTrack { track: 1, at: None, in_crate: true }));
         assert_eq!(doc.tracks[0].id, 1, "still in the set");
+    }
+
+    /// Anywhere means Stelly may place it: a crate track whose row is
+    /// locked is opened too, in the same undo step.
+    #[test]
+    fn anywhere_opens_a_crate_tracks_locked_row_too() {
+        let mut doc = doc();
+        assert_eq!(anywhere_edits(&doc, 2), vec![SetEdit::CratePin { track: 2, anchor: None }, SetEdit::Lock { track: 2, open: true }]);
+        doc.tracks[1].open = true;
+        assert_eq!(anywhere_edits(&doc, 2), vec![SetEdit::CratePin { track: 2, anchor: None }], "already open");
+        assert_eq!(anywhere_edits(&doc, 9), vec![SetEdit::CratePin { track: 9, anchor: None }], "not in the set");
+    }
+
+    /// The "at" input offers the time asked for, else the time the track
+    /// plays now, else the slot's start.
+    #[test]
+    fn the_time_offered_is_when_the_track_plays_now() {
+        let doc = doc();
+        let starts = starts(&doc);
+        let offered = |track: i64| {
+            let mine = my_tracks(&doc, &starts).into_iter().find(|mine| mine.track == track).unwrap();
+            time_offered(&doc, &starts, &mine)
+        };
+        assert_eq!(offered(2), "23:04", "asked for");
+        assert_eq!(offered(3), "23:08", "plays there now");
+        assert_eq!(offered(8), "23:00", "not in the set");
+        let unslotted = SetDoc { slot: None, ..doc.clone() };
+        let mine = MyTrack { track: 3, at: None, in_crate: true };
+        assert_eq!(time_offered(&unslotted, &starts, &mine), "00:08");
     }
 
     #[test]

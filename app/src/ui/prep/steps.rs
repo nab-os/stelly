@@ -45,18 +45,24 @@ pub enum ToCheck {
 /// at a time outside its slot.
 pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
     let risky = risky_transitions(doc).into_iter().filter(|&(from, to)| !doc.is_fine(from, to)).map(|(from, to)| ToCheck::Risky { from, to });
+    let cant_play = unplayables_in(doc, summary).into_iter().map(ToCheck::CantPlay);
+    let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
+    risky.chain(cant_play).chain(outside).collect()
+}
+
+/// The tracks of set `doc` that can't be fetched to render for a known
+/// reason, by its `summary` when there is one, in row order.
+pub fn unplayables_in(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<Unplayable> {
     let unplayables: Vec<Unplayable> = match summary {
         Some(s) if !s.unplayables.is_empty() => s.unplayables.clone(),
         Some(s) => s.unplayable.into_iter().collect(),
         None => Vec::new(),
     };
-    let cant_play = doc
-        .tracks
+    doc.tracks
         .iter()
         .filter_map(|row| unplayables.iter().find(|unplayable| unplayable.track == row.id && unplayable.why != Unavailable::Unknown))
-        .map(|unplayable| ToCheck::CantPlay(*unplayable));
-    let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
-    risky.chain(cant_play).chain(outside).collect()
+        .copied()
+        .collect()
 }
 
 /// Whether the set is ready, Ready ticked: every check of its `summary`

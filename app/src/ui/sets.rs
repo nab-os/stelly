@@ -697,7 +697,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
 /// date field, which shows a grey date of its own, does not read as one;
 /// once picked, the date, and "any day" to take it off again.
 #[component]
-fn DayField(date: Signal<String>) -> Element {
+pub(super) fn DayField(date: Signal<String>) -> Element {
     let mut date = date;
     let mut picking = use_signal(|| false);
     if date.read().is_empty() && !picking() {

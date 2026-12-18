@@ -16,6 +16,7 @@
 //! is done. All of it goes through a `SetStore`, the server's sets in the
 //! app and a fake in the tests.
 
+mod brief;
 mod crate_panel;
 mod editor;
 pub mod layout;
@@ -25,7 +26,7 @@ pub mod undo;
 
 use super::dj_shape::briefs_of;
 use super::player::Player;
-use crate::api::{SetEditRequest, TrackMeta};
+use crate::api::{MixBrief, SetEditRequest, TrackMeta};
 use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
 use anyhow::Result;
@@ -612,14 +613,18 @@ pub fn use_prepping() -> Prepping {
     prepping
 }
 
-/// Prep: the open set's night, for every step until each has a view of its
-/// own. Shown only with a set open, see `dj::DjScreen`.
+/// Prep: the open set at the step chosen, Brief's own view, see `brief`, or
+/// the whole night for the steps not yet given one. Shown only with a set
+/// open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
     let Prepping { doc, said, .. } = use_context::<Prepping>();
     let open = OPEN_SET();
     match doc() {
-        Some(doc) if Some(doc.id) == open => rsx! { Night { doc } },
+        Some(doc) if Some(doc.id) == open => match STEP() {
+            Some(Step::Brief) => rsx! { brief::BriefStep { doc } },
+            _ => rsx! { Night { doc } },
+        },
         _ => rsx! {
             div { class: "prep",
                 if let Some(said) = said() {
@@ -632,19 +637,50 @@ pub fn Prep() -> Element {
     }
 }
 
-/// The open set's header, timeline, editor and crate.
-#[component]
-fn Night(doc: SetDoc) -> Element {
-    let prepping = use_context::<Prepping>();
-    let player = use_context::<Player>();
-    let mut zoom = use_signal(|| Zoom::Night);
-    // Whether the person has chosen a zoom, which Prep then keeps.
-    let mut zoom_chosen = use_signal(|| false);
-    let mut giving = use_signal(|| false);
-    let mut width = use_signal(|| FIRST_WIDTH);
+/// What a step showing the open set's night works from, see `use_night`.
+pub(super) struct NightData {
+    /// The energy and key of the set's tracks and its crate's.
+    pub briefs: Vec<MixBrief>,
+    /// Their titles and artists, by track.
+    pub titles: HashMap<i64, TrackMeta>,
+    /// Their titles alone, as the timeline names its blocks.
+    pub names: HashMap<i64, String>,
+    /// Where each row starts, in seconds into the set.
+    pub starts: Vec<f64>,
+    pub laid: layout::Layout,
+    pub zoom: Signal<Zoom>,
+    /// Whether the person has chosen a zoom, which Prep then keeps.
+    pub zoom_chosen: Signal<bool>,
+    /// The timeline's width, measured by `NightScroll`.
+    pub width: Signal<f32>,
+    /// The set's summary, when the one asked is this set's.
+    pub summary: Option<SetSummary>,
+    /// The tracks that can't be fetched to render, in row order.
+    pub unplayable: Vec<i64>,
+}
 
-    // The tracks' energy and key, and their titles, for the set's tracks
-    // and its crate.
+impl NightData {
+    pub fn brief(&self, id: i64) -> Option<&MixBrief> {
+        self.briefs.iter().find(|brief| brief.track_id == id)
+    }
+
+    /// A track's title, "…" until it is known.
+    pub fn title(&self, id: i64) -> String {
+        self.titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into())
+    }
+}
+
+/// The open set `doc`'s night, for any step that shows it: its tracks'
+/// energy, key and titles, asked for, when each starts, and the night laid
+/// out at the zoom chosen and the width measured, which on a phone, for a
+/// night whose bars would run together, opens an hour at a time until a
+/// zoom is chosen; with its summary and the tracks that can't play.
+pub(super) fn use_night(doc: &SetDoc) -> NightData {
+    let prepping = use_context::<Prepping>();
+    let mut zoom = use_signal(|| Zoom::Night);
+    let zoom_chosen = use_signal(|| false);
+    let width = use_signal(|| FIRST_WIDTH);
+
     let mut ids: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
     ids.sort_unstable();
     ids.dedup();
@@ -654,10 +690,11 @@ fn Night(doc: SetDoc) -> Element {
     }));
     let (briefs, metas) = known.read().clone().unwrap_or_default();
     let titles: HashMap<i64, TrackMeta> = metas.into_iter().map(|meta| (meta.track_id, meta)).collect();
-    let brief = |id: i64| briefs.iter().find(|brief| brief.track_id == id);
+    let names: HashMap<i64, String> = titles.iter().map(|(id, meta)| (*id, meta.title.clone())).collect();
 
-    let starts = starts(&doc);
-    let laid = layout(&doc, &starts, &|id| brief(id).and_then(|brief| brief.energy), zoom(), width());
+    let starts = starts(doc);
+    let energy = |id: i64| briefs.iter().find(|brief| brief.track_id == id).and_then(|brief| brief.energy);
+    let laid = layout(doc, &starts, &energy, zoom(), width());
     // On a phone, a night whose bars would run together opens an hour at
     // a time, once the timeline's width is known, until a zoom is chosen.
     let opens_on = (zoom() == Zoom::Night && width() != FIRST_WIDTH).then(|| first_zoom(&laid.bars, width()));
@@ -668,6 +705,67 @@ fn Night(doc: SetDoc) -> Element {
             }
         }
     }));
+
+    let summary = (prepping.summary)().filter(|summary| summary.id == doc.id);
+    let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
+    NightData { briefs, titles, names, starts, laid, zoom, zoom_chosen, width, summary, unplayable }
+}
+
+/// The timeline's scroller, which measures the width the night is laid out
+/// to; it fits the whole night when `fit`, else scrolls.
+#[component]
+pub(super) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> Element {
+    let mut width = width;
+    rsx! {
+        div {
+            class: if fit { "prep-scroll fit" } else { "prep-scroll" },
+            onresize: move |event| {
+                if let Ok(size) = event.get_content_box_size() {
+                    if size.width > 0.0 {
+                        width.set(size.width as f32);
+                    }
+                }
+            },
+            {children}
+        }
+    }
+}
+
+/// The head of every step: the set's name, what the step puts beside it,
+/// undo, then `end`; and under it what Prep last said.
+#[component]
+pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
+    let prepping = use_context::<Prepping>();
+    let drafting = (prepping.drafting)().is_some();
+    let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
+    rsx! {
+        div { class: "prep-head",
+            h3 { class: "prep-name ellipsis", "{doc.name}" }
+            {children}
+            button {
+                class: "chip prep-undo",
+                disabled: !undoable || drafting,
+                title: "undo the last edit",
+                onclick: move |_| prepping.undo(),
+                "undo"
+            }
+            {end}
+        }
+        if let Some(said) = (prepping.said)() {
+            p { class: "section-status muted", "{said}" }
+        }
+    }
+}
+
+/// The open set's header, timeline, editor and crate.
+#[component]
+fn Night(doc: SetDoc) -> Element {
+    let prepping = use_context::<Prepping>();
+    let player = use_context::<Player>();
+    let mut giving = use_signal(|| false);
+    let night = use_night(&doc);
+    let (mut zoom, mut zoom_chosen) = (night.zoom, night.zoom_chosen);
+    let (titles, starts, laid, unplayable) = (&night.titles, &night.starts, &night.laid, &night.unplayable);
 
     // A line at the clock time, while the night is on and this set is the
     // one started and playing.
@@ -681,17 +779,10 @@ fn Night(doc: SetDoc) -> Element {
     });
     // How far the server has rendered the set, from its summary, asked
     // again every so often and whenever the set changes.
-    let listed = (prepping.summary)().filter(|summary| summary.id == doc.id);
-    let summary = header_words(&doc, &starts, listed.as_ref().and_then(|set| set.render));
+    let listed = night.summary.clone();
+    let summary = header_words(&doc, starts, listed.as_ref().and_then(|set| set.render));
     // Why it can't be rendered, a track that can't be fetched named, to
     // choose it on the timeline and swap it.
-    let unplayable: Vec<i64> = steps::to_check(&doc, listed.as_ref())
-        .into_iter()
-        .filter_map(|left| match left {
-            steps::ToCheck::CantPlay(unplayable) => Some(unplayable.track),
-            _ => None,
-        })
-        .collect();
     let failed = listed.as_ref().and_then(|set| {
         let named = set.unplayable.and_then(|unplayable| titles.get(&unplayable.track)).map(|meta| (meta.title.clone(), meta.artist.clone()));
         super::sets::failure_line(set, named.as_ref())
@@ -708,16 +799,14 @@ fn Night(doc: SetDoc) -> Element {
     let drafting = (prepping.drafting)();
     let crate_only = doc.crate_only;
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
-    let title = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into());
-    let names: HashMap<i64, String> = titles.iter().map(|(id, meta)| (*id, meta.title.clone())).collect();
+    let title = |id: i64| night.title(id);
     // The card of the track clicked, while it is still in the set.
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     let card = picked.and_then(|id| {
         let row = doc.tracks.iter().position(|row| row.id == id)?;
         let at = editor::at_words(&doc, (starts.get(row).copied().unwrap_or(0.0) / 60.0).round() as u32);
-        Some((id, doc.tracks[row].open, at, titles.get(&id).cloned(), brief(id).cloned()))
+        Some((id, doc.tracks[row].open, at, titles.get(&id).cloned(), night.brief(id).cloned()))
     });
-    let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
     // What a swap just came to, while the track it put in is chosen.
     let swapped_note = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| editor::swap_note(&title(track), &laid.bars, track));
 
@@ -752,8 +841,22 @@ fn Night(doc: SetDoc) -> Element {
 
     rsx! {
         div { class: "prep",
-            div { class: "prep-head",
-                h3 { class: "prep-name ellipsis", "{doc.name}" }
+            PrepHead {
+                doc: doc.clone(),
+                end: rsx! {
+                    div { class: "segmented prep-zoom",
+                        for (each, name) in ZOOMS {
+                            button {
+                                class: if zoom() == each { "active" } else { "" },
+                                onclick: move |_| {
+                                    zoom_chosen.set(true);
+                                    zoom.set(each);
+                                },
+                                "{name}"
+                            }
+                        }
+                    }
+                },
                 span { class: "prep-summary muted", "{summary}" }
                 if let Some(risky) = risky_words(&laid.bars) {
                     span { class: "prep-risky",
@@ -840,25 +943,6 @@ fn Night(doc: SetDoc) -> Element {
                     span { class: "muted prep-no-slot", "No slot yet: give it one to draft" }
                     button { class: "chip", onclick: move |_| giving.set(true), "Give it a slot" }
                 }
-                button {
-                    class: "chip prep-undo",
-                    disabled: !undoable || drafting.is_some(),
-                    title: "undo the last edit",
-                    onclick: move |_| prepping.undo(),
-                    "undo"
-                }
-                div { class: "segmented prep-zoom",
-                    for (each, name) in ZOOMS {
-                        button {
-                            class: if zoom() == each { "active" } else { "" },
-                            onclick: move |_| {
-                                zoom_chosen.set(true);
-                                zoom.set(each);
-                            },
-                            "{name}"
-                        }
-                    }
-                }
             }
             if let Some(failed) = failed {
                 if let Some(track) = unplayable.first().copied() {
@@ -879,21 +963,10 @@ fn Night(doc: SetDoc) -> Element {
                     p { class: "prep-unplayable ellipsis", "{failed}" }
                 }
             }
-            if let Some(said) = (prepping.said)() {
-                p { class: "section-status muted", "{said}" }
-            }
             div { class: "prep-body",
                 div { class: "prep-main",
-                    div {
-                        class: if zoom() == Zoom::Night { "prep-scroll fit" } else { "prep-scroll" },
-                        onresize: move |event| {
-                            if let Ok(size) = event.get_content_box_size() {
-                                if size.width > 0.0 {
-                                    width.set(size.width as f32);
-                                }
-                            }
-                        },
-                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone(), unplayable: unplayable.clone(), shaping: true }
+                    NightScroll { width: night.width, fit: zoom() == Zoom::Night,
+                        Timeline { laid: laid.clone(), names: night.names.clone(), now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone(), unplayable: unplayable.clone(), shaping: true }
                     }
                     // The editor of the chosen transition, or the card of
                     // the track clicked.
