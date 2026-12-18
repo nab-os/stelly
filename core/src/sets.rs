@@ -468,6 +468,18 @@ impl SetDoc {
     pub fn tidy(&mut self) {
         let tracks = &self.tracks;
         self.fine.retain(|&(from, to)| tracks.windows(2).any(|pair| pair[0].id == from && pair[1].id == to));
+        // Only a track left loose in the crate can still be said not to fit.
+        let (crate_tracks, tracks) = (&self.crate_tracks, &self.tracks);
+        self.doesnt_fit.retain(|&id| {
+            crate_tracks.iter().any(|entry| entry.track == id && entry.anchor.is_none()) && !tracks.iter().any(|row| row.id == id)
+        });
+    }
+
+    /// Whether the track is the user's: in the crate, or a row they placed
+    /// or locked.
+    pub fn is_mine(&self, track: i64) -> bool {
+        self.crate_tracks.iter().any(|entry| entry.track == track)
+            || self.tracks.iter().any(|row| row.id == track && (!row.open || row.mine))
     }
 
     /// Puts `way` in as the way into its `to`, in place of any there, with
@@ -682,6 +694,55 @@ pub fn starts(doc: &SetDoc) -> Vec<f64> {
         }
     }
     starts
+}
+
+/// How long the set plays, in seconds: to the last track's start, and the
+/// last track's own length, or the unknown one.
+pub fn played_seconds(doc: &SetDoc) -> f64 {
+    let Some(&start) = starts(doc).last() else { return 0.0 };
+    let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
+    start + length.unwrap_or(UNKNOWN_LENGTH)
+}
+
+/// Seconds past the slot's end the second-to-last track may start before
+/// the set is over: a night may run one track over, as a build ends it.
+const OVER_AFTER: f64 = 60.0;
+
+/// How a set sits in its slot, in whole minutes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Fit {
+    pub short_by: Option<u32>,
+    pub over_by: Option<u32>,
+}
+
+/// How short of or over its slot the set plays; neither without a slot or
+/// tracks.
+pub fn fit(doc: &SetDoc) -> Fit {
+    let Some(slot) = &doc.slot else { return Fit::default() };
+    if doc.tracks.is_empty() {
+        return Fit::default();
+    }
+    let slot_seconds = f64::from(slot.length()) * 60.0;
+    let short = ((slot_seconds - played_seconds(doc)) / 60.0).round();
+    let starts = starts(doc);
+    let over = match starts.len().checked_sub(2) {
+        Some(before_last) if starts[before_last] >= slot_seconds + OVER_AFTER => Some(((starts[before_last + 1] - slot_seconds) / 60.0).round() as u32),
+        _ => None,
+    };
+    Fit { short_by: (short >= 1.0).then_some(short as u32), over_by: over }
+}
+
+/// The user's anchors the slot no longer holds, as `(track, minute)` by
+/// minute: crate entries asked at a minute past its end.
+pub fn outside_the_slot(doc: &SetDoc) -> Vec<(i64, u32)> {
+    let mut outside: Vec<(i64, u32)> = doc
+        .crate_tracks
+        .iter()
+        .filter_map(|entry| Some((entry.track, entry.anchor?)))
+        .filter(|&(_, minute)| !doc.holds(minute))
+        .collect();
+    outside.sort_by_key(|&(_, minute)| minute);
+    outside
 }
 
 #[cfg(test)]
@@ -976,5 +1037,69 @@ mod tests {
         assert_eq!(starts(&set), vec![0.0, UNKNOWN_LENGTH]);
         let edit: SetEdit = serde_json::from_str(r#"{"edit":"crate-only","on":true}"#).unwrap();
         assert_eq!(edit, SetEdit::CrateOnly { on: true });
+    }
+
+    fn timed(lengths: &[f64], start: u16, end: u16) -> SetDoc {
+        let ids: Vec<i64> = (1..=lengths.len() as i64).collect();
+        let mut set = doc(&ids);
+        set.plan.ways.clear();
+        set.lengths = lengths.iter().map(|&l| Some(l)).collect();
+        set.slot = Some(Slot { date: None, start, end, utc_offset: 0 });
+        set
+    }
+
+    #[test]
+    fn a_set_says_how_short_or_over_its_slot_it_is() {
+        let fits = timed(&[1200.0; 3], 22 * 60, 23 * 60);
+        assert_eq!(played_seconds(&fits), 3600.0);
+        assert_eq!(fit(&fits), Fit::default());
+        assert_eq!(fit(&timed(&[900.0; 3], 22 * 60, 23 * 60)), Fit { short_by: Some(15), over_by: None });
+        assert_eq!(fit(&timed(&[1195.0; 3], 22 * 60, 23 * 60)), Fit::default(), "under a minute short is not short");
+        // The last may come in after the end, as a build ends a night.
+        assert_eq!(fit(&timed(&[1500.0; 4], 22 * 60, 23 * 60)), Fit::default());
+        assert_eq!(fit(&timed(&[1500.0; 5], 22 * 60, 23 * 60)), Fit { short_by: None, over_by: Some(40) });
+    }
+
+    #[test]
+    fn a_set_without_a_slot_or_tracks_has_no_fit() {
+        assert_eq!(fit(&SetDoc { slot: None, ..timed(&[60.0], 22 * 60, 23 * 60) }), Fit::default());
+        let empty = timed(&[], 22 * 60, 23 * 60);
+        assert_eq!((played_seconds(&empty), fit(&empty)), (0.0, Fit::default()));
+    }
+
+    #[test]
+    fn my_tracks_are_the_crates_and_the_rows_kept_by_hand() {
+        let mut set = doc(&[1, 2, 3, 4]);
+        set.crate_tracks = vec![CrateEntry { track: 1, anchor: None }, CrateEntry { track: 7, anchor: None }];
+        set.tracks[0].mine = true; // a loose crate track the build placed
+        set.tracks[1].open = false; // locked
+        set.tracks[2].mine = true; // put there by hand
+        assert_eq!([1, 2, 3, 4, 7, 8].map(|id| set.is_mine(id)), [true, true, true, false, true, false]);
+    }
+
+    #[test]
+    fn anchors_left_outside_a_shortened_slot_are_listed() {
+        let mut set = doc(&[1, 2, 3]);
+        set.slot = Some(Slot { date: None, start: 22 * 60, end: 2 * 60, utc_offset: 0 });
+        set.apply(SetEdit::CrateAdd { track: 7, anchor: Some(200) }).unwrap();
+        set.apply(SetEdit::CrateAdd { track: 8, anchor: Some(110) }).unwrap();
+        set.apply(SetEdit::CrateAdd { track: 9, anchor: Some(124) }).unwrap();
+        set.apply(SetEdit::Move { track: 2, to_minute: 150 }).unwrap();
+        assert!(outside_the_slot(&set).is_empty());
+        // Shortened to end at midnight: allowed, nothing clamped, both said by minute.
+        set.apply(SetEdit::Slot { slot: Some(Slot { date: None, start: 22 * 60, end: 0, utc_offset: 0 }) }).unwrap();
+        assert_eq!(outside_the_slot(&set), vec![(2, 150), (7, 200)], "124 is within the five minutes past the end");
+        assert_eq!(set.crate_tracks.iter().find(|e| e.track == 7).unwrap().anchor, Some(200));
+    }
+
+    #[test]
+    fn a_track_that_doesnt_fit_is_forgotten_once_it_leaves_the_crate_or_is_placed() {
+        let mut set = doc(&[1, 2]);
+        set.crate_tracks = [7, 8, 9].map(|track| CrateEntry { track, anchor: None }).to_vec();
+        set.doesnt_fit = vec![7, 8, 9];
+        set.apply(SetEdit::CrateRemove { track: 7 }).unwrap();
+        set.apply(SetEdit::Place { track: 8, at: 0, stellys: false }).unwrap();
+        set.apply(SetEdit::CratePin { track: 9, anchor: Some(30) }).unwrap();
+        assert!(set.doesnt_fit.is_empty());
     }
 }

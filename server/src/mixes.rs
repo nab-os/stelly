@@ -23,8 +23,8 @@
 use anyhow::{Context, Result};
 use diesel::prelude::*;
 use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
-use stelly_core::mixing::{level_of_score, Level, UNKNOWN_LENGTH};
-use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::mixing::{level_of_score, Level};
+use stelly_core::sets::{played_seconds, Curve, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -281,14 +281,6 @@ impl SetRow {
     }
 }
 
-/// How long the set plays, in seconds: to the last track's start, and the
-/// last track's own length, or the unknown one.
-fn seconds_of(doc: &SetDoc) -> f64 {
-    let Some(&start) = starts(doc).last() else { return 0.0 };
-    let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
-    start + length.unwrap_or(UNKNOWN_LENGTH)
-}
-
 /// How many transitions are risky: a way scoring low, or a cut, which is
 /// where a way is missing.
 fn risky_of(doc: &SetDoc) -> usize {
@@ -328,7 +320,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         name: doc.name.clone(),
         slot: doc.slot.clone(),
         tracks: doc.tracks.len(),
-        seconds: seconds_of(doc),
+        seconds: played_seconds(doc),
         risky: risky_of(doc),
         render,
         render_failed,
@@ -419,7 +411,7 @@ fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, plan
             mixes::plan_json.eq(serde_json::to_string(&plan)?),
             mixes::first_track.eq(doc.tracks.first().map_or(0, |track| track.id)),
             mixes::track_count.eq(doc.tracks.len() as i64),
-            mixes::seconds.eq(seconds_of(&doc)),
+            mixes::seconds.eq(played_seconds(&doc)),
             mixes::set_json.eq(serde_json::to_string(&doc)?),
             mixes::revision.eq(revision as i64),
             mixes::set_date.eq(date),
