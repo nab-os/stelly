@@ -447,6 +447,51 @@ pub fn ReplaceAsk(name: String, start: EventHandler<()>, cancel: EventHandler<()
     }
 }
 
+/// *Start this set*, for set `id` named `name`, as Live and Prep's Ready
+/// offer it, see `start_noted`: asking first when it would replace a queue,
+/// then saying how starting went. Drawn as the one thing to do when
+/// `primary`.
+#[component]
+pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
+    let player = use_context::<Player>();
+    let library = use_context::<Library>();
+    let mut asking = use_signal(|| false);
+    let note = use_signal(|| None::<(i64, Note)>);
+    let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
+    let starting = said.as_ref().is_some_and(|(_, failed)| !failed);
+    let start = move || start_noted(player, library, id, note);
+    rsx! {
+        button {
+            class: if primary { "live-btn primary" } else { "live-btn" },
+            title: "play the set from where the clock says",
+            disabled: asking() || starting,
+            onclick: move |_| {
+                if asks_first(player) {
+                    asking.set(true);
+                } else {
+                    start();
+                }
+            },
+            "Start this set"
+        }
+        if asking() {
+            ReplaceAsk {
+                name,
+                start: move |_| {
+                    asking.set(false);
+                    start();
+                },
+                cancel: move |_| asking.set(false),
+            }
+        }
+        match said {
+            Some((words, true)) => rsx! { p { class: "live-said error", "{words}" } },
+            Some((words, false)) => rsx! { p { class: "muted live-said", "{words}" } },
+            None => rsx! {},
+        }
+    }
+}
+
 /// Rename a set: the edit is made against the revision it has now.
 async fn rename(id: i64, name: String) -> anyhow::Result<()> {
     let doc = backend().set(id).await?;

@@ -12,11 +12,13 @@
 //! see `mix_pick`, to call a risky one fine as is, and to make the track
 //! coming in the person's, when it is Stelly's pick, see `make_mine`.
 //!
+//! Nothing chosen, it says how to choose one, see `ChosenEditor`.
+//!
 //! A track's card shows its cover, title and artist, its tempo, key and
 //! energy and when it plays, to remove it or make it the person's.
 
 use super::layout::{clock, Bar};
-use super::Prepping;
+use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
 use crate::api::{Blend, MixBrief, MixState, MixWay, TrackMeta};
 use crate::ui::dj_ways::ranked;
 use crate::ui::mix_edit::Opening;
@@ -27,6 +29,7 @@ use crate::ui::screens::use_mix_state;
 use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
 use crate::ui::Cover;
 use dioxus::prelude::*;
+use std::collections::HashMap;
 use stelly_core::mixing::Level;
 use stelly_core::sets::{SetDoc, SetEdit};
 
@@ -414,6 +417,43 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, meta: Option<TrackMe
                     },
                     "remove"
                 }
+            }
+        }
+    }
+}
+
+/// Under the night, what is chosen on it: the card of the track clicked,
+/// while it is still in the set, or the editor of the transition chosen,
+/// with what a swap just came to; else `hint`, how to choose one.
+#[component]
+pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, briefs: Vec<MixBrief>, hint: String) -> Element {
+    let title = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into());
+    let chosen = CHOSEN().and_then(|to| bars.iter().find(|bar| bar.to == to).cloned());
+    let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
+    let card = picked.and_then(|id| {
+        let row = doc.tracks.iter().position(|row| row.id == id)?;
+        let at = at_words(&doc, (starts.get(row).copied().unwrap_or(0.0) / 60.0).round() as u32);
+        let brief = briefs.iter().find(|brief| brief.track_id == id).cloned();
+        Some((id, doc.is_mine(id), at, titles.get(&id).cloned(), brief))
+    });
+    // What a swap just came to, while the track it put in is chosen.
+    let swapped = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| swap_note(&title(track), &bars, track));
+    rsx! {
+        div { class: "prep-editor",
+            if let Some((track, mine, at, meta, brief)) = card {
+                BlockCard { key: "{track}", track, mine, at, meta, brief }
+            } else if let Some(bar) = chosen {
+                Editor {
+                    swapped,
+                    key: "{bar.from}-{bar.to}",
+                    from_title: title(bar.from),
+                    to_title: title(bar.to),
+                    next_title: doc.tracks.iter().position(|row| row.id == bar.to).and_then(|at| doc.tracks.get(at + 1)).map(|row| title(row.id)),
+                    bar,
+                    doc: doc.clone(),
+                }
+            } else {
+                p { class: "muted", "{hint}" }
             }
         }
     }

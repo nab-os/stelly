@@ -1,14 +1,10 @@
 //! Prep, the Set screen's planning, at the step chosen on the steps bar,
-//! see `steps`: the open set's night laid out
-//! against the clock, see `timeline`, under a header that sums it up
-//! ("23:00–02:00 · 41 tracks"), the risky transitions counted with ‹ ›
-//! to step through them, *Draft the set* or *Draft again*, and the zoom.
-//! Brief, Build and Check have views of their own, see `brief`, `build`
-//! and `check`.
-//! Under the timeline, the
-//! transition chosen on it; beside it, the set's crate. A set without a
-//! slot, a former saved mix, counts from 0:00 and has no curve to draft to
-//! until it is given one.
+//! see `steps`: Brief, Build, Check and Ready, each a view of its own, see
+//! `brief`, `build`, `check` and `ready`, under a head with the set's name
+//! and its checklist, see `checks`. The steps that show the set's night lay
+//! it out against the clock, see `timeline`. A set without a slot, a former
+//! saved mix, counts from 0:00 and has no curve to draft to until it is
+//! given one.
 //!
 //! Prep edits the saved set, never what is playing: every change is one
 //! `SetEdit` sent with the revision the set was read at, and a set changed
@@ -21,27 +17,27 @@
 mod brief;
 mod build;
 mod check;
+pub mod checks;
 mod crate_panel;
 mod editor;
 pub mod layout;
+mod ready;
 pub mod steps;
 mod timeline;
 pub mod undo;
 
 use super::dj_shape::briefs_of;
-use super::player::Player;
 use crate::api::{MixBrief, SetEditRequest, TrackMeta};
 use crate::backend::sets_client::{DraftState, DraftStatus, Edited};
 use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
-use layout::{clock, first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
+use layout::{first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
 use stelly_core::api::SetSummary;
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
-use timeline::Timeline;
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
 pub use steps::{Step, StepsBar, STEP};
@@ -246,70 +242,11 @@ pub fn shape_words(shape: Shape) -> &'static str {
 pub const SHAPES: [Shape; 7] =
     [Shape::WarmUp, Shape::PeakTime, Shape::Closing, Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
-/// A length of time, "1 h 10 min" or "40 min".
-fn span_words(seconds: f64) -> String {
-    let minutes = (seconds / 60.0).round() as u64;
-    match (minutes / 60, minutes % 60) {
-        (0, minutes) => format!("{minutes} min"),
-        (hours, 0) => format!("{hours} h"),
-        (hours, minutes) => format!("{hours} h {minutes} min"),
-    }
-}
-
-/// The header's summary of the set: its slot or its length, how many
-/// tracks, and how far it is rendered when that is known (`rendered`, 0..1
-/// of the set); for a set that falls short of its slot, where it ends and
-/// by how much: "23:00–02:00 · 41 tracks · rendered to 23:48". The risky
-/// transitions are counted beside it, see `risky_words`.
-pub fn header_words(doc: &SetDoc, starts: &[f64], rendered: Option<f32>) -> String {
-    let length = match (starts.last(), doc.lengths.last()) {
-        (Some(start), Some(Some(last))) if doc.lengths.len() == doc.tracks.len() => start + last,
-        (Some(start), _) => start + stelly_core::mixing::UNKNOWN_LENGTH,
-        (None, _) => 0.0,
-    };
-    let at = |seconds: f64| match &doc.slot {
-        Some(slot) => clock(u32::from(slot.start) + (seconds / 60.0).round() as u32),
-        None => {
-            let minutes = (seconds / 60.0).round() as u32;
-            format!("{}:{:02}", minutes / 60, minutes % 60)
-        }
-    };
-    let mut parts = vec![match &doc.slot {
-        Some(slot) => format!("{}–{}", clock(u32::from(slot.start)), clock(u32::from(slot.end))),
-        None => span_words(length),
-    }];
-    parts.push(match doc.tracks.len() {
-        1 => "1 track".into(),
-        count => format!("{count} tracks"),
-    });
-    if let (Some(slot), Some(short)) = (&doc.slot, doc.short_by) {
-        parts.push(format!("ends {} · {short} min short", clock(u32::from(slot.end) + 24 * 60 - short)));
-    }
-    match rendered {
-        _ if doc.tracks.is_empty() => {}
-        Some(done) if done >= 1.0 => parts.push("rendered".into()),
-        Some(done) if done > 0.0 => parts.push(format!("rendered to {}", at(f64::from(done) * length))),
-        Some(_) => parts.push("waiting to render".into()),
-        None => {}
-    }
-    parts.join(" · ")
-}
-
 /// How many of the transitions are risky and not fine as is, "2 risky", when any are: the
 /// header's button that steps to the next.
 pub fn risky_words(bars: &[Bar]) -> Option<String> {
     let risky = bars.iter().filter(|bar| bar.level == Level::Risky && !bar.fine).count();
     (risky > 0).then(|| format!("{risky} risky"))
-}
-
-/// What the space under the timeline says while nothing is chosen on it:
-/// for a set with no tracks yet, how to fill it.
-pub fn editor_hint(doc: &SetDoc) -> &'static str {
-    match (doc.tracks.is_empty(), draftable(doc)) {
-        (false, _) => "Click a transition to edit how it goes, or a track for its card.",
-        (true, true) => "No tracks yet: add your picks to the crate, then Draft the set to plan the night around them.",
-        (true, false) => "No tracks yet: add your picks to the crate, and give the set a slot to draft it.",
-    }
 }
 
 /// The open set, what Prep says of it, how far its draft has got, and its
@@ -617,10 +554,9 @@ pub fn use_prepping() -> Prepping {
     prepping
 }
 
-/// Prep: the open set at the step chosen, Brief's, Build's and Check's own
-/// views, see `brief`, `build` and `check`, or the whole night for the step
-/// not yet given one. Shown only with a set
-/// open, see `dj::DjScreen`.
+/// Prep: the open set at the step chosen, each step's own view, see
+/// `brief`, `build`, `check` and `ready`; nothing until it lands on one.
+/// Shown only with a set open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
     let Prepping { doc, said, .. } = use_context::<Prepping>();
@@ -630,7 +566,8 @@ pub fn Prep() -> Element {
             Some(Step::Brief) => rsx! { brief::BriefStep { doc } },
             Some(Step::Build) => rsx! { build::BuildStep { doc } },
             Some(Step::Check) => rsx! { check::CheckStep { doc } },
-            _ => rsx! { Night { doc } },
+            Some(Step::Ready) => rsx! { ready::ReadyStep { doc } },
+            None => rsx! {},
         },
         _ => rsx! {
             div { class: "prep",
@@ -828,16 +765,19 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
     }));
 }
 
-/// The head of every step: the set's name, what the step puts beside it,
-/// undo, then `end`; and under it what Prep last said.
+/// The head of every step: the set's name, its checklist, see
+/// `checks::ChecklistRow`, what the step puts beside them, undo, then
+/// `end`; and under it what Prep last said.
 #[component]
 pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
     let prepping = use_context::<Prepping>();
     let drafting = (prepping.drafting)().is_some();
     let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
+    let summary = (prepping.summary)().filter(|summary| summary.id == doc.id);
     rsx! {
         div { class: "prep-head",
             h3 { class: "prep-name ellipsis", "{doc.name}" }
+            checks::ChecklistRow { summary }
             {children}
             button {
                 class: "chip prep-undo",
@@ -850,137 +790,6 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
         }
         if let Some(said) = (prepping.said)() {
             p { class: "section-status muted", "{said}" }
-        }
-    }
-}
-
-/// The open set's header, timeline, editor and crate.
-#[component]
-fn Night(doc: SetDoc) -> Element {
-    let prepping = use_context::<Prepping>();
-    let player = use_context::<Player>();
-    let mut giving = use_signal(|| false);
-    let night = use_night(&doc, false);
-    let zoom = night.zoom;
-    let (titles, starts, laid, unplayable) = (&night.titles, &night.starts, &night.laid, &night.unplayable);
-
-    // A line at the clock time, while the night is on and this set is the
-    // one started and playing.
-    let started = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
-    let mut now = use_signal(|| None::<i64>);
-    use_future(move || async move {
-        loop {
-            now.set(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok().map(|since| since.as_secs() as i64));
-            tokio::time::sleep(std::time::Duration::from_secs(30)).await;
-        }
-    });
-    // How far the server has rendered the set, from its summary, asked
-    // again every so often and whenever the set changes.
-    let listed = night.summary.clone();
-    let summary = header_words(&doc, starts, listed.as_ref().and_then(|set| set.render));
-    // Why it can't be rendered, a track that can't be fetched named, to
-    // choose it on the timeline and swap it.
-    let failed = listed.as_ref().and_then(|set| {
-        let named = set.unplayable.and_then(|unplayable| titles.get(&unplayable.track)).map(|meta| (meta.title.clone(), meta.artist.clone()));
-        super::sets::failure_line(set, named.as_ref())
-    });
-    let now_x = doc
-        .slot
-        .as_ref()
-        .zip(now())
-        .and_then(|(slot, now)| slot.minute_now(now))
-        .filter(|_| started)
-        .map(|minute| laid.x_at(f64::from(minute) * 60.0));
-
-    let drafting = (prepping.drafting)();
-    let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
-    // The track clicked, while it is still in the set.
-    let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
-
-    use_reveal(chosen.as_ref().map(|bar| bar.x));
-
-    rsx! {
-        div { class: "prep",
-            PrepHead {
-                doc: doc.clone(),
-                end: rsx! {
-                    ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
-                },
-                span { class: "prep-summary muted", "{summary}" }
-                RiskyStepper { bars: laid.bars.clone(), zoom }
-                if doc.slot.is_some() {
-                    button {
-                        class: "chip primary prep-draft",
-                        disabled: drafting.is_some(),
-                        title: "plan the night from the crate and the space, following the curve; your own and locked tracks stay",
-                        onclick: move |_| prepping.draft(),
-                        match drafting {
-                            Some(done) => format!("drafting {}%", (done * 100.0).round() as u32),
-                            None if doc.tracks.is_empty() => "Draft the set".to_string(),
-                            None => "Draft again".to_string(),
-                        }
-                    }
-                    if drafting.is_some() {
-                        button {
-                            class: "chip",
-                            title: "stop drafting; the tracks stay as they were",
-                            onclick: move |_| prepping.stop_draft(),
-                            "cancel"
-                        }
-                    }
-                } else if giving() {
-                    super::sets::SlotForm {
-                        chosen: move |(slot, shape): (Slot, Shape)| {
-                            giving.set(false);
-                            prepping.edits(slot_edits(slot, shape));
-                        },
-                        close: move |_| giving.set(false),
-                    }
-                } else {
-                    span { class: "muted prep-no-slot", "No slot yet: give it one to draft" }
-                    button { class: "chip", onclick: move |_| giving.set(true), "Give it a slot" }
-                }
-            }
-            if let Some(failed) = failed {
-                if let Some(track) = unplayable.first().copied() {
-                    button {
-                        class: "prep-unplayable ellipsis",
-                        title: "choose it on the timeline, to swap it",
-                        onclick: {
-                            let doc = doc.clone();
-                            let bars = laid.bars.clone();
-                            move |_| match layout::focus_on(&doc, track) {
-                                layout::Focus::Transition(to) => go_to(zoom, &bars, to),
-                                layout::Focus::Card(track) => *BLOCK.write() = Some(track),
-                                layout::Focus::Nothing => {}
-                            }
-                        },
-                        "{failed}"
-                    }
-                } else {
-                    p { class: "prep-unplayable ellipsis", "{failed}" }
-                }
-            }
-            div { class: "prep-body",
-                div { class: "prep-main",
-                    NightScroll { width: night.width, fit: zoom() == Zoom::Night,
-                        Timeline { laid: laid.clone(), names: night.names.clone(), now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone(), unplayable: unplayable.clone(), shaping: true }
-                    }
-                    // The editor of the chosen transition, or the card of
-                    // the track clicked.
-                    check::ChosenEditor {
-                        doc: doc.clone(),
-                        bars: laid.bars.clone(),
-                        starts: starts.clone(),
-                        titles: titles.clone(),
-                        briefs: night.briefs.clone(),
-                        hint: editor_hint(&doc),
-                    }
-                }
-                aside { class: "prep-crate",
-                    crate_panel::MyTracks { doc: doc.clone(), starts: starts.clone(), titles: titles.clone() }
-                }
-            }
         }
     }
 }
@@ -1185,17 +994,6 @@ pub(super) mod tests {
         assert_eq!(dropped(2, 9), vec![1, 2, 9, 3, 4, 5]);
     }
 
-    /// An empty set's hint says how to fill it, not how to edit what is
-    /// not there.
-    #[test]
-    fn an_empty_set_says_how_to_fill_it() {
-        let empty = set();
-        assert_eq!(editor_hint(&empty), "No tracks yet: add your picks to the crate, then Draft the set to plan the night around them.");
-        assert_eq!(editor_hint(&SetDoc { slot: None, curve: None, ..set() }), "No tracks yet: add your picks to the crate, and give the set a slot to draft it.");
-        let filled = SetDoc { tracks: vec![SetTrack { id: 1, ..SetTrack::default() }], ..set() };
-        assert_eq!(editor_hint(&filled), "Click a transition to edit how it goes, or a track for its card.");
-    }
-
     /// A crowded night on a phone opens an hour at a time, except on
     /// Brief, which keeps the whole night in view to shape it.
     #[test]
@@ -1209,30 +1007,14 @@ pub(super) mod tests {
         assert_eq!(opens_on(false, Zoom::Night, 360.0, &[bar(0.0), bar(300.0)]), None);
     }
 
+    /// The risky transitions are counted on Check's head, to step through;
+    /// one called fine is not.
     #[test]
-    fn the_header_sums_the_night_up() {
-        let mut doc = set();
-        doc.tracks = (1..=41).map(|id| SetTrack { id, ..SetTrack::default() }).collect();
-        doc.lengths = vec![Some(240.0); 41];
-        let starts: Vec<f64> = (0..41).map(|i| f64::from(i) * 240.0).collect();
+    fn the_risky_transitions_are_counted() {
         let bar = |level| Bar { from: 1, to: 2, x: 0.0, level, why: None, seam: false, fine: false };
         let fine = Bar { fine: true, ..bar(Level::Risky) };
         let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky), fine];
-        // The risky ones are counted beside it, to step through.
-        assert_eq!(header_words(&doc, &starts, None), "23:00–02:00 · 41 tracks");
         assert_eq!(risky_words(&bars), Some("2 risky".to_string()), "one called fine is not counted");
         assert_eq!(risky_words(&bars[..1]), None);
-        // 41 four-minute tracks play 164 minutes; half of it is to 00:22.
-        assert_eq!(header_words(&doc, &starts, Some(0.5)), "23:00–02:00 · 41 tracks · rendered to 00:22");
-        // Nothing rendered yet is not "rendered to" the start.
-        assert_eq!(header_words(&doc, &starts, Some(0.0)), "23:00–02:00 · 41 tracks · waiting to render");
-        // An empty set has no render state.
-        let empty = SetDoc { tracks: Vec::new(), lengths: Vec::new(), ..doc.clone() };
-        assert_eq!(header_words(&empty, &[], Some(1.0)), "23:00–02:00 · 0 tracks");
-        doc.short_by = Some(40);
-        assert_eq!(header_words(&doc, &starts, Some(1.0)), "23:00–02:00 · 41 tracks · ends 01:20 · 40 min short · rendered");
-        // Without a slot, its length.
-        let doc = SetDoc { slot: None, curve: None, short_by: None, ..doc };
-        assert_eq!(header_words(&doc, &starts, None), "2 h 44 min · 41 tracks");
     }
 }

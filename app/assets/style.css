@@ -2309,6 +2309,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-start p { margin: 0; }
 .live-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .live-start-row > .card-label { width: auto; }
+.live-start-row > .actions, .live-start-row > .live-said { flex-basis: 100%; }
 .live-start.idle { padding: 16px; border-radius: 12px; background: var(--panel); }
 .live-start.idle .live-start-row .title { font-size: 17px; }
 .live-unmixed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
@@ -2339,7 +2340,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-empty { margin: 12px 0; }
 .prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
 .prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
-.prep-summary { font-variant-numeric: tabular-nums; }
 .prep-risky { display: inline-flex; align-items: center; gap: 2px; }
 .prep-risky .chip { padding: 2px 8px; }
 .prep-risky .prep-risky-count { color: var(--danger); }
@@ -2482,9 +2482,33 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-gap.drop-gap.target { transform: none; }
 .prep-gap.target rect { fill-opacity: 0.85; }
 
+/* A set's checklist: a dot per item, on every step's head as a row of
+   buttons to where each is fixed, and in full on Ready. */
+.check-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.check-dot.done { background: var(--path-a); }
+.check-dot.todo { background: var(--danger); }
+.check-dot.waiting { background: #e0af68; }
+.check-dot.na { background: var(--row-hover); }
+.check-dots { display: inline-flex; align-items: center; gap: 4px; }
+.checklist-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.checklist-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
+.checklist-item.todo { color: var(--text); }
+.checklist-item:disabled { cursor: default; opacity: 1; }
+.ready { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.ready-heading { margin: 0; color: var(--path-a); font-size: 17px; }
+.ready p { margin: 0; }
+.ready-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.ready-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; border-bottom: 1px solid var(--row); }
+.ready-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ready-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ready-start > .actions, .ready-start > .live-said { flex-basis: 100%; }
+
 @media (max-width: 900px) {
   .prep-body { grid-template-columns: minmax(0, 1fr); }
   .brief { grid-template-columns: minmax(0, 1fr); }
+  .checklist-row { flex-basis: 100%; order: 1; }
+  .checklist-item { min-height: 36px; }
+  .ready-item { min-height: 44px; }
   .prep-name { max-width: 100%; }
   .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
@@ -2501,9 +2525,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 /* A set's track that can't be fetched to render: a line of its own under
    the set's name, never pushing it away, and its block hatched in red. */
 .set-failed { margin: 1px 7px 0; color: var(--danger); font-size: 12px; cursor: pointer; }
-.prep-unplayable { display: block; max-width: 100%; margin: 6px 0 0; padding: 4px 10px; border: none; border-radius: 8px; background: none; color: var(--danger); font: inherit; font-size: 13px; text-align: left; }
-button.prep-unplayable { cursor: pointer; }
-button.prep-unplayable:hover { background: var(--row-hover); }
 .prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
 .prep-block-hatch { pointer-events: none; }
 .prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }

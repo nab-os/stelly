@@ -7,12 +7,12 @@
 //! transition or track chosen, edited: a risky transition can be called
 //! fine as is there, and one of Stelly's picks made the person's.
 
-use super::editor::{self, at_words, BlockCard, Editor};
+use super::editor::{at_words, ChosenEditor};
 use super::layout::{focus_on, Bar, Focus, Zoom};
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::timeline::Timeline;
-use super::{editor_hint, go_to, header_words, use_night, use_reveal, NightScroll, PrepHead, RiskyStepper, ZoomPicker, BLOCK, CHOSEN, SWAPPED};
-use crate::api::{MixBrief, TrackMeta};
+use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
+use crate::api::TrackMeta;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::sets::SetDoc;
@@ -36,12 +36,11 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let night = use_night(&doc, false);
     let zoom = night.zoom;
     let laid = &night.laid;
-    let summary = header_words(&doc, &night.starts, night.summary.as_ref().and_then(|set| set.render));
     let left = to_check(&doc, night.summary.as_ref());
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     use_reveal(chosen.as_ref().map(|bar| bar.x));
-    let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { editor_hint(&doc) };
+    let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
             PrepHead {
@@ -49,7 +48,6 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                 end: rsx! {
                     ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
                 },
-                span { class: "prep-summary muted", "{summary}" }
                 RiskyStepper { bars: laid.bars.clone(), zoom }
             }
             div { class: "prep-body",
@@ -126,43 +124,6 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar]) {
             *CHOSEN.write() = None;
         }
         Focus::Nothing => {}
-    }
-}
-
-/// Under the night, what is chosen on it: the card of the track clicked,
-/// while it is still in the set, or the editor of the transition chosen,
-/// with what a swap just came to; else `hint`, how to choose one.
-#[component]
-pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, briefs: Vec<MixBrief>, hint: String) -> Element {
-    let title = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into());
-    let chosen = CHOSEN().and_then(|to| bars.iter().find(|bar| bar.to == to).cloned());
-    let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
-    let card = picked.and_then(|id| {
-        let row = doc.tracks.iter().position(|row| row.id == id)?;
-        let at = at_words(&doc, (starts.get(row).copied().unwrap_or(0.0) / 60.0).round() as u32);
-        let brief = briefs.iter().find(|brief| brief.track_id == id).cloned();
-        Some((id, doc.is_mine(id), at, titles.get(&id).cloned(), brief))
-    });
-    // What a swap just came to, while the track it put in is chosen.
-    let swapped = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| editor::swap_note(&title(track), &bars, track));
-    rsx! {
-        div { class: "prep-editor",
-            if let Some((track, mine, at, meta, brief)) = card {
-                BlockCard { key: "{track}", track, mine, at, meta, brief }
-            } else if let Some(bar) = chosen {
-                Editor {
-                    swapped,
-                    key: "{bar.from}-{bar.to}",
-                    from_title: title(bar.from),
-                    to_title: title(bar.to),
-                    next_title: doc.tracks.iter().position(|row| row.id == bar.to).and_then(|at| doc.tracks.get(at + 1)).map(|row| title(row.id)),
-                    bar,
-                    doc: doc.clone(),
-                }
-            } else {
-                p { class: "muted", "{hint}" }
-            }
-        }
     }
 }
 

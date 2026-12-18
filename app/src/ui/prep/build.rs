@@ -9,7 +9,7 @@
 use super::crate_panel::MyTracks;
 use super::layout::Zoom;
 use super::timeline::Timeline;
-use super::{draftable, header_words, use_night, NightScroll, PrepHead, Prepping, ZoomPicker};
+use super::{draftable, use_night, NightScroll, PrepHead, Prepping, ZoomPicker};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use stelly_core::sets::SetDoc;
@@ -83,7 +83,6 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
     let zoom = night.zoom;
     let drafting = (prepping.drafting)();
     let can_build = draftable(&doc);
-    let summary = header_words(&doc, &night.starts, night.summary.as_ref().and_then(|set| set.render));
     // What the last build changed, while the set is as it left it.
     let built = (prepping.built)().filter(|built| built.id == doc.id && built.revision == doc.revision);
     rsx! {
@@ -93,7 +92,6 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                 end: rsx! {
                     ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
                 },
-                span { class: "prep-summary muted", "{summary}" }
             }
             div { class: "prep-body",
                 div { class: "prep-main",

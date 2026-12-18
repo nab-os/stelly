@@ -332,16 +332,14 @@ fn NothingPlaying() -> Element {
 /// render goes on.
 const START_LABEL_EVERY: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// *Start this set*, for set `id`, the one open in Prep, as Library →
-/// Sets starts it, see `sets::start_noted`: asking first when it would
-/// replace a queue, and showing it here once started. `idle` when nothing
+/// *Start this set*, for set `id`, the one open in Prep, see
+/// `sets::StartButton`: asking first when it would replace a queue, and
+/// showing it here once started. `idle` when nothing
 /// plays, where it is the one thing to do and drawn so. Beside its name,
 /// how ready it is, see `sets::start_label`. A set that is gone, or not
 /// to be had, is not offered.
 #[component]
 fn StartHere(id: i64, idle: bool) -> Element {
-    let player = use_context::<Player>();
-    let library = use_context::<super::library::Library>();
     let mut tick = use_signal(|| 0u64);
     use_future(move || async move {
         loop {
@@ -360,20 +358,16 @@ fn StartHere(id: i64, idle: bool) -> Element {
         let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
         Some((meta.title, meta.artist))
     }));
-    let mut asking = use_signal(|| false);
-    let note = use_signal(|| None::<(i64, super::sets::Note)>);
     let set = match listed.read().clone() {
         None => return rsx! {},
         Some(Some(Some(set))) => set,
         // Gone, or the list not to be had: not offered.
         Some(_) => return if idle { rsx! { NothingPlaying {} } } else { rsx! {} },
     };
-    let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
     let name = set.name.clone();
     let state = super::sets::start_label(&set, named.read().clone().flatten().as_ref());
     let label = if idle { state } else { format!("open in Prep · {state}") };
     let ready = set.render.is_some_and(|done| done >= 1.0) && set.unplayable.is_none() && set.render_failed.is_none();
-    let start = move || super::sets::start_noted(player, library, id, note);
 
     rsx! {
         section { class: if idle { "live-start idle" } else { "live-start" },
@@ -386,35 +380,8 @@ fn StartHere(id: i64, idle: bool) -> Element {
                 div { class: "live-start-row",
                     span { class: if ready { "card-label" } else { "card-label muted" }, "{label}" }
                     span { class: "title ellipsis", "{name}" }
-                    button {
-                        class: if idle { "live-btn primary" } else { "live-btn" },
-                        title: "play the set from where the clock says",
-                        disabled: asking() || said.as_ref().is_some_and(|(_, failed)| !failed),
-                        onclick: move |_| {
-                            if super::sets::asks_first(player) {
-                                asking.set(true);
-                            } else {
-                                start();
-                            }
-                        },
-                        "Start this set"
-                    }
+                    super::sets::StartButton { id, name: name.clone(), primary: idle }
                 }
-                if asking() {
-                    super::sets::ReplaceAsk {
-                        name: name.clone(),
-                        start: move |_| {
-                            asking.set(false);
-                            start();
-                        },
-                        cancel: move |_| asking.set(false),
-                    }
-                }
-            }
-            match said {
-                Some((words, true)) => rsx! { p { class: "live-said error", "{words}" } },
-                Some((words, false)) => rsx! { p { class: "muted live-said", "{words}" } },
-                None => rsx! {},
             }
         }
     }
