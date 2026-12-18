@@ -188,19 +188,30 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
         }
     }));
 
-    // How close each ranked track is to the set's vibe; empty when the set
-    // has none, or the server cannot say.
+    // How close each ranked track is to the set's vibe, with the tracks it
+    // was asked of; empty when the set has none, or the server cannot say
+    // in time.
     let mut vibed: Vec<i64> = Vec::new();
     if let Some(Ok((list, _))) = &*ranked.read() {
         vibed.extend(list.iter().map(|candidate| candidate.id));
     }
-    let closeness = use_resource(use_reactive!(|vibed, vibe_of| async move {
-        match vibe_of {
-            Some(set) if !vibed.is_empty() => backend().set_vibe(set, Some(&vibed)).await.map(|vibe| vibe.closeness).unwrap_or_default(),
+    let asking = vibed.clone();
+    let closeness = use_resource(use_reactive!(|asking, vibe_of| async move {
+        let closeness = match vibe_of {
+            Some(set) if !asking.is_empty() => tokio::time::timeout(VIBE_WAIT, backend().set_vibe(set, Some(&asking)))
+                .await
+                .ok()
+                .and_then(Result::ok)
+                .map(|vibe| vibe.closeness)
+                .unwrap_or_default(),
             _ => HashMap::new(),
-        }
+        };
+        (asking, closeness)
     }));
-    let closeness: HashMap<i64, f32> = closeness.read().clone().unwrap_or_default();
+    let (vibed_for, closeness): (Vec<i64>, HashMap<i64, f32>) = closeness.read().clone().unwrap_or_default();
+    // The list waits for the vibe's closeness rather than reorder under the
+    // pointer once it comes.
+    let ordering = vibe_of.is_some() && curve.is_some() && vibed_for != vibed;
 
     // How many ways lead on from each candidate listed, asked for those
     // listed only.
@@ -245,6 +256,7 @@ fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>
                 Some(Ok((list, _))) if list.is_empty() => rsx! {
                     p { class: "muted mix-pick-note", "nothing analysed for mixing goes well here: search for one below" }
                 },
+                Some(Ok(_)) if ordering => rsx! { p { class: "muted mix-pick-note", "ordering by the vibe…" } },
                 Some(Ok((list, ends))) => {
                     let mut list: Vec<Candidate> = list.iter().cloned().map(row).collect();
                     if let Some(curve) = curve {
@@ -591,6 +603,10 @@ fn candidates(
 /// How far either side of the curve a track's energy is near it, as a
 /// set's draft takes tracks from (`draft::BAND`).
 const NEAR_CURVE: f32 = 0.08;
+
+/// The longest the swap list waits for the vibe's closeness before it is
+/// shown without it.
+const VIBE_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
 /// Where a track's `energy` sits against the curve's there, `curve`, in
 /// words; none when its energy is not known.
