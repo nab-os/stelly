@@ -286,8 +286,9 @@ pub struct Prepping {
     /// The open set's summary, as last asked of the server, with the
     /// revision of the set it was asked at; read through `summary_for`.
     pub summary: Signal<Option<(u64, SetSummary)>>,
-    /// Whether the open set's summary has been asked for, answered or not.
-    pub summary_in: Signal<bool>,
+    /// How many times the open set's summary has been asked for since it
+    /// was opened, answered or not.
+    pub summary_asked: Signal<u32>,
     /// The last draft that ended with the set drafted, and what it changed.
     pub built: Signal<Option<build::Built>>,
 }
@@ -512,16 +513,16 @@ pub async fn summary_of(id: i64) -> Option<SetSummary> {
 /// The open set, read whenever another is opened or it changed elsewhere,
 /// and its summary, asked again on every edit and every `SUMMARY_POLL`;
 /// once both are in, with no step chosen, Prep lands on the step with
-/// something to do. Provided to the Set screen, so the steps bar, Prep and
+/// something to do, see `steps::lands_on`. Provided to the Set screen, so the steps bar, Prep and
 /// its parts share it.
 pub fn use_prepping() -> Prepping {
     let doc = use_signal(|| None::<SetDoc>);
     let said = use_signal(|| None::<String>);
     let drafting = use_signal(|| None::<f32>);
     let summary = use_signal(|| None::<(u64, SetSummary)>);
-    let summary_in = use_signal(|| false);
+    let summary_asked = use_signal(|| 0u32);
     let built = use_signal(|| None::<build::Built>);
-    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_in, built });
+    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_asked, built });
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
@@ -537,7 +538,7 @@ pub fn use_prepping() -> Prepping {
         // Another set: its summary is not in yet.
         if prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id) {
             prepping.summary.set(None);
-            prepping.summary_in.set(false);
+            prepping.summary_asked.set(0);
         }
         spawn(async move {
             match open_set(backend(), id).await {
@@ -583,22 +584,24 @@ pub fn use_prepping() -> Prepping {
                 if let Some(asked) = asked.filter(|_| current) {
                     prepping.summary.set(Some((revision, asked)));
                 }
-                prepping.summary_in.set(true);
+                *prepping.summary_asked.write() += 1;
             }
         });
     });
     // Once the open set and its summary are in, with no step chosen, land
-    // where there is something to do.
+    // where there is something to do, see `steps::lands_on`.
     use_effect(move || {
-        if STEP().is_some() || !summary_in() {
+        if STEP().is_some() {
             return;
         }
+        let asked = summary_asked();
         let open = OPEN_SET();
         let doc = doc.read();
         let Some(doc) = doc.as_ref().filter(|doc| Some(doc.id) == open) else { return };
         let summary = summary_at(summary.read().as_ref(), doc);
-        let left = steps::to_check(doc, summary.as_ref());
-        *STEP.write() = Some(steps::landing(doc, &left));
+        if let Some(step) = steps::lands_on(doc, summary.as_ref(), asked) {
+            *STEP.write() = Some(step);
+        }
     });
     prepping
 }

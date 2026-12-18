@@ -122,6 +122,26 @@ pub fn landing(doc: &SetDoc, left: &[ToCheck]) -> Step {
     }
 }
 
+/// Where opening set `doc` lands now, with its `summary` when it is in,
+/// once it has been `asked` for so many times, answered or not: Brief at
+/// once for a set with no tracks; else, with the summary in, as `landing`
+/// says; without it, not yet, unless asked again since, see
+/// `SUMMARY_POLL`, then where `landing` says but never Ready, which needs
+/// the summary to be said ready.
+pub fn lands_on(doc: &SetDoc, summary: Option<&SetSummary>, asked: u32) -> Option<Step> {
+    if doc.tracks.is_empty() {
+        return Some(Step::Brief);
+    }
+    match summary {
+        Some(summary) => Some(landing(doc, &to_check(doc, Some(summary)))),
+        None if asked >= 2 => Some(match landing(doc, &to_check(doc, None)) {
+            Step::Ready => Step::Check,
+            step => step,
+        }),
+        None => None,
+    }
+}
+
 /// A step in words, the `at`th from 0: "1 Brief ✓", "4 Ready".
 pub fn step_label(at: usize, name: &str, done: bool) -> String {
     format!("{} {name}{}", at + 1, if done { " ✓" } else { "" })
@@ -205,6 +225,24 @@ mod tests {
         assert_eq!(landing(&doc, &left), Step::Check);
         doc.fine = vec![(2, 3)];
         assert_eq!(landing(&doc, &to_check(&doc, None)), Step::Ready);
+    }
+
+    /// Opening a set waits for its summary before landing, but for one
+    /// with no tracks, which lands on Brief; with none after a second ask,
+    /// it lands, but never on Ready.
+    #[test]
+    fn a_set_lands_once_its_summary_is_in() {
+        let empty = super::super::tests::set();
+        assert_eq!(lands_on(&empty, None, 0), Some(Step::Brief), "nothing to wait for");
+        let doc = night(&[0.8]);
+        assert_eq!(lands_on(&doc, None, 0), None, "not asked yet");
+        assert_eq!(lands_on(&doc, None, 1), None, "the first ask went unanswered");
+        let ready = SetSummary { tracks: 2, slot: doc.slot.clone(), render: Some(1.0), ..SetSummary::default() };
+        assert_eq!(lands_on(&doc, Some(&ready), 1), Some(Step::Ready));
+        assert_eq!(lands_on(&doc, Some(&SetSummary { risky: 1, ..ready.clone() }), 1), Some(Step::Ready), "what is left comes from the set");
+        assert_eq!(lands_on(&doc, None, 2), Some(Step::Check), "after the poll, but not on Ready");
+        let risky = night(&[0.2]);
+        assert_eq!(lands_on(&risky, None, 2), Some(Step::Check));
     }
 
     #[test]
