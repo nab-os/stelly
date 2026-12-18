@@ -251,15 +251,18 @@ pub fn fill(mix: &Mix, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<M
 
 /// `fill` over `among` alone, with the run's two ends: what a set's draft
 /// plans a stretch from, the tracks whose energy suits it there.
-pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64]) -> Result<MixPlan, Refused> {
-    fill_over(&subset(mix, among, &[ask.from, ask.to]), ask, None)
+pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64], like: Option<&dyn Fn(i64) -> f64>) -> Result<MixPlan, Refused> {
+    let entries = subset(mix, among, &[ask.from, ask.to]);
+    let like = like.map(|like| liked(&entries, like));
+    fill_over(&entries, ask, like)
 }
 
 /// A run from `from` that plays for `seconds`, over `among` alone with
 /// `from`, every transition at its tempo within `stretch` percent and none
 /// into `avoid`: the longest there is when `among` runs out first. It ends
 /// on the first transition at or past `seconds`, as a set does.
-pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[i64], stretch: f64) -> Result<MixPlan, Refused> {
+/// `like` leans the run towards the tracks it rates higher, see `liked`.
+pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[i64], stretch: f64, like: Option<&dyn Fn(i64) -> f64>) -> Result<MixPlan, Refused> {
     let entries = subset(mix, among, &[from]);
     let place = |id: i64| entries.iter().position(|(other, _)| *other == id);
     let first = place(from).ok_or(Refused::Unknown(from))?;
@@ -268,10 +271,25 @@ pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[
         seconds,
         max_stretch: stretch / 100.0,
         avoid: avoid.iter().filter_map(|&id| place(id)).collect(),
+        like: like.map(|like| liked(&entries, like)),
         ..Default::default()
     };
     let plan = set::plan(&tracks, first, &options).ok_or(Refused::NoWay)?;
     Ok(wired(&entries, &plan))
+}
+
+/// stelly-mix's own: a like under this leaves the track out; mirrored, and pinned by the test below.
+/// Source: `LIKE_FLOOR` in stelly-mix/src/set.rs (the path-patched stelly-mix crate), private there.
+pub const LIKE_FLOOR: f64 = 0.6;
+/// stelly-mix's own: what a like adds to each step's score, times the like.
+/// Source: `LIKE_WEIGHT` in stelly-mix/src/set.rs, private there; change both together.
+#[allow(dead_code)] // used by the drafter's lean (Task 4)
+pub const LIKE_WEIGHT: f64 = 0.3;
+
+/// `like` of each of `entries`, in their order, raised to `LIKE_FLOOR` so it
+/// is a lean and never a filter.
+fn liked(entries: &[(i64, &Track)], like: &dyn Fn(i64) -> f64) -> Vec<f64> {
+    entries.iter().map(|(id, _)| like(*id).max(LIKE_FLOOR)).collect()
 }
 
 /// The library's tracks in `among` or `ends`, in the library's own order.
@@ -699,12 +717,25 @@ pub(crate) mod tests {
         // Without the tracks the whole library's run goes through.
         let whole = fill(&mix, &ask, None).unwrap();
         let among: Vec<i64> = (2..=400).filter(|id| !whole.tracks[1..4].contains(id)).collect();
-        let plan = fill_among(&mix, &ask, &among).unwrap();
+        let plan = fill_among(&mix, &ask, &among, None).unwrap();
         assert_eq!((plan.tracks[0], plan.tracks[4]), (1, 13));
         assert!(plan.tracks[1..4].iter().all(|id| among.contains(id)));
-        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0).unwrap();
+        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None).unwrap();
         assert!(run.seconds >= 600.0 && run.tracks[1..].iter().all(|id| among.contains(id)));
         assert_eq!(run.ways.len(), run.tracks.len() - 1);
+    }
+
+    #[test]
+    fn a_like_at_the_floor_leaves_no_track_out() {
+        let mix = Mix::new(synthetic(400, 2));
+        let ask = MixFillRequest { from: 1, to: 13, between: 3, stretch: 6.0, ..Default::default() };
+        let among: Vec<i64> = (2..=400).collect();
+        let plain = fill_among(&mix, &ask, &among, None).unwrap().tracks;
+        let (floor, under) = (|_: i64| LIKE_FLOOR, |_: i64| 0.0);
+        assert_eq!(fill_among(&mix, &ask, &among, Some(&floor)).unwrap().tracks, plain);
+        assert_eq!(fill_among(&mix, &ask, &among, Some(&under)).unwrap().tracks, plain, "raised to the floor: a lean, never a filter");
+        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None).unwrap().tracks;
+        assert_eq!(onward_among(&mix, 1, &among, 600.0, &[], 6.0, Some(&floor)).unwrap().tracks, run);
     }
 
     #[test]

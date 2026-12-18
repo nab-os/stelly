@@ -141,7 +141,7 @@ fn in_band(
         .collect();
     let minutes = minutes.max(0.0);
     let Some(to) = to else {
-        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH).ok();
+        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, None).ok();
         return Ok(plan.filter(|plan| !plan.ways.is_empty()));
     };
     let target = minutes * 60.0;
@@ -151,7 +151,7 @@ fn in_band(
     let fill = |between: usize| -> Result<Option<MixPlan>, Drafted> {
         check(cancel)?;
         let ask = MixFillRequest { from, to, between, like: None, avoid: avoid.clone(), stretch: SET_STRETCH };
-        Ok(bridges::fill_among(mix, &ask, &among).ok())
+        Ok(bridges::fill_among(mix, &ask, &among, None).ok())
     };
     // From the likeliest count, one more track while the runs arrive early
     // or one fewer while late, until one crosses the time asked for. Where
