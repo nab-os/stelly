@@ -314,7 +314,7 @@ fn failure_of(doc: &SetDoc, failed: Option<String>) -> (Option<String>, Option<U
 
 fn summary(doc: &SetDoc) -> SetSummary {
     let (render, failed) = crate::set_renders::readiness(doc, crate::likes::now());
-    let (render_failed, unplayable) = failure_of(doc, failed);
+    let (render_failed, unplayable) = failure_of(doc, failed.first().cloned());
     SetSummary {
         id: doc.id,
         name: doc.name.clone(),

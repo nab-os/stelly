@@ -37,7 +37,7 @@ static PROGRESS: Mutex<Option<HashMap<i64, Readiness>>> = Mutex::new(None);
 
 /// What the keeper saw of a set: its pieces, as `signature` writes them,
 /// how much of it is ready, 0..1, and why a piece can't be rendered.
-type Readiness = (String, f32, Option<String>);
+type Readiness = (String, f32, Vec<String>);
 
 /// The pieces of a set as the keeper tells one version from another.
 fn signature(doc: &SetDoc) -> String {
@@ -46,7 +46,7 @@ fn signature(doc: &SetDoc) -> String {
 
 /// How much of `doc` is ready to play at `now`, 0..1, and why a piece of it
 /// can't be rendered, when one can't: see `readiness_of`.
-pub fn readiness(doc: &SetDoc, now: i64) -> (Option<f32>, Option<String>) {
+pub fn readiness(doc: &SetDoc, now: i64) -> (Option<f32>, Vec<String>) {
     let published = PROGRESS.lock().unwrap_or_else(|e| e.into_inner());
     readiness_of(published.as_ref().and_then(|all| all.get(&doc.id)), doc, now)
 }
@@ -56,15 +56,15 @@ pub fn readiness(doc: &SetDoc, now: i64) -> (Option<f32>, Option<String>) {
 /// nor for one not rendered ahead (never opened as a set, its slot over,
 /// or nobody to play it soon) that the keeper never asked a render of; 0
 /// for one waiting for its turn, or changed since the keeper looked.
-fn readiness_of(seen: Option<&Readiness>, doc: &SetDoc, now: i64) -> (Option<f32>, Option<String>) {
+fn readiness_of(seen: Option<&Readiness>, doc: &SetDoc, now: i64) -> (Option<f32>, Vec<String>) {
     if doc.tracks.is_empty() {
-        return (None, None);
+        return (None, Vec::new());
     }
     if let Some((_, done, why)) = seen.filter(|(was, ..)| *was == signature(doc)) {
         return (Some(*done), why.clone());
     }
     let ahead = doc.opened_at > 0 && !is_stale(doc, now) && !has_ended(doc, now);
-    (ahead.then_some(0.0), None)
+    (ahead.then_some(0.0), Vec::new())
 }
 
 /// What the keeper needs of the renderer.
@@ -368,14 +368,19 @@ impl Keeper {
         Some((ready / total).clamp(0.0, 1.0) as f32)
     }
 
-    /// Why a piece of set `id` can't be rendered, when one can't now.
+    /// Why each piece of set `id` can't be rendered, in run order.
+    pub(crate) fn failures(&self, id: i64) -> Vec<String> {
+        self.kept.get(&id).map_or_else(Vec::new, |kept| kept.runs.iter().filter_map(|run| run.failed.clone()).collect())
+    }
+
+    /// Why the first piece of set `id` that can't be rendered can't.
     pub(crate) fn failure(&self, id: i64) -> Option<String> {
-        self.kept.get(&id)?.runs.iter().find_map(|run| run.failed.clone())
+        self.failures(id).into_iter().next()
     }
 
     /// What the keeper saw of set `id`, once it has asked a render of it.
     fn readiness(&self, id: i64) -> Option<Readiness> {
-        Some((self.kept.get(&id)?.signature.clone(), self.progress(id)?, self.failure(id)))
+        Some((self.kept.get(&id)?.signature.clone(), self.progress(id)?, self.failures(id)))
     }
 
     /// What `readiness` says for every set, where the set list reads it.
@@ -570,7 +575,7 @@ mod tests {
         assert!(!keeper.tick(&renders, &sets, NOW).await);
         assert_eq!(keeper.failure(2).as_deref(), Some("no"));
         keeper.publish();
-        assert_eq!(readiness(&sets[0], NOW).1.as_deref(), Some("no"));
+        assert_eq!(readiness(&sets[0], NOW).1, vec!["no".to_string()]);
         renders.failing.lock().unwrap().clear();
         renders.finish(&[20, 21]);
         keeper.tick(&renders, &sets, NOW + RETRY_FIRST + 1).await;
@@ -665,6 +670,19 @@ mod tests {
     /// that a render of what the set was before covered, and a set the
     /// keeper has not got to yet waiting for its turn.
     #[tokio::test]
+    async fn every_failing_piece_is_said() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        let mut doc = set(2, &[20, 21, 22, 23], Some(soon()), 5);
+        doc.seams = vec![2];
+        renders.failing.lock().unwrap().extend(["[20, 21]".to_string(), "[22, 23]".to_string()]);
+        keeper.tick(&renders, std::slice::from_ref(&doc), NOW).await;
+        assert_eq!(keeper.failures(2), vec!["no".to_string(), "no".to_string()]);
+        assert_eq!(keeper.failure(2).as_deref(), Some("no"));
+        assert_eq!(readiness_of(keeper.readiness(2).as_ref(), &doc, NOW).1.len(), 2);
+    }
+
+    #[tokio::test]
     async fn readiness_is_said_only_of_the_set_as_it_is() {
         let renders = Fake::default();
         let mut keeper = Keeper::default();
@@ -672,19 +690,19 @@ mod tests {
         renders.finish(&[20, 21]);
         keeper.tick(&renders, std::slice::from_ref(&doc), NOW).await;
         let seen = keeper.readiness(2);
-        assert_eq!(readiness_of(seen.as_ref(), &doc, NOW), (Some(1.0), None));
+        assert_eq!(readiness_of(seen.as_ref(), &doc, NOW), (Some(1.0), Vec::new()));
         // Drafted again since: the render of the old one is not its own.
         let drafted = set(2, &[30, 31, 32], Some(soon()), 5);
-        assert_eq!(readiness_of(seen.as_ref(), &drafted, NOW), (Some(0.0), None), "waiting to render");
+        assert_eq!(readiness_of(seen.as_ref(), &drafted, NOW), (Some(0.0), Vec::new()), "waiting to render");
         // No tracks, no render to speak of, before or after the keeper looks.
         let empty = SetDoc { tracks: Vec::new(), plan: MixPlan::default(), lengths: Vec::new(), ..drafted.clone() };
-        assert_eq!(readiness_of(None, &empty, NOW), (None, None));
+        assert_eq!(readiness_of(None, &empty, NOW), (None, Vec::new()));
         let mut keeper = Keeper::default();
         keeper.tick(&renders, std::slice::from_ref(&empty), NOW).await;
-        assert_eq!(readiness_of(keeper.readiness(2).as_ref(), &empty, NOW), (None, None));
+        assert_eq!(readiness_of(keeper.readiness(2).as_ref(), &empty, NOW), (None, Vec::new()));
         // Over, or never opened as a set: not rendered ahead, nothing said.
-        assert_eq!(readiness_of(None, &drafted, NOW + 30 * 86_400), (None, None));
-        assert_eq!(readiness_of(None, &set(3, &[40, 41], None, 0), NOW), (None, None));
+        assert_eq!(readiness_of(None, &drafted, NOW + 30 * 86_400), (None, Vec::new()));
+        assert_eq!(readiness_of(None, &set(3, &[40, 41], None, 0), NOW), (None, Vec::new()));
     }
 
     #[test]
