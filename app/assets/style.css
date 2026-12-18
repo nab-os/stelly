@@ -2363,10 +2363,16 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-axis { stroke: var(--row-hover); stroke-width: 1; }
 .prep-tick { stroke: var(--muted); stroke-width: 1; }
 .prep-clock { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
-.prep-block { stroke: none; fill: var(--row-hover); }
-.prep-block.mine { fill: var(--accent); }
-.prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.25; }
-.prep-block-title { fill: #12131a; font-size: 10px; pointer-events: none; }
+/* Stelly's picks a clear neutral, outlined, their titles light (5.5:1);
+   the person's own in the accent, titles dark (7.3:1), standing out. One
+   whose energy is unknown is half filled and dashed, its title light
+   either way (at least 4.7:1 on the panel or a row). */
+.prep-block { fill: #545b70; stroke: var(--muted); stroke-width: 1; }
+.prep-block.mine { fill: var(--accent); stroke: none; }
+.prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.5; }
+.prep-block.mine.unknown:not(.unplayable) { stroke: var(--accent); }
+.prep-block-title { fill: var(--text); font-size: 10px; pointer-events: none; }
+.prep-block.mine:not(.unknown) ~ .prep-block-title { fill: #12131a; }
 .prep-asked { fill: var(--text); }
 .prep-seam { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
 .prep-bar { cursor: pointer; }
