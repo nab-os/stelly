@@ -373,7 +373,8 @@ impl Keeper {
         self.kept.get(&id).map_or_else(Vec::new, |kept| kept.runs.iter().filter_map(|run| run.failed.clone()).collect())
     }
 
-    /// Why the first piece of set `id` that can't be rendered can't.
+    /// Why the first piece of set `id` that can't be rendered can't, for tests.
+    #[cfg(test)]
     pub(crate) fn failure(&self, id: i64) -> Option<String> {
         self.failures(id).into_iter().next()
     }
@@ -573,13 +574,13 @@ mod tests {
         let sets = vec![set(2, &[20, 21], Some(soon()), 5)];
         renders.failing.lock().unwrap().insert("[20, 21]".into());
         assert!(!keeper.tick(&renders, &sets, NOW).await);
-        assert_eq!(keeper.failure(2).as_deref(), Some("no"));
+        assert_eq!(keeper.failures(2).first().map(String::as_str), Some("no"));
         keeper.publish();
         assert_eq!(readiness(&sets[0], NOW).1, vec!["no".to_string()]);
         renders.failing.lock().unwrap().clear();
         renders.finish(&[20, 21]);
         keeper.tick(&renders, &sets, NOW + RETRY_FIRST + 1).await;
-        assert_eq!((keeper.failure(2), keeper.progress(2)), (None, Some(1.0)));
+        assert_eq!((keeper.failures(2), keeper.progress(2)), (Vec::new(), Some(1.0)));
     }
 
     #[tokio::test]
@@ -666,9 +667,6 @@ mod tests {
         assert_eq!(*renders.upcoming.lock().unwrap(), HashSet::from(["[10, 11]".to_string()]));
     }
 
-    /// What the set list hears: nothing for a set with no tracks, nothing
-    /// that a render of what the set was before covered, and a set the
-    /// keeper has not got to yet waiting for its turn.
     #[tokio::test]
     async fn every_failing_piece_is_said() {
         let renders = Fake::default();
@@ -678,10 +676,13 @@ mod tests {
         renders.failing.lock().unwrap().extend(["[20, 21]".to_string(), "[22, 23]".to_string()]);
         keeper.tick(&renders, std::slice::from_ref(&doc), NOW).await;
         assert_eq!(keeper.failures(2), vec!["no".to_string(), "no".to_string()]);
-        assert_eq!(keeper.failure(2).as_deref(), Some("no"));
+        assert_eq!(keeper.failures(2).first().map(String::as_str), Some("no"));
         assert_eq!(readiness_of(keeper.readiness(2).as_ref(), &doc, NOW).1.len(), 2);
     }
 
+    /// What the set list hears: nothing for a set with no tracks, nothing
+    /// that a render of what the set was before covered, and a set the
+    /// keeper has not got to yet waiting for its turn.
     #[tokio::test]
     async fn readiness_is_said_only_of_the_set_as_it_is() {
         let renders = Fake::default();
