@@ -116,6 +116,11 @@ impl Remote {
         self.get(&format!("/api/sets/{id}/draft")).await
     }
 
+    /// One set's summary, as the sets list shows it.
+    pub async fn set_summary(&self, id: i64) -> Result<stelly_core::api::SetSummary> {
+        self.get(&format!("/api/sets/{id}/summary")).await
+    }
+
     /// Stop the set's draft, if one runs.
     pub async fn set_draft_cancel(&self, id: i64) -> Result<()> {
         let path = format!("/api/sets/{id}/draft");
@@ -151,6 +156,15 @@ mod tests {
 
     fn set(revision: u64) -> SetDoc {
         SetDoc { id: 7, name: "Saturday".into(), revision, ..SetDoc::default() }
+    }
+
+    #[tokio::test]
+    async fn a_sets_summary_is_asked_of_its_own() {
+        let body = r#"{"id":7,"name":"Saturday","tracks":3,"risky":1,"accepted":2,"over_by":5}"#;
+        let (base, asked) = answering("200 OK", body.to_string()).await;
+        let summary = Remote::new(base, "token").set_summary(7).await.unwrap();
+        assert_eq!((summary.id, summary.risky, summary.accepted, summary.over_by), (7, 1, 2, Some(5)));
+        assert!(asked.await.unwrap().starts_with("GET /api/sets/7/summary "));
     }
 
     #[tokio::test]

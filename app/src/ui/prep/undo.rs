@@ -1,5 +1,5 @@
 //! Prep's undo: the documents the open set was before each of the last
-//! twenty edits, kept in the app per set while it runs. An edit made of
+//! hundred edits, kept in the app per set while it runs. An edit made of
 //! several, a swapped track's *place* and *remove*, is one step, and so is
 //! a draft. Undoing sends the document kept as a whole, `SetEdit::Replace`,
 //! against the set's revision now, so it is one more edit to the server and
@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use stelly_core::sets::{SetDoc, SetEdit};
 
 /// How many edits Prep can undo.
-pub const UNDO_STEPS: usize = 20;
+pub const UNDO_STEPS: usize = 100;
 
 /// The documents a set was before its last edits, the newest last.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -123,14 +123,15 @@ mod tests {
     use stelly_core::sets::SetTrack;
 
     #[tokio::test]
-    async fn undo_keeps_twenty_and_restores_the_document() {
+    async fn undo_keeps_a_hundred_and_restores_the_document() {
         let mut doc = set();
-        doc.tracks = (1..=30).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+        doc.tracks = (1..=110).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
         let store = Fake::new(doc.clone());
         let mut undo = PrepUndo::default();
         let first = doc.clone();
-        // Twenty-five edits, each a step: only the last twenty are kept.
-        for id in 1..=25 {
+        // A hundred and five edits, each a step: only the last hundred are kept.
+        assert_eq!(UNDO_STEPS, 100);
+        for id in 1..=105 {
             doc = edit_with_undo(&store, &mut undo, &doc, vec![SetEdit::Remove { track: id }]).await.0;
         }
         assert_eq!(undo.len(), UNDO_STEPS);
@@ -138,7 +139,7 @@ mod tests {
         // A swap is two edits and one step.
         let before_swap = doc.clone();
         let (swapped, said) =
-            edit_with_undo(&store, &mut undo, &doc, vec![SetEdit::Place { track: 99, at: 0, stellys: false }, SetEdit::Remove { track: 26 }]).await;
+            edit_with_undo(&store, &mut undo, &doc, vec![SetEdit::Place { track: 99, at: 0, stellys: false }, SetEdit::Remove { track: 106 }]).await;
         assert_eq!(said, None);
         assert_eq!(swapped.tracks[0].id, 99);
         assert_eq!(undo.len(), UNDO_STEPS);
@@ -148,7 +149,7 @@ mod tests {
         assert_eq!(back.tracks, before_swap.tracks);
         assert_eq!(back.revision, swapped.revision + 1);
         assert_eq!(store.edits.borrow().last(), Some(&SetEdit::Replace { doc: Box::new(before_swap) }));
-        // Undone to the oldest kept, twenty-six steps back being too far:
+        // Undone to the oldest kept, a hundred and one steps back being too far:
         // the six removed first are not back.
         let mut doc = back;
         while let Some((undone, _)) = undo_last(&store, &mut undo, &doc).await {
