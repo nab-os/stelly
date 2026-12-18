@@ -591,7 +591,9 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     tabindex: "0",
                     onclick: move |_| open_in_prep(library, id),
                     onkeydown: move |event: KeyboardEvent| {
-                        if event.key() == Key::Enter {
+                        if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
+                            // Space opens it rather than scrolling the list.
+                            event.prevent_default();
                             open_in_prep(library, id);
                         }
                     },
