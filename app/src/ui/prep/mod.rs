@@ -365,10 +365,25 @@ impl Prepping {
     /// Makes `edits` as `edits` does, then `then` with the set as they left
     /// it, made or not, when it is still the one open.
     pub fn edits_then(self, edits: Vec<SetEdit>, then: impl FnOnce(&SetDoc) + 'static) {
+        self.save(move |_| Some(edits), then);
+    }
+
+    /// Makes the edit `make` gives of the open set as it is when the edit is
+    /// sent, after the ones before it are saved, so edits made quickly one
+    /// after the other each keep the last; none when `make` gives none.
+    pub fn edit_with(self, make: impl FnOnce(&SetDoc) -> Option<SetEdit> + 'static) {
+        self.save(move |doc| make(doc).map(|edit| vec![edit]), |_| {});
+    }
+
+    /// Makes the edits `make` gives of the open set as it is once the edits
+    /// before them are saved, as one undo step, then `then` as `edits_then`;
+    /// nothing when `make` gives none.
+    fn save(self, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> + 'static, then: impl FnOnce(&SetDoc) + 'static) {
         let mut this = self;
         spawn_forever(async move {
             let _saving = SAVING.lock().await;
             let Some(doc) = this.doc.peek().clone() else { return };
+            let Some(edits) = make(&doc) else { return };
             let mut undo = undo_of(doc.id);
             let (now, said) = edit_with_undo(backend(), &mut undo, &doc, edits).await;
             keep_undo(doc.id, undo);

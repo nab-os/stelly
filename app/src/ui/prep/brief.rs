@@ -99,6 +99,35 @@ pub fn vibe_strength(vibe: &Vibe, strength: f32) -> SetEdit {
     SetEdit::Vibe { vibe: Some(Vibe { strength, ..vibe.clone() }) }
 }
 
+/// `edit` unless it leaves set `doc`'s vibe as it is.
+fn unless_same(doc: &SetDoc, edit: SetEdit) -> Option<SetEdit> {
+    match &edit {
+        SetEdit::Vibe { vibe } if *vibe == doc.vibe => None,
+        _ => Some(edit),
+    }
+}
+
+/// What a chip sends, made from set `doc` as it is when sent: see
+/// `vibe_toggled`.
+pub fn chip_edit(doc: &SetDoc, word: &str) -> Option<SetEdit> {
+    unless_same(doc, vibe_toggled(doc.vibe.as_ref(), word))
+}
+
+/// What the words input sends, made from set `doc` as it is when sent: see
+/// `vibe_typed`; none when it leaves the vibe as it is.
+pub fn typed_edit(doc: &SetDoc, typed: &str) -> Option<SetEdit> {
+    let phrases: Vec<&str> = typed.split(',').map(str::trim).filter(|phrase| !phrase.is_empty()).collect();
+    let saved: Vec<&str> = doc.vibe.iter().flat_map(|vibe| vibe.words.iter()).filter(|word| !is_suggestion(word)).map(String::as_str).collect();
+    (phrases != saved).then(|| vibe_typed(doc.vibe.as_ref(), typed))
+}
+
+/// What the slider sends, made from set `doc` as it is when sent: its vibe
+/// at the step nearest `asked`; none without a vibe or at its strength.
+pub fn strength_edit(doc: &SetDoc, asked: f32) -> Option<SetEdit> {
+    let nearest = STRENGTHS.into_iter().min_by(|a, b| (a - asked).abs().total_cmp(&(b - asked).abs())).unwrap_or(VIBE_STRENGTH);
+    unless_same(doc, vibe_strength(doc.vibe.as_ref()?, nearest))
+}
+
 /// The words input's text: the vibe's words that are not chips.
 pub fn typed_words(vibe: Option<&Vibe>) -> String {
     vibe.map(|vibe| vibe.words.iter().filter(|word| !is_suggestion(word)).cloned().collect::<Vec<_>>().join(", ")).unwrap_or_default()
@@ -188,12 +217,12 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                             for word in VIBE_SUGGESTIONS {
                                 {
                                     let on = doc.vibe.as_ref().is_some_and(|vibe| vibe.words.iter().any(|each| each.eq_ignore_ascii_case(word)));
-                                    let current = doc.vibe.clone();
                                     rsx! {
                                         button {
                                             class: if on { "chip active" } else { "chip" },
                                             aria_pressed: on,
-                                            onclick: move |_| prepping.edit(vibe_toggled(current.as_ref(), word)),
+                                            // Made from the set as it is when sent, so quick edits keep each other.
+                                            onclick: move |_| prepping.edit_with(move |doc| chip_edit(doc, word)),
                                             "{word}"
                                         }
                                     }
@@ -202,43 +231,38 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                         }
                         {
                             let typed = typed_words(doc.vibe.as_ref());
-                            let current = doc.vibe.clone();
                             rsx! {
                                 input {
-                                    key: "{doc.revision}",
+                                    // Remade only when the saved words change, not at each
+                                    // revision, so a draft landing keeps what is being typed.
+                                    key: "{typed}",
                                     class: "brief-vibe-words",
                                     r#type: "text",
                                     placeholder: "or your own words, comma-separated: 90s French house",
                                     value: "{typed}",
                                     onchange: move |event: Event<FormData>| {
                                         let asked = event.value();
-                                        if asked.trim() != typed {
-                                            prepping.edit(vibe_typed(current.as_ref(), &asked));
-                                        }
+                                        prepping.edit_with(move |doc| typed_edit(doc, &asked));
                                     },
                                 }
                             }
                         }
                         if let Some(vibe) = doc.vibe.clone() {
                             div { class: "brief-vibe-strength",
-                                label { class: "muted", "how much it counts" }
+                                label { class: "muted", r#for: "brief-vibe-strength", "how much it counts" }
                                 input {
-                                    key: "{doc.revision}",
+                                    key: "{vibe.strength}",
+                                    id: "brief-vibe-strength",
+                                    aria_valuetext: "{strength_words(vibe.strength)}",
                                     r#type: "range",
                                     min: "0.25",
                                     max: "1",
                                     step: "0.25",
                                     value: "{vibe.strength}",
                                     // On release only, so a drag is one undo step.
-                                    onchange: {
-                                        let vibe = vibe.clone();
-                                        move |event: Event<FormData>| {
-                                            if let Ok(asked) = event.value().parse::<f32>() {
-                                                let nearest = STRENGTHS.into_iter().min_by(|a, b| (a - asked).abs().total_cmp(&(b - asked).abs())).unwrap_or(VIBE_STRENGTH);
-                                                if nearest != vibe.strength {
-                                                    prepping.edit(vibe_strength(&vibe, nearest));
-                                                }
-                                            }
+                                    onchange: move |event: Event<FormData>| {
+                                        if let Ok(asked) = event.value().parse::<f32>() {
+                                            prepping.edit_with(move |doc| strength_edit(doc, asked));
                                         }
                                     },
                                 }
@@ -378,6 +402,25 @@ mod tests {
         assert_eq!(vibe_strength(&vibe, 1.0), SetEdit::Vibe { vibe: Some(Vibe { strength: 1.0, ..vibe.clone() }) });
         assert_eq!(STRENGTHS.map(strength_words), ["a hint", "some", "clearly", "strongly"]);
         assert_eq!(strength_words(0.0), "off");
+    }
+
+    #[test]
+    fn quick_vibe_edits_each_made_from_the_set_as_saved_keep_each_other() {
+        // Typed, then two chips, then the slider, quicker than they save:
+        // each is made from the set the one before left, so none is lost.
+        let mut doc = super::super::tests::set();
+        type Make<'a> = &'a dyn Fn(&SetDoc) -> Option<SetEdit>;
+        let makes: [Make; 4] =
+            [&|doc| typed_edit(doc, "rainy Sunday"), &|doc| chip_edit(doc, "dark"), &|doc| chip_edit(doc, "deep"), &|doc| strength_edit(doc, 0.9)];
+        for make in makes {
+            let edit = make(&doc).expect("an edit");
+            doc.apply(edit).expect("made");
+        }
+        let vibe = doc.vibe.clone().unwrap();
+        assert_eq!((vibe.words, vibe.strength), (vec!["rainy Sunday".to_string(), "dark".to_string(), "deep".to_string()], 1.0));
+        assert_eq!(typed_edit(&doc, "rainy Sunday"), None, "the same words send nothing");
+        assert_eq!(strength_edit(&doc, 1.0), None, "the same strength sends nothing");
+        assert_eq!(strength_edit(&super::super::tests::set(), 1.0), None, "no vibe, no strength");
     }
 
     #[tokio::test]
