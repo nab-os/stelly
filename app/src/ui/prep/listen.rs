@@ -231,6 +231,12 @@ pub fn key_action(key: &str, tag: &str, editable: bool) -> Option<Key> {
     }
 }
 
+/// The key a press is, as `key_action` says, while the bar is on: none
+/// while it is `off`, saying why.
+pub fn heard_key(key: &str, tag: &str, editable: bool, off: Option<&str>) -> Option<Key> {
+    off.is_none().then(|| key_action(key, tag, editable)).flatten()
+}
+
 /// Whether listening to set `set` goes on with the screen showing `tab`,
 /// `step` and set `open`: only on Prep's Build or Check of that same set.
 pub fn keeps_listening(tab: Tab, step: Option<Step>, open: Option<i64>, set: i64) -> bool {
@@ -264,12 +270,28 @@ pub fn on_over(now: &Now, reason: &str) -> Now {
     }
 }
 
-/// Whether run `run` is the same in both: its tracks and its render's key,
-/// so what plays of it can play on.
+/// Whether run `run` is the same in both, so what plays of it can play on:
+/// its tracks and its render's key; or its tracks and starts, the new one
+/// with no key yet, as while the keeper has not looked at the set since an
+/// edit elsewhere in it.
 pub fn same_run(old: &SetRenders, new: &SetRenders, run: usize) -> bool {
     match (old.runs.get(run), new.runs.get(run)) {
-        (Some(old), Some(new)) => old.tracks == new.tracks && old.key == new.key,
+        (Some(old), Some(new)) => old.tracks == new.tracks && (old.key == new.key || (new.key.is_none() && old.starts == new.starts)),
         _ => false,
+    }
+}
+
+/// Keep run `run`'s key and render from `old` in `new` while `new` knows
+/// no key of it yet and it is the same run, see `same_run`: what plays of
+/// it plays on, by its own render's places.
+pub fn keep_run(old: &SetRenders, new: &mut SetRenders, run: usize) {
+    if !same_run(old, new, run) {
+        return;
+    }
+    let (Some(was), Some(now)) = (old.runs.get(run), new.runs.get_mut(run)) else { return };
+    if now.key.is_none() && was.key.is_some() {
+        now.key = was.key.clone();
+        now.render = was.render.clone();
     }
 }
 
@@ -481,6 +503,30 @@ mod tests {
         assert!(!same_run(&old, &new, 3), "a run neither has");
         new.runs.truncate(1);
         assert!(!same_run(&old, &new, 2), "a run gone");
+    }
+
+    #[test]
+    fn a_run_not_looked_at_since_an_edit_elsewhere_plays_on() {
+        let old = SetRenders { revision: 4, runs: runs() };
+        let mut new = SetRenders { revision: 5, runs: runs() };
+        (new.runs[0].key, new.runs[0].render) = (None, None);
+        assert!(same_run(&old, &new, 0), "no key yet, the same tracks and starts");
+        keep_run(&old, &mut new, 0);
+        assert_eq!(new.runs[0], old.runs[0], "its key and render kept");
+        let mut moved = SetRenders { revision: 5, runs: runs() };
+        (moved.runs[0].key, moved.runs[0].starts) = (None, vec![0.0, 210.0]);
+        assert!(!same_run(&old, &moved, 0), "its tracks start elsewhere: another run");
+        keep_run(&old, &mut moved, 0);
+        assert_eq!(moved.runs[0].key, None, "nothing kept");
+    }
+
+    #[test]
+    fn keys_are_not_heard_while_the_bar_is_off() {
+        assert_eq!(heard_key("space", "BODY", false, None), Some(Key::Toggle));
+        assert_eq!(heard_key("note", "BODY", false, None), Some(Key::Note));
+        assert_eq!(heard_key("space", "BODY", false, Some(LIVE_NOW)), None);
+        assert_eq!(heard_key("note", "BODY", false, Some("no tracks to play yet")), None);
+        assert_eq!(heard_key("note", "INPUT", false, None), None);
     }
 
     #[test]

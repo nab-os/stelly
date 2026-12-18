@@ -20,9 +20,10 @@
 //! plays is the same run; otherwise it starts again from the playhead.
 
 use super::listen::{
-    self, after_ended, blocked, keeps_listening, key_action, note_minute, on_over, plan_changed, position, same_run, what_to_play, Cursor,
-    Key, Listen, Mode, Now, Play,
+    self, after_ended, blocked, heard_key, keep_run, keeps_listening, note_minute, on_over, plan_changed, position, same_run, what_to_play,
+    Cursor, Key, Listen, Mode, Now, Play,
 };
+use super::listen_bar::disabled_words;
 use super::steps::{unplayables_in, STEP};
 use super::{summary_at, Prepping, OPEN_SET};
 use crate::api::{MixPlan, MixRender};
@@ -64,6 +65,12 @@ pub struct Listening {
     prepping: Prepping,
     live: Signal<Option<Playing>>,
     sounding: Signal<Option<Sounding>>,
+    /// The mode chosen before anything of the set was played: kept for the
+    /// first play, with no playhead yet.
+    pub(super) mode: Signal<Mode>,
+    /// The key of the render whose stream failed and was read again, see
+    /// `ended`: a second failure of it is skipped.
+    retried: Signal<Option<String>>,
 }
 
 /// What the element holds: the play `id`, of a run or a rehearsal, the
@@ -109,7 +116,9 @@ pub fn use_listening() -> Listening {
     let listen = use_signal(|| None::<Listen>);
     let draft = use_signal(|| None::<(i64, u32)>);
     let sounding = use_signal(|| None::<Sounding>);
-    let listening = use_context_provider(|| Listening { listen, draft, prepping, live: player.set, sounding });
+    let mode = use_signal(Mode::default);
+    let retried = use_signal(|| None::<String>);
+    let listening = use_context_provider(|| Listening { listen, draft, prepping, live: player.set, sounding, mode, retried });
     use_future(move || async move {
         let mut handle = document::eval(include_str!("../../../assets/set-player.js"));
         // Keys asked for before the player was there, and plays from here on
@@ -133,6 +142,13 @@ pub fn use_listening() -> Listening {
     let revision = use_memo(move || prepping.doc.read().as_ref().map(|doc| (doc.id, doc.revision)));
     use_effect(move || {
         let Some((id, revision)) = revision() else { return };
+        // A skip was of the set as it was: the hatching it left goes.
+        let mut signal = listening.listen;
+        if signal.peek().as_ref().is_some_and(|listen| listen.set == id && !listen.skipped.is_empty()) {
+            if let Some(listen) = signal.write().as_mut() {
+                listen.skipped.clear();
+            }
+        }
         let stale = listening.listen.peek().as_ref().is_some_and(|listen| {
             listen.set == id && holds(&listen.now) && listen.renders.as_ref().is_some_and(|renders| renders.revision != revision)
         });
@@ -217,26 +233,32 @@ fn update(listening: Listening, id: u64, change: impl FnOnce(&mut Listen)) {
 }
 
 /// Listen to set `doc` from its second `from`, in `mode`: off while a set
-/// is live.
+/// is live. The runs are read afresh, the set's renders having moved on
+/// meanwhile perhaps.
 pub fn play(listening: Listening, doc: &SetDoc, mode: Mode, from: f64) {
     if blocked(listening.live.peek().as_ref()).is_some() {
         return;
     }
     let kept = listening.listen.peek().clone().filter(|listen| listen.set == doc.id);
-    let renders = kept.as_ref().and_then(|listen| listen.renders.clone());
-    let skipped = kept.map(|listen| listen.skipped).unwrap_or_default();
     let second = from.max(0.0);
+    let skipped = skips_kept(kept, second);
     let id = next_id();
     let mut signal = listening.listen;
-    signal.set(Some(Listen { set: doc.id, mode, cursor: Cursor::Night(second), second, now: Now::Asking, skipped, id, renders }));
+    signal.set(Some(Listen { set: doc.id, mode, cursor: Cursor::Night(second), second, now: Now::Asking, skipped, id, renders: None }));
     begin(listening, id);
 }
 
-/// Drive play `id` afresh, the session held.
+/// The skips a play of the set from its second `from` keeps of the listen
+/// to it `kept`: none from the top, whose skips are found again as it plays.
+pub(super) fn skips_kept(kept: Option<Listen>, from: f64) -> Vec<(i64, String)> {
+    kept.filter(|_| from > 0.0).map(|listen| listen.skipped).unwrap_or_default()
+}
+
+/// Drive play `id` afresh, the session held and nothing played meanwhile.
 fn begin(listening: Listening, id: u64) {
     let mut sounding = listening.sounding;
     sounding.set(None);
-    document::eval(&call(&format!("hold({id})")));
+    document::eval(&format!("{}{}", call(&format!("hold({id})")), call("wait()")));
     spawn(drive(listening, id));
 }
 
@@ -248,7 +270,7 @@ pub fn toggle(listening: Listening, doc: &SetDoc) {
         Some(listen) if listen.now == Now::Paused => resume(listening, listen),
         Some(listen) if holds(&listen.now) => pause(listening, listen),
         Some(listen) => play(listening, doc, listen.mode, play_from(&listen)),
-        None => play(listening, doc, Mode::default(), 0.0),
+        None => play(listening, doc, *listening.mode.peek(), 0.0),
     }
 }
 
@@ -347,22 +369,14 @@ pub fn stop(listening: Listening, reason: &str) {
 }
 
 /// Listen to `doc` in `mode` from the playhead, see `listen::set_mode`: a
-/// play going on goes on in it, one paused resumes in it.
+/// play going on goes on in it, one paused resumes in it. With nothing of
+/// the set played yet, the mode is kept for the first play, and there is
+/// no playhead to write a note at.
 pub fn set_mode(listening: Listening, doc: &SetDoc, mode: Mode) {
+    let mut kept = listening.mode;
+    kept.set(mode);
     let mut signal = listening.listen;
-    let Some(mut listen) = signal.peek().clone().filter(|listen| listen.set == doc.id) else {
-        signal.set(Some(Listen {
-            set: doc.id,
-            mode,
-            cursor: Cursor::Night(0.0),
-            second: 0.0,
-            now: Now::Idle,
-            skipped: vec![],
-            id: next_id(),
-            renders: None,
-        }));
-        return;
-    };
+    let Some(mut listen) = signal.peek().clone().filter(|listen| listen.set == doc.id) else { return };
     if listen.mode == mode {
         return;
     }
@@ -465,7 +479,12 @@ async fn drive(listening: Listening, id: u64) {
                 listen.second = second_of(&stretches, cursor).unwrap_or(listen.second);
             });
         }
-        match what_to_play(runs, &stretches, cursor, &unplayable(listening, &doc)) {
+        let step = what_to_play(runs, &stretches, cursor, &unplayable(listening, &doc));
+        // Runs read that are the set's: only waits in a row count.
+        if !matches!(step, Play::Render { .. }) {
+            mismatches = 0;
+        }
+        match step {
             Play::Skip { track, why, then } => skip(listening, id, &stretches, track, why, then),
             Play::End => return finish(listening, id, runs),
             Play::Stream { run, at, end } => {
@@ -554,7 +573,8 @@ fn fail(listening: Listening, id: u64, why: String) {
 /// `at`: ask for it if there is none, else ask again after `RENDER_POLL`
 /// how far it got, saying so. A render that can't be asked for skips the
 /// run, marked; the drive then decides again on what it heard. False when
-/// the run is not the set's as it is, and the runs are to be read again.
+/// the run is not the set's as it is, or the render got is not the run's,
+/// and the runs are to be read again.
 #[allow(clippy::too_many_arguments)]
 async fn wait_for_render(listening: Listening, id: u64, doc: &SetDoc, set_run: &SetRun, run: usize, at: f64, cursor: Cursor, stretches: &[Stretch]) -> bool {
     // The plan to render is the set's own, as the keeper renders it; runs of
@@ -584,9 +604,12 @@ async fn wait_for_render(listening: Listening, id: u64, doc: &SetDoc, set_run: &
     }
     match asked {
         Ok(render) => {
-            // Not of the run any more: the next step reads it again, not at once.
+            // Not of the run any more: the next step reads the runs again,
+            // not at once, and it counts as runs not the set's.
             if !take_render(listening, run, render) {
                 tokio::time::sleep(RENDER_POLL).await;
+                update(listening, id, |listen| listen.renders = None);
+                return false;
             }
         }
         Err(err) => {
@@ -655,9 +678,12 @@ async fn rehearse(listening: Listening, id: u64, doc: &SetDoc, from: i64, to: i6
 }
 
 /// Take run `run`'s render, asked for or polled, into the runs held, unless
-/// the run is another's by now: other tracks, or another render. Whether
-/// it was taken.
+/// the run is another's by now: other tracks, or another render; or the
+/// render plays for no time. Whether it was taken.
 fn take_render(listening: Listening, run: usize, render: MixRender) -> bool {
+    if render.seconds <= 0.0 {
+        return false;
+    }
     let Some(mut renders) = listening.listen.peek().as_ref().and_then(|listen| listen.renders.clone()) else { return false };
     let Some(held) = renders.runs.get_mut(run) else { return false };
     let tracks = render.tracks.iter().map(|cue| cue.track_id);
@@ -675,10 +701,15 @@ fn take_render(listening: Listening, run: usize, render: MixRender) -> bool {
 /// plays on while it is of the same run; otherwise listening starts again
 /// from the playhead. In *transitions*, the stretch played is found again
 /// among the new ones when they moved.
-fn take_renders(listening: Listening, new: SetRenders) {
+fn take_renders(listening: Listening, mut new: SetRenders) {
     let mut signal = listening.listen;
     let Some(mut listen) = signal.peek().clone() else { return };
     let sounding = listening.sounding.peek().clone().filter(|sounding| sounding.id == listen.id);
+    // The run playing, not looked at by the keeper since an edit elsewhere,
+    // plays on by its own render.
+    if let (Some(old), Some(Sound::Run(run))) = (listen.renders.as_ref(), sounding.as_ref().map(|sounding| sounding.sound)) {
+        keep_run(old, &mut new, run);
+    }
     let Some(old) = listen.renders.replace(new.clone()) else {
         signal.set(Some(listen));
         return;
@@ -754,7 +785,10 @@ fn heard(listening: Listening, said: Said) {
         Said::Over(_) => {}
         Said::Key(key, tag, editable) => {
             let Some(doc) = listening.prepping.doc.peek().clone() else { return };
-            match key_action(&key, &tag, editable) {
+            // Not while the bar is off, saying why.
+            let old_server = listening.listen.peek().as_ref().is_some_and(|listen| listen.set == doc.id && listen.now == Now::Failed(OLD_SERVER.into()));
+            let off = disabled_words(&doc, listening.live.peek().as_ref(), old_server);
+            match heard_key(&key, &tag, editable, off) {
                 Some(Key::Toggle) => toggle(listening, &doc),
                 Some(Key::Note) => note(listening, &doc),
                 None => {}
@@ -810,12 +844,17 @@ fn at_heard(listening: Listening, id: u64, at: f64) {
 
 /// Play `id` played to its end, or failed with `failed`: a failure is a
 /// mark on the track it was at, and a run's render that failed part way is
-/// a mark at where it stopped; then on to what comes after.
+/// a mark at where it stopped; then on to what comes after, or there once
+/// resumed when paused meanwhile. A run's stream that failed is first read
+/// again, once, from the playhead: its render may have moved on.
 fn ended(listening: Listening, id: u64, failed: Option<String>) {
     let mut sounding = listening.sounding;
     let Some(playing) = sounding.peek().clone().filter(|sounding| sounding.id == id) else { return };
     let Some(listen) = listening.listen.peek().clone().filter(|listen| listen.id == id) else { return };
     sounding.set(None);
+    if failed.is_some() && read_again(listening, &listen, playing.sound) {
+        return;
+    }
     let runs = listen.renders.map(|renders| renders.runs).unwrap_or_default();
     let stretches = stretches(&runs);
     let (track, run) = match playing.sound {
@@ -831,18 +870,68 @@ fn ended(listening: Listening, id: u64, failed: Option<String>) {
     };
     let then = after_ended(&runs, listen.cursor, run);
     let next = next_id();
-    update(listening, id, |listen| {
-        if let Some((track, why)) = why {
-            mark(&mut listen.skipped, track, why);
+    let mut again = false;
+    update(listening, id, |listen| again = go_on(listen, then, second_of(&stretches, then), why, next));
+    if again {
+        begin(listening, next);
+    }
+}
+
+/// Move `listen` on to `then`, at `second` when it has one, marking `why`
+/// a track was skipped, as play `next`: whether to drive it now. Paused
+/// meanwhile, it stays paused there, driven once resumed.
+pub(super) fn go_on(listen: &mut Listen, then: Cursor, second: Option<f64>, why: Option<(i64, String)>, next: u64) -> bool {
+    if let Some((track, why)) = why {
+        mark(&mut listen.skipped, track, why);
+    }
+    listen.cursor = then;
+    if let Some(second) = second {
+        listen.second = second;
+    }
+    listen.id = next;
+    if listen.now == Now::Paused {
+        return false;
+    }
+    listen.now = Now::Asking;
+    true
+}
+
+/// A run's stream failed in `listen`: read the set's runs again and play on
+/// from the playhead, unless its render was read again already. Whether it
+/// is read again.
+fn read_again(listening: Listening, listen: &Listen, sound: Sound) -> bool {
+    let Sound::Run(run) = sound else { return false };
+    let Some(key) = listen.renders.as_ref().and_then(|renders| renders.runs.get(run)?.render.as_ref()).map(|render| render.key.clone()) else {
+        return false;
+    };
+    let mut retried = listening.retried;
+    if retried.peek().as_deref() == Some(key.as_str()) {
+        return false;
+    }
+    retried.set(Some(key));
+    let (set, next) = (listen.set, next_id());
+    let paused = listen.now == Now::Paused;
+    update(listening, listen.id, |listen| {
+        if listen.mode == Mode::Night {
+            listen.cursor = Cursor::Night(listen.second);
         }
-        listen.cursor = then;
-        if let Some(second) = second_of(&stretches, then) {
-            listen.second = second;
-        }
-        listen.now = Now::Asking;
         listen.id = next;
+        if !paused {
+            listen.now = Now::Asking;
+        }
     });
-    begin(listening, next);
+    spawn(async move {
+        if let Ok(Some(renders)) = backend().set_renders(set).await {
+            if current(listening, next) {
+                take_renders(listening, renders);
+            }
+        }
+        // Paused meanwhile, or before: played once resumed.
+        if current(listening, next) && listening.listen.peek().as_ref().is_some_and(|listen| listen.now != Now::Paused) {
+            begin(listening, next);
+        }
+    });
+    true
 }
 
 /// Why a run's stream stopped short of its end, and the track: its render
@@ -967,6 +1056,37 @@ mod tests {
         assert_eq!(sounding_now(&Now::Starting), Now::Playing, "a seek in a stream already playing fires no \"playing\": the first \"at\" says it");
         assert_eq!(sounding_now(&Now::Playing), Now::Playing);
         assert_eq!(sounding_now(&Now::Paused), Now::Paused, "paused stays paused");
+    }
+
+    #[test]
+    fn a_play_ended_while_paused_stays_paused_where_it_goes_on() {
+        let listen = Listen { set: 3, mode: Mode::Night, cursor: Cursor::Night(100.0), second: 390.0, now: Now::Paused, skipped: vec![], id: 1, renders: None };
+        let mut paused = listen.clone();
+        assert!(!go_on(&mut paused, Cursor::Night(400.0), Some(400.0), None, 2), "not driven while paused");
+        assert_eq!((paused.now.clone(), paused.cursor, paused.second, paused.id), (Now::Paused, Cursor::Night(400.0), 400.0, 2), "moved on, a play of its own");
+        let mut failed = listen.clone();
+        go_on(&mut failed, Cursor::Night(400.0), Some(400.0), Some((2, "gone".into())), 2);
+        assert_eq!(failed.skipped, vec![(2, "gone".into())]);
+        let mut playing = Listen { now: Now::Playing, ..listen };
+        assert!(go_on(&mut playing, Cursor::Stretch(4), None, None, 2), "playing: on at once");
+        assert_eq!((playing.now, playing.cursor, playing.second), (Now::Asking, Cursor::Stretch(4), 390.0));
+    }
+
+    #[test]
+    fn a_play_from_the_top_forgets_the_skips() {
+        let listen = Listen { set: 3, mode: Mode::Night, cursor: Cursor::Night(100.0), second: 100.0, now: Now::Idle, skipped: vec![(2, "gone".into())], id: 1, renders: None };
+        assert_eq!(skips_kept(Some(listen.clone()), 0.0), vec![], "from the top");
+        assert_eq!(skips_kept(Some(listen), 100.0), vec![(2, "gone".into())], "on from the playhead");
+        assert_eq!(skips_kept(None, 100.0), vec![]);
+    }
+
+    #[test]
+    fn a_play_asked_for_silences_the_one_before_while_it_waits() {
+        let script = include_str!("../../../assets/set-player.js");
+        assert!(script.contains("wait: () => {"), "the script can wait, holding the session");
+        assert!(script.contains("if (!wanted || (error && error.name === \"AbortError\")) return;"), "paused while it loads is no failure");
+        let begin = include_str!("listen_player.rs").split("fn begin(").nth(1).unwrap().split("\n}").next().unwrap().to_string();
+        assert!(begin.contains("call(\"wait()\")"), "{begin}");
     }
 
     #[test]

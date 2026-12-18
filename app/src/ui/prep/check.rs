@@ -10,7 +10,7 @@
 
 use super::editor::{at_words, ChosenEditor};
 use super::layout::{focus_on, Bar, Focus, Zoom};
-use super::listen_bar::{listening_to, play_here, use_heard, with_skipped, ListenBar, ListenScrub};
+use super::listen_bar::{listening_to, play_here, use_heard, with_skipped, ListenBar, ListenScrub, BUILDING};
 use super::listen_player::Listening;
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::timeline::{note_marks, Timeline};
@@ -102,6 +102,9 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let listening = use_context::<Listening>();
     let (listened, skipped) = use_heard(doc.id)();
     let unplayable = with_skipped(&night.unplayable, &skipped);
+    // Any edit would cancel a build running: notes wait for it, as the
+    // bar's note button does.
+    let building = (prepping.drafting)().is_some();
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
@@ -171,13 +174,15 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                             rsx! {
                                                 button {
                                                     class: "to-check-note",
-                                                    title: "mark this note done",
+                                                    disabled: building,
+                                                    title: if building { BUILDING } else { "mark this note done" },
                                                     onclick: move |_| prepping.edit(SetEdit::NoteDone { id, done: true }),
                                                     "done"
                                                 }
                                                 button {
                                                     class: "to-check-note",
-                                                    title: "remove this note",
+                                                    disabled: building,
+                                                    title: if building { BUILDING } else { "remove this note" },
                                                     onclick: move |_| prepping.edit(SetEdit::NoteRemove { id }),
                                                     "×"
                                                 }
@@ -205,13 +210,15 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         }
                                         button {
                                             class: "to-check-note",
-                                            title: "open this note again",
+                                            disabled: building,
+                                            title: if building { BUILDING } else { "open this note again" },
                                             onclick: move |_| prepping.edit(SetEdit::NoteDone { id: note.id, done: false }),
                                             "reopen"
                                         }
                                         button {
                                             class: "to-check-note",
-                                            title: "remove this note",
+                                            disabled: building,
+                                            title: if building { BUILDING } else { "remove this note" },
                                             onclick: move |_| prepping.edit(SetEdit::NoteRemove { id: note.id }),
                                             "×"
                                         }

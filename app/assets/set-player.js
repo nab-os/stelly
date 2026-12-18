@@ -19,6 +19,10 @@
 // the id its plays start from now: a play it asked for before it heard is
 // refused.
 //
+// A play asked for anew first silences the one before, `wait`, the session
+// still held, so nothing plays on while what comes next is read, rendered or
+// rehearsed.
+//
 // It tells Rust, by the id of the play asked for, "started" when the sound
 // starts, "at" with the stream's second every 250 ms, "ended" once the play
 // reaches its end or the stream's, and "failed" with why; "over" with why
@@ -125,8 +129,11 @@ if (!window.stellySetPlayer) {
     // "playing".
     audio.play().then(() => {
       if (current === play) send({ type: "started", id: play.id });
-    }, () => {
+    }, (error) => {
       if (current !== play) return;
+      // Paused while it loaded: not a failure. It stays the play asked for,
+      // and `resume` plays it.
+      if (!wanted || (error && error.name === "AbortError")) return;
       current = null;
       send({ type: "failed", id: play.id, message: "the set could not start" });
     });
@@ -192,6 +199,12 @@ if (!window.stellySetPlayer) {
   window.stellySetPlayer = {
     hold,
     play,
+    // Nothing plays while the next play is waited for; the session stays
+    // held.
+    wait: () => {
+      current = null;
+      audio.pause();
+    },
     pause: () => {
       wanted = false;
       audio.pause();

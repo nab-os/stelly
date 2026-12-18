@@ -23,6 +23,10 @@ use stelly_core::listen::{place_at, stretches, READY_AHEAD};
 use stelly_core::session::Playing;
 use stelly_core::sets::{starts, SetDoc, SetEdit};
 
+/// Why notes can't be added, done or removed: a build is running, which
+/// any edit would cancel.
+pub const BUILDING: &str = "a build is running: notes wait for it";
+
 /// Whether set `set` is being listened to: playing, waiting or paused.
 pub fn listening_to(listen: Option<&Listen>, set: i64) -> bool {
     listen.is_some_and(|listen| listen.set == set && holds(&listen.now))
@@ -169,12 +173,13 @@ pub fn skip_ahead(listen: &Listen) -> Option<f64> {
 }
 
 /// Play set `doc` from its `second`: the listen to it going on goes there,
-/// in its mode; else a new one, the whole night.
+/// in its mode; else a new one, in the mode chosen before it, the whole
+/// night unless another was.
 pub(super) fn play_here(listening: Listening, doc: &SetDoc, second: f64) {
     if listening.listen.peek().as_ref().is_some_and(|listen| listen.set == doc.id) {
         seek(listening, second);
     } else {
-        play(listening, doc, Mode::Night, second);
+        play(listening, doc, *listening.mode.peek(), second);
     }
 }
 
@@ -203,7 +208,9 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
     let off = disabled_words(&doc, live.as_ref(), old_server);
     let sounding = listen.as_ref().is_some_and(|listen| holds(&listen.now) && listen.now != Now::Paused);
     let listens = listen.as_ref().is_some_and(|listen| holds(&listen.now));
-    let mode = listen.as_ref().map(|listen| listen.mode).unwrap_or_default();
+    // Chosen before anything of the set played, the mode is kept for its
+    // first play.
+    let mode = listen.as_ref().map(|listen| listen.mode).unwrap_or_else(|| (listening.mode)());
     let at = listen.as_ref().and_then(position);
     let building = (prepping.drafting)().is_some();
     let noting = draft_minute(draft(), doc.id).filter(|_| off.is_none());
@@ -214,7 +221,7 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
         (None, None) => "plays the set's own mix, from the top".to_string(),
     };
     let note_title = match (at, building) {
-        (_, true) => "a build is running: notes wait for it",
+        (_, true) => BUILDING,
         (None, false) => "play the set, or a track from its card, first: a note goes at the playhead",
         (Some(_), false) => "note what's at the playhead (N)",
     };
