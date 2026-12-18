@@ -15,6 +15,7 @@ use std::sync::Mutex;
 use std::time::Duration;
 
 use stelly_core::mixing::UNKNOWN_LENGTH;
+use stelly_core::api::{MixRender, SetRun};
 use stelly_core::sets::{render_runs, starts, SetDoc};
 
 use crate::render::RenderRequest;
@@ -38,6 +39,20 @@ static PROGRESS: Mutex<Option<HashMap<i64, Readiness>>> = Mutex::new(None);
 /// What the keeper saw of a set: its pieces, as `signature` writes them,
 /// how much of it is ready, 0..1, and why a piece can't be rendered.
 type Readiness = (String, f32, Vec<String>);
+
+/// What the keeper knows of each run of a set, for `/renders`: its key, and
+/// why it can't be rendered.
+static SEEN: Mutex<Option<HashMap<i64, Published>>> = Mutex::new(None);
+
+/// The runs the keeper saw of a set, with the signature of the set it saw.
+type Published = (String, Vec<Seen>);
+
+/// What the keeper knows of one run.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct Seen {
+    pub key: Option<String>,
+    pub failed: Option<String>,
+}
 
 /// The pieces of a set as the keeper tells one version from another.
 fn signature(doc: &SetDoc) -> String {
@@ -65,6 +80,52 @@ fn readiness_of(seen: Option<&Readiness>, doc: &SetDoc, now: i64) -> (Option<f32
     }
     let ahead = doc.opened_at > 0 && !is_stale(doc, now) && !has_ended(doc, now);
     (ahead.then_some(0.0), Vec::new())
+}
+
+/// What the keeper knows of each run of `doc`: its own, when it saw the set
+/// as it is now, else nothing known of each run.
+fn seen_of(published: Option<&(String, Vec<Seen>)>, doc: &SetDoc) -> Vec<Seen> {
+    match published.filter(|(was, _)| *was == signature(doc)) {
+        Some((_, seen)) => seen.clone(),
+        None => vec![Seen::default(); render_runs(doc).len()],
+    }
+}
+
+/// What the keeper knows of each run of `doc`, as the set is now.
+pub(crate) fn seen_runs(doc: &SetDoc) -> Vec<Seen> {
+    let published = SEEN.lock().unwrap_or_else(|e| e.into_inner());
+    seen_of(published.as_ref().and_then(|all| all.get(&doc.id)), doc)
+}
+
+/// The runs of `doc`, where each plays in the set, and the render of each
+/// that has one: `status` says where a render stands, by its key. A run of
+/// one track plays as it is, with no key, render or failure. A render that
+/// plays for no time is none.
+pub(crate) fn runs_of(doc: &SetDoc, seen: &[Seen], status: impl Fn(&str) -> Option<MixRender>) -> Vec<SetRun> {
+    let all = starts(doc);
+    let spans = spans(doc);
+    let mut row = 0;
+    render_runs(doc)
+        .into_iter()
+        .enumerate()
+        .map(|(i, plan)| {
+            let rows = row..row + plan.tracks.len();
+            row = rows.end;
+            let from = all[rows.start];
+            let seen = seen.get(i).cloned().unwrap_or_default();
+            let single = plan.tracks.len() == 1;
+            let key = seen.key.filter(|_| !single);
+            SetRun {
+                tracks: plan.tracks,
+                starts: all[rows].to_vec(),
+                from,
+                to: from + spans[i],
+                render: key.as_deref().and_then(&status).filter(|render| render.seconds > 0.0),
+                key,
+                failed: seen.failed.filter(|_| !single),
+            }
+        })
+        .collect()
 }
 
 /// What the keeper needs of the renderer.
@@ -384,8 +445,19 @@ impl Keeper {
         Some((self.kept.get(&id)?.signature.clone(), self.progress(id)?, self.failures(id)))
     }
 
-    /// What `readiness` says for every set, where the set list reads it.
+    /// What the keeper saw of each run of set `id`, with the signature of the
+    /// set it saw.
+    pub(crate) fn seen(&self, id: i64) -> Option<(String, Vec<Seen>)> {
+        let kept = self.kept.get(&id)?;
+        let runs = kept.runs.iter().map(|run| Seen { key: run.key.clone(), failed: run.failed.clone() }).collect();
+        Some((kept.signature.clone(), runs))
+    }
+
+    /// What `readiness` and `seen` say for every set, where the set list and
+    /// `/renders` read them.
     fn publish(&self) {
+        let seen = self.kept.keys().filter_map(|&id| Some((id, self.seen(id)?))).collect();
+        *SEEN.lock().unwrap_or_else(|e| e.into_inner()) = Some(seen);
         let all = self.kept.keys().filter_map(|&id| Some((id, self.readiness(id)?))).collect();
         *PROGRESS.lock().unwrap_or_else(|e| e.into_inner()) = Some(all);
     }
@@ -711,5 +783,47 @@ mod tests {
         let mut doc = set(2, &[20, 21, 22], Some(soon()), 5);
         doc.plan.ways.retain(|way| way.to != 22);
         assert_eq!(requests(&doc).len(), 2);
+    }
+
+    #[test]
+    fn a_sets_runs_say_their_place_key_and_render() {
+        // [20, 21] | seam | [22] | cut | [23, 24]
+        let mut doc = set(2, &[20, 21, 22, 23, 24], Some(soon()), 5);
+        doc.seams = vec![2];
+        doc.plan.ways.retain(|way| way.to != 23);
+        let seen = vec![Seen { key: Some("a".into()), failed: None }, Seen { key: Some("b".into()), failed: None }, Seen { key: Some("c".into()), failed: None }];
+        let render = |key: &str, seconds: f64| MixRender { key: key.into(), stream: format!("/api/mix/render/{key}/stream/s"), seconds, rendered: 100.0, done: false, failed: None, tracks: vec![] };
+        let status = |key: &str| (key == "a").then(|| render("a", 400.0));
+        let runs = runs_of(&doc, &seen, status);
+        assert_eq!(runs.iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), vec![vec![20, 21], vec![22], vec![23, 24]]);
+        assert_eq!(runs.iter().map(|run| (run.from, run.to)).collect::<Vec<_>>(), vec![(0.0, 367.5), (367.5, 600.0), (600.0, 1027.5)]);
+        assert_eq!(runs[0].starts, vec![0.0, 187.5]);
+        assert_eq!(runs[0].render.as_ref().map(|render| render.stream.as_str()), Some("/api/mix/render/a/stream/s"));
+        assert_eq!((runs[1].key.clone(), runs[1].render.clone()), (None, None), "one track plays as it is");
+        assert_eq!((runs[2].key.as_deref(), runs[2].render.is_none()), (Some("c"), true), "not rendered, or evicted");
+        let refused = runs_of(&doc, &[Seen { key: None, failed: Some("track 21 has no mix analysis".into()) }], |_| None);
+        assert_eq!(refused[0].failed.as_deref(), Some("track 21 has no mix analysis"));
+        assert!(refused[2].key.is_none(), "unseen: no key");
+        assert!(runs_of(&SetDoc::default(), &[], |_| None).is_empty(), "no tracks, no runs");
+        let empty = runs_of(&doc, &seen, |key| Some(render(key, 0.0)));
+        assert!(empty.iter().all(|run| run.render.is_none()), "a render that plays for no time is none");
+        assert_eq!(empty[0].key.as_deref(), Some("a"));
+    }
+
+    #[tokio::test]
+    async fn the_keeper_says_each_runs_key_for_the_set_as_it_is() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        let mut doc = set(2, &[20, 21, 22, 23], Some(soon()), 5);
+        doc.seams = vec![2];
+        renders.finish(&[20, 21]);
+        renders.failing.lock().unwrap().insert("[22, 23]".into());
+        keeper.tick(&renders, std::slice::from_ref(&doc), NOW).await;
+        let published = keeper.seen(2).unwrap();
+        assert_eq!(published.1, vec![Seen { key: Some("[20, 21]".into()), failed: None }, Seen { key: Some("[22, 23]".into()), failed: Some("no".into()) }]);
+        assert_eq!(seen_of(Some(&published), &doc), published.1);
+        let edited = set(2, &[20, 21, 24, 23], Some(soon()), 5);
+        assert_eq!(seen_of(Some(&published), &edited), vec![Seen::default()], "another version's keys are not its");
+        assert_eq!(seen_of(None, &doc), vec![Seen::default(); 2]);
     }
 }

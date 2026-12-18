@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    ExportJob, ExportRequest, ExportTarget, Lyrics, NewSet, SaveMix, SavedMix, SetEditRequest, SetSummary, SetVibe, Target, TrackMeta, TracksRequest, User, Word,
+    ExportJob, ExportRequest, ExportTarget, Lyrics, NewSet, SaveMix, SavedMix, SetEditRequest, SetRenders, SetSummary, SetVibe, Target, TrackMeta, TracksRequest, User, Word,
     VIBE_UNAVAILABLE,
 };
 use stelly_core::session::{Command, Session};
@@ -127,6 +127,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets/{id}/summary", get(get_set_summary))
         .route("/api/sets/{id}/edit", post(edit_set))
         .route("/api/sets/{id}/vibe", get(get_set_vibe))
+        .route("/api/sets/{id}/renders", get(get_set_renders))
         .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
         .route("/api/sets/{id}/opened", post(set_opened))
@@ -1729,6 +1730,22 @@ async fn get_set_vibe(
         Ok(closeness) => Json(SetVibe { closeness, said: None }),
         Err(_) => unavailable(),
     })
+}
+
+/// A set's runs, where each plays in the set, and the render of each as the
+/// keeper and the renderer know it. It renders nothing and builds no plan,
+/// but asking after a render keeps it from being evicted.
+async fn get_set_renders(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetRenders> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    let render = state.hub.render().clone();
+    let revision = doc.revision;
+    let runs = tokio::task::spawn_blocking(move || {
+        let seen = crate::set_renders::seen_runs(&doc);
+        crate::set_renders::runs_of(&doc, &seen, |key| render.status(key, None))
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(SetRenders { revision, runs }))
 }
 
 /// How the set's draft is getting on; 404 if none was started since the
