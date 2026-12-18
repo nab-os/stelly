@@ -18,7 +18,7 @@
 //! (`checking`): Build's.
 
 use super::listen_bar::Playhead;
-use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
+use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H};
 use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
@@ -127,19 +127,22 @@ pub fn note_marks(notes: &[Note], laid: &Layout) -> Vec<NoteMark> {
         .collect()
 }
 
-/// How tall a transition's bar is.
-const BAR_H: f32 = 12.0;
-/// How far either side of a bar, over the blocks, it answers a click.
-const BAR_HIT_X: f32 = 2.0;
+/// The gap between two transitions' pieces of their row.
+const LANE_GAP: f32 = 2.0;
 
-/// Where a transition `bar` answers a click or a tap, as rects of x, y,
-/// width and height, its span `hit` wide as `hit_spans` gives it: the bar
-/// itself and a little either side, and the whole span below it, down the
-/// clock's strip. Above the bar there are blocks, which a click is for.
-fn hit_rects(bar_x: f32, (hit_x, hit_w): (f32, f32)) -> [(f32, f32, f32, f32); 2] {
-    let left = (bar_x - BAR_HIT_X).max(hit_x);
-    let right = (bar_x + BAR_W + BAR_HIT_X).min(hit_x + hit_w);
-    [(left, PLOT_H - BAR_H, right - left, BAR_H), (hit_x, PLOT_H, hit_w, AXIS_H)]
+/// Where transition `(hit_x, hit_w)`, as `hit_spans` gives its span, is
+/// drawn in the row under the blocks, as x and width: its span, a gap
+/// short, never narrower than `BAR_W`.
+fn lane_piece((hit_x, hit_w): (f32, f32)) -> (f32, f32) {
+    let w = (hit_w - LANE_GAP).max(BAR_W);
+    (hit_x + (hit_w - w) / 2.0, w)
+}
+
+/// Where a transition answers a click or a tap, as x, y, width and height:
+/// its whole span, from under the blocks down the clock's strip, so the
+/// blocks keep every click above it.
+fn hit_rect((hit_x, hit_w): (f32, f32)) -> (f32, f32, f32, f32) {
+    (hit_x, PLOT_H, hit_w, HEIGHT - PLOT_H)
 }
 /// The narrowest block a title is written in.
 const TITLED_FROM: f32 = 40.0;
@@ -337,7 +340,7 @@ pub(super) fn Timeline(
             // The clock.
             line { class: "prep-axis", x1: "0", x2: "{width}", y1: "{PLOT_H}", y2: "{PLOT_H}" }
             for tick in laid.ticks.iter() {
-                line { class: "prep-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{PLOT_H}", y2: "{PLOT_H + 4.0}" }
+                line { class: "prep-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{AXIS_Y}", y2: "{AXIS_Y + 4.0}" }
                 text { class: "prep-clock", x: "{tick.x + 2.0}", y: "{HEIGHT - 4.0}", "{tick.label}" }
             }
             // The tracks.
@@ -438,10 +441,14 @@ pub(super) fn Timeline(
                         }}
                         {if bar.fine { " · fine as is" } else { "" }}
                     }
-                    for (x, y, w, h) in hit_rects(bar.x, (hit_x, hit_w)) {
-                        rect { class: "prep-bar-hit", x: "{x}", y: "{y}", width: "{w}", height: "{h}" }
+                    {
+                        let (x, y, w, h) = hit_rect((hit_x, hit_w));
+                        let (lane_x, lane_w) = lane_piece((hit_x, hit_w));
+                        rsx! {
+                            rect { class: "prep-bar-hit", x: "{x}", y: "{y}", width: "{w}", height: "{h}" }
+                            rect { class: "prep-bar-line {level_class(bar.level)}", x: "{lane_x}", y: "{LANE_Y}", width: "{lane_w}", height: "{LANE_H}", rx: "2" }
+                        }
                     }
-                    rect { class: "prep-bar-line {level_class(bar.level)}", x: "{bar.x}", y: "{PLOT_H - BAR_H}", width: "{BAR_W}", height: "{BAR_H}", rx: "1.5" }
                 }
             }
             // The notes, flagged at the top.
@@ -493,7 +500,7 @@ pub(super) fn Timeline(
                 }
             }
             if let Some(x) = now_x {
-                line { class: "prep-now", x1: "{x}", x2: "{x}", y1: "0", y2: "{PLOT_H + AXIS_H / 2.0}" }
+                line { class: "prep-now", x1: "{x}", x2: "{x}", y1: "0", y2: "{AXIS_Y + AXIS_H / 2.0}" }
             }
         }
     }
@@ -501,17 +508,15 @@ pub(super) fn Timeline(
 
 #[cfg(test)]
 mod tests {
-    /// A transition answers a click wide only below the blocks, so even
-    /// bars close together leave a block's lowest part to click: over the
-    /// blocks it answers only where it is drawn, and a little either side.
+    /// A transition is drawn in the row under the blocks, its span a gap
+    /// short, and answers a click there and down the clock's strip, never
+    /// over the blocks.
     #[test]
-    fn a_transition_answers_a_click_below_the_blocks() {
-        let [over, under] = hit_rects(100.0, (88.0, 24.0));
-        assert_eq!(over, (98.0, PLOT_H - BAR_H, BAR_W + 2.0 * BAR_HIT_X, BAR_H));
-        assert_eq!(under, (88.0, PLOT_H, 24.0, AXIS_H));
-        // Bars 8 px apart: the hit over the blocks keeps to its own span.
-        let [over, _] = hit_rects(100.0, (99.0, 8.0));
-        assert_eq!((over.0, over.2), (99.0, 8.0));
+    fn a_transition_is_drawn_and_clicked_under_the_blocks() {
+        assert_eq!(lane_piece((88.0, 24.0)), (89.0, 22.0));
+        assert_eq!(lane_piece((99.0, 6.0)), (99.0, BAR_W), "never narrower than a bar");
+        assert_eq!(hit_rect((88.0, 24.0)), (88.0, PLOT_H, 24.0, HEIGHT - PLOT_H));
+        assert!(LANE_Y >= PLOT_H && LANE_Y + LANE_H <= AXIS_Y && AXIS_Y + AXIS_H == HEIGHT);
     }
 
     /// A block is drawn as the person's or Stelly's, and a track that can't

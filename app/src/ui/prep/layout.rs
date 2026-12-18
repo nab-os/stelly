@@ -1,7 +1,7 @@
 //! Where everything on Prep's timeline of the night goes, worked out apart
 //! from drawing it so it can be tested: each track a block along the clock,
 //! as wide as it plays and as tall as its energy, the person's in the accent; each
-//! transition a thin bar between two blocks, coloured by its level; the
+//! transition a piece of the row under the blocks, coloured by its level; the
 //! curve's handles; and the clock under it all. A set with a slot counts
 //! from its start time; one without, a former saved mix, from 0:00.
 
@@ -10,10 +10,14 @@ use stelly_core::sets::{Curve, SetDoc, Shape};
 
 /// How tall a block of the highest energy is, and where the blocks stand.
 pub const PLOT_H: f32 = 120.0;
-/// The clock's strip under the blocks.
+/// The transitions' row under the blocks: where it starts, and how tall.
+pub const LANE_Y: f32 = PLOT_H + 4.0;
+pub const LANE_H: f32 = 8.0;
+/// The clock's strip under the transitions: where it starts, how tall.
+pub const AXIS_Y: f32 = LANE_Y + LANE_H + 4.0;
 pub const AXIS_H: f32 = 18.0;
 /// The whole drawing's height.
-pub const HEIGHT: f32 = PLOT_H + AXIS_H;
+pub const HEIGHT: f32 = AXIS_Y + AXIS_H;
 /// How wide a transition's bar is drawn, whatever the zoom.
 pub const BAR_W: f32 = 6.0;
 /// How far apart the clock's labels are at least.
