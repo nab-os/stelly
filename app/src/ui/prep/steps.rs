@@ -190,7 +190,7 @@ pub fn StepsBar() -> Element {
                 span { class: "set-tabs-gap" }
             }
             button {
-                class: if live { "set-tab active" } else { "set-tab" },
+                class: if live { "set-tab set-live active" } else { "set-tab set-live" },
                 role: "tab",
                 aria_selected: live,
                 onclick: move |_| *TAB.write() = Tab::Live,

@@ -2264,6 +2264,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    otherwise grey it, the pointer still over it from the click. */
 .set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: #12131a; }
 .set-tab .step-name { margin-left: 6px; }
+/* No room lost to the side: the bar fits a 360 px phone, Live in it. */
+.set-tabs { min-width: 0; }
+.set-tab { min-width: 0; white-space: nowrap; }
 .set-tab .step-done { margin-left: 4px; }
 .set-tabs-gap { width: 1px; background: var(--row-hover); margin: 4px 6px; }
 
@@ -2329,6 +2332,16 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .live-coming-line { min-height: 48px; }
   .set-tab { min-height: 44px; flex: 1; }
   .set-tab:not(.active) .step-name { display: none; }
+}
+
+/* A phone's width: less padding and gap, Live a compact button, so the
+   four steps and Live fit across 360 px with nothing clipped. */
+@media (max-width: 480px) {
+  .set-tabs { gap: 2px; }
+  .set-tab { padding: 6px 6px; }
+  .set-tab .step-name { margin-left: 4px; }
+  .set-tabs-gap { margin: 4px 2px; }
+  .set-tab.set-live { flex: none; padding: 6px 10px; }
 }
 
 /* Prep: a set's night against the clock. The header sums it up; under it
