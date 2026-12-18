@@ -14,9 +14,11 @@ use super::steps::{to_check, Step, ToCheck, STEP};
 use super::timeline::Timeline;
 use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
 use crate::api::TrackMeta;
+use crate::backend::backend;
 use dioxus::prelude::*;
 use std::collections::HashMap;
-use stelly_core::sets::SetDoc;
+use stelly_core::api::SetVibe;
+use stelly_core::sets::{SetDoc, OFF_VIBE_BELOW};
 
 /// What is left to check, in words: "«A» → «B» · risky", "«A» is no longer
 /// available", "«A» at 01:30 is outside the slot"; a track whose title is
@@ -32,6 +34,21 @@ pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackM
     }
 }
 
+/// Stelly's picks that sound far from the vibe, in row order; the person's
+/// tracks and tracks with no closeness are never marked.
+pub fn off_vibe(doc: &SetDoc, closeness: &HashMap<i64, f32>) -> Vec<i64> {
+    doc.tracks.iter().map(|row| row.id).filter(|id| !doc.is_mine(*id) && closeness.get(id).is_some_and(|c| *c < OFF_VIBE_BELOW)).collect()
+}
+
+/// How many of Stelly's picks are off-vibe, in words; nothing when none.
+pub fn off_vibe_words(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 of Stelly's picks is off-vibe".into()),
+        n => Some(format!("{n} of Stelly's picks are off-vibe")),
+    }
+}
+
 /// Check: the risky transitions to step through, the night, what is chosen
 /// on it under it, and what is left to check beside it.
 #[component]
@@ -39,6 +56,17 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let night = use_night(&doc, false);
     let zoom = night.zoom;
     let laid = &night.laid;
+    let (id, revision, wanted) = (doc.id, doc.revision, doc.vibe.clone());
+    let vibe = use_resource(use_reactive!(|id, revision, wanted| async move {
+        let _ = revision;
+        if wanted.is_none() {
+            return SetVibe::default();
+        }
+        backend().set_vibe(id, None).await.unwrap_or_default()
+    }));
+    let vibe = vibe.read().clone().unwrap_or_default();
+    let off = off_vibe(&doc, &vibe.closeness);
+    let vibe_note = vibe.said.clone().or_else(|| off_vibe_words(off.len()));
     let left = to_check(&doc, night.summary.as_ref());
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
@@ -64,6 +92,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             picked,
                             curve: doc.curve.clone(),
                             unplayable: night.unplayable.clone(),
+                            off_vibe: off.clone(),
                             shaping: false,
                         }
                     }
@@ -102,6 +131,9 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                 }
                             }
                         }
+                    }
+                    if let Some(note) = vibe_note {
+                        p { class: "muted vibe-note", "{note}" }
                     }
                 }
             }
@@ -142,6 +174,22 @@ mod tests {
     use super::super::tests::set;
     use super::*;
     use stelly_core::api::{Unavailable, Unplayable};
+    use stelly_core::sets::{CrateEntry, SetTrack, Vibe};
+
+    #[test]
+    fn only_stellys_picks_far_from_the_vibe_are_marked() {
+        let mut doc = SetDoc { tracks: [1, 2, 3, 4, 5].map(|id| SetTrack { id, open: true, ..SetTrack::default() }).to_vec(), ..set() };
+        doc.tracks[1].mine = true;
+        doc.crate_tracks = vec![CrateEntry { track: 3, anchor: None }];
+        let closeness = HashMap::from([(1, 0.1), (2, 0.0), (3, 0.05), (4, 0.25), (5, 0.9)]);
+        assert_eq!(off_vibe(&doc, &closeness), vec![1]);
+        assert!(off_vibe(&doc, &HashMap::new()).is_empty(), "no vector: no mark");
+        assert_eq!(off_vibe_words(0), None);
+        assert_eq!(off_vibe_words(1).as_deref(), Some("1 of Stelly's picks is off-vibe"));
+        assert_eq!(off_vibe_words(3).as_deref(), Some("3 of Stelly's picks are off-vibe"));
+        let vibed = SetDoc { vibe: Some(Vibe { words: vec!["dark".into()], strength: 1.0 }), ..doc.clone() };
+        assert_eq!(to_check(&vibed, None), to_check(&doc, None), "never a thing to check");
+    }
 
     #[test]
     fn each_thing_to_check_says_what_it_is() {

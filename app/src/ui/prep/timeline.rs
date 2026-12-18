@@ -134,10 +134,11 @@ fn fitted(title: &str, width: f32) -> String {
 }
 
 /// A track block's class: the person's in the accent, outlined when its
-/// energy is not known, marked when the track can't be fetched to render.
-fn block_class(known: bool, unplayable: bool, mine: bool) -> String {
+/// energy is not known, marked when the track can't be fetched to render,
+/// faded when it is one of Stelly's far from the vibe.
+fn block_class(known: bool, unplayable: bool, mine: bool, off_vibe: bool) -> String {
     let mut class = "prep-block".to_string();
-    for (on, word) in [(mine, " mine"), (!known, " unknown"), (unplayable, " unplayable")] {
+    for (on, word) in [(mine, " mine"), (!known, " unknown"), (unplayable, " unplayable"), (off_vibe, " off-vibe")] {
         if on {
             class.push_str(word);
         }
@@ -156,6 +157,9 @@ pub(super) fn Timeline(
     /// The tracks that can't be fetched to render, marked.
     #[props(default)]
     unplayable: Vec<i64>,
+    /// Stelly's picks far from the vibe, marked.
+    #[props(default)]
+    off_vibe: Vec<i64>,
     /// Whether the curve's handles are drawn to drag.
     #[props(default)]
     shaping: bool,
@@ -327,7 +331,7 @@ pub(super) fn Timeline(
                         }
                     },
                     rect {
-                        class: block_class(block.known, unplayable.contains(&block.track), block.mine),
+                        class: block_class(block.known, unplayable.contains(&block.track), block.mine, off_vibe.contains(&block.track)),
                         x: "{block.x}",
                         y: "{PLOT_H - block.h}",
                         width: "{block.w}",
@@ -335,10 +339,11 @@ pub(super) fn Timeline(
                         rx: "2",
                         title {
                             {format!(
-                                "{}{}{}{}",
+                                "{}{}{}{}{}",
                                 names.get(&block.track).map(String::as_str).unwrap_or("…"),
                                 if unplayable.contains(&block.track) { " · can't be fetched to render: swap it" } else { "" },
                                 if block.mine { " · yours" } else { " · Stelly's pick" },
+                                if off_vibe.contains(&block.track) { " · off-vibe" } else { "" },
                                 match (can_move, choosing) {
                                     (true, true) => " · drag to move it, click for its card",
                                     (true, false) => " · drag to move it",
@@ -466,10 +471,11 @@ mod tests {
     /// be fetched apart, whatever else it is.
     #[test]
     fn a_block_is_drawn_as_mine_or_stellys_and_unplayable_apart() {
-        assert_eq!(block_class(true, false, false), "prep-block");
-        assert_eq!(block_class(true, false, true), "prep-block mine");
-        assert_eq!(block_class(false, true, true), "prep-block mine unknown unplayable");
-        assert_eq!(block_class(true, true, false), "prep-block unplayable");
+        assert_eq!(block_class(true, false, false, false), "prep-block");
+        assert_eq!(block_class(true, false, true, false), "prep-block mine");
+        assert_eq!(block_class(false, true, true, false), "prep-block mine unknown unplayable");
+        assert_eq!(block_class(true, true, false, false), "prep-block unplayable");
+        assert_eq!(block_class(true, false, false, true), "prep-block off-vibe");
     }
 
     use super::super::layout::{layout, Zoom};

@@ -2563,3 +2563,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-left.ready { color: var(--path-a); }
 .set-item .set-open-btn { color: var(--text); font-weight: 600; }
 .set-more { flex-wrap: wrap; }
+
+.prep-block.off-vibe { fill-opacity: 0.55; }
+.vibe-note { font-size: 12px; margin: 6px 0 0; }

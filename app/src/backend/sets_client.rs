@@ -123,6 +123,16 @@ impl Remote {
         self.get(&format!("/api/sets/{id}/summary")).await
     }
 
+    /// How close the set's tracks, or `tracks` if given, sound to its vibe.
+    pub async fn set_vibe(&self, id: i64, tracks: Option<&[i64]>) -> Result<stelly_core::api::SetVibe> {
+        let mut path = format!("/api/sets/{id}/vibe");
+        if let Some(tracks) = tracks {
+            let joined: Vec<String> = tracks.iter().map(i64::to_string).collect();
+            path.push_str(&format!("?tracks={}", joined.join(",")));
+        }
+        self.get(&path).await
+    }
+
     /// Stop the set's draft, if one runs.
     pub async fn set_draft_cancel(&self, id: i64) -> Result<()> {
         let path = format!("/api/sets/{id}/draft");
@@ -167,6 +177,14 @@ mod tests {
         let summary = Remote::new(base, "token").set_summary(7).await.unwrap();
         assert_eq!((summary.id, summary.risky, summary.accepted, summary.over_by), (7, 1, 2, Some(5)));
         assert!(asked.await.unwrap().starts_with("GET /api/sets/7/summary "));
+    }
+
+    #[tokio::test]
+    async fn a_sets_vibe_is_asked_of_the_tracks_named() {
+        let (base, asked) = answering("200 OK", r#"{"closeness":{"4":0.8}}"#.to_string()).await;
+        let vibe = Remote::new(base, "token").set_vibe(7, Some(&[4, 5])).await.unwrap();
+        assert_eq!(vibe.closeness.get(&4), Some(&0.8));
+        assert!(asked.await.unwrap().starts_with("GET /api/sets/7/vibe?tracks=4,5 "));
     }
 
     #[tokio::test]
