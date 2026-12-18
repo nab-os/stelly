@@ -26,11 +26,13 @@ pub struct Place {
 
 /// Where each row of a rendered run starts, as (set second, stream second),
 /// followed by the run's end, (`to`, the stream's length). A row's stream
-/// span starts at the middle of the transition into it, the first at 0.
-/// `None` for a run read by the set's clock: no render, a render whose
-/// tracks don't match the run's, or one track.
+/// span starts at the middle of the transition into it, the first at 0; a
+/// row the one before hands over to with no transition, cut straight in,
+/// starts where its cue says it enters. `None` for a run read by the set's
+/// clock: no render, a render that plays for no time, a render whose tracks
+/// don't match the run's, or one track.
 fn anchors(run: &SetRun) -> Option<Vec<(f64, f64)>> {
-    let render = run.render.as_ref()?;
+    let render = run.render.as_ref().filter(|render| render.seconds > 0.0)?;
     let rows = run.tracks.len();
     if rows < 2 || render.tracks.len() != rows || run.starts.len() != rows {
         return None;
@@ -142,7 +144,9 @@ pub struct Stretch {
 /// inside a rendered run, `LEAD` seconds before it to `TAIL` after; each
 /// way inside a run not rendered as its rehearsal; and each join between
 /// two runs, a cut or a seam, as the last `LEAD` seconds of the one then
-/// the first `TAIL` of the next.
+/// the first `TAIL` of the next, no longer than the next plays. A way of a
+/// rendered run whose cue has no transition, a cut straight in, has no
+/// stretch: there is nothing to hear but the cut.
 pub fn stretches(runs: &[SetRun]) -> Vec<Stretch> {
     let mut stretches = Vec::new();
     for (index, run) in runs.iter().enumerate() {
@@ -175,7 +179,8 @@ pub fn stretches(runs: &[SetRun]) -> Vec<Stretch> {
             second: next.from,
             piece: Piece::Stream { run: index, start: (seconds - LEAD).max(0.0), end: seconds },
         });
-        stretches.push(Stretch { into, second: next.from, piece: Piece::Stream { run: index + 1, start: 0.0, end: TAIL } });
+        let tail = TAIL.min(stream_seconds(next)).max(0.0);
+        stretches.push(Stretch { into, second: next.from, piece: Piece::Stream { run: index + 1, start: 0.0, end: tail } });
     }
     stretches
 }
@@ -192,16 +197,20 @@ pub fn stretch_at(stretches: &[Stretch], second: f64) -> Option<usize> {
     nearest.map(|(index, _)| index)
 }
 
-/// Whether a run can play its stream up to `end` now. A one-track run plays
-/// its file as it is; a render is written from its start, so it is ready
-/// once it reaches `end`, or its own end, or is done. From `_start` on
-/// needs nothing more than up to `end` does.
+/// Whether a run can play its stream from `_start` up to `end` now. A
+/// one-track run plays its file as it is. A render is ready once done, or
+/// once `rendered` reaches `end`, or its own end: `rendered` is how far it
+/// is written on from the playhead when it was asked with one (the
+/// renderer's `written_from`), else from its top, so the start needs
+/// nothing more than the end does. A render that plays for no time is not
+/// ready until done.
 pub fn ready(run: &SetRun, _start: f64, end: f64) -> bool {
     if run.tracks.len() == 1 {
         return true;
     }
     match &run.render {
-        Some(render) => render.done || render.rendered >= end.min(render.seconds),
+        Some(render) if render.done => true,
+        Some(render) => render.seconds > 0.0 && render.rendered >= end.min(render.seconds),
         None => false,
     }
 }
@@ -293,6 +302,55 @@ mod tests {
         assert!(!ready(&going, 90.0, 105.0));
         let near_end = SetRun { render: Some(rendered(360.0, vec![], 360.0, false)), ..runs[2].clone() };
         assert!(ready(&near_end, 350.0, 365.0), "its end is as far as there is");
+    }
+
+    #[test]
+    fn the_edges_of_the_clock_are_their_runs() {
+        let runs = runs();
+        assert_eq!(second_at(&runs[0], -20.0), 0.0, "before its stream: its start");
+        assert_eq!(second_at(&runs[1], -20.0), 400.0, "one track, before its file: its start");
+        assert_eq!(place_at(&runs, 400.0), Some(Place { run: 1, at: 0.0 }), "a run's end is the next one's start");
+        assert_eq!(place_at(&runs, 399.999).map(|place| place.run), Some(0));
+        assert_eq!(second_at(&runs[1], 50.0), 450.0, "one track: its own seconds");
+        assert_eq!(second_at(&runs[2], 60.0), 700.0, "not rendered: the set's clock");
+        assert_eq!(second_at(&runs[2], 9_999.0), 1000.0, "never past its run");
+    }
+
+    #[test]
+    fn a_rendered_rows_place_is_the_middle_of_the_way_into_the_next() {
+        let run = SetRun { tracks: vec![1, 2], starts: vec![0.0, 200.0], from: 0.0, to: 400.0,
+                           render: Some(rendered(500.0, vec![cue(1, Some((230.0, 250.0))), cue(2, None)], 500.0, true)), ..SetRun::default() };
+        let runs = vec![run];
+        assert_eq!(place_at(&runs, 100.0), Some(Place { run: 0, at: 120.0 }), "200 s of the set are 240 of the stream");
+        assert_eq!(second_at(&runs[0], 240.0), 200.0);
+        assert_eq!(place_at(&runs, 300.0), Some(Place { run: 0, at: 370.0 }), "the last row: 240..500 over 200..400");
+    }
+
+    #[test]
+    fn a_render_that_plays_for_no_time_is_read_by_the_clock() {
+        let mut run = runs().remove(0);
+        run.render = Some(rendered(0.0, vec![cue(1, Some((190.0, 210.0))), cue(2, None)], 0.0, false));
+        assert_eq!(place_at(std::slice::from_ref(&run), 300.0), Some(Place { run: 0, at: 300.0 }), "no anchors: the set's clock");
+        assert!(!ready(&run, 0.0, 15.0), "nothing to play yet");
+        run.render.as_mut().unwrap().done = true;
+        assert!(ready(&run, 0.0, 15.0), "done is done");
+        assert!(stretches(std::slice::from_ref(&run)).iter().all(|stretch| matches!(stretch.piece, Piece::Rehearse { .. })), "its ways are rehearsed");
+    }
+
+    #[test]
+    fn a_joins_tail_is_no_longer_than_the_next_run_plays() {
+        let mut runs = runs();
+        runs[1].to = 405.0;
+        let got = stretches(&runs[..2]);
+        assert_eq!(got.last().map(|stretch| stretch.piece.clone()), Some(Piece::Stream { run: 1, start: 0.0, end: 5.0 }));
+    }
+
+    #[test]
+    fn of_two_stretches_as_near_the_earlier_is_nearest() {
+        let at = |second: f64| Stretch { into: 1, second, piece: Piece::Rehearse { from: 0, to: 1 } };
+        let got = vec![at(100.0), at(200.0)];
+        assert_eq!(stretch_at(&got, 150.0), Some(0));
+        assert_eq!(stretch_at(&got, 150.1), Some(1));
     }
 
     #[test]
