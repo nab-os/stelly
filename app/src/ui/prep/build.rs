@@ -8,8 +8,7 @@
 
 use super::crate_panel::MyTracks;
 use super::layout::Zoom;
-use super::listen_bar::{playhead_x, with_skipped, ListenBar, ListenScrub};
-use super::listen_player::Listening;
+use super::listen_bar::{use_heard, with_skipped, ListenBar, ListenScrub};
 use super::timeline::{note_marks, Timeline};
 use super::{draftable, use_night, NightScroll, PrepHead, Prepping, ZoomPicker};
 use dioxus::prelude::*;
@@ -104,9 +103,8 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
     let can_build = draftable(&doc);
     // What the last build changed, while the set is as it left it.
     let built = (prepping.built)().filter(|built| built.id == doc.id && built.revision == doc.revision);
-    let listen = use_context::<Listening>().listen.read().clone();
-    let playhead = playhead_x(&night.laid, listen.as_ref(), doc.id);
-    let unplayable = with_skipped(&night.unplayable, listen.as_ref(), doc.id);
+    let (listened, skipped) = use_heard(doc.id)();
+    let unplayable = with_skipped(&night.unplayable, &skipped);
     rsx! {
         div { class: "prep",
             ListenBar { doc: doc.clone(), titles: night.titles.clone() }
@@ -169,11 +167,11 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             curve: doc.curve.clone(),
                             unplayable,
                             notes: note_marks(&doc.notes, &night.laid),
-                            playhead,
+                            listening: Some(doc.id),
                             shaping: false,
                             checking: true,
                         }
-                        if playhead.is_some() {
+                        if listened {
                             ListenScrub { width: night.laid.width, per_second: night.laid.per_second, bars: night.laid.bars.clone() }
                         }
                     }

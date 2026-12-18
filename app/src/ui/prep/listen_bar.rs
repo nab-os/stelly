@@ -9,8 +9,8 @@
 //! drops it, and listening plays on meanwhile.
 
 use super::editor::at_words;
-use super::layout::{hit_spans, Bar, Layout, AXIS_H, PLOT_H};
-use super::listen::{blocked, note_minute, position, Listen, Mode, Now};
+use super::layout::{hit_spans, Bar, Layout, AXIS_H, HEIGHT, PLOT_H};
+use super::listen::{blocked, note_minute, position, Cursor, Listen, Mode, Now};
 use super::listen_player::{self, holds, play, seek, set_mode, stop, toggle, Listening, OLD_SERVER};
 use super::Prepping;
 use crate::api::TrackMeta;
@@ -23,12 +23,31 @@ use stelly_core::listen::{place_at, stretches, READY_AHEAD};
 use stelly_core::session::Playing;
 use stelly_core::sets::{starts, SetDoc, SetEdit};
 
+/// Whether set `set` is being listened to: playing, waiting or paused.
+pub fn listening_to(listen: Option<&Listen>, set: i64) -> bool {
+    listen.is_some_and(|listen| listen.set == set && holds(&listen.now))
+}
+
 /// Where the playhead of `listen` is drawn on the night `laid` of set
 /// `set`: while listening to that set plays, waits or is paused, kept
 /// inside the drawing; none for another set, or once stopped or ended.
 pub fn playhead_x(laid: &Layout, listen: Option<&Listen>, set: i64) -> Option<f32> {
-    let listen = listen.filter(|listen| listen.set == set && holds(&listen.now))?;
+    let listen = listen.filter(|_| listening_to(listen, set))?;
     Some(laid.x_at(listen.second).clamp(0.0, laid.width))
+}
+
+/// The minute of the note being written for set `set`: none for a note
+/// begun on another set.
+pub fn draft_minute(draft: Option<(i64, u32)>, set: i64) -> Option<u32> {
+    draft.filter(|(drafted, _)| *drafted == set).map(|(_, minute)| minute)
+}
+
+/// The edit adding the note being written, `draft`, with `text`, to set
+/// `set`: only to the set it was begun on; empty text is no text.
+pub fn note_edit(draft: Option<(i64, u32)>, set: i64, text: &str) -> Option<SetEdit> {
+    let minute = draft_minute(draft, set)?;
+    let text = text.trim();
+    Some(SetEdit::NoteAdd { minute, text: (!text.is_empty()).then(|| text.to_string()) })
 }
 
 /// The second of the set a click `x` pixels along the clock's strip is
@@ -82,7 +101,7 @@ pub fn where_words(listen: &Listen, doc: &SetDoc, titles: &HashMap<i64, TrackMet
         Now::Rendering { ahead } => format!("{clock} · rendering… {ahead:.0} s of {READY_AHEAD:.0} ready"),
         Now::Asking => format!("{clock} · asking the server for the set…"),
         Now::Starting => with_track("starting"),
-        Now::Playing => match listen.skipped.last() {
+        Now::Playing => match listen.skipped.last().filter(|(skipped, _)| skip_fresh(listen, *skipped)) {
             Some((skipped, why)) => format!("{clock} · skipped {}: {why}", named(titles, *skipped)),
             None => with_track(""),
         },
@@ -103,16 +122,35 @@ pub fn disabled_words(doc: &SetDoc, live: Option<&Playing>, old_server: bool) ->
     old_server.then_some(OLD_SERVER)
 }
 
-/// The tracks marked on the night as can't play: those the summary says,
-/// and those listening to set `set` skipped.
-pub fn with_skipped(unplayable: &[i64], listen: Option<&Listen>, set: i64) -> Vec<i64> {
-    let mut marked = unplayable.to_vec();
+/// The tracks listening to set `set` skipped, each once.
+pub fn skipped_on(listen: Option<&Listen>, set: i64) -> Vec<i64> {
+    let mut skipped = Vec::new();
     for (track, _) in listen.filter(|listen| listen.set == set).map(|listen| listen.skipped.as_slice()).unwrap_or_default() {
-        if !marked.contains(track) {
-            marked.push(*track);
+        if !skipped.contains(track) {
+            skipped.push(*track);
         }
     }
+    skipped
+}
+
+/// The tracks marked on the night as can't play: those the summary says,
+/// and those listening `skipped`.
+pub fn with_skipped(unplayable: &[i64], skipped: &[i64]) -> Vec<i64> {
+    let mut marked = unplayable.to_vec();
+    marked.extend(skipped.iter().filter(|track| !unplayable.contains(track)));
     marked
+}
+
+/// Whether the bar still says listening skipped `track`: while the
+/// playhead is in the run it lay in, or the one after, where listening
+/// went on; always while the runs are not known. The night's hatching
+/// keeps the mark after.
+fn skip_fresh(listen: &Listen, track: i64) -> bool {
+    let Some(renders) = listen.renders.as_ref() else { return true };
+    let runs = &renders.runs;
+    let Some(run) = runs.iter().position(|run| run.tracks.contains(&track)) else { return false };
+    let to = runs.get(run + 1).unwrap_or(&runs[run]).to;
+    (runs[run].from..to).contains(&listen.second)
 }
 
 /// Where "skip ahead" goes from a wait for a render: in *whole night*, the
@@ -121,8 +159,8 @@ pub fn with_skipped(unplayable: &[i64], listen: Option<&Listen>, set: i64) -> Ve
 pub fn skip_ahead(listen: &Listen) -> Option<f64> {
     let runs = &listen.renders.as_ref()?.runs;
     match listen.cursor {
-        super::listen::Cursor::Night(_) => place_at(runs, listen.second).map(|place| runs[place.run].to),
-        super::listen::Cursor::Stretch(index) => {
+        Cursor::Night(_) => place_at(runs, listen.second).map(|place| runs[place.run].to),
+        Cursor::Stretch(index) => {
             let stretches = stretches(runs);
             let here = stretches.get(index)?.second;
             stretches.iter().skip(index + 1).find(|stretch| stretch.second > here).map(|stretch| stretch.second)
@@ -168,7 +206,7 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
     let mode = listen.as_ref().map(|listen| listen.mode).unwrap_or_default();
     let at = listen.as_ref().and_then(position);
     let building = (prepping.drafting)().is_some();
-    let noting = draft();
+    let noting = draft_minute(draft(), doc.id).filter(|_| off.is_none());
     let ahead = listen.as_ref().filter(|listen| matches!(listen.now, Now::Rendering { .. })).and_then(skip_ahead);
     let words = match (off, &listen) {
         (Some(off), _) => off.to_string(),
@@ -184,10 +222,13 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
     let add = {
         let doc_id = doc.id;
         move || {
-            let Some(minute) = draft() else { return };
-            let said = text.peek().trim().to_string();
-            if prepping.doc.peek().as_ref().is_some_and(|doc| doc.id == doc_id) {
-                prepping.edit(SetEdit::NoteAdd { minute, text: (!said.is_empty()).then_some(said) });
+            // Not while a set is live, nor on a set other than the bar's.
+            let open = prepping.doc.peek().as_ref().is_some_and(|doc| doc.id == doc_id);
+            if off.is_some() || !open {
+                return;
+            }
+            if let Some(edit) = note_edit(*draft.peek(), doc_id, &text.peek()) {
+                prepping.edit(edit);
             }
             draft.set(None);
             text.set(String::new());
@@ -272,7 +313,7 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
                     }
                     button {
                         class: "chip primary",
-                        disabled: building,
+                        disabled: building || off.is_some(),
                         title: "add the note at {at_words(&doc, minute)}",
                         onclick: {
                             let mut add = add;
@@ -285,6 +326,31 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
             }
         }
     }
+}
+
+/// The playhead of listening to set `set` on the night `laid`, for
+/// `Timeline`: its own component, so the playhead moving redraws only it,
+/// not the night nor the step.
+#[component]
+pub(super) fn Playhead(set: i64, laid: Layout) -> Element {
+    let listening = use_context::<Listening>();
+    let x = playhead_x(&laid, listening.listen.read().as_ref(), set);
+    rsx! {
+        if let Some(x) = x {
+            line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "0", y2: "{HEIGHT}" }
+        }
+    }
+}
+
+/// What the steps redraw on from listening to set `set`: whether it is
+/// listened to, which puts the seek strip over the clock, and the tracks it
+/// skipped; it changes seldom, not with every move of the playhead.
+pub(super) fn use_heard(set: i64) -> Memo<(bool, Vec<i64>)> {
+    let listening = use_context::<Listening>();
+    use_memo(use_reactive!(|set| {
+        let listen = listening.listen.read();
+        (listening_to(listen.as_ref(), set), skipped_on(listen.as_ref(), set))
+    }))
 }
 
 /// While the night has a playhead: the clock's strip, but where the
@@ -314,6 +380,7 @@ mod tests {
     use super::super::tests::set;
     use super::*;
     use stelly_core::listen::stretches;
+    use stelly_core::sets::SetEdit;
     use crate::api::TrackMeta;
     use std::collections::HashMap;
     use super::super::listen::LIVE_NOW;
@@ -376,10 +443,42 @@ mod tests {
 
     #[test]
     fn skipped_tracks_are_marked_on_their_own_set() {
-        let listen = Listen { set: 3, mode: Mode::Night, cursor: Cursor::Night(0.0), second: 0.0, now: Now::Playing, skipped: vec![(7, "gone".into()), (2, "gone".into())], id: 1, renders: None };
-        assert_eq!(with_skipped(&[2, 5], Some(&listen), 3), vec![2, 5, 7]);
-        assert_eq!(with_skipped(&[2, 5], Some(&listen), 4), vec![2, 5], "another set's skips");
-        assert_eq!(with_skipped(&[2], None, 3), vec![2]);
+        let listen = Listen { set: 3, mode: Mode::Night, cursor: Cursor::Night(0.0), second: 0.0, now: Now::Playing, skipped: vec![(7, "gone".into()), (2, "gone".into()), (7, "other".into())], id: 1, renders: None };
+        assert_eq!(skipped_on(Some(&listen), 3), vec![7, 2]);
+        assert_eq!(with_skipped(&[2, 5], &skipped_on(Some(&listen), 3)), vec![2, 5, 7]);
+        assert_eq!(with_skipped(&[2, 5], &skipped_on(Some(&listen), 4)), vec![2, 5], "another set's skips");
+        assert_eq!(skipped_on(None, 3), Vec::<i64>::new());
+        assert!(listening_to(Some(&listen), 3));
+        assert!(!listening_to(Some(&listen), 4));
+        assert!(!listening_to(Some(&Listen { now: Now::Idle, ..listen }), 3), "stopped");
+    }
+
+    #[test]
+    fn a_skip_is_said_until_the_playhead_leaves_the_run_after_it() {
+        use stelly_core::api::{SetRenders, SetRun};
+        let doc = set();
+        let runs = vec![
+            SetRun { tracks: vec![1, 2], starts: vec![0.0, 200.0], from: 0.0, to: 400.0, ..SetRun::default() },
+            SetRun { tracks: vec![3], starts: vec![400.0], from: 400.0, to: 600.0, ..SetRun::default() },
+            SetRun { tracks: vec![4], starts: vec![600.0], from: 600.0, to: 800.0, ..SetRun::default() },
+        ];
+        let at = |second: f64| Listen {
+            set: doc.id, mode: Mode::Night, cursor: Cursor::Night(second), second, now: Now::Playing,
+            skipped: vec![(2, "gone".into())], id: 1, renders: Some(SetRenders { revision: 5, runs: runs.clone() }),
+        };
+        let titles = HashMap::new();
+        assert_eq!(where_words(&at(420.0), &doc, &titles), "23:07 · skipped track 2: gone", "just after, in the run listening went on in");
+        assert_eq!(where_words(&at(650.0), &doc, &titles), "23:10", "a run further on: the bar says what plays");
+    }
+
+    #[test]
+    fn a_note_begun_on_one_set_never_lands_on_another() {
+        assert_eq!(draft_minute(Some((3, 12)), 3), Some(12));
+        assert_eq!(draft_minute(Some((3, 12)), 4), None);
+        assert_eq!(note_edit(Some((3, 12)), 4, "muddy"), None, "set A's draft does not add to set B");
+        assert_eq!(note_edit(None, 3, "muddy"), None);
+        assert_eq!(note_edit(Some((3, 12)), 3, "  muddy "), Some(SetEdit::NoteAdd { minute: 12, text: Some("muddy".into()) }));
+        assert_eq!(note_edit(Some((3, 12)), 3, "   "), Some(SetEdit::NoteAdd { minute: 12, text: None }));
     }
 
     #[test]
@@ -394,11 +493,13 @@ mod tests {
         assert_eq!(skip_ahead(&listen), Some(400.0), "the end of the run");
         assert_eq!(skip_ahead(&Listen { second: 900.0, ..listen.clone() }), None, "past the end");
         assert_eq!(skip_ahead(&Listen { renders: None, ..listen.clone() }), None, "no runs yet");
-        let all = stretches(&renders.runs);
-        let first = all.iter().position(|stretch| stretch.second > 0.0).unwrap();
-        let next = all.iter().skip(first + 1).find(|stretch| stretch.second > all[first].second).map(|stretch| stretch.second);
-        assert!(next.is_some());
-        assert_eq!(skip_ahead(&Listen { mode: Mode::Transitions, cursor: Cursor::Stretch(first), ..listen.clone() }), next, "the next stretch further on");
-        assert_eq!(skip_ahead(&Listen { mode: Mode::Transitions, cursor: Cursor::Stretch(all.len() - 1), ..listen }), None);
+        // Not rendered: the way 1→2 rehearsed at 200, the join's two pieces
+        // at 400, the way 3→4 rehearsed at 600.
+        let all: Vec<f64> = stretches(&renders.runs).iter().map(|stretch| stretch.second).collect();
+        assert_eq!(all, vec![200.0, 400.0, 400.0, 600.0]);
+        let on = |index: usize| skip_ahead(&Listen { mode: Mode::Transitions, cursor: Cursor::Stretch(index), ..listen.clone() });
+        assert_eq!(on(0), Some(400.0));
+        assert_eq!(on(1), Some(600.0), "past the join's other piece, at the same second");
+        assert_eq!(on(3), None, "nothing further on");
     }
 }

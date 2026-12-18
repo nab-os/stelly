@@ -10,8 +10,8 @@
 
 use super::editor::{at_words, ChosenEditor};
 use super::layout::{focus_on, Bar, Focus, Zoom};
-use super::listen_bar::{play_here, playhead_x, with_skipped, ListenBar, ListenScrub};
-use super::listen_player::{holds, Listening};
+use super::listen_bar::{listening_to, play_here, use_heard, with_skipped, ListenBar, ListenScrub};
+use super::listen_player::Listening;
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::timeline::{note_marks, Timeline};
 use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, Prepping, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
@@ -39,11 +39,6 @@ pub fn row_at(starts: &[f64], second: f64) -> Option<usize> {
 /// `NOTE_LEAD` before it, never before the top.
 pub fn note_from(minute: u32) -> f64 {
     (f64::from(minute) * 60.0 - NOTE_LEAD).max(0.0)
-}
-
-/// Whether set `set` is being listened to: playing, waiting or paused.
-fn listening_to(listen: Option<&super::listen::Listen>, set: i64) -> bool {
-    listen.is_some_and(|listen| listen.set == set && holds(&listen.now))
 }
 
 /// What is left to check, in words: "«A» → «B» · risky", "«A» is no longer
@@ -105,9 +100,8 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     use_reveal(chosen.as_ref().map(|bar| bar.x));
     let listening = use_context::<Listening>();
-    let listen = listening.listen.read().clone();
-    let playhead = playhead_x(laid, listen.as_ref(), doc.id);
-    let unplayable = with_skipped(&night.unplayable, listen.as_ref(), doc.id);
+    let (listened, skipped) = use_heard(doc.id)();
+    let unplayable = with_skipped(&night.unplayable, &skipped);
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
@@ -132,10 +126,10 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             unplayable,
                             off_vibe: off.clone(),
                             notes: note_marks(&doc.notes, laid),
-                            playhead,
+                            listening: Some(doc.id),
                             shaping: false,
                         }
-                        if playhead.is_some() {
+                        if listened {
                             ListenScrub { width: laid.width, per_second: laid.per_second, bars: laid.bars.clone() }
                         }
                     }
@@ -161,7 +155,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         title: match &item {
                                             ToCheck::Outside { .. } => "change the slot in Brief, or the time it is asked at in My tracks",
                                             ToCheck::RenderFailed { .. } => "see why in Ready",
-                                            ToCheck::Note { .. } if listening_to(listen.as_ref(), doc.id) => "go to the track playing then, and play from a little before it",
+                                            ToCheck::Note { .. } if listened => "go to the track playing then, and play from a little before it",
                                             ToCheck::Note { .. } => "go to the track playing then",
                                             _ => "go to it on the night",
                                         },

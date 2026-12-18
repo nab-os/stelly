@@ -17,6 +17,7 @@
 //! step with no editor of its own opens what a click chooses in Check
 //! (`checking`): Build's.
 
+use super::listen_bar::Playhead;
 use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, BAR_W, HEIGHT, PLOT_H};
 use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
@@ -189,9 +190,10 @@ pub(super) fn Timeline(
     /// The set's notes, flagged at their minutes.
     #[props(default)]
     notes: Vec<NoteMark>,
-    /// Where listening to the set is, while it plays, waits or is paused.
+    /// The set whose playhead is drawn while it is listened to, see
+    /// `listen_bar::Playhead`, which alone redraws as it moves.
     #[props(default)]
-    playhead: Option<f32>,
+    listening: Option<i64>,
     /// Whether the curve's handles are drawn to drag.
     #[props(default)]
     shaping: bool,
@@ -452,8 +454,8 @@ pub(super) fn Timeline(
                 }
             }
             // Where listening to the set is.
-            if let Some(x) = playhead {
-                line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "0", y2: "{HEIGHT}" }
+            if let Some(set) = listening {
+                Playhead { set, laid: laid.clone() }
             }
             // The curve and its handles.
             if !path.is_empty() {

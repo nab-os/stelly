@@ -56,11 +56,11 @@ const NOT_THE_SETS_RUNS: &str = "the server's runs of this set are not the set a
 pub const OLD_SERVER: &str = "this server can't play a set here — update it";
 
 /// Listening to the open set, shared by Prep's steps: the listen, and the
-/// minute of a note being written at the playhead, see `Key::Note`.
+/// set and minute of a note being written at the playhead, see `Key::Note`.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Listening {
     pub listen: Signal<Option<Listen>>,
-    pub draft: Signal<Option<u32>>,
+    pub draft: Signal<Option<(i64, u32)>>,
     prepping: Prepping,
     live: Signal<Option<Playing>>,
     sounding: Signal<Option<Sounding>>,
@@ -107,7 +107,7 @@ pub fn use_listening() -> Listening {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let listen = use_signal(|| None::<Listen>);
-    let draft = use_signal(|| None::<u32>);
+    let draft = use_signal(|| None::<(i64, u32)>);
     let sounding = use_signal(|| None::<Sounding>);
     let listening = use_context_provider(|| Listening { listen, draft, prepping, live: player.set, sounding });
     use_future(move || async move {
@@ -327,8 +327,12 @@ pub fn seek(listening: Listening, second: f64) {
 }
 
 /// Stop listening, for `reason`, the session let go; the playhead's second
-/// is kept for playing on later.
+/// is kept for playing on later. Left, a note being written is dropped.
 pub fn stop(listening: Listening, reason: &str) {
+    if reason == "left" && listening.draft.peek().is_some() {
+        let mut draft = listening.draft;
+        draft.set(None);
+    }
     let reason = serde_json::to_string(reason).unwrap_or_default();
     document::eval(&call(&format!("stop({reason})")));
     let mut sounding = listening.sounding;
@@ -862,7 +866,7 @@ pub(super) fn note(listening: Listening, doc: &SetDoc) {
         return;
     };
     let mut draft = listening.draft;
-    draft.set(Some(minute));
+    draft.set(Some((doc.id, minute)));
 }
 
 #[cfg(test)]
