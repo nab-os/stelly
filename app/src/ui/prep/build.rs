@@ -1,6 +1,6 @@
 //! Build, the second step of a set: one button builds the night from the
 //! person's tracks and the space, following the curve, or rebuilds it,
-//! saying when the curve was changed since the last build. Once a build is
+//! saying when the curve or vibe was changed since the last build. Once a build is
 //! done, what it kept, picked and took out, with undo. The night is shown
 //! under it with My tracks beside it, to drag onto it; a block dragged to
 //! a new time is asked to play there, and the night is built again around
@@ -65,6 +65,22 @@ pub fn curve_changed(doc: &SetDoc) -> bool {
     doc.built_curve.is_some() && doc.built_curve != doc.curve
 }
 
+/// Whether the vibe was changed since the last build; never, for a set
+/// not built yet.
+pub fn vibe_changed(doc: &SetDoc) -> bool {
+    doc.built_curve.is_some() && doc.built_vibe != doc.vibe
+}
+
+/// What was changed since the last build, in words, if anything.
+pub fn since_words(doc: &SetDoc) -> Option<&'static str> {
+    match (curve_changed(doc), vibe_changed(doc)) {
+        (true, true) => Some("curve and vibe changed since the last build"),
+        (true, false) => Some("curve changed since the last build"),
+        (false, true) => Some("vibe changed since the last build"),
+        (false, false) => None,
+    }
+}
+
 /// The last build that ended with the night built: the set, its revision
 /// once built, and what the build changed.
 #[derive(Clone, Debug, PartialEq)]
@@ -120,8 +136,8 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                         }
                         if !can_build {
                             span { class: "muted", "Give the set a slot in Brief to build it." }
-                        } else if curve_changed(&doc) {
-                            span { class: "muted build-hint", "curve changed since the last build" }
+                        } else if let Some(since) = since_words(&doc) {
+                            span { class: "muted build-hint", "{since}" }
                         }
                     }
                     if let Some(built) = built {
@@ -161,7 +177,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stelly_core::sets::{Curve, SetDoc, SetTrack, Shape};
+    use stelly_core::sets::{Curve, SetDoc, SetTrack, Shape, Vibe};
 
     fn rows(ids: &[i64]) -> Vec<SetTrack> {
         ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect()
@@ -177,6 +193,25 @@ mod tests {
         assert_eq!(changed_words(&what_changed(&super::super::tests::set(), &after)), "5 new picks");
         assert_eq!(changed_words(&what_changed(&after, &after)), "5 kept");
         assert_eq!(changed_words(&Changed::default()), "nothing changed");
+    }
+
+    #[test]
+    fn rebuild_says_when_the_vibe_changed_since() {
+        let mut doc = SetDoc { tracks: rows(&[1, 2]), ..super::super::tests::set() };
+        doc.vibe = Some(Vibe { words: vec!["deep".into()], strength: 0.5 });
+        assert_eq!(since_words(&doc), None, "never built");
+        doc.built_curve = doc.curve.clone();
+        assert_eq!(since_words(&doc), Some("vibe changed since the last build"));
+        doc.built_vibe = doc.vibe.clone();
+        assert_eq!(since_words(&doc), None);
+        doc.vibe = Some(Vibe { strength: 1.0, ..doc.vibe.clone().unwrap() });
+        assert!(vibe_changed(&doc));
+        doc.built_curve = Some(Curve::preset(Shape::Steady));
+        assert_eq!(since_words(&doc), Some("curve and vibe changed since the last build"));
+        doc.vibe = doc.built_vibe.clone();
+        assert_eq!(since_words(&doc), Some("curve changed since the last build"));
+        let before_vibes = SetDoc { built_curve: doc.curve.clone(), vibe: None, built_vibe: None, ..doc };
+        assert_eq!(since_words(&before_vibes), None, "built before sets had vibes");
     }
 
     #[test]

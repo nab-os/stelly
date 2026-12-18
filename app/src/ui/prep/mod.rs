@@ -223,13 +223,19 @@ pub async fn edit_then_draft<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit
 }
 
 /// Follows the set's draft until it ends, telling `progress` how far it
-/// has got: the set as drafted, or `None` when it was stopped.
-pub async fn follow_draft<S: SetStore>(store: &S, id: i64, mut progress: impl FnMut(f32)) -> Result<Option<SetDoc>> {
+/// has got, and `told` what the server could not follow: the set as
+/// drafted, or `None` when it was stopped.
+pub async fn follow_draft<S: SetStore>(store: &S, id: i64, mut progress: impl FnMut(f32), mut told: impl FnMut(String)) -> Result<Option<SetDoc>> {
     loop {
         let status = store.draft_status(id).await?;
         match status.state {
             DraftState::Running => progress(status.progress),
-            DraftState::Done => return Ok(status.doc),
+            DraftState::Done => {
+                if let Some(said) = status.said {
+                    told(said);
+                }
+                return Ok(status.doc);
+            }
             DraftState::Cancelled => return Ok(None),
             DraftState::Failed => anyhow::bail!("the build failed"),
         }
@@ -468,7 +474,8 @@ impl Prepping {
         }
         self.drafting.set(Some(0.0));
         let mut drafting = self.drafting;
-        let drafted = follow_draft(backend(), id, |done| drafting.set(Some(done))).await;
+        let mut said = self.said;
+        let drafted = follow_draft(backend(), id, |done| drafting.set(Some(done)), |words| said.set(Some(words))).await;
         self.drafting.set(None);
         let built = matches!(drafted, Ok(Some(_)));
         let mut undo = undo_of(id);
@@ -1072,14 +1079,23 @@ pub(super) mod tests {
         let store = Fake::new(set());
         let drafted = SetDoc { revision: 6, ..set() };
         *store.drafts.borrow_mut() = vec![
-            DraftStatus { state: DraftState::Running, progress: 0.4, doc: None },
-            DraftStatus { state: DraftState::Done, progress: 1.0, doc: Some(drafted.clone()) },
+            DraftStatus { state: DraftState::Running, progress: 0.4, doc: None, said: None },
+            DraftStatus { state: DraftState::Done, progress: 1.0, doc: Some(drafted.clone()), said: None },
         ];
         let mut seen = Vec::new();
-        let got = follow_draft(&store, 3, |done| seen.push(done)).await.unwrap();
+        let got = follow_draft(&store, 3, |done| seen.push(done), |_| {}).await.unwrap();
         assert_eq!((got, seen), (Some(drafted), vec![0.4]));
         *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Cancelled, ..DraftStatus::default() }];
-        assert_eq!(follow_draft(&store, 3, |_| {}).await.unwrap(), None);
+        assert_eq!(follow_draft(&store, 3, |_| {}, |_| {}).await.unwrap(), None);
+    }
+
+    #[tokio::test]
+    async fn a_build_says_what_the_server_could_not_follow() {
+        let store = Fake::new(set());
+        *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, progress: 1.0, doc: Some(set()), said: Some("vibe not available on this server".into()) }];
+        let mut told = Vec::new();
+        follow_draft(&store, 3, |_| {}, |words| told.push(words)).await.unwrap();
+        assert_eq!(told, ["vibe not available on this server"]);
     }
 
     /// *Stop* asks the server to stop the draft; following it then ends

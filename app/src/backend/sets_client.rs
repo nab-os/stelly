@@ -51,6 +51,8 @@ pub struct DraftStatus {
     pub progress: f32,
     /// The set as drafted, once it is done.
     pub doc: Option<SetDoc>,
+    /// What the server could not follow, such as a vibe it cannot hear.
+    pub said: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -205,5 +207,7 @@ mod tests {
         assert_eq!((status.state, status.progress, status.doc), (DraftState::Running, 0.4, None));
         let status: DraftStatus = serde_json::from_str(r#"{"state":"done","progress":1.0,"doc":{"id":7,"name":"Saturday","revision":2}}"#).unwrap();
         assert_eq!(status.doc.map(|doc| doc.revision), Some(2));
+        let status: DraftStatus = serde_json::from_str(r#"{"state":"done","progress":1.0,"said":"vibe not available on this server"}"#).unwrap();
+        assert_eq!(status.said.as_deref(), Some("vibe not available on this server"));
     }
 }
