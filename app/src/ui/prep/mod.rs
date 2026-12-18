@@ -265,7 +265,7 @@ pub const SHAPES: [Shape; 7] =
 /// unless the checklist row of the set's `summary` already says how many
 /// are risky.
 pub fn stepper_count(bars: &[Bar], summary: Option<&SetSummary>) -> Option<String> {
-    risky_words(bars).filter(|_| !summary.is_some_and(|s| s.risky > 0))
+    risky_words(bars).filter(|_| summary.is_none_or(|s| s.risky == 0))
 }
 
 /// How many of the transitions are risky and not fine as is, "2 risky", when any are: the

@@ -117,7 +117,7 @@ pub fn left_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
     };
     match (item.check, named, s.render) {
         (Check::CantPlay, Some((title, _)), _) if cant_play(s) == 1 && s.unplayable.is_some() => format!("«{title}» can't play"),
-        (Check::Rendered, _, Some(done)) if item.mark == Mark::Waiting && done >= 0.01 && done < 1.0 => format!("rendered to {}", rendered_to(s, done)),
+        (Check::Rendered, _, Some(done)) if item.mark == Mark::Waiting && (0.01..1.0).contains(&done) => format!("rendered to {}", rendered_to(s, done)),
         _ => item.words.clone(),
     }
 }
