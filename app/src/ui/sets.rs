@@ -402,7 +402,7 @@ pub async fn keep_as_played(name: String, plan: MixPlan) -> anyhow::Result<Strin
     let made = backend().new_set(&NewSet { name, slot: None, ..NewSet::default() }).await?;
     let (id, revision) = (made.id, made.revision);
     let doc = as_played_doc(made, plan);
-    let kept = backend().edit_set(id, &SetEditRequest { revision, edit: SetEdit::Replace { doc: Box::new(doc) } }).await?.done()?;
+    let kept = backend().edit_set(id, &SetEditRequest { revision, edit: SetEdit::Replace { doc: Box::new(doc), whole: true } }).await?.done()?;
     Ok(kept.name)
 }
 
@@ -1015,7 +1015,7 @@ mod tests {
         assert_eq!(doc.plan, plan);
         // The edit that writes it keeps the plan as it is.
         let mut saved = SetDoc { id: 12, ..SetDoc::default() };
-        saved.apply(SetEdit::Replace { doc: Box::new(doc) }).unwrap();
+        saved.apply(SetEdit::Replace { doc: Box::new(doc), whole: true }).unwrap();
         assert_eq!(saved.plan, plan);
         assert_eq!(stelly_core::sets::render_runs(&saved).iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), vec![vec![1, 2], vec![4]]);
     }

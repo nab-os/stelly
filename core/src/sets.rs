@@ -268,6 +268,37 @@ pub struct SetTrack {
     pub asked_at: Option<u32>,
 }
 
+/// How much a vibe counts when none is said.
+pub const VIBE_STRENGTH: f32 = 0.5;
+/// The most words a vibe is made of.
+pub const VIBE_WORDS_MOST: usize = 8;
+/// The most characters in one of a vibe's words.
+pub const VIBE_WORD_LONGEST: usize = 60;
+/// A track whose closeness to the vibe is under this is far from it: one
+/// spread or more less like it than the space's average.
+pub const OFF_VIBE_BELOW: f32 = 0.25;
+
+/// The mood of a set: words, and how much they count.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Vibe {
+    pub words: Vec<String>,
+    /// 0 to 1; 0 drafts as no vibe does.
+    pub strength: f32,
+}
+
+impl Default for Vibe {
+    fn default() -> Self {
+        Vibe { words: Vec::new(), strength: VIBE_STRENGTH }
+    }
+}
+
+/// How close a track is to a vibe, 0 to 1, from its spreads above the
+/// space's mean: 0.5 is the average, 1 is two spreads above.
+pub fn closeness_of(spreads: f32) -> f32 {
+    ((spreads + 2.0) / 4.0).clamp(0.0, 1.0)
+}
+
 /// A set: what is stored, listed, planned on Prep and started in Live.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -302,6 +333,13 @@ pub struct SetDoc {
     /// changed since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub built_curve: Option<Curve>,
+    /// The mood the set is asked to have.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vibe: Option<Vibe>,
+    /// The vibe the last build followed (or ignored), to tell when it has
+    /// changed since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_vibe: Option<Vibe>,
     pub opened_at: i64,
     pub created_at: i64,
 }
@@ -336,8 +374,16 @@ pub enum SetEdit {
     Way { from: i64, to: i64, way: MixWay },
     /// Calls the transition between two neighbours fine as is, or not.
     Fine { from: i64, to: i64, fine: bool },
-    /// Restores a whole document, which is what undo does.
-    Replace { doc: Box<SetDoc> },
+    /// Asks for a vibe, or for none.
+    Vibe { vibe: Option<Vibe> },
+    /// Restores a document, which is what undo does. Unless `whole`, the
+    /// set keeps its own vibe and built vibe: an app that knows no vibe
+    /// sends a document without them.
+    Replace {
+        doc: Box<SetDoc>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        whole: bool,
+    },
 }
 
 impl SetDoc {
@@ -450,10 +496,38 @@ impl SetDoc {
                     self.fine.retain(|&pair| pair != (from, to));
                 }
             }
-            SetEdit::Replace { doc } => {
-                let revision = self.revision;
+            SetEdit::Vibe { vibe } => {
+                self.vibe = match vibe {
+                    None => None,
+                    Some(mut vibe) => {
+                        let mut words: Vec<String> = Vec::new();
+                        for word in vibe.words.iter().map(|word| word.trim()).filter(|word| !word.is_empty()) {
+                            if !words.iter().any(|kept| kept.to_lowercase() == word.to_lowercase()) {
+                                words.push(word.to_string());
+                            }
+                        }
+                        if words.len() > VIBE_WORDS_MOST {
+                            return Err("a vibe is at most 8 words");
+                        }
+                        if words.iter().any(|word| word.chars().count() > VIBE_WORD_LONGEST) {
+                            return Err("a vibe's words are at most 60 characters");
+                        }
+                        if !(0.0..=1.0).contains(&vibe.strength) {
+                            return Err("a vibe's strength is 0 to 1");
+                        }
+                        vibe.words = words;
+                        (!vibe.words.is_empty()).then_some(vibe)
+                    }
+                };
+            }
+            SetEdit::Replace { doc, whole } => {
+                let (revision, vibe, built_vibe) = (self.revision, self.vibe.take(), self.built_vibe.take());
                 *self = *doc;
                 self.revision = revision;
+                if !whole {
+                    self.vibe = vibe;
+                    self.built_vibe = built_vibe;
+                }
             }
         }
         self.sync_plan();
@@ -999,9 +1073,62 @@ mod tests {
         let before = set.clone();
         set.apply(SetEdit::Rename { name: "Saturday".into() }).unwrap();
         set.apply(SetEdit::Remove { track: 1 }).unwrap();
-        set.apply(SetEdit::Replace { doc: Box::new(before.clone()) }).unwrap();
+        set.apply(SetEdit::Replace { doc: Box::new(before.clone()), whole: true }).unwrap();
         assert_eq!(set.revision, 3);
         assert_eq!(SetDoc { revision: 0, ..set }, before);
+    }
+
+    #[test]
+    fn a_vibe_is_tidied_refused_when_too_long_and_left_out_when_none() {
+        let mut set = doc(&[1, 2]);
+        assert!(serde_json::to_value(&set).unwrap().get("vibe").is_none());
+        let asked = Vibe { words: vec![" dark ".into(), "hypnotic".into(), "".into(), "Dark".into(), "90s French house".into()], strength: 0.75 };
+        set.apply(SetEdit::Vibe { vibe: Some(asked) }).unwrap();
+        assert_eq!(set.vibe, Some(Vibe { words: vec!["dark".into(), "hypnotic".into(), "90s French house".into()], strength: 0.75 }));
+        assert_eq!(set.revision, 1);
+        let nine = Vibe { words: (0..9).map(|i| format!("word {i}")).collect(), strength: 0.5 };
+        assert_eq!(set.apply(SetEdit::Vibe { vibe: Some(nine) }), Err("a vibe is at most 8 words"));
+        let long = Vibe { words: vec!["a".repeat(61)], strength: 0.5 };
+        assert_eq!(set.apply(SetEdit::Vibe { vibe: Some(long) }), Err("a vibe's words are at most 60 characters"));
+        assert_eq!(set.apply(SetEdit::Vibe { vibe: Some(Vibe { words: vec!["deep".into()], strength: 1.5 }) }), Err("a vibe's strength is 0 to 1"));
+        assert_eq!(set.revision, 1, "refused: unchanged");
+        for strength in [0.0, 1.0] {
+            set.apply(SetEdit::Vibe { vibe: Some(Vibe { words: vec!["a".repeat(60)], strength }) }).unwrap();
+            assert_eq!(set.vibe.as_ref().unwrap().strength, strength);
+        }
+        set.apply(SetEdit::Vibe { vibe: Some(Vibe { words: vec!["  ".into()], strength: 0.5 }) }).unwrap();
+        assert_eq!(set.vibe, None, "no words is no vibe");
+        let read: Vibe = serde_json::from_str(r#"{"words":["deep"]}"#).unwrap();
+        assert_eq!(read.strength, 0.5);
+        let edit: SetEdit = serde_json::from_str(r#"{"edit":"vibe","vibe":{"words":["deep"],"strength":0.5}}"#).unwrap();
+        assert_eq!(edit, SetEdit::Vibe { vibe: Some(Vibe { words: vec!["deep".into()], strength: 0.5 }) });
+        let old: SetDoc = serde_json::from_str(r#"{"id":4,"name":"Old"}"#).unwrap();
+        assert!(old.vibe.is_none() && old.built_vibe.is_none());
+    }
+
+    #[test]
+    fn an_undo_from_an_app_that_knows_no_vibe_keeps_it() {
+        let mut set = doc(&[1, 2, 3]);
+        let before = set.clone();
+        set.apply(SetEdit::Vibe { vibe: Some(Vibe { words: vec!["deep".into()], strength: 0.5 }) }).unwrap();
+        set.built_vibe = set.vibe.clone();
+        set.apply(SetEdit::Remove { track: 3 }).unwrap();
+        let old: SetEdit = serde_json::from_value(serde_json::json!({"edit": "replace", "doc": before})).unwrap();
+        set.apply(old).unwrap();
+        assert_eq!(set.tracks.len(), 3);
+        assert_eq!(set.vibe.as_ref().map(|vibe| vibe.words.clone()), Some(vec!["deep".to_string()]));
+        assert!(set.built_vibe.is_some());
+        set.apply(SetEdit::Replace { doc: Box::new(before.clone()), whole: true }).unwrap();
+        assert_eq!((set.vibe.clone(), set.built_vibe.clone()), (None, None));
+        assert!(serde_json::to_value(SetEdit::Replace { doc: Box::new(before), whole: false }).unwrap().get("whole").is_none());
+    }
+
+    #[test]
+    fn closeness_is_spreads_above_the_space_on_a_scale_of_four() {
+        assert_eq!(closeness_of(0.0), 0.5);
+        assert_eq!(closeness_of(-1.0), OFF_VIBE_BELOW);
+        assert_eq!(closeness_of(2.0), 1.0);
+        assert_eq!((closeness_of(9.0), closeness_of(-3.0)), (1.0, 0.0));
     }
 
     #[test]

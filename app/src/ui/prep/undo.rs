@@ -103,7 +103,7 @@ pub async fn edit_with_undo<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &S
 /// `doc`'s revision. `None` when there is nothing to undo.
 pub async fn undo_last<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc) -> Option<Outcome> {
     let before = undo.pop()?;
-    Some(match store.edit(doc.id, doc.revision, &SetEdit::Replace { doc: Box::new(before.clone()) }).await {
+    Some(match store.edit(doc.id, doc.revision, &SetEdit::Replace { doc: Box::new(before.clone()), whole: true }).await {
         Ok(Edited::Done(now)) => (now, None),
         Ok(Edited::Stale(now)) => {
             undo.forget();
@@ -148,7 +148,7 @@ mod tests {
         assert_eq!(said, None);
         assert_eq!(back.tracks, before_swap.tracks);
         assert_eq!(back.revision, swapped.revision + 1);
-        assert_eq!(store.edits.borrow().last(), Some(&SetEdit::Replace { doc: Box::new(before_swap) }));
+        assert_eq!(store.edits.borrow().last(), Some(&SetEdit::Replace { doc: Box::new(before_swap), whole: true }));
         // Undone to the oldest kept, a hundred and one steps back being too far:
         // the six removed first are not back.
         let mut doc = back;
