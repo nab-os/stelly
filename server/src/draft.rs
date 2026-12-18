@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use stelly_core::api::{MixFillRequest, MixPlan, MixWay, SET_STRETCH, VIBE_UNAVAILABLE};
-use stelly_core::mixing::{OK_FROM, RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
+use stelly_core::mixing::{level_of_score, OK_FROM, RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetTrack};
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -102,23 +102,37 @@ fn leaned_off(off: f32, closeness: Option<f32>, strength: f32) -> f32 {
     off - strength * VIBE_REACH * (closeness.unwrap_or(0.5) - 0.5)
 }
 
+/// How much of `VIBE_SWING` the planner's like of a track may add to a
+/// step's score: at the whole of it, a vibe set against how well tracks
+/// mix cost a build two cuts (`a_vibe_against_the_mixing_never_costs_the_mixing`).
+const VIBE_LIKE_SHARE: f64 = 0.5;
+
 /// The planner's like of a track for a vibe: from `LIKE_FLOOR`, which leaves
-/// none out, up to what adds `VIBE_SWING` times `strength` to a step's score.
+/// none out, up to what adds `VIBE_LIKE_SHARE` of `VIBE_SWING` times
+/// `strength` to a step's score.
 fn like_of(closeness: Option<f32>, strength: f32) -> f64 {
     let closeness = f64::from(closeness.unwrap_or(0.5));
-    (bridges::LIKE_FLOOR + f64::from(strength) * (VIBE_SWING / bridges::LIKE_WEIGHT) * closeness).max(bridges::LIKE_FLOOR)
+    let most = VIBE_LIKE_SHARE * VIBE_SWING / bridges::LIKE_WEIGHT;
+    (bridges::LIKE_FLOOR + f64::from(strength) * most * closeness).max(bridges::LIKE_FLOOR)
 }
 
 /// The ways of `found` that mix at least ok, on their own score, the last
-/// draft's tracks last, and among the rest the best way first, leaned by
-/// the vibe when there is one.
+/// draft's tracks last, and among the rest the smooth before the ok and
+/// the best way first within each, leaned by the vibe when there is one:
+/// the vibe never puts an ok way ahead of a smooth one.
 fn rank_ways_in(found: Vec<(i64, MixWay)>, stale: &HashSet<i64>, lean: Option<&Lean>) -> Vec<(i64, MixWay)> {
     let score = |(id, way): &(i64, MixWay)| match lean {
         Some(lean) => leaned_score(way.score, lean.of(*id), lean.strength),
         None => way.score,
     };
+    let level = |(_, way): &(i64, MixWay)| level_of_score(way.score);
     let mut found: Vec<(i64, MixWay)> = found.into_iter().filter(|(_, way)| way.score >= OK_FROM).collect();
-    found.sort_by(|a, b| stale.contains(&a.0).cmp(&stale.contains(&b.0)).then(score(b).total_cmp(&score(a))).then(a.0.cmp(&b.0)));
+    found.sort_by(|a, b| {
+        (stale.contains(&a.0).cmp(&stale.contains(&b.0)))
+            .then(level(a).cmp(&level(b)))
+            .then(score(b).total_cmp(&score(a)))
+            .then(a.0.cmp(&b.0))
+    });
     found
 }
 
@@ -1021,7 +1035,7 @@ mod tests {
         assert_eq!(leaned_score(0.5, None, 1.0), 0.5, "no vector: neither for nor against");
         assert!(leaned_off(0.05, Some(1.0), 1.0) < leaned_off(0.02, Some(0.0), 1.0), "within the band the vibe leans");
         assert_eq!(like_of(Some(0.0), 1.0), LIKE_FLOOR);
-        assert!((like_of(Some(1.0), 1.0) - LIKE_FLOOR - VIBE_SWING / LIKE_WEIGHT).abs() < 1e-9);
+        assert!((like_of(Some(1.0), 1.0) - LIKE_FLOOR - VIBE_LIKE_SHARE * VIBE_SWING / LIKE_WEIGHT).abs() < 1e-9);
     }
 
     #[test]
@@ -1043,6 +1057,18 @@ mod tests {
     }
 
     #[test]
+    fn mixing_wins_means_the_rating_level_whatever_the_vibe() {
+        // 0.53 is smooth and far, 0.45 ok and close: leaned, the ok one
+        // would score higher, but smooth stays first.
+        let closeness = HashMap::from([(1, 0.0), (2, 1.0)]);
+        let lean = Lean { closeness: &closeness, strength: 1.0 };
+        assert!(leaned_score(0.45, Some(1.0), 1.0) > leaned_score(0.53, Some(0.0), 1.0), "the lean alone would swap them");
+        let way = |score: f64| MixWay { to: 9, score, ..MixWay::default() };
+        let ranked = rank_ways_in(vec![(2, way(0.45)), (1, way(0.53))], &HashSet::new(), Some(&lean));
+        assert_eq!(ranked.into_iter().map(|(id, _)| id).collect::<Vec<_>>(), vec![1, 2]);
+    }
+
+    #[test]
     fn a_vibe_leans_the_picks_within_the_band_and_mixing_ok() {
         let (mix, ids) = library(400);
         let mut doc = set(45, Shape::Steady);
@@ -1057,6 +1083,28 @@ mod tests {
         }
         assert!(leaned.plan.ways.iter().all(|way| way.score >= OK_FROM));
         assert_eq!(leaned.built_vibe, doc.vibe);
+    }
+
+    /// The anti-goal: a vibe at full strength set against how well tracks
+    /// mix, far from every pick of the plain build and close to all the
+    /// rest, costs no more than a cut and a few hundredths of way score.
+    /// The planner's lean is held to `VIBE_LIKE_SHARE` for it.
+    #[test]
+    fn a_vibe_against_the_mixing_never_costs_the_mixing() {
+        let cuts = |out: &SetDoc| (1..out.tracks.len()).filter(|&row| way_into(out, row).is_none()).count();
+        let mean = |out: &SetDoc| out.plan.ways.iter().map(|way| way.score).sum::<f64>() / out.plan.ways.len().max(1) as f64;
+        for (count, minutes, shape) in [(400, 45, Shape::Steady), (400, 60, Shape::WarmUpPeakClose), (300, 90, Shape::Closing)] {
+            let (mix, ids) = library(count);
+            let mut doc = set(minutes, shape);
+            let plain = drafted(&mix, &ids, &doc);
+            let picked: HashSet<i64> = plain.tracks.iter().map(|row| row.id).collect();
+            let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if picked.contains(&id) { 0.0 } else { 1.0 })).collect();
+            doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
+            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+            assert!(vibed.tracks.iter().any(|row| !picked.contains(&row.id)), "{shape:?}: the vibe leans at all");
+            assert!(cuts(&vibed) <= cuts(&plain) + 1, "{shape:?}: {} cuts against {}", cuts(&vibed), cuts(&plain));
+            assert!(mean(&vibed) >= mean(&plain) - 0.03, "{shape:?}: mean way {:.3} against {:.3}", mean(&vibed), mean(&plain));
+        }
     }
 
     #[test]
