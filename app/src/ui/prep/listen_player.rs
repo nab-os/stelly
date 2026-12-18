@@ -45,8 +45,14 @@ const RENDER_POLL: Duration = Duration::from_millis(1500);
 /// is, so it keeps rendering ahead of it.
 const KEEP_AHEAD_EVERY: Duration = Duration::from_secs(5);
 
+/// How many times in a row the runs read may not be the set's as it is
+/// before listening gives up, rather than reading them for ever.
+const MISMATCHES_MOST: u32 = 3;
+
+/// Why listening gave up on runs that are not the set's.
+const NOT_THE_SETS_RUNS: &str = "the server's runs of this set are not the set as it is here: reload the set";
+
 /// Why a set can't be listened to from a server with no `/renders`.
-#[allow(dead_code)] // wired in task 8
 pub const OLD_SERVER: &str = "this server can't play a set here — update it";
 
 /// Listening to the open set, shared by Prep's steps: the listen, and the
@@ -106,8 +112,10 @@ pub fn use_listening() -> Listening {
     let listening = use_context_provider(|| Listening { listen, draft, prepping, live: player.set, sounding });
     use_future(move || async move {
         let mut handle = document::eval(include_str!("../../../assets/set-player.js"));
-        // Keys asked for before the player was there.
+        // Keys asked for before the player was there, and plays from here on
+        // its own, whatever a Set screen before this one left unsaid.
         apply_keys();
+        document::eval(&call(&format!("since({})", next_id())));
         while let Ok(message) = handle.recv::<serde_json::Value>().await {
             if let Some(said) = said(&message) {
                 heard(listening, said);
@@ -229,7 +237,7 @@ pub fn play(listening: Listening, doc: &SetDoc, mode: Mode, from: f64) {
 fn begin(listening: Listening, id: u64) {
     let mut sounding = listening.sounding;
     sounding.set(None);
-    document::eval(&call("hold()"));
+    document::eval(&call(&format!("hold({id})")));
     spawn(drive(listening, id));
 }
 
@@ -240,9 +248,19 @@ pub fn toggle(listening: Listening, doc: &SetDoc) {
     match listen {
         Some(listen) if listen.now == Now::Paused => resume(listening, listen),
         Some(listen) if holds(&listen.now) => pause(listening, listen),
-        Some(listen) if listen.now == Now::Ended => play(listening, doc, listen.mode, 0.0),
-        Some(listen) => play(listening, doc, listen.mode, listen.second),
+        Some(listen) => play(listening, doc, listen.mode, play_from(&listen)),
         None => play(listening, doc, Mode::default(), 0.0),
+    }
+}
+
+/// Where playing `listen` again starts: its playhead, or the top once it
+/// ended or its playhead is at the end of the set.
+pub(super) fn play_from(listen: &Listen) -> f64 {
+    let end = listen.renders.as_ref().and_then(|renders| renders.runs.last()).map(|run| run.to);
+    if listen.now == Now::Ended || end.is_some_and(|end| listen.second >= end) {
+        0.0
+    } else {
+        listen.second
     }
 }
 
@@ -269,7 +287,7 @@ fn resume(listening: Listening, listen: Listen) {
     let sounds = listening.sounding.peek().as_ref().is_some_and(|sounding| sounding.id == listen.id);
     let mut signal = listening.listen;
     if sounds {
-        document::eval(&format!("{}{}", call("hold()"), call("resume()")));
+        document::eval(&format!("{}{}", call(&format!("hold({})", listen.id)), call("resume()")));
         if let Some(listen) = signal.write().as_mut() {
             listen.now = Now::Playing;
         }
@@ -417,6 +435,7 @@ async fn drive(listening: Listening, id: u64) {
     // The revision the runs were read for: once read, what the server said
     // is played, of the same revision or not, rather than read again.
     let mut read_for = None;
+    let mut mismatches = 0;
     loop {
         if !current(listening, id) {
             return;
@@ -452,8 +471,9 @@ async fn drive(listening: Listening, id: u64) {
                 let Some(render) = runs[run].render.as_ref() else { return };
                 let url = format!("{}{}", backend().base(), render.stream);
                 let key = (!render.done).then(|| render.key.clone());
-                sound(listening, id, cursor, Sound::Run(run), at, key, second_at(&runs[run], at));
-                document::eval(&play_call(&url, at, end, id));
+                if sound(listening, id, cursor, Sound::Run(run), at, key, second_at(&runs[run], at)) {
+                    document::eval(&play_call(&url, at, end, id));
+                }
                 return;
             }
             Play::Track { run, track, at, end } => match backend().file_url(track, Quality::Lossy).await {
@@ -461,16 +481,28 @@ async fn drive(listening: Listening, id: u64) {
                     if !current(listening, id) {
                         return;
                     }
-                    sound(listening, id, cursor, Sound::Run(run), at, None, second_at(&runs[run], at));
-                    document::eval(&play_call(&url, at, end, id));
+                    if sound(listening, id, cursor, Sound::Run(run), at, None, second_at(&runs[run], at)) {
+                        document::eval(&play_call(&url, at, end, id));
+                    }
                     return;
                 }
                 Err(err) => skip(listening, id, &stretches, track, format!("{err:#}"), after_ended(runs, cursor, run)),
             },
-            Play::Render { run, at, .. } => wait_for_render(listening, id, &doc, &runs[run], run, at, cursor, &stretches).await,
+            Play::Render { run, at, .. } => {
+                if wait_for_render(listening, id, &doc, &runs[run], run, at, cursor, &stretches).await {
+                    mismatches = 0;
+                } else {
+                    mismatches += 1;
+                    if mismatches >= MISMATCHES_MOST {
+                        return fail(listening, id, NOT_THE_SETS_RUNS.into());
+                    }
+                }
+            }
             Play::Rehearse { from, to } => {
                 let second = second_of(&stretches, cursor).unwrap_or(listen.second);
                 match rehearse(listening, id, &doc, from, to, cursor, second).await {
+                    // A rehearsal is a stretch's, whose next `after_ended`
+                    // gives whatever the run: there is none to pass.
                     Some((track, why)) => skip(listening, id, &stretches, track, why, after_ended(runs, cursor, 0)),
                     None => return,
                 }
@@ -480,14 +512,16 @@ async fn drive(listening: Listening, id: u64) {
 }
 
 /// The element plays `sound` from its stream's second `at` for play `id`,
-/// at `second` of the set, starting.
-fn sound(listening: Listening, id: u64, cursor: Cursor, sound: Sound, at: f64, key: Option<String>, second: f64) {
+/// at `second` of the set, starting; false when another play was asked
+/// for, and nothing is to be handed to it.
+fn sound(listening: Listening, id: u64, cursor: Cursor, sound: Sound, at: f64, key: Option<String>, second: f64) -> bool {
     if !current(listening, id) {
-        return;
+        return false;
     }
     update(listening, id, |listen| (listen.cursor, listen.second, listen.now) = (cursor, second, Now::Starting));
     let mut sounding = listening.sounding;
     sounding.set(Some(Sounding { id, sound, at, key, told: Instant::now() }));
+    true
 }
 
 /// The set ended: the playhead at its end, the session let go.
@@ -518,15 +552,16 @@ fn fail(listening: Listening, id: u64, why: String) {
 /// One step of waiting for run `run`'s render, from its stream's second
 /// `at`: ask for it if there is none, else ask again after `RENDER_POLL`
 /// how far it got, saying so. A render that can't be asked for skips the
-/// run, marked; the drive then decides again on what it heard.
+/// run, marked; the drive then decides again on what it heard. False when
+/// the run is not the set's as it is, and the runs are to be read again.
 #[allow(clippy::too_many_arguments)]
-async fn wait_for_render(listening: Listening, id: u64, doc: &SetDoc, set_run: &SetRun, run: usize, at: f64, cursor: Cursor, stretches: &[Stretch]) {
+async fn wait_for_render(listening: Listening, id: u64, doc: &SetDoc, set_run: &SetRun, run: usize, at: f64, cursor: Cursor, stretches: &[Stretch]) -> bool {
     // The plan to render is the set's own, as the keeper renders it; runs of
     // another set's shape are read again.
     let Some(plan) = render_runs(doc).into_iter().nth(run).filter(|plan| plan.tracks == set_run.tracks) else {
         tokio::time::sleep(RENDER_POLL).await;
         update(listening, id, |listen| listen.renders = None);
-        return;
+        return false;
     };
     let asked = match &set_run.render {
         None => {
@@ -538,13 +573,13 @@ async fn wait_for_render(listening: Listening, id: u64, doc: &SetDoc, set_run: &
             tokio::time::sleep(RENDER_POLL).await;
             let still = listening.listen.peek().as_ref().and_then(|listen| listen.renders.as_ref()?.runs.get(run)?.render.as_ref().map(|now| now.key == render.key));
             if !current(listening, id) || still != Some(true) {
-                return;
+                return true;
             }
             asked_again(&render.key, at, &plan).await
         }
     };
     if !current(listening, id) {
-        return;
+        return true;
     }
     match asked {
         Ok(render) => {
@@ -559,6 +594,7 @@ async fn wait_for_render(listening: Listening, id: u64, doc: &SetDoc, set_run: &
             skip(listening, id, stretches, track, format!("could not be rendered: {err:#}"), after_ended(&runs, cursor, run));
         }
     }
+    true
 }
 
 /// How far the render of `key` got, told the playhead is at `at`; asked for
@@ -611,8 +647,9 @@ async fn rehearse(listening: Listening, id: u64, doc: &SetDoc, from: i64, to: i6
         };
     }
     let url = format!("{}{}", backend().base(), render.stream);
-    sound(listening, id, cursor, Sound::Rehearsal { to }, heard.start, None, second);
-    document::eval(&play_call(&url, heard.start, Some(heard.end), id));
+    if sound(listening, id, cursor, Sound::Rehearsal { to }, heard.start, None, second) {
+        document::eval(&play_call(&url, heard.start, Some(heard.end), id));
+    }
     None
 }
 
@@ -694,11 +731,7 @@ pub(super) fn carry_stretch(old: &[Stretch], new: &[Stretch], index: usize) -> u
 /// Act on what the element said, for the play asked for last.
 fn heard(listening: Listening, said: Said) {
     match said {
-        Said::Started(id) => update(listening, id, |listen| {
-            if listen.now == Now::Starting {
-                listen.now = Now::Playing;
-            }
-        }),
+        Said::Started(id) => update(listening, id, |listen| listen.now = sounding_now(&listen.now)),
         Said::At(id, at) => at_heard(listening, id, at),
         Said::Ended(id) => ended(listening, id, None),
         Said::Failed(id, why) => ended(listening, id, Some(why)),
@@ -709,10 +742,13 @@ fn heard(listening: Listening, said: Said) {
                 if let Some(listen) = signal.write().as_mut() {
                     listen.now = on_over(&listen.now, &reason);
                     listen.id = next_id();
-                }
+                };
                 let mut sounding = listening.sounding;
                 sounding.set(None);
             }
+            // Plays asked for before this was heard are not to hold the
+            // session again; those from here on are.
+            document::eval(&call(&format!("since({})", next_id())));
         }
         Said::Over(_) => {}
         Said::Key(key, tag, editable) => {
@@ -726,6 +762,15 @@ fn heard(listening: Listening, said: Said) {
     }
 }
 
+/// What the player is doing once the element says it sounds: starting is
+/// playing; paused, or anything else, stays as it is.
+pub(super) fn sounding_now(now: &Now) -> Now {
+    match now {
+        Now::Starting => Now::Playing,
+        other => other.clone(),
+    }
+}
+
 /// The element is at its stream's second `at`: the playhead follows on the
 /// set's clock, and a render played before it is done is told, every
 /// `KEEP_AHEAD_EVERY`, to keep ahead of it.
@@ -736,6 +781,7 @@ fn at_heard(listening: Listening, id: u64, at: f64) {
         return;
     }
     playing.at = at;
+    update(listening, id, |listen| listen.now = sounding_now(&listen.now));
     if let Sound::Run(run) = playing.sound {
         let set_run = listening.listen.peek().as_ref().and_then(|listen| listen.renders.as_ref()?.runs.get(run).cloned());
         if let Some(set_run) = set_run {
@@ -773,6 +819,8 @@ fn ended(listening: Listening, id: u64, failed: Option<String>) {
     let stretches = stretches(&runs);
     let (track, run) = match playing.sound {
         Sound::Run(run) => (runs.get(run).and_then(|set_run| track_at(set_run, playing.at)), run),
+        // Only *transitions* rehearses, and a stretch's `after_ended` is the
+        // next stretch whatever the run.
         Sound::Rehearsal { to } => (Some(to), 0),
     };
     let why = match (failed, playing.sound) {
@@ -910,5 +958,22 @@ mod tests {
         mark(&mut skipped, 5, "no".into());
         mark(&mut skipped, 5, "gone".into());
         assert_eq!(skipped, vec![(5, "no".into()), (5, "gone".into())]);
+    }
+
+    #[test]
+    fn a_play_that_sounds_is_playing_however_it_started() {
+        assert_eq!(sounding_now(&Now::Starting), Now::Playing, "a seek in a stream already playing fires no \"playing\": the first \"at\" says it");
+        assert_eq!(sounding_now(&Now::Playing), Now::Playing);
+        assert_eq!(sounding_now(&Now::Paused), Now::Paused, "paused stays paused");
+    }
+
+    #[test]
+    fn playing_again_after_the_end_starts_from_the_top() {
+        let renders = SetRenders { revision: 1, runs: runs() };
+        let listen = Listen { set: 3, mode: Mode::Night, cursor: Cursor::Night(1000.0), second: 1000.0, now: Now::Ended, skipped: vec![], id: 1, renders: Some(renders) };
+        assert_eq!(play_from(&listen), 0.0, "ended");
+        assert_eq!(play_from(&Listen { now: Now::Idle, ..listen.clone() }), 0.0, "stopped after it ended: the playhead at the end");
+        assert_eq!(play_from(&Listen { now: Now::Idle, second: 700.0, ..listen.clone() }), 700.0, "stopped part way: on from there");
+        assert_eq!(play_from(&Listen { now: Now::Idle, second: 700.0, renders: None, ..listen }), 700.0, "no runs read yet");
     }
 }

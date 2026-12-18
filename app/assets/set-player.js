@@ -15,6 +15,9 @@
 // is left or ends, the session's element plays again if it still holds what
 // it held. Play pressed on the session meanwhile takes it back: listening is
 // over, "taken". A transition heard on Check takes the hold over, "replaced".
+// Either way nothing holds the session again until Rust says, by `since`,
+// the id its plays start from now: a play it asked for before it heard is
+// refused.
 //
 // It tells Rust, by the id of the play asked for, "started" when the sound
 // starts, "at" with the stream's second every 250 ms, "ended" once the play
@@ -45,11 +48,17 @@ if (!window.stellySetPlayer) {
   // Whether it is to sound: a pause while a play loads keeps it quiet.
   let wanted = true;
   let keysOn = false;
+  // Plays asked for below this id are refused: those Rust sent before it
+  // heard the session was taken back or a preview took the hold over, which
+  // would hold the session again. Nothing is held from then until Rust says
+  // which ids are its own again, see `since`.
+  let floor = 0;
+  const refused = (id) => typeof id !== "number" || id < floor;
 
   const taken = () => stop("taken");
 
-  const hold = () => {
-    if (holding) return;
+  const hold = (id) => {
+    if (holding || refused(id)) return;
     holding = true;
     held = null;
     const kept = window.stellyHeld;
@@ -85,16 +94,20 @@ if (!window.stellySetPlayer) {
     }
     holding = false;
     silence();
+    if (reason === "taken" || reason === "replaced") floor = Infinity;
     const element = session();
     if (element) element.removeEventListener("play", taken);
     const was = held;
     held = null;
-    send({ type: "over", reason });
-    if (reason === "replaced") return was;
-    if (reason !== "taken" && was && element && element.paused && (element.currentSrc || element.src) === was) {
+    // The session first: the message may find no one listening, the Set
+    // screen gone.
+    if (reason !== "taken" && reason !== "replaced" && was && element && element.paused && (element.currentSrc || element.src) === was) {
       element.play().catch(() => {});
     }
-    return null;
+    try {
+      send({ type: "over", reason });
+    } catch (_) {}
+    return reason === "replaced" ? was : null;
   };
 
   const ended = (play) => {
@@ -108,7 +121,11 @@ if (!window.stellySetPlayer) {
     if (current !== play) return;
     audio.currentTime = play.at;
     if (!wanted) return;
-    audio.play().catch(() => {
+    // Said once it sounds: a seek in a stream already playing fires no
+    // "playing".
+    audio.play().then(() => {
+      if (current === play) send({ type: "started", id: play.id });
+    }, () => {
       if (current !== play) return;
       current = null;
       send({ type: "failed", id: play.id, message: "the set could not start" });
@@ -116,7 +133,8 @@ if (!window.stellySetPlayer) {
   };
 
   const play = (url, at, end, id) => {
-    hold();
+    if (refused(id)) return;
+    hold(id);
     const element = session();
     if (element) audio.volume = element.volume;
     const next = { id, at, end };
@@ -186,6 +204,9 @@ if (!window.stellySetPlayer) {
       if (current) audio.currentTime = at;
     },
     stop,
+    since: (id) => {
+      floor = id;
+    },
     keys: (on) => {
       keysOn = !!on;
     },
