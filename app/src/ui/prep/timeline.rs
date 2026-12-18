@@ -1,11 +1,11 @@
 //! Prep's timeline of the night, drawn in SVG from a `Layout`: the tracks
-//! as blocks against the clock, as tall as their energy and coloured by
-//! their key, the person's solid and Stelly's lighter; between each two a
+//! as blocks against the clock, as tall as their energy, the person's in the
+//! accent and Stelly's plain; between each two a
 //! thin bar coloured by how well they mix, the reason on hover, a click or
 //! a tap choosing it for the editor below; a dashed line where a long set
 //! splits into runs; the energy curve over it all with handles to drag,
-//! and releasing one drafts the set again to follow it; and, while the set
-//! plays, a line at the clock time.
+//! (while shaping) and releasing one saves the curve without drafting; and,
+//! while the set plays, a line at the clock time.
 //!
 //! A block dragged along the clock asks its track to play where it is let
 //! go, which makes it an anchor; clicked, it shows its card below. While a
@@ -111,15 +111,16 @@ fn fitted(title: &str, width: f32) -> String {
     }
 }
 
-/// A track block's class: outlined when its energy is not known, marked
-/// when the track can't be fetched to render.
-fn block_class(known: bool, unplayable: bool) -> &'static str {
-    match (known, unplayable) {
-        (true, false) => "prep-block",
-        (false, false) => "prep-block unknown",
-        (true, true) => "prep-block unplayable",
-        (false, true) => "prep-block unknown unplayable",
+/// A track block's class: the person's in the accent, outlined when its
+/// energy is not known, marked when the track can't be fetched to render.
+fn block_class(known: bool, unplayable: bool, mine: bool) -> String {
+    let mut class = "prep-block".to_string();
+    for (on, word) in [(mine, " mine"), (!known, " unknown"), (unplayable, " unplayable")] {
+        if on {
+            class.push_str(word);
+        }
     }
+    class
 }
 
 #[component]
@@ -130,9 +131,12 @@ pub(super) fn Timeline(
     chosen: Option<i64>,
     picked: Option<i64>,
     curve: Option<Curve>,
-    /// The track that can't be fetched to render, marked.
+    /// The tracks that can't be fetched to render, marked.
     #[props(default)]
-    unplayable: Option<i64>,
+    unplayable: Vec<i64>,
+    /// Whether the curve's handles are drawn to drag.
+    #[props(default)]
+    shaping: bool,
 ) -> Element {
     let prepping = use_context::<Prepping>();
     // The handle being dragged and the curve as it is dragged to, with
@@ -208,7 +212,7 @@ pub(super) fn Timeline(
         let Some((_, dragged)) = dragging.take() else { return };
         origin.set(None);
         if moved() {
-            prepping.reshape(dragged);
+            prepping.edit(SetEdit::Curve { curve: Some(dragged) });
         }
     };
 
@@ -274,25 +278,23 @@ pub(super) fn Timeline(
                         }
                     },
                     rect {
-                        class: block_class(block.known, unplayable == Some(block.track)),
+                        class: block_class(block.known, unplayable.contains(&block.track), block.mine),
                         x: "{block.x}",
                         y: "{PLOT_H - block.h}",
                         width: "{block.w}",
                         height: "{block.h}",
                         rx: "2",
-                        fill: "{block.key_colour}",
-                        fill_opacity: "{block.opacity()}",
                         title {
                             {format!(
                                 "{}{}{}{} · drag to move it, click for its card",
                                 names.get(&block.track).map(String::as_str).unwrap_or("…"),
-                                if unplayable == Some(block.track) { " · can't be fetched to render: swap it" } else { "" },
+                                if unplayable.contains(&block.track) { " · can't be fetched to render: swap it" } else { "" },
                                 if block.mine { "" } else { " · Stelly's" },
                                 if block.open { " · open" } else { " · locked" }
                             )}
                         }
                     }
-                    if unplayable == Some(block.track) {
+                    if unplayable.contains(&block.track) {
                         rect { class: "prep-block-hatch", x: "{block.x}", y: "{PLOT_H - block.h}", width: "{block.w}", height: "{block.h}", rx: "2", fill: "url(#prep-hatch)" }
                     }
                     if let Some(name) = names.get(&block.track) {
@@ -315,7 +317,12 @@ pub(super) fn Timeline(
             for (bar, (hit_x, hit_w)) in laid.bars.iter().zip(hit_spans(&laid.bars)) {
                 g {
                     key: "{bar.from}-{bar.to}",
-                    class: if chosen == Some(bar.to) { "prep-bar chosen" } else { "prep-bar" },
+                    class: match (chosen == Some(bar.to), bar.fine) {
+                        (true, true) => "prep-bar chosen fine",
+                        (true, false) => "prep-bar chosen",
+                        (false, true) => "prep-bar fine",
+                        (false, false) => "prep-bar",
+                    },
                     onclick: {
                         let to = bar.to;
                         move |_| {
@@ -329,6 +336,7 @@ pub(super) fn Timeline(
                             Some(why) => format!("{}: {why}", level_words(bar.level)),
                             None => level_words(bar.level).to_string(),
                         }}
+                        {if bar.fine { " · fine as is" } else { "" }}
                     }
                     for (x, y, w, h) in hit_rects(bar.x, (hit_x, hit_w)) {
                         rect { class: "prep-bar-hit", x: "{x}", y: "{y}", width: "{w}", height: "{h}" }
@@ -339,6 +347,8 @@ pub(super) fn Timeline(
             // The curve and its handles.
             if !path.is_empty() {
                 path { class: "prep-curve", d: "{path}" }
+            }
+            if shaping && !path.is_empty() {
                 for (handle, start) in handles.into_iter().map(|handle| (handle, curve.clone())) {
                     circle {
                         key: "{handle.i}",
@@ -358,7 +368,7 @@ pub(super) fn Timeline(
                             let at = event.client_coordinates();
                             origin.set(Some(drawing_origin((at.x, at.y), (handle.x, handle.y))));
                         },
-                        title { "drag to reshape the night; letting go drafts it again" }
+                        title { "drag to reshape the night; letting go saves the curve" }
                     }
                 }
             }
@@ -391,13 +401,14 @@ mod tests {
         assert_eq!((over.0, over.2), (99.0, 8.0));
     }
 
-    /// A track that can't be fetched is drawn so, whatever else it is.
+    /// A block is drawn as the person's or Stelly's, and a track that can't
+    /// be fetched apart, whatever else it is.
     #[test]
-    fn an_unplayable_block_is_drawn_apart() {
-        assert_eq!(block_class(true, false), "prep-block");
-        assert_eq!(block_class(false, false), "prep-block unknown");
-        assert_eq!(block_class(true, true), "prep-block unplayable");
-        assert_eq!(block_class(false, true), "prep-block unknown unplayable");
+    fn a_block_is_drawn_as_mine_or_stellys_and_unplayable_apart() {
+        assert_eq!(block_class(true, false, false), "prep-block");
+        assert_eq!(block_class(true, false, true), "prep-block mine");
+        assert_eq!(block_class(false, true, true), "prep-block mine unknown unplayable");
+        assert_eq!(block_class(true, true, false), "prep-block unplayable");
     }
 
     use super::super::layout::{layout, Zoom};
@@ -440,7 +451,7 @@ mod tests {
             lengths: vec![Some(240.0); 4],
             ..set()
         };
-        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), &|_| None, Zoom::Night, 1800.0);
+        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), Zoom::Night, 1800.0);
         // Three hours across 1800 px: ten pixels a minute. Block 3 starts at
         // minute 8; dragged 300 px on, it is asked for minute 38.
         let block = &laid.blocks[2];
@@ -457,7 +468,7 @@ mod tests {
         assert_eq!((row.asked_at, row.mine), (Some(38), true));
         assert_eq!(edited.crate_tracks, vec![CrateEntry { track: 3, anchor: Some(38) }]);
         // The block shows where it was asked to play, beside where it starts.
-        let again = layout(&edited, &starts(&edited), &|_| Some(0.5), &|_| None, Zoom::Night, 1800.0);
+        let again = layout(&edited, &starts(&edited), &|_| Some(0.5), Zoom::Night, 1800.0);
         assert_eq!(again.blocks[2].asked_x, Some(again.x_at(38.0 * 60.0)));
     }
 

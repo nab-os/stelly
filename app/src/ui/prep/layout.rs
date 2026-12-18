@@ -1,6 +1,6 @@
 //! Where everything on Prep's timeline of the night goes, worked out apart
 //! from drawing it so it can be tested: each track a block along the clock,
-//! as wide as it plays and as tall as its energy, coloured by its key; each
+//! as wide as it plays and as tall as its energy, the person's in the accent; each
 //! transition a thin bar between two blocks, coloured by its level; the
 //! curve's handles; and the clock under it all. A set with a slot counts
 //! from its start time; one without, a former saved mix, from 0:00.
@@ -24,8 +24,6 @@ const TICK_STEPS: [u32; 9] = [1, 2, 5, 10, 15, 30, 60, 120, 240];
 const UNKNOWN_ENERGY: f32 = 0.15;
 /// How many points the curve is drawn through.
 const CURVE_SAMPLES: usize = 96;
-/// How opaque a track Stelly put there is drawn; one of the person's is solid.
-const STELLYS: f32 = 0.5;
 
 /// How much of the night the timeline shows across its width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -44,9 +42,7 @@ pub struct Block {
     pub w: f32,
     /// As tall as its energy, out of `PLOT_H`.
     pub h: f32,
-    /// Its key's colour, see `key_colour`.
-    pub key_colour: String,
-    /// The person's own, drawn solid; Stelly's are lighter.
+    /// The person's own, in the accent; Stelly's are plain.
     pub mine: bool,
     /// A new draft may swap it.
     pub open: bool,
@@ -54,17 +50,6 @@ pub struct Block {
     pub known: bool,
     /// Where it was asked to play, for an anchor.
     pub asked_x: Option<f32>,
-}
-
-impl Block {
-    /// How opaque it is drawn: the person's solid, Stelly's lighter.
-    pub fn opacity(&self) -> f32 {
-        if self.mine {
-            1.0
-        } else {
-            STELLYS
-        }
-    }
 }
 
 /// A transition, between the block of `from` and the one of `to`.
@@ -79,6 +64,8 @@ pub struct Bar {
     pub why: Option<String>,
     /// A new run starts at `to`: the set is split here.
     pub seam: bool,
+    /// The user called it fine as is: drawn faint, and stepped over.
+    pub fine: bool,
 }
 
 /// Closer than this, in pixels, two transition bars run together and can't
@@ -101,9 +88,10 @@ pub fn first_zoom(bars: &[Bar], width: f32) -> Zoom {
 
 /// The track the next risky transition after the one into `from` goes
 /// into, `forward` or back, round from the last to the first; from none,
-/// the first, or back, the last. `None` when none is risky.
+/// the first, or back, the last; one called fine is stepped over. `None`
+/// when none is risky.
 pub fn step_risky(bars: &[Bar], from: Option<i64>, forward: bool) -> Option<i64> {
-    let risky: Vec<(usize, i64)> = bars.iter().enumerate().filter(|(_, bar)| bar.level == Level::Risky).map(|(i, bar)| (i, bar.to)).collect();
+    let risky: Vec<(usize, i64)> = bars.iter().enumerate().filter(|(_, bar)| bar.level == Level::Risky && !bar.fine).map(|(i, bar)| (i, bar.to)).collect();
     let at = from.and_then(|to| bars.iter().position(|bar| bar.to == to));
     let found = match (at, forward) {
         (None, true) => risky.first(),
@@ -197,31 +185,6 @@ impl Layout {
     }
 }
 
-/// The colour of a Camelot key: round a wheel of twelve hues by its
-/// number, the minor keys (A) darker than the major ones (B). Grey when it
-/// is not known.
-pub fn key_colour(camelot: Option<&str>) -> String {
-    let parsed = camelot.and_then(|key| {
-        let key = key.trim();
-        let (number, letter) = key.split_at(key.len().checked_sub(1)?);
-        let number: u32 = number.parse().ok()?;
-        let minor = match letter {
-            "A" | "a" => true,
-            "B" | "b" => false,
-            _ => return None,
-        };
-        (1..=12).contains(&number).then_some((number, minor))
-    });
-    match parsed {
-        Some((number, minor)) => {
-            let hue = (number - 1) * 30;
-            let lightness = if minor { 52 } else { 70 };
-            format!("hsl({hue}, 55%, {lightness}%)")
-        }
-        None => "hsl(225, 8%, 55%)".into(),
-    }
-}
-
 /// What choosing a track on the timeline opens under it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Focus {
@@ -243,13 +206,12 @@ pub fn focus_on(doc: &SetDoc, track: i64) -> Focus {
     }
 }
 
-/// Lays the set out: `starts` from `sets::starts`, `energy` and `key` each
+/// Lays the set out: `starts` from `sets::starts`, `energy` each
 /// track's, when known, across `width` pixels at the whole-night zoom.
 pub fn layout(
     doc: &SetDoc,
     starts: &[f64],
     energy: &dyn Fn(i64) -> Option<f32>,
-    key: &dyn Fn(i64) -> Option<String>,
     zoom: Zoom,
     width: f32,
 ) -> Layout {
@@ -281,8 +243,7 @@ pub fn layout(
                 x: x(starts[i]),
                 w: (x(end_of(i)) - x(starts[i]) - 1.0).max(1.0),
                 h: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0) * PLOT_H,
-                key_colour: key_colour(key(row.id).as_deref()),
-                mine: row.mine,
+                mine: doc.is_mine(row.id),
                 open: row.open,
                 known: known.is_some(),
                 asked_x: row.asked_at.map(|minute| x(f64::from(minute) * 60.0)),
@@ -303,6 +264,7 @@ pub fn layout(
                 level: level(way, cut),
                 why: level_why(way, cut),
                 seam: doc.seams.contains(&i),
+                fine: doc.is_fine(from, to),
             }
         })
         .collect();
@@ -384,7 +346,7 @@ mod tests {
     /// opens whole.
     #[test]
     fn a_crowded_narrow_night_opens_an_hour_at_a_time() {
-        let bars = |xs: &[f32]| -> Vec<Bar> { xs.iter().map(|&x| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false }).collect() };
+        let bars = |xs: &[f32]| -> Vec<Bar> { xs.iter().map(|&x| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false, fine: false }).collect() };
         let crowded = bars(&[10.0, 16.0, 30.0]);
         let spaced = bars(&[10.0, 30.0, 50.0]);
         assert_eq!(first_zoom(&crowded, 360.0), Zoom::Minutes(60));
@@ -394,7 +356,7 @@ mod tests {
     }
 
     fn levelled(levels: &[Level]) -> Vec<Bar> {
-        levels.iter().enumerate().map(|(i, &level)| Bar { from: i as i64, to: i as i64 + 1, x: i as f32 * 20.0, level, why: None, seam: false }).collect()
+        levels.iter().enumerate().map(|(i, &level)| Bar { from: i as i64, to: i as i64 + 1, x: i as f32 * 20.0, level, why: None, seam: false, fine: false }).collect()
     }
 
     /// ‹ and › go from risky transition to risky transition, by the track
@@ -418,7 +380,7 @@ mod tests {
     /// is drawn but never over its neighbour's.
     #[test]
     fn a_transition_answers_clicks_halfway_to_its_neighbours() {
-        let bar = |x: f32| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false };
+        let bar = |x: f32| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false, fine: false };
         // Centres at 13, 19 and 103.
         let spans = hit_spans(&[bar(10.0), bar(16.0), bar(100.0)]);
         assert_eq!(spans[0], (13.0 - HIT_HALF, HIT_HALF + 3.0));
@@ -429,7 +391,7 @@ mod tests {
         assert!(spans.iter().all(|(_, w)| *w >= BAR_W));
     }
     use stelly_core::api::{MixPlan, MixWay};
-    use stelly_core::sets::{starts, SetTrack, Slot};
+    use stelly_core::sets::{risky_transitions, starts, CrateEntry, SetTrack, Slot};
 
     /// A set of `count` tracks of four minutes each, mixed into each other
     /// a minute before the end, the even ones the person's.
@@ -458,7 +420,7 @@ mod tests {
     }
 
     fn laid(doc: &SetDoc, zoom: Zoom, width: f32) -> Layout {
-        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), &|_| Some("8A".into()), zoom, width)
+        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), zoom, width)
     }
 
     #[test]
@@ -496,28 +458,16 @@ mod tests {
     #[test]
     fn block_height_follows_energy_and_mine_is_solid() {
         let doc = set(4, night());
-        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), &|id| (id == 1).then(|| "8A".into()), Zoom::Night, 1600.0);
+        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), Zoom::Night, 1600.0);
         let [one, two, three, four] = &night.blocks[..] else { panic!("four blocks") };
         assert!((one.h - PLOT_H / 4.0).abs() < 0.01);
         assert!((four.h - PLOT_H).abs() < 0.01);
         assert!(two.h < four.h);
         assert!(!three.known && three.h < one.h, "an unknown energy is drawn low");
-        assert!(two.mine && two.opacity() == 1.0);
-        assert!(!one.mine && one.opacity() < 1.0, "Stelly's are lighter");
+        assert!(two.mine && !one.mine);
         assert!(one.open && !two.open);
-        assert_eq!(one.key_colour, key_colour(Some("8A")));
-        assert_eq!(two.key_colour, key_colour(None));
         // A wider block plays longer.
         assert!((one.w - night.x_at(180.0)).abs() < 1.5);
-    }
-
-    #[test]
-    fn keys_take_a_hue_by_number_and_minor_is_darker() {
-        assert_eq!(key_colour(Some("1A")), "hsl(0, 55%, 52%)");
-        assert_eq!(key_colour(Some("1B")), "hsl(0, 55%, 70%)");
-        assert_eq!(key_colour(Some("12B")), "hsl(330, 55%, 70%)");
-        assert_eq!(key_colour(Some("13A")), key_colour(None));
-        assert_eq!(key_colour(Some("C")), key_colour(None));
     }
 
     #[test]
@@ -582,5 +532,39 @@ mod tests {
         let night = laid(&doc, Zoom::Night, 1600.0);
         assert_eq!(night.blocks[3].asked_x, Some(night.x_at(30.0 * 60.0)));
         assert_eq!(night.blocks[2].asked_x, None);
+    }
+
+    #[test]
+    fn fine_transitions_are_drawn_apart_and_stepped_over() {
+        let mut doc = set(4, night());
+        doc.plan.ways = vec![way(2, 0.2), way(3, 0.2), way(4, 0.8)];
+        doc.fine = vec![(2, 3)];
+        let laid = laid(&doc, Zoom::Night, 1600.0);
+        assert_eq!(
+            laid.bars.iter().map(|bar| (bar.to, bar.level, bar.fine)).collect::<Vec<_>>(),
+            vec![(2, Level::Risky, false), (3, Level::Risky, true), (4, Level::Smooth, false)]
+        );
+        assert_eq!(step_risky(&laid.bars, Some(2), true), Some(2), "the fine one is passed over");
+    }
+
+    #[test]
+    fn a_crate_track_the_build_placed_is_drawn_as_mine() {
+        let mut doc = set(4, night());
+        doc.crate_tracks = vec![CrateEntry { track: 1, anchor: None }];
+        let laid = laid(&doc, Zoom::Night, 1600.0);
+        assert_eq!(laid.blocks.iter().map(|b| b.mine).collect::<Vec<_>>(), [true, true, false, true]);
+    }
+
+    /// The bars the timeline calls risky and the transitions core lists as
+    /// risky are the same ones, since both go through `mixing::level`.
+    #[test]
+    fn the_timeline_and_core_agree_which_transitions_are_risky() {
+        let mut doc = set(6, night());
+        // 2 smooth, 3 risky by score, 4 a key clash, 5 no way (a cut), 6 ok.
+        doc.plan.ways = vec![way(2, 0.8), way(3, 0.2), MixWay { key_steps: Some(5), ..way(4, 0.7) }, way(6, 0.5)];
+        let laid = laid(&doc, Zoom::Night, 1600.0);
+        let drawn: Vec<(i64, i64)> = laid.bars.iter().filter(|bar| bar.level == Level::Risky).map(|bar| (bar.from, bar.to)).collect();
+        assert!(!drawn.is_empty());
+        assert_eq!(drawn, risky_transitions(&doc));
     }
 }

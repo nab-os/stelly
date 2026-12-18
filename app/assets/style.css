@@ -2363,7 +2363,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-axis { stroke: var(--row-hover); stroke-width: 1; }
 .prep-tick { stroke: var(--muted); stroke-width: 1; }
 .prep-clock { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
-.prep-block { stroke: none; }
+.prep-block { stroke: none; fill: var(--row-hover); }
+.prep-block.mine { fill: var(--accent); }
 .prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.25; }
 .prep-block-title { fill: #12131a; font-size: 10px; pointer-events: none; }
 .prep-asked { fill: var(--text); }
@@ -2375,6 +2376,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-bar-line.mid, .prep-dot.mid { fill: #e0af68; background: #e0af68; }
 .prep-bar-line.low, .prep-dot.low { fill: var(--danger); background: var(--danger); }
 .prep-bar:hover .prep-bar-line, .prep-bar.chosen .prep-bar-line { stroke: var(--text); stroke-width: 1.5; }
+.prep-bar.fine .prep-bar-line { opacity: 0.45; }
 .prep-curve { fill: none; stroke: #ffb347; stroke-width: 2; pointer-events: none; }
 .prep-handle { fill: #ffb347; stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
 .prep-handle:hover { stroke: var(--text); }

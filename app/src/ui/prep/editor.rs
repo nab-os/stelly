@@ -434,7 +434,7 @@ mod tests {
     fn a_swap_says_how_the_new_track_mixes() {
         use super::super::layout::Bar;
         use stelly_core::mixing::Level;
-        let bar = |from, to, level| Bar { from, to, x: 0.0, level, why: None, seam: false };
+        let bar = |from, to, level| Bar { from, to, x: 0.0, level, why: None, seam: false, fine: false };
         let bars = [bar(1, 9, Level::Smooth), bar(9, 3, Level::Risky)];
         assert_eq!(swap_note("Tune", &bars, 9), "swapped in Tune · in: smooth · out: risky");
         assert_eq!(swap_note("Tune", &bars[..1], 9), "swapped in Tune · in: smooth", "at the end, nothing after it");

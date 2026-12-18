@@ -296,10 +296,10 @@ pub fn header_words(doc: &SetDoc, starts: &[f64], rendered: Option<f32>) -> Stri
     parts.join(" · ")
 }
 
-/// How many of the transitions are risky, "2 risky", when any are: the
+/// How many of the transitions are risky and not fine as is, "2 risky", when any are: the
 /// header's button that steps to the next.
 pub fn risky_words(bars: &[Bar]) -> Option<String> {
-    let risky = bars.iter().filter(|bar| bar.level == Level::Risky).count();
+    let risky = bars.iter().filter(|bar| bar.level == Level::Risky && !bar.fine).count();
     (risky > 0).then(|| format!("{risky} risky"))
 }
 
@@ -657,7 +657,7 @@ fn Night(doc: SetDoc) -> Element {
     let brief = |id: i64| briefs.iter().find(|brief| brief.track_id == id);
 
     let starts = starts(&doc);
-    let laid = layout(&doc, &starts, &|id| brief(id).and_then(|brief| brief.energy), &|id| brief(id).and_then(|brief| brief.camelot.clone()), zoom(), width());
+    let laid = layout(&doc, &starts, &|id| brief(id).and_then(|brief| brief.energy), zoom(), width());
     // On a phone, a night whose bars would run together opens an hour at
     // a time, once the timeline's width is known, until a zoom is chosen.
     let opens_on = (zoom() == Zoom::Night && width() != FIRST_WIDTH).then(|| first_zoom(&laid.bars, width()));
@@ -685,12 +685,13 @@ fn Night(doc: SetDoc) -> Element {
     let summary = header_words(&doc, &starts, listed.as_ref().and_then(|set| set.render));
     // Why it can't be rendered, a track that can't be fetched named, to
     // choose it on the timeline and swap it.
-    let unplayable = listed
-        .as_ref()
-        .and_then(|set| set.unplayable)
-        .filter(|unplayable| unplayable.why != stelly_core::api::Unavailable::Unknown)
-        .map(|unplayable| unplayable.track)
-        .filter(|track| doc.tracks.iter().any(|row| row.id == *track));
+    let unplayable: Vec<i64> = steps::to_check(&doc, listed.as_ref())
+        .into_iter()
+        .filter_map(|left| match left {
+            steps::ToCheck::CantPlay(unplayable) => Some(unplayable.track),
+            _ => None,
+        })
+        .collect();
     let failed = listed.as_ref().and_then(|set| {
         let named = set.unplayable.and_then(|unplayable| titles.get(&unplayable.track)).map(|meta| (meta.title.clone(), meta.artist.clone()));
         super::sets::failure_line(set, named.as_ref())
@@ -860,7 +861,7 @@ fn Night(doc: SetDoc) -> Element {
                 }
             }
             if let Some(failed) = failed {
-                if let Some(track) = unplayable {
+                if let Some(track) = unplayable.first().copied() {
                     button {
                         class: "prep-unplayable ellipsis",
                         title: "choose it on the timeline, to swap it",
@@ -892,7 +893,7 @@ fn Night(doc: SetDoc) -> Element {
                                 }
                             }
                         },
-                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone(), unplayable }
+                        Timeline { laid: laid.clone(), names, now_x, chosen: chosen.as_ref().map(|bar| bar.to), picked, curve: doc.curve.clone(), unplayable: unplayable.clone(), shaping: true }
                     }
                     // The editor of the chosen transition, or the card of
                     // the track clicked.
@@ -1148,11 +1149,12 @@ pub(super) mod tests {
         doc.tracks = (1..=41).map(|id| SetTrack { id, ..SetTrack::default() }).collect();
         doc.lengths = vec![Some(240.0); 41];
         let starts: Vec<f64> = (0..41).map(|i| f64::from(i) * 240.0).collect();
-        let bar = |level| Bar { from: 1, to: 2, x: 0.0, level, why: None, seam: false };
-        let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky)];
+        let bar = |level| Bar { from: 1, to: 2, x: 0.0, level, why: None, seam: false, fine: false };
+        let fine = Bar { fine: true, ..bar(Level::Risky) };
+        let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky), fine];
         // The risky ones are counted beside it, to step through.
         assert_eq!(header_words(&doc, &starts, None), "23:00–02:00 · 41 tracks");
-        assert_eq!(risky_words(&bars), Some("2 risky".to_string()));
+        assert_eq!(risky_words(&bars), Some("2 risky".to_string()), "one called fine is not counted");
         assert_eq!(risky_words(&bars[..1]), None);
         // 41 four-minute tracks play 164 minutes; half of it is to 00:22.
         assert_eq!(header_words(&doc, &starts, Some(0.5)), "23:00–02:00 · 41 tracks · rendered to 00:22");
