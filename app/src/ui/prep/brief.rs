@@ -142,6 +142,13 @@ fn SlotChange(slot: Slot, doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Eleme
     // The slot asked for, with what it would leave outside, until it is
     // changed anyway or not.
     let mut asking = use_signal(|| None::<(Slot, String)>);
+    // A field changed while it is asked is a slot the ask did not warn of:
+    // the ask is dropped, so *change anyway* never sends a slot the fields
+    // don't show.
+    use_effect(move || {
+        let _ = (date(), start(), end());
+        asking.set(None);
+    });
     let current = slot.clone();
     let change = move |_| match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
         // The same slot, its offset read again on this device or not.

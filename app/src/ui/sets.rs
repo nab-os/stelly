@@ -814,7 +814,7 @@ pub fn AddToSet(track_id: i64) -> Element {
             let note = match result {
                 Ok(_) => {
                     super::prep::reload_if_open(id);
-                    (format!("in the crate of {name}"), false)
+                    (format!("in My tracks of {name}"), false)
                 }
                 Err(err) => (failure(&err), true),
             };
@@ -823,7 +823,7 @@ pub fn AddToSet(track_id: i64) -> Element {
     };
 
     rsx! {
-        button { class: "menu-item", title: "put it in a set's crate", onclick: move |_| open.toggle(), "Add to set …" }
+        button { class: "menu-item", title: "add it to a set's My tracks", onclick: move |_| open.toggle(), "Add to set …" }
         if open() {
             match &*sets.read() {
                 Some(Some(Ok(sets))) => rsx! {

@@ -335,11 +335,10 @@ pub(super) fn Timeline(
                         rx: "2",
                         title {
                             {format!(
-                                "{}{}{}{}{}",
+                                "{}{}{}{}",
                                 names.get(&block.track).map(String::as_str).unwrap_or("…"),
                                 if unplayable.contains(&block.track) { " · can't be fetched to render: swap it" } else { "" },
-                                if block.mine { "" } else { " · Stelly's" },
-                                if block.open { " · open" } else { " · locked" },
+                                if block.mine { " · yours" } else { " · Stelly's pick" },
                                 match (can_move, choosing) {
                                     (true, true) => " · drag to move it, click for its card",
                                     (true, false) => " · drag to move it",
