@@ -1398,8 +1398,12 @@ impl Navigator {
 
     /// How close each track sounds to `direction`, 0 to 1 (`closeness_of`),
     /// measured against the whole space as `describe` measures a phrase. A
-    /// track with no CLAP vector, or not in the space, is left out.
+    /// track with no CLAP vector, or not in the space, is left out; none is
+    /// close at all to a direction of another length than the CLAP rows.
     pub fn closeness(&self, ids: &[i64], direction: &[f32]) -> HashMap<i64, f32> {
+        if direction.len() != self.catalog.clap_dims {
+            return HashMap::new();
+        }
         let phrases = [direction.to_vec()];
         let baseline = self.text_baseline(&phrases);
         ids.iter()
@@ -1687,8 +1691,6 @@ mod tests {
         assert!(nav.shortest_path_order(&[], Some(10)).is_empty());
     }
 
-    /// Every track scores high on the first phrase and only track 11 on the
-    /// second: measured against the corpus, the second describes 11 better.
     #[test]
     fn several_words_are_one_direction_between_them() {
         let (a, b) = ([1.0f32, 0.0], [0.0f32, 1.0]);
@@ -1710,8 +1712,12 @@ mod tests {
         assert!(close[&11] > 0.8 && close[&10] < 0.5, "{close:?}");
         assert_eq!(close[&10], close[&12]);
         assert!(!close.contains_key(&13) && !close.contains_key(&99), "no vector, or not in the space");
+        assert!(nav.closeness(&[10, 11], &[0.0, 1.0, 0.0]).is_empty(), "a direction of another tower");
+        assert!(nav.closeness(&[10, 11], &[1.0]).is_empty(), "a direction of another tower");
     }
 
+    /// Every track scores high on the first phrase and only track 11 on the
+    /// second: measured against the corpus, the second describes 11 better.
     #[test]
     fn describe_favours_what_sets_a_track_apart() {
         let mut nav = navigator(&[(10, 0.0), (11, 10.0), (12, 20.0)]);
