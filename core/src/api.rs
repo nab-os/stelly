@@ -981,6 +981,34 @@ pub struct MixRender {
     pub tracks: Vec<MixCue>,
 }
 
+/// One run of a set as the server renders it, by the set's clock.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetRun {
+    pub tracks: Vec<i64>,
+    /// Each of its tracks' start, set seconds, as `sets::starts`.
+    pub starts: Vec<f64>,
+    pub from: f64,
+    pub to: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Its render on the server, stream and cues, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<MixRender>,
+    /// Why the keeper can't render it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+/// A set's runs, as `/api/sets/{id}/renders` answers for the set's
+/// revision.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetRenders {
+    pub revision: u64,
+    pub runs: Vec<SetRun>,
+}
+
 /// A mix someone kept, as `/api/mixes` lists them. What is kept is the plan,
 /// never the render: a render is thrown away once nobody has listened to it
 /// for a while, and the same plan asked for again is rendered again the same.
