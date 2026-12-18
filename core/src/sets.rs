@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::api::{MixPlan, MixWay};
-use crate::mixing::UNKNOWN_LENGTH;
+use crate::mixing::{self, CutWhy, Level, UNKNOWN_LENGTH};
 
 const DAY_MINUTES: u32 = 24 * 60;
 /// Minutes past a slot's end an anchor may still be asked for: a track
@@ -294,6 +294,10 @@ pub struct SetDoc {
     pub seams: Vec<usize>,
     /// Seconds each track plays for, as `tracks`, where the server knows.
     pub lengths: Vec<Option<f64>>,
+    /// The `(from, to)` transitions the user called fine as is. Kept only
+    /// while the two are still neighbours.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fine: Vec<(i64, i64)>,
     pub opened_at: i64,
     pub created_at: i64,
 }
@@ -319,6 +323,8 @@ pub enum SetEdit {
     Lock { track: i64, open: bool },
     /// Chooses the way from one track into the next by hand.
     Way { from: i64, to: i64, way: MixWay },
+    /// Calls the transition between two neighbours fine as is, or not.
+    Fine { from: i64, to: i64, fine: bool },
     /// Restores a whole document, which is what undo does.
     Replace { doc: Box<SetDoc> },
 }
@@ -418,6 +424,19 @@ impl SetDoc {
                 self.plan.ways.retain(|existing| existing.to != to);
                 self.plan.ways.push(way);
             }
+            SetEdit::Fine { from, to, fine } => {
+                if fine {
+                    let at = self.row_of(from).ok_or("not in the set")?;
+                    if self.tracks.get(at + 1).map(|row| row.id) != Some(to) {
+                        return Err("those two are not next to each other");
+                    }
+                    if !self.is_fine(from, to) {
+                        self.fine.push((from, to));
+                    }
+                } else {
+                    self.fine.retain(|&pair| pair != (from, to));
+                }
+            }
             SetEdit::Replace { doc } => {
                 let revision = self.revision;
                 *self = *doc;
@@ -425,8 +444,21 @@ impl SetDoc {
             }
         }
         self.sync_plan();
+        self.tidy();
         self.revision += 1;
         Ok(())
+    }
+
+    /// Whether the user called the transition from one track into the next
+    /// fine as is.
+    pub fn is_fine(&self, from: i64, to: i64) -> bool {
+        self.fine.contains(&(from, to))
+    }
+
+    /// Forgets the fine pairs whose two tracks are no longer neighbours.
+    pub fn tidy(&mut self) {
+        let tracks = &self.tracks;
+        self.fine.retain(|&(from, to)| tracks.windows(2).any(|pair| pair[0].id == from && pair[1].id == to));
     }
 
     /// Puts `way` in as the way into its `to`, in place of any there, with
@@ -534,6 +566,20 @@ impl SetDoc {
         ways.sort_by_key(|(at, _)| *at);
         self.plan.ways = ways.into_iter().map(|(_, way)| way).collect();
     }
+}
+
+/// Every neighbouring pair whose transition is risky, fine as is or not, in
+/// row order: a cut (no way into `to`), or a way the layout bars call risky.
+pub fn risky_transitions(doc: &SetDoc) -> Vec<(i64, i64)> {
+    doc.tracks
+        .windows(2)
+        .filter(|pair| {
+            let way = doc.plan.ways.iter().find(|way| way.to == pair[1].id);
+            let cut = way.is_none().then_some(CutWhy::Unknown);
+            mixing::level(way, cut) == Level::Risky
+        })
+        .map(|pair| (pair[0].id, pair[1].id))
+        .collect()
 }
 
 /// The pieces a set is rendered and started in, a plan each: the rows are
@@ -683,6 +729,42 @@ mod tests {
         assert_eq!(placed.run_first(2), Some(1));
         assert_eq!(placed.run_first(4), Some(3), "after the way dropped into 3");
         assert_eq!(placed.run_first(5), Some(5), "after the cut");
+    }
+
+    #[test]
+    fn a_transition_marked_fine_is_not_counted_risky() {
+        let mut set = doc(&[1, 2, 3, 4]);
+        for way in &mut set.plan.ways {
+            way.score = 0.8;
+        }
+        set.plan.ways[1].score = 0.2; // 2 -> 3 weak
+        set.plan.ways.retain(|way| way.to != 4); // 3 -> 4 a cut
+        assert_eq!(risky_transitions(&set), vec![(2, 3), (3, 4)]);
+        set.apply(SetEdit::Fine { from: 2, to: 3, fine: true }).unwrap();
+        assert!(set.is_fine(2, 3));
+        assert_eq!(set.fine, vec![(2, 3)]);
+        assert_eq!(risky_transitions(&set), vec![(2, 3), (3, 4)], "still risky; fine is said apart");
+        assert_eq!(set.apply(SetEdit::Fine { from: 1, to: 3, fine: true }), Err("those two are not next to each other"));
+        set.apply(SetEdit::Fine { from: 2, to: 3, fine: false }).unwrap();
+        assert!(!set.is_fine(2, 3));
+        assert!(serde_json::to_value(&set).unwrap().get("fine").is_none(), "absent when empty");
+        let old: SetDoc = serde_json::from_str(r#"{"id":4,"name":"Old"}"#).unwrap();
+        assert!(old.fine.is_empty());
+        let edit: SetEdit = serde_json::from_str(r#"{"edit":"fine","from":2,"to":3,"fine":true}"#).unwrap();
+        assert_eq!(edit, SetEdit::Fine { from: 2, to: 3, fine: true });
+    }
+
+    #[test]
+    fn a_fine_transition_is_forgotten_once_its_tracks_part() {
+        let mut set = doc(&[1, 2, 3]);
+        set.apply(SetEdit::Fine { from: 2, to: 3, fine: true }).unwrap();
+        // A swap: 9 in for 3.
+        set.apply(SetEdit::Place { track: 9, at: 2 }).unwrap();
+        set.apply(SetEdit::Remove { track: 3 }).unwrap();
+        assert!(set.fine.is_empty());
+        // Neighbours again, it is not fine by itself.
+        set.apply(SetEdit::Place { track: 3, at: 2 }).unwrap();
+        assert!(!set.is_fine(2, 3));
     }
 
     fn doc(ids: &[i64]) -> SetDoc {
