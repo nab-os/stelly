@@ -44,8 +44,9 @@ type Readiness = (String, f32, Vec<String>);
 /// why it can't be rendered.
 static SEEN: Mutex<Option<HashMap<i64, Published>>> = Mutex::new(None);
 
-/// The runs the keeper saw of a set, with the signature of the set it saw.
-type Published = (String, Vec<Seen>);
+/// The runs the keeper saw of a set, each with its request as `piece`
+/// writes it.
+type Published = Vec<(String, Seen)>;
 
 /// What the keeper knows of one run.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -57,6 +58,11 @@ pub(crate) struct Seen {
 /// The pieces of a set as the keeper tells one version from another.
 fn signature(doc: &SetDoc) -> String {
     format!("{:?}", requests(doc))
+}
+
+/// One piece of a set as the keeper tells one version of it from another.
+fn piece(request: &Option<RenderRequest>) -> String {
+    format!("{request:?}")
 }
 
 /// How much of `doc` is ready to play at `now`, 0..1, and why a piece of it
@@ -82,13 +88,21 @@ fn readiness_of(seen: Option<&Readiness>, doc: &SetDoc, now: i64) -> (Option<f32
     (ahead.then_some(0.0), Vec::new())
 }
 
-/// What the keeper knows of each run of `doc`: its own, when it saw the set
-/// as it is now, else nothing known of each run.
-fn seen_of(published: Option<&(String, Vec<Seen>)>, doc: &SetDoc) -> Vec<Seen> {
-    match published.filter(|(was, _)| *was == signature(doc)) {
-        Some((_, seen)) => seen.clone(),
-        None => vec![Seen::default(); render_runs(doc).len()],
-    }
+/// What the keeper knows of each run of `doc`, run by run: what it saw of
+/// a run asked for as it is now, at the same place or another, so an edit
+/// elsewhere in the set leaves it its key; nothing known of a run it has
+/// not seen as it is.
+fn seen_of(published: Option<&Published>, doc: &SetDoc) -> Vec<Seen> {
+    let published = published.map(Vec::as_slice).unwrap_or_default();
+    requests(doc)
+        .iter()
+        .enumerate()
+        .map(|(index, request)| {
+            let piece = piece(request);
+            let found = published.get(index).filter(|(was, _)| *was == piece).or_else(|| published.iter().find(|(was, _)| *was == piece));
+            found.map(|(_, seen)| seen.clone()).unwrap_or_default()
+        })
+        .collect()
 }
 
 /// What the keeper knows of each run of `doc`, as the set is now.
@@ -447,12 +461,11 @@ impl Keeper {
         Some((self.kept.get(&id)?.signature.clone(), self.progress(id)?, self.failures(id)))
     }
 
-    /// What the keeper saw of each run of set `id`, with the signature of the
-    /// set it saw.
-    pub(crate) fn seen(&self, id: i64) -> Option<(String, Vec<Seen>)> {
+    /// What the keeper saw of each run of set `id`, each with its request
+    /// as `piece` writes it.
+    pub(crate) fn seen(&self, id: i64) -> Option<Published> {
         let kept = self.kept.get(&id)?;
-        let runs = kept.runs.iter().map(|run| Seen { key: run.key.clone(), failed: run.failed.clone() }).collect();
-        Some((kept.signature.clone(), runs))
+        Some(kept.runs.iter().map(|run| (piece(&run.request), Seen { key: run.key.clone(), failed: run.failed.clone() })).collect())
     }
 
     /// What `readiness` and `seen` say for every set, where the set list and
@@ -822,10 +835,33 @@ mod tests {
         renders.failing.lock().unwrap().insert("[22, 23]".into());
         keeper.tick(&renders, std::slice::from_ref(&doc), NOW).await;
         let published = keeper.seen(2).unwrap();
-        assert_eq!(published.1, vec![Seen { key: Some("[20, 21]".into()), failed: None }, Seen { key: Some("[22, 23]".into()), failed: Some("no".into()) }]);
-        assert_eq!(seen_of(Some(&published), &doc), published.1);
+        let seen: Vec<Seen> = published.iter().map(|(_, seen)| seen.clone()).collect();
+        assert_eq!(seen, vec![Seen { key: Some("[20, 21]".into()), failed: None }, Seen { key: Some("[22, 23]".into()), failed: Some("no".into()) }]);
+        assert_eq!(seen_of(Some(&published), &doc), seen);
         let edited = set(2, &[20, 21, 24, 23], Some(soon()), 5);
         assert_eq!(seen_of(Some(&published), &edited), vec![Seen::default()], "another version's keys are not its");
         assert_eq!(seen_of(None, &doc), vec![Seen::default(); 2]);
+    }
+
+    #[tokio::test]
+    async fn an_edit_in_one_run_leaves_the_others_their_keys() {
+        let renders = Fake::default();
+        let mut keeper = Keeper::default();
+        // [20, 21] | seam | [22, 23] | seam | [24, 25]
+        let mut doc = set(2, &[20, 21, 22, 23, 24, 25], Some(soon()), 5);
+        doc.seams = vec![2, 4];
+        keeper.tick(&renders, std::slice::from_ref(&doc), NOW).await;
+        let published = keeper.seen(2).unwrap();
+        let mut edited = doc.clone();
+        edited.plan.ways.iter_mut().find(|way| way.to == 25).unwrap().out_at = (170.0, 190.0);
+        assert_ne!(signature(&edited), signature(&doc), "the set is another version");
+        let seen = seen_of(Some(&published), &edited);
+        assert_eq!(seen[0].key.as_deref(), Some("[20, 21]"), "the run before the edit keeps its key");
+        assert_eq!(seen[1].key.as_deref(), Some("[22, 23]"));
+        assert_eq!(seen[2], Seen::default(), "the run edited is not known as it is");
+        let mut moved = doc.clone();
+        moved.seams = vec![4];
+        let seen = seen_of(Some(&published), &moved);
+        assert_eq!((seen.len(), seen[1].key.as_deref()), (2, Some("[24, 25]")), "a run found at another place");
     }
 }
