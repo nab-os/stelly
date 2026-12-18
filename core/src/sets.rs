@@ -317,8 +317,15 @@ pub enum SetEdit {
     /// Asks the track to play at a minute of the slot, which makes it an
     /// anchor of its own.
     Move { track: i64, to_minute: u32 },
-    /// Puts the track at row `at`, from wherever it is or from outside.
-    Place { track: i64, at: usize },
+    /// Puts the track at row `at`, from wherever it is or from outside. By
+    /// default it becomes the person's; with `stellys` it is Stelly's pick
+    /// (a new row comes in open) and a row already in the set keeps its flags.
+    Place {
+        track: i64,
+        at: usize,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        stellys: bool,
+    },
     Remove { track: i64 },
     Lock { track: i64, open: bool },
     /// Chooses the way from one track into the next by hand.
@@ -397,12 +404,14 @@ impl SetDoc {
                 }
                 self.drop_ways_of(&[track]);
             }
-            SetEdit::Place { track, at } => {
+            SetEdit::Place { track, at, stellys } => {
                 let mut row = match self.row_of(track) {
                     Some(from) => self.take_row(from),
                     None => SetTrack { id: track, open: true, ..SetTrack::default() },
                 };
-                row.mine = true;
+                if !stellys {
+                    row.mine = true;
+                }
                 let at = at.min(self.tracks.len());
                 self.drop_ways_of(&[track]);
                 self.insert_row(at, row);
@@ -721,7 +730,7 @@ mod tests {
         after.apply(SetEdit::Remove { track: 2 }).unwrap();
         assert_eq!(after.dropped_since(&before), vec![(1, 3)], "the cut into 5 stays one");
         let mut placed = before.clone();
-        placed.apply(SetEdit::Place { track: 9, at: 2 }).unwrap();
+        placed.apply(SetEdit::Place { track: 9, at: 2, stellys: false }).unwrap();
         assert_eq!(placed.dropped_since(&before), vec![(2, 9), (9, 3)]);
         placed.set_way(way(9, 100.0, 0.0));
         assert_eq!(placed.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![2, 9, 4], "in the order of the rows");
@@ -755,15 +764,29 @@ mod tests {
     }
 
     #[test]
+    fn a_track_placed_as_stellys_stays_stellys() {
+        let mut set = doc(&[1, 2, 3]);
+        set.apply(SetEdit::Place { track: 9, at: 1, stellys: true }).unwrap();
+        assert_eq!((set.tracks[1].id, set.tracks[1].mine, set.tracks[1].open), (9, false, true));
+        set.apply(SetEdit::Place { track: 2, at: 0, stellys: true }).unwrap();
+        assert_eq!((set.tracks[0].id, set.tracks[0].mine, set.tracks[0].open), (2, false, true), "moved as it was");
+        set.apply(SetEdit::Place { track: 8, at: 0, stellys: false }).unwrap();
+        assert!(set.tracks[0].mine, "by hand it is the person's");
+        let old: SetEdit = serde_json::from_str(r#"{"edit":"place","track":5,"at":1}"#).unwrap();
+        assert_eq!(old, SetEdit::Place { track: 5, at: 1, stellys: false });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"edit":"place","track":5,"at":1}"#);
+    }
+
+    #[test]
     fn a_fine_transition_is_forgotten_once_its_tracks_part() {
         let mut set = doc(&[1, 2, 3]);
         set.apply(SetEdit::Fine { from: 2, to: 3, fine: true }).unwrap();
         // A swap: 9 in for 3.
-        set.apply(SetEdit::Place { track: 9, at: 2 }).unwrap();
+        set.apply(SetEdit::Place { track: 9, at: 2, stellys: false }).unwrap();
         set.apply(SetEdit::Remove { track: 3 }).unwrap();
         assert!(set.fine.is_empty());
         // Neighbours again, it is not fine by itself.
-        set.apply(SetEdit::Place { track: 3, at: 2 }).unwrap();
+        set.apply(SetEdit::Place { track: 3, at: 2, stellys: false }).unwrap();
         assert!(!set.is_fine(2, 3));
     }
 
@@ -890,7 +913,7 @@ mod tests {
         assert_eq!(set.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![4]);
         assert_eq!(set.seams, vec![1, 2], "the runs still start at the same tracks");
         let mut set = doc(&[1, 2, 3]);
-        set.apply(SetEdit::Place { track: 3, at: 0 }).unwrap();
+        set.apply(SetEdit::Place { track: 3, at: 0, stellys: false }).unwrap();
         assert_eq!(set.plan.tracks, vec![3, 1, 2]);
         // 1 into 2 is still next to each other; nothing leads into 3 or 1 now.
         assert_eq!(set.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), vec![2]);

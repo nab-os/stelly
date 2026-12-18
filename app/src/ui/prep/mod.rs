@@ -501,8 +501,8 @@ pub async fn finish_draft<S: SetStore>(store: &S, id: i64, drafted: Result<Optio
 pub fn drop_edit(doc: &SetDoc, track: i64, at: usize) -> Option<SetEdit> {
     match doc.tracks.iter().position(|row| row.id == track) {
         Some(from) if at == from || at == from + 1 => None,
-        Some(from) if from < at => Some(SetEdit::Place { track, at: at - 1 }),
-        _ => Some(SetEdit::Place { track, at }),
+        Some(from) if from < at => Some(SetEdit::Place { track, at: at - 1, stellys: false }),
+        _ => Some(SetEdit::Place { track, at, stellys: false }),
     }
 }
 

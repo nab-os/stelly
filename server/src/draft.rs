@@ -1499,7 +1499,7 @@ mod tests {
                 // Swapped in as the server does it: put in, the old one
                 // taken out, each edit's dropped ways planned again.
                 let mut after = doc.clone();
-                for edit in [SetEdit::Place { track: bridge.track_id, at: row }, SetEdit::Remove { track: swapped }] {
+                for edit in [SetEdit::Place { track: bridge.track_id, at: row, stellys: false }, SetEdit::Remove { track: swapped }] {
                     let before = after.clone();
                     after.apply(edit).unwrap();
                     fill_dropped(&mix, scale, &before, &mut after);
@@ -1548,7 +1548,7 @@ mod tests {
         assert!(way_into(&removed, at).is_some(), "the way into {c} planned again");
         assert_eq!(removed.plan.ways.len(), saved.plan.ways.len() - 1);
         // Put back where it was, it is mixed in both ways where they mix.
-        let Saved::Done(placed) = edit_set(conn, 1, removed.id, removed.revision, SetEdit::Place { track: b, at: row }, &planning).unwrap() else {
+        let Saved::Done(placed) = edit_set(conn, 1, removed.id, removed.revision, SetEdit::Place { track: b, at: row, stellys: false }, &planning).unwrap() else {
             panic!("stale")
         };
         // At the tempo of the run each is in, as the editor ranks them.

@@ -86,7 +86,7 @@ pub fn run_first(doc: &SetDoc, row: usize) -> Option<i64> {
 /// weighed by, in place of the best ones the server plans there.
 pub fn swap_edits(from: i64, to: i64, at: usize, after: Option<i64>, picked: Picked) -> Vec<SetEdit> {
     let track = picked.id;
-    let mut edits = vec![SetEdit::Place { track, at }, SetEdit::Remove { track: to }];
+    let mut edits = vec![SetEdit::Place { track, at, stellys: false }, SetEdit::Remove { track: to }];
     if let Some(way) = picked.into {
         edits.push(SetEdit::Way { from, to: track, way: MixWay { to: track, ..way } });
     }
@@ -454,7 +454,7 @@ mod tests {
         // One that doesn't mix there goes in as a cut either side, for the
         // server to plan what it can.
         let edits = swap_edits(1, 2, 1, Some(3), Picked { id: 9, into: None, out: None });
-        assert_eq!(edits, vec![SetEdit::Place { track: 9, at: 1 }, SetEdit::Remove { track: 2 }]);
+        assert_eq!(edits, vec![SetEdit::Place { track: 9, at: 1, stellys: false }, SetEdit::Remove { track: 2 }]);
     }
 
     /// A swap the server made chooses the new track's transition; one it

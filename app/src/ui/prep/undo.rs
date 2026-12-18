@@ -138,7 +138,7 @@ mod tests {
         // A swap is two edits and one step.
         let before_swap = doc.clone();
         let (swapped, said) =
-            edit_with_undo(&store, &mut undo, &doc, vec![SetEdit::Place { track: 99, at: 0 }, SetEdit::Remove { track: 26 }]).await;
+            edit_with_undo(&store, &mut undo, &doc, vec![SetEdit::Place { track: 99, at: 0, stellys: false }, SetEdit::Remove { track: 26 }]).await;
         assert_eq!(said, None);
         assert_eq!(swapped.tracks[0].id, 99);
         assert_eq!(undo.len(), UNDO_STEPS);
