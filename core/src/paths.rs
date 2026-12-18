@@ -1395,6 +1395,43 @@ impl Navigator {
                 .collect(),
         )
     }
+
+    /// How close each track sounds to `direction`, 0 to 1 (`closeness_of`),
+    /// measured against the whole space as `describe` measures a phrase. A
+    /// track with no CLAP vector, or not in the space, is left out.
+    pub fn closeness(&self, ids: &[i64], direction: &[f32]) -> HashMap<i64, f32> {
+        let phrases = [direction.to_vec()];
+        let baseline = self.text_baseline(&phrases);
+        ids.iter()
+            .filter_map(|&id| {
+                let z = *self.describe(id, &phrases, &baseline)?.first()?;
+                Some((id, crate::sets::closeness_of(z)))
+            })
+            .collect()
+    }
+}
+
+/// One direction from several word embeddings: their mean, L2-normalised.
+/// `None` for no vectors, vectors of different lengths, or a zero mean.
+pub fn mean_direction(vectors: &[&[f32]]) -> Option<Vec<f32>> {
+    let dims = vectors.first()?.len();
+    if dims == 0 || vectors.iter().any(|v| v.len() != dims) {
+        return None;
+    }
+    let mut mean = vec![0.0f32; dims];
+    for v in vectors {
+        for (m, x) in mean.iter_mut().zip(*v) {
+            *m += x;
+        }
+    }
+    let n = vectors.len() as f32;
+    mean.iter_mut().for_each(|m| *m /= n);
+    let norm = mean.iter().map(|m| m * m).sum::<f32>().sqrt();
+    if norm < 1e-6 {
+        return None;
+    }
+    mean.iter_mut().for_each(|m| *m /= norm);
+    Some(mean)
 }
 
 /// Where each phrase's similarity sits across the corpus: (mean, spread),
@@ -1652,6 +1689,29 @@ mod tests {
 
     /// Every track scores high on the first phrase and only track 11 on the
     /// second: measured against the corpus, the second describes 11 better.
+    #[test]
+    fn several_words_are_one_direction_between_them() {
+        let (a, b) = ([1.0f32, 0.0], [0.0f32, 1.0]);
+        let mean = mean_direction(&[&a, &b]).unwrap();
+        let half = std::f32::consts::FRAC_1_SQRT_2;
+        assert!((mean[0] - half).abs() < 1e-6 && (mean[1] - half).abs() < 1e-6, "{mean:?}");
+        assert_eq!(mean_direction(&[&a]).unwrap(), vec![1.0, 0.0]);
+        assert!(mean_direction(&[]).is_none());
+        assert!(mean_direction(&[&a, &[1.0, 0.0, 0.0]]).is_none(), "of different towers");
+        assert!(mean_direction(&[&a, &[-1.0, 0.0]]).is_none(), "cancelling out");
+    }
+
+    #[test]
+    fn closeness_is_measured_against_the_space_and_needs_a_clap_vector() {
+        let mut nav = navigator(&[(10, 0.0), (11, 10.0), (12, 20.0), (13, 30.0)]);
+        catalog(&mut nav).clap = Some(vec![0.9, 0.1, 0.9, 0.6, 0.9, 0.1, 0.0, 0.0].into());
+        catalog(&mut nav).clap_dims = 2;
+        let close = nav.closeness(&[10, 11, 12, 13, 99], &[0.0, 1.0]);
+        assert!(close[&11] > 0.8 && close[&10] < 0.5, "{close:?}");
+        assert_eq!(close[&10], close[&12]);
+        assert!(!close.contains_key(&13) && !close.contains_key(&99), "no vector, or not in the space");
+    }
+
     #[test]
     fn describe_favours_what_sets_a_track_apart() {
         let mut nav = navigator(&[(10, 0.0), (11, 10.0), (12, 20.0)]);

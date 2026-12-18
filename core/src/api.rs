@@ -1190,9 +1190,31 @@ pub struct ApiError {
 /// track to the other, see `ApiError::code`.
 pub const NO_WAY: &str = "no-way";
 
+/// What a draft or the vibe endpoint says when the server can't hear a vibe.
+pub const VIBE_UNAVAILABLE: &str = "vibe not available on this server";
+
+/// How close tracks sound to a set's vibe, 0 to 1, by track id; a track
+/// with no CLAP vector is left out. `said` is why there is none, if so.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetVibe {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub closeness: HashMap<i64, f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sets_vibe_reads_by_track_and_says_when_it_cant() {
+        let vibe: SetVibe = serde_json::from_str(r#"{"closeness":{"7":0.8,"9":0.1}}"#).unwrap();
+        assert_eq!((vibe.closeness.get(&7), vibe.said), (Some(&0.8), None));
+        let json = serde_json::to_value(SetVibe { said: Some(VIBE_UNAVAILABLE.into()), ..SetVibe::default() }).unwrap();
+        assert_eq!(json, serde_json::json!({"said": "vibe not available on this server"}));
+    }
 
     /// A set's track that can't be fetched is said apart from the render's
     /// failure, which old apps read as they did; a reason this build does
