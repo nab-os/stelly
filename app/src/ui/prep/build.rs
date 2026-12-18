@@ -66,9 +66,10 @@ pub fn curve_changed(doc: &SetDoc) -> bool {
 }
 
 /// Whether the vibe was changed since the last build; never, for a set
-/// not built yet.
+/// not built yet, nor for one built from My tracks only, which no vibe
+/// leans.
 pub fn vibe_changed(doc: &SetDoc) -> bool {
-    doc.built_curve.is_some() && doc.built_vibe != doc.vibe
+    !doc.crate_only && doc.built_curve.is_some() && doc.built_vibe != doc.vibe
 }
 
 /// What was changed since the last build, in words, if anything.
@@ -210,6 +211,8 @@ mod tests {
         assert_eq!(since_words(&doc), Some("curve and vibe changed since the last build"));
         doc.vibe = doc.built_vibe.clone();
         assert_eq!(since_words(&doc), Some("curve changed since the last build"));
+        let crate_only = SetDoc { crate_only: true, built_curve: doc.curve.clone(), vibe: Some(Vibe::default()), ..doc.clone() };
+        assert_eq!(since_words(&crate_only), None, "no vibe leans My tracks only");
         let before_vibes = SetDoc { built_curve: doc.curve.clone(), vibe: None, built_vibe: None, ..doc };
         assert_eq!(since_words(&before_vibes), None, "built before sets had vibes");
     }
