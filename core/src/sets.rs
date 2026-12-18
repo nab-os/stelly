@@ -299,6 +299,26 @@ pub fn closeness_of(spreads: f32) -> f32 {
     ((spreads + 2.0) / 4.0).clamp(0.0, 1.0)
 }
 
+/// The most characters a note's words take.
+pub const NOTE_LONGEST: usize = 200;
+/// The most notes a set keeps.
+pub const NOTES_MOST: usize = 200;
+/// Why a note is refused at a minute the set no longer plays at.
+pub const PAST_THE_END: &str = "that time is past the end of the set";
+
+/// A note the DJ dropped at a minute of the set, to see to later.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Note {
+    pub id: u32,
+    /// The minute of the set it was dropped at.
+    pub minute: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub done: bool,
+}
+
 /// A set: what is stored, listed, planned on Prep and started in Live.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -340,6 +360,9 @@ pub struct SetDoc {
     /// changed since.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub built_vibe: Option<Vibe>,
+    /// Notes dropped while listening, by `(minute, id)`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub notes: Vec<Note>,
     pub opened_at: i64,
     pub created_at: i64,
 }
@@ -376,9 +399,18 @@ pub enum SetEdit {
     Fine { from: i64, to: i64, fine: bool },
     /// Asks for a vibe, or for none.
     Vibe { vibe: Option<Vibe> },
+    /// Drops a note at a minute of the set.
+    NoteAdd {
+        minute: u32,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        text: Option<String>,
+    },
+    /// Marks a note done, or open again.
+    NoteDone { id: u32, done: bool },
+    NoteRemove { id: u32 },
     /// Restores a document, which is what undo does. Unless `whole`, the
-    /// set keeps its own vibe and built vibe: an app that knows no vibe
-    /// sends a document without them.
+    /// set keeps its own vibe, built vibe and notes: an app that knows none
+    /// of them sends a document without them.
     Replace {
         doc: Box<SetDoc>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
@@ -520,13 +552,37 @@ impl SetDoc {
                     }
                 };
             }
+            SetEdit::NoteAdd { minute, text } => {
+                let text = text.map(|text| text.trim().to_string()).filter(|text| !text.is_empty());
+                if text.as_ref().is_some_and(|text| text.chars().count() > NOTE_LONGEST) {
+                    return Err("a note is at most 200 characters");
+                }
+                if self.notes.len() >= NOTES_MOST {
+                    return Err("a set keeps at most 200 notes");
+                }
+                if minute > self.notes_reach() {
+                    return Err(PAST_THE_END);
+                }
+                let id = self.notes.iter().map(|note| note.id).max().map_or(1, |id| id + 1);
+                self.notes.push(Note { id, minute, text, done: false });
+                self.notes.sort_by_key(|note| (note.minute, note.id));
+            }
+            SetEdit::NoteDone { id, done } => {
+                self.notes.iter_mut().find(|note| note.id == id).ok_or("no such note")?.done = done;
+            }
+            SetEdit::NoteRemove { id } => {
+                let at = self.notes.iter().position(|note| note.id == id).ok_or("no such note")?;
+                self.notes.remove(at);
+            }
             SetEdit::Replace { doc, whole } => {
-                let (revision, vibe, built_vibe) = (self.revision, self.vibe.take(), self.built_vibe.take());
+                let (revision, vibe, built_vibe, notes) =
+                    (self.revision, self.vibe.take(), self.built_vibe.take(), std::mem::take(&mut self.notes));
                 *self = *doc;
                 self.revision = revision;
                 if !whole {
                     self.vibe = vibe;
                     self.built_vibe = built_vibe;
+                    self.notes = notes;
                 }
             }
         }
@@ -604,6 +660,13 @@ impl SetDoc {
     /// it, or a few minutes past its end; any minute without a slot.
     pub fn holds(&self, minute: u32) -> bool {
         self.slot.as_ref().is_none_or(|slot| minute <= slot.length() + ANCHOR_SLACK)
+    }
+
+    /// The last minute a note may be at: where the set stops playing, or
+    /// the slot's end and its slack, whichever is later.
+    pub fn notes_reach(&self) -> u32 {
+        let played = (played_seconds(self) / 60.0).ceil() as u32;
+        self.slot.as_ref().map_or(played, |slot| played.max(slot.length() + ANCHOR_SLACK))
     }
 
     fn row_of(&self, track: i64) -> Option<usize> {
@@ -779,6 +842,13 @@ pub fn starts(doc: &SetDoc) -> Vec<f64> {
         }
     }
     starts
+}
+
+/// The notes not yet done, by minute.
+pub fn open_notes(doc: &SetDoc) -> Vec<&Note> {
+    let mut open: Vec<&Note> = doc.notes.iter().filter(|note| !note.done).collect();
+    open.sort_by_key(|note| (note.minute, note.id));
+    open
 }
 
 /// How long the set plays, in seconds: to the last track's start, and the
@@ -1210,6 +1280,68 @@ mod tests {
         set.lengths = lengths.iter().map(|&l| Some(l)).collect();
         set.slot = Some(Slot { date: None, start, end, utc_offset: 0 });
         set
+    }
+
+    #[test]
+    fn a_note_is_kept_at_a_minute_with_words_done_and_removed_each_one_edit() {
+        let mut set = timed(&[1200.0; 3], 22 * 60, 23 * 60);
+        set.apply(SetEdit::NoteAdd { minute: 30, text: Some("  too long a blend ".into()) }).unwrap();
+        set.apply(SetEdit::NoteAdd { minute: 12, text: Some("   ".into()) }).unwrap();
+        assert_eq!(set.notes, vec![
+            Note { id: 2, minute: 12, text: None, done: false },
+            Note { id: 1, minute: 30, text: Some("too long a blend".into()), done: false },
+        ]);
+        assert_eq!(set.revision, 2);
+        set.apply(SetEdit::NoteDone { id: 1, done: true }).unwrap();
+        assert!(set.notes[1].done);
+        assert_eq!(open_notes(&set).iter().map(|note| note.id).collect::<Vec<_>>(), vec![2]);
+        set.apply(SetEdit::NoteRemove { id: 2 }).unwrap();
+        assert_eq!(set.notes.len(), 1);
+        assert_eq!(set.apply(SetEdit::NoteRemove { id: 9 }), Err("no such note"));
+        assert_eq!(set.apply(SetEdit::NoteDone { id: 9, done: true }), Err("no such note"));
+        assert_eq!(set.apply(SetEdit::NoteAdd { minute: 5, text: Some("a".repeat(201)) }), Err("a note is at most 200 characters"));
+        set.apply(SetEdit::NoteAdd { minute: 5, text: Some("a".repeat(200)) }).unwrap();
+        assert_eq!(set.notes.iter().map(|note| note.id).max(), Some(2), "ids are max + 1, so a removed id comes back");
+        assert_eq!(set.notes[0].id, 2, "the next note added took the removed id");
+        while set.notes.len() < NOTES_MOST {
+            set.apply(SetEdit::NoteAdd { minute: 1, text: None }).unwrap();
+        }
+        assert_eq!(set.apply(SetEdit::NoteAdd { minute: 1, text: None }), Err("a set keeps at most 200 notes"));
+        let edit: SetEdit = serde_json::from_str(r#"{"edit":"note-add","minute":7}"#).unwrap();
+        assert_eq!(edit, SetEdit::NoteAdd { minute: 7, text: None });
+        assert_eq!(serde_json::to_string(&SetEdit::NoteDone { id: 1, done: true }).unwrap(), r#"{"edit":"note-done","id":1,"done":true}"#);
+        assert_eq!(serde_json::to_string(&Note { id: 1, minute: 3, text: None, done: false }).unwrap(), r#"{"id":1,"minute":3}"#);
+        let old: SetDoc = serde_json::from_str(r#"{"id":4,"name":"Old"}"#).unwrap();
+        assert!(old.notes.is_empty());
+        assert!(serde_json::to_value(SetDoc::default()).unwrap().get("notes").is_none());
+    }
+
+    #[test]
+    fn a_note_past_the_end_of_the_set_and_its_slot_is_refused() {
+        // A 60-minute slot and a set playing 100 minutes: notes up to minute 100.
+        let mut long = timed(&[1200.0; 5], 22 * 60, 23 * 60);
+        long.apply(SetEdit::NoteAdd { minute: 100, text: None }).unwrap();
+        assert_eq!(long.apply(SetEdit::NoteAdd { minute: 101, text: None }), Err(PAST_THE_END));
+        // A short set in a long slot: up to the slot's end and its slack.
+        let mut short = timed(&[600.0], 22 * 60, 23 * 60);
+        short.apply(SetEdit::NoteAdd { minute: 65, text: None }).unwrap();
+        assert_eq!(short.apply(SetEdit::NoteAdd { minute: 66, text: None }), Err(PAST_THE_END));
+        assert_eq!(short.revision, 1, "refused: unchanged");
+        // Kept, not clamped, when the slot is shortened under it.
+        short.apply(SetEdit::Slot { slot: Some(Slot { date: None, start: 22 * 60, end: 22 * 60 + 30, utc_offset: 0 }) }).unwrap();
+        assert_eq!(short.notes[0].minute, 65);
+    }
+
+    #[test]
+    fn an_undo_from_an_app_that_knows_no_notes_keeps_them() {
+        let mut set = doc(&[1, 2, 3]);
+        let before = set.clone();
+        set.apply(SetEdit::NoteAdd { minute: 0, text: Some("intro too long".into()) }).unwrap();
+        let old: SetEdit = serde_json::from_value(serde_json::json!({"edit": "replace", "doc": before})).unwrap();
+        set.apply(old).unwrap();
+        assert_eq!(set.notes.len(), 1);
+        set.apply(SetEdit::Replace { doc: Box::new(before), whole: true }).unwrap();
+        assert!(set.notes.is_empty(), "this app's undo takes it back");
     }
 
     #[test]
