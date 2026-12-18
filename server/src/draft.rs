@@ -1119,6 +1119,11 @@ mod tests {
         // A space with no CLAP vectors leans nothing either, at any strength.
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &AtomicBool::new(false), &|_| {}).unwrap();
+        assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
+        // Nor one every track is as close to: at full strength the leans
+        // and the planner's like, the same for all, reorder nothing.
+        let even: HashMap<i64, f32> = ids.iter().map(|&id| (id, 0.5)).collect();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&even), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((out.tracks, out.plan.ways), (plain.tracks, plain.plan.ways));
     }
 
