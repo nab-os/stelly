@@ -2397,6 +2397,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-name { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .prep-crate-where { font-size: 11px; }
 .prep-crate-where.risky { color: var(--danger); }
+.prep-crate-only { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
+.prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
 .prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
 .prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .prep-crate .prep-crate-found { margin-bottom: 10px; }

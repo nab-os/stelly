@@ -916,7 +916,7 @@ fn Night(doc: SetDoc) -> Element {
                     }
                 }
                 aside { class: "prep-crate",
-                    crate_panel::CratePanel { doc: doc.clone(), starts: starts.clone(), titles: titles.clone() }
+                    crate_panel::MyTracks { doc: doc.clone(), starts: starts.clone(), titles: titles.clone() }
                 }
             }
         }

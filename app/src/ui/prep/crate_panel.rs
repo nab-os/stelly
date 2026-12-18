@@ -151,17 +151,70 @@ pub fn where_of(entry: &CrateEntry, doc: &SetDoc, starts: &[f64], fits: Option<&
     }
 }
 
+/// One of the person's tracks: a crate entry, or a row of the set they
+/// placed or locked that is not in the crate.
+#[derive(Clone, Debug, PartialEq)]
+pub struct MyTrack {
+    pub track: i64,
+    /// The minute asked for (a crate entry's anchor), or the minute a row
+    /// not in the crate plays at now; `None` for one that can go anywhere.
+    pub at: Option<u32>,
+    pub in_crate: bool,
+}
+
+/// The person's tracks: the crate in its order, then the rows not in the
+/// crate that are locked or placed by hand, in row order.
+pub fn my_tracks(doc: &SetDoc, starts: &[f64]) -> Vec<MyTrack> {
+    let crate_ones = doc.crate_tracks.iter().map(|entry| MyTrack { track: entry.track, at: entry.anchor, in_crate: true });
+    let rows = doc.tracks.iter().enumerate().filter(|(_, row)| (!row.open || row.mine) && !doc.crate_tracks.iter().any(|entry| entry.track == row.id)).map(|(at, row)| MyTrack {
+        track: row.id,
+        at: Some((starts.get(at).copied().unwrap_or(0.0) / 60.0).round().max(0.0) as u32),
+        in_crate: false,
+    });
+    crate_ones.chain(rows).collect()
+}
+
+fn in_crate(doc: &SetDoc, track: i64) -> bool {
+    doc.crate_tracks.iter().any(|entry| entry.track == track)
+}
+
+/// The edits that let a track of mine play anywhere, one undo step: a
+/// crate entry is unpinned; a row is put in the crate, loose, and opened.
+pub fn anywhere_edits(doc: &SetDoc, track: i64) -> Vec<SetEdit> {
+    if in_crate(doc, track) {
+        vec![SetEdit::CratePin { track, anchor: None }]
+    } else {
+        vec![SetEdit::CrateAdd { track, anchor: None }, SetEdit::Lock { track, open: true }]
+    }
+}
+
+/// The edit that asks a track of mine to play about `minute` into the set:
+/// a crate entry is pinned there; a row not in the crate is moved, which
+/// the caller sends through `edit_then_draft`.
+pub fn at_edit(doc: &SetDoc, track: i64, minute: u32) -> SetEdit {
+    if in_crate(doc, track) {
+        SetEdit::CratePin { track, anchor: Some(minute) }
+    } else {
+        SetEdit::Move { track, to_minute: minute }
+    }
+}
+
+/// What a row of the set not in the crate says of where it is.
+pub fn row_words(doc: &SetDoc, minute: u32) -> String {
+    format!("at ~{}", at_words(doc, minute))
+}
+
 /// What a crate track says of where it is.
 pub fn where_words(place: &Where, doc: &SetDoc) -> String {
     match place {
-        Where::Pinned { minute, used: true } => format!("pinned {}", at_words(doc, *minute)),
-        Where::Pinned { minute, used: false } => format!("pinned {} · not in the set", at_words(doc, *minute)),
-        Where::Plays(minute) => format!("plays {}", at_words(doc, *minute)),
-        Where::Fits(minute) => format!("not in the set · fits ~{}", at_words(doc, *minute)),
+        Where::Pinned { minute, used: true } => format!("at {}", at_words(doc, *minute)),
+        Where::Pinned { minute, used: false } => format!("at {} · not in the set", at_words(doc, *minute)),
+        Where::Plays(minute) => format!("anywhere · plays {}", at_words(doc, *minute)),
+        Where::Fits(minute) => format!("anywhere · fits ~{}", at_words(doc, *minute)),
         Where::DoesntFit => "doesn't fit".into(),
         Where::Unanalysed => "not analysed for mixing".into(),
         Where::Weighing => "weighing where it fits…".into(),
-        Where::NotWeighed => "loose · not in the set".into(),
+        Where::NotWeighed => "anywhere · not in the set".into(),
         Where::Failed(err) => err.clone(),
     }
 }
@@ -210,10 +263,11 @@ pub fn minute_of_clock(doc: &SetDoc, text: &str) -> Option<u32> {
     })
 }
 
-/// The crate: each track with where it is in the night, to pin, unpin or
-/// take out, and to drag onto the timeline; under it, a search to add more.
+/// My tracks: each of the person's tracks with where it is in the night,
+/// to play anywhere or at about a time, or to take out, and to drag onto
+/// the timeline; with a search to add more.
 #[component]
-pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>) -> Element {
+pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>) -> Element {
     let prepping = use_context::<Prepping>();
     let spots = gaps(&doc);
     let loose: Vec<i64> = doc
@@ -228,16 +282,21 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
     let done = use_resource(use_reactive!(|weighed, asked| async move { weigh(weighed, asked).await }));
     // Reading it is what draws again once the answers are in.
     let _ = done.read();
-    let rows: Vec<(CrateEntry, String)> = doc
-        .crate_tracks
-        .iter()
-        .map(|entry| {
+    let rows: Vec<(MyTrack, String)> = my_tracks(&doc, &starts)
+        .into_iter()
+        .map(|mine| {
+            if !mine.in_crate {
+                let said = row_words(&doc, mine.at.unwrap_or(0));
+                return (mine, said);
+            }
+            let entry = doc.crate_tracks.iter().find(|entry| entry.track == mine.track).expect("a crate track is in the crate");
             let place = match loose.contains(&entry.track).then(|| cached(entry.track, &spots)) {
                 Some(None) => Where::Weighing,
                 Some(fits) => where_of(entry, &doc, &starts, fits.as_ref()),
                 None => where_of(entry, &doc, &starts, None),
             };
-            (entry.clone(), where_words(&place, &doc))
+            let said = where_words(&place, &doc);
+            (mine, said)
         })
         .collect();
     let mut query = use_signal(String::new);
@@ -262,7 +321,7 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
     let in_crate: Vec<i64> = doc.crate_tracks.iter().map(|entry| entry.track).collect();
 
     rsx! {
-        h4 { class: "muted", "Crate · drag onto the night" }
+        h4 { class: "muted", "My tracks" }
         // The search first, its results above the crate, so adding one
         // grows the crate below them rather than moving them.
         div { class: "prep-crate-search",
@@ -280,7 +339,7 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
                 ul { class: "prep-crate-found",
                     for (track, brief) in tracks.clone() {
                         li { key: "found-{track.track_id}", class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track.track_id}",
-                            title: "drag it onto the night, or add it to the crate",
+                            title: "drag it onto the night, or add it to my tracks",
                             span { class: "prep-crate-name",
                                 span { class: "title ellipsis", "{track.title}" }
                                 span { class: "muted ellipsis", "{track.artist}" }
@@ -294,11 +353,11 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
                                 }
                             }
                             if in_crate.contains(&track.track_id) {
-                                span { class: "muted", "in the crate" }
+                                span { class: "muted", "in my tracks" }
                             } else {
                                 button {
                                     class: "chip",
-                                    title: "put it in the crate, loose",
+                                    title: "add it to my tracks, anywhere",
                                     onclick: move |_| prepping.edit(SetEdit::CrateAdd { track: track.track_id, anchor: None }),
                                     "add"
                                 }
@@ -310,12 +369,20 @@ pub(super) fn CratePanel(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Tra
             _ => rsx! {},
         }
         if rows.is_empty() {
-            p { class: "muted", "Nothing in the crate yet: search above, or “Add to set …” from a track's menu." }
+            p { class: "muted", "No tracks of yours yet: search above, or “Add to set …” from a track's menu." }
         }
         ul {
-            for (entry, said) in rows {
-                CrateRow { key: "{entry.track}", entry: entry.clone(), said, meta: titles.get(&entry.track).cloned(), doc: doc.clone(), starts: starts.clone() }
+            for (mine, said) in rows {
+                MyRow { key: "{mine.track}", mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
             }
+        }
+        label { class: "prep-crate-only",
+            input {
+                r#type: "checkbox",
+                checked: doc.crate_only,
+                onchange: move |event: Event<FormData>| prepping.edit(SetEdit::CrateOnly { on: event.checked() }),
+            }
+            "Only my tracks (no Stelly's picks)"
         }
     }
 }
@@ -348,23 +415,24 @@ pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, String> {
     }
 }
 
-/// One crate track: its cover, title and where it is in the night, to pin
-/// it to a time or let it loose, and to take it out. It drags onto the
+/// One of my tracks: its cover, title and where it is in the night, with
+/// an anywhere | at switch, and a way to take it out. It drags onto the
 /// timeline.
 #[component]
-fn CrateRow(entry: CrateEntry, said: String, meta: Option<TrackMeta>, doc: SetDoc, starts: Vec<f64>) -> Element {
+fn MyRow(mine: MyTrack, said: String, meta: Option<TrackMeta>, doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
-    let mut pinning = use_signal(|| false);
-    let track = entry.track;
+    let mut timing = use_signal(|| false);
+    let track = mine.track;
     let (title, artist, image) = match &meta {
         Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
         None => ("…".to_string(), String::new(), None),
     };
     let doesnt = said == "doesn't fit";
-    // Pinning offers the time it plays at now, else the slot's start.
-    let now = doc.tracks.iter().position(|row| row.id == track).and_then(|row| starts.get(row)).map_or(0, |seconds| (seconds / 60.0).round() as u32);
-    let offered = at_words(&doc, entry.anchor.unwrap_or(now));
+    let at = mine.at.is_some();
+    // The time input offers the time it is asked for, else the slot's start.
+    let offered = at_words(&doc, mine.at.unwrap_or(0));
     let offered = if offered.len() == 4 { format!("0{offered}") } else { offered };
+    let (take_out, taken) = if mine.in_crate { ("take it out of my tracks", SetEdit::CrateRemove { track }) } else { ("take it out of the set", SetEdit::Remove { track }) };
     rsx! {
         li { class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track}", title: "{title} — {artist}: drag it onto the night",
             Cover { url: image, class: "prep-crate-cover" }
@@ -372,7 +440,37 @@ fn CrateRow(entry: CrateEntry, said: String, meta: Option<TrackMeta>, doc: SetDo
                 span { class: "title ellipsis", "{title}" }
                 span { class: if doesnt { "prep-crate-where risky" } else { "prep-crate-where muted" }, "{said}" }
             }
-            if pinning() {
+            div { class: "segmented", role: "radiogroup",
+                button {
+                    role: "radio",
+                    aria_checked: !at && !timing(),
+                    class: if !at && !timing() { "active" } else { "" },
+                    title: "let the draft place it where it fits best",
+                    onclick: {
+                        let doc = doc.clone();
+                        move |_| {
+                            timing.set(false);
+                            if at {
+                                prepping.edits(anywhere_edits(&doc, track));
+                            }
+                        }
+                    },
+                    "anywhere"
+                }
+                button {
+                    role: "radio",
+                    aria_checked: at || timing(),
+                    class: if at || timing() { "active" } else { "" },
+                    title: "ask for it at about a time of the night",
+                    onclick: move |_| {
+                        let mut said = prepping.said;
+                        said.set(None);
+                        timing.set(true);
+                    },
+                    "at"
+                }
+            }
+            if timing() {
                 input {
                     r#type: "time",
                     class: "prep-crate-time",
@@ -380,34 +478,24 @@ fn CrateRow(entry: CrateEntry, said: String, meta: Option<TrackMeta>, doc: SetDo
                     onchange: {
                         let doc = doc.clone();
                         move |event: Event<FormData>| {
-                            pinning.set(false);
+                            timing.set(false);
                             // What an earlier try said is over, either way.
                             let mut said = prepping.said;
                             match pin_minute(&doc, &event.value()) {
                                 Ok(minute) => {
                                     said.set(None);
-                                    prepping.edit(SetEdit::CratePin { track, anchor: Some(minute) });
+                                    match at_edit(&doc, track, minute) {
+                                        edit @ SetEdit::Move { .. } => prepping.edit_then_draft(edit),
+                                        edit => prepping.edit(edit),
+                                    }
                                 }
                                 Err(why) => said.set(Some(why)),
                             }
                         }
                     },
                 }
-            } else if entry.anchor.is_some() {
-                button { class: "chip", title: "let it loose: the draft places it where it fits best", onclick: move |_| prepping.edit(SetEdit::CratePin { track, anchor: None }), "unpin" }
-            } else {
-                button {
-                    class: "chip",
-                    title: "pin it to a time of the night",
-                    onclick: move |_| {
-                        let mut said = prepping.said;
-                        said.set(None);
-                        pinning.set(true);
-                    },
-                    "pin"
-                }
             }
-            button { class: "icon-btn", title: "take it out of the crate", onclick: move |_| prepping.edit(SetEdit::CrateRemove { track }), {icons::close()} }
+            button { class: "icon-btn", title: take_out, onclick: move |_| prepping.edit(taken.clone()), {icons::close()} }
         }
     }
 }
@@ -450,27 +538,59 @@ mod tests {
     }
 
     #[test]
+    fn my_tracks_are_the_crate_and_the_rows_kept_by_hand() {
+        let doc = doc();
+        assert_eq!(
+            my_tracks(&doc, &starts(&doc)),
+            vec![
+                MyTrack { track: 2, at: Some(4), in_crate: true },
+                MyTrack { track: 3, at: None, in_crate: true },
+                MyTrack { track: 7, at: None, in_crate: true },
+                MyTrack { track: 8, at: None, in_crate: true },
+                MyTrack { track: 9, at: Some(90), in_crate: true },
+                MyTrack { track: 1, at: Some(0), in_crate: false },
+            ]
+        );
+        assert_eq!(row_words(&doc, 8), "at ~23:08");
+    }
+
+    #[test]
+    fn a_track_of_mine_is_let_go_anywhere_without_leaving_the_set() {
+        let mut doc = doc();
+        assert_eq!(anywhere_edits(&doc, 2), vec![SetEdit::CratePin { track: 2, anchor: None }]);
+        assert_eq!(at_edit(&doc, 1, 30), SetEdit::Move { track: 1, to_minute: 30 });
+        assert_eq!(at_edit(&doc, 3, 30), SetEdit::CratePin { track: 3, anchor: Some(30) });
+        let edits = anywhere_edits(&doc, 1);
+        assert_eq!(edits, vec![SetEdit::CrateAdd { track: 1, anchor: None }, SetEdit::Lock { track: 1, open: true }]);
+        for edit in edits {
+            doc.apply(edit).unwrap();
+        }
+        assert_eq!(my_tracks(&doc, &starts(&doc)).last(), Some(&MyTrack { track: 1, at: None, in_crate: true }));
+        assert_eq!(doc.tracks[0].id, 1, "still in the set");
+    }
+
+    #[test]
     fn a_crate_entry_says_where_it_fits_or_that_it_doesnt() {
         let doc = doc();
         let starts = starts(&doc);
         let said = |entry: usize, fits: Option<&Fits>| where_words(&where_of(&doc.crate_tracks[entry], &doc, &starts, fits), &doc);
-        assert_eq!(said(0, None), "pinned 23:04");
-        assert_eq!(said(1, None), "plays 23:08");
+        assert_eq!(said(0, None), "at 23:04");
+        assert_eq!(said(1, None), "anywhere · plays 23:08");
         assert_eq!(said(2, None), "doesn't fit", "the draft found no place for it");
-        assert_eq!(said(4, None), "pinned 00:30 · not in the set");
+        assert_eq!(said(4, None), "at 00:30 · not in the set");
         // Loose: best between 2 and 3, which comes in at 23:08.
         let spots = gaps(&doc);
         assert_eq!(spots.len(), 3);
         let fits: Fits = Ok(Some(vec![fit(Some(0.5), Some(0.5), 0.5), fit(Some(0.8), Some(0.7), 0.75), fit(Some(0.9), None, 0.6)]));
-        assert_eq!(said(3, Some(&fits)), "not in the set · fits ~23:08");
+        assert_eq!(said(3, Some(&fits)), "anywhere · fits ~23:08");
         // At the end there is nothing to mix out into: after 3, at 23:12.
         let end: Fits = Ok(Some(vec![fit(Some(0.5), None, 0.0), fit(None, None, 0.0), fit(Some(0.6), None, 0.6)]));
-        assert_eq!(said(3, Some(&end)), "not in the set · fits ~23:12");
+        assert_eq!(said(3, Some(&end)), "anywhere · fits ~23:12");
         // Mixing into none of the gaps, or not analysed.
         let nowhere: Fits = Ok(Some(vec![fit(Some(0.9), None, 0.0), fit(None, Some(0.9), 0.0), fit(None, None, 0.0)]));
         assert_eq!(said(3, Some(&nowhere)), "doesn't fit");
         assert_eq!(said(3, Some(&Ok(None))), "not analysed for mixing");
-        assert_eq!(said(3, None), "loose · not in the set");
+        assert_eq!(said(3, None), "anywhere · not in the set");
     }
 
     #[test]
