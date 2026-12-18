@@ -128,6 +128,8 @@ fn rendered(s: &SetSummary) -> Item {
     }
     match s.render {
         Some(done) if done >= 1.0 => Item::new(Check::Rendered, Mark::Done, "rendered"),
+        // Begun but not to 1%: not "0% rendered".
+        Some(done) if done > 0.0 && done < 0.01 => Item::new(Check::Rendered, Mark::Waiting, "rendering…"),
         Some(done) if done > 0.0 => Item::new(Check::Rendered, Mark::Waiting, format!("{}% rendered", (done * 100.0).floor() as u32)),
         Some(_) => Item::new(Check::Rendered, Mark::Waiting, "waiting to render"),
         None => Item::new(Check::Rendered, Mark::Todo, "not rendered ahead"),
@@ -226,6 +228,8 @@ mod tests {
         assert!(!all_done(&list) && !ready_to_start(&s));
         assert_eq!(checklist(&SetSummary { render: Some(0.5), ..summary() })[3].words, "50% rendered");
         assert_eq!(checklist(&SetSummary { render: Some(0.0), ..summary() })[3].words, "waiting to render");
+        assert_eq!(checklist(&SetSummary { render: Some(0.004), ..summary() })[3].words, "rendering…");
+        assert_eq!(checklist(&SetSummary { render: Some(0.01), ..summary() })[3].words, "1% rendered");
     }
 
     #[test]
