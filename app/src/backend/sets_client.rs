@@ -4,10 +4,10 @@
 //! and is followed until it is done. Reading and listing sets is with the
 //! rest, in `remote`.
 
-use super::remote::{Remote, REQUEST_TIMEOUT};
+use super::remote::{NoRoute, Remote, REQUEST_TIMEOUT};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use stelly_core::api::SetEditRequest;
+use stelly_core::api::{SetEditRequest, SetRenders};
 use stelly_core::sets::SetDoc;
 
 /// What the server made of an edit.
@@ -133,6 +133,16 @@ impl Remote {
         self.get(&path).await
     }
 
+    /// The set's runs as the server renders them; `None` from a server too
+    /// old to say (no such route). A set the server does not know is an error.
+    pub async fn set_renders(&self, id: i64) -> Result<Option<SetRenders>> {
+        match self.get(&format!("/api/sets/{id}/renders")).await {
+            Ok(renders) => Ok(Some(renders)),
+            Err(err) if err.downcast_ref::<NoRoute>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// Stop the set's draft, if one runs.
     pub async fn set_draft_cancel(&self, id: i64) -> Result<()> {
         let path = format!("/api/sets/{id}/draft");
@@ -227,5 +237,22 @@ mod tests {
         assert_eq!(status.doc.map(|doc| doc.revision), Some(2));
         let status: DraftStatus = serde_json::from_str(r#"{"state":"done","progress":1.0,"said":"vibe not available on this server"}"#).unwrap();
         assert_eq!(status.said.as_deref(), Some("vibe not available on this server"));
+    }
+
+    #[tokio::test]
+    async fn a_sets_runs_are_asked_of_its_own_and_an_old_server_says_none() {
+        let body = r#"{"revision":4,"runs":[{"tracks":[1,2],"starts":[0.0,200.0],"from":0.0,"to":400.0,"key":"k","render":{"key":"k","stream":"/api/mix/render/k/stream/s","seconds":500.0,"rendered":500.0,"done":true,"failed":null,"tracks":[]}},{"tracks":[3],"starts":[400.0],"from":400.0,"to":640.0}]}"#;
+        let (base, asked) = answering("200 OK", body.to_string()).await;
+        let renders = Remote::new(base, "token").set_renders(7).await.unwrap().unwrap();
+        assert_eq!((renders.revision, renders.runs.len()), (4, 2));
+        assert!(renders.runs[0].render.as_ref().is_some_and(|render| render.done));
+        assert_eq!(renders.runs[1].render, None);
+        assert!(asked.await.unwrap().starts_with("GET /api/sets/7/renders "));
+        // An old server has no such route: axum's empty 404.
+        let (base, _) = answering("404 Not Found", String::new()).await;
+        assert_eq!(Remote::new(base, "token").set_renders(7).await.unwrap(), None);
+        // A handler's own 404 says what it did not find: that is an error.
+        let (base, _) = answering("404 Not Found", r#"{"error":"no such set"}"#.to_string()).await;
+        assert!(Remote::new(base, "token").set_renders(7).await.is_err());
     }
 }

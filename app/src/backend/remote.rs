@@ -85,6 +85,20 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
+/// An empty 404: no route at all, a server older than this app. Kept apart
+/// from `NotFound` (a handler's own 404, with a body) so that a caller can
+/// tell an old server from a missing thing.
+#[derive(Debug)]
+pub(super) struct NoRoute(String);
+
+impl std::fmt::Display for NoRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoRoute {}
+
 /// How the server took a session command.
 pub enum Sent {
     Applied,
@@ -177,10 +191,12 @@ impl Remote {
         // endpoint this client is asking for existed. Worth saying so, since
         // the client and the server are deployed separately and drift.
         if status == reqwest::StatusCode::NOT_FOUND && message.trim().is_empty() {
-            anyhow::bail!(
+            return Err(NoRoute(
                 "the server does not have this feature yet (404), it is older than this \
                  app; update it to use this"
-            );
+                    .into(),
+            )
+            .into());
         }
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(NotFound(format!("server returned {status}: {message}")).into());
