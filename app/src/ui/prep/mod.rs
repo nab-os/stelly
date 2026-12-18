@@ -22,6 +22,7 @@ mod crate_panel;
 mod editor;
 pub mod layout;
 mod listen;
+mod listen_player;
 mod ready;
 pub mod steps;
 mod timeline;
@@ -641,6 +642,7 @@ pub fn use_prepping() -> Prepping {
             *STEP.write() = Some(step);
         }
     });
+    listen_player::use_listening();
     prepping
 }
 

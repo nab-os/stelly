@@ -29,7 +29,8 @@
   const session = document.getElementById("player");
 
   // The one playing stops first, and hands over what it held, so the session
-  // is not played again between the two; so does a rehearsal's last one.
+  // is not played again between the two; so do a rehearsal's last one and a
+  // set being listened to, see `set-player.js`, which pauses where it was.
   let held = null;
   const kept = window.stellyHeld;
   window.stellyHeld = null;
@@ -42,6 +43,7 @@
     }
     held = kept.src;
   }
+  if (window.stellySetPlayer) held = window.stellySetPlayer.stop("replaced") || held;
   if (window.stellyPreview) held = window.stellyPreview.stop("replaced") || held;
   if (!held && session && !session.paused) {
     held = session.currentSrc || session.src;

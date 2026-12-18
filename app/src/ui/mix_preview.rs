@@ -24,11 +24,10 @@ use crate::backend::backend;
 use dioxus::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
-
-/// Seconds heard before the transition starts and after it ends: enough to
-/// hear the track going out as it was, and the next one as it goes on.
-const LEAD: f64 = 8.0;
-const TAIL: f64 = 8.0;
+// Seconds heard before the transition starts and after it ends: enough to
+// hear the track going out as it was, and the next one as it goes on; the
+// same as a set's *transitions only* plays.
+use stelly_core::listen::{LEAD, TAIL};
 
 /// How often the render is asked about while the preview waits for it.
 const POLL: Duration = Duration::from_millis(1500);
@@ -69,14 +68,14 @@ enum Hearing {
 
 /// The stretch of a two-track render heard, in the stream's seconds.
 #[derive(Clone, Copy, Debug, PartialEq)]
-struct Window {
-    start: f64,
-    end: f64,
+pub(crate) struct Window {
+    pub(crate) start: f64,
+    pub(crate) end: f64,
 }
 
 /// Whether the render covers the window yet.
 #[derive(Debug, PartialEq)]
-enum Ready {
+pub(crate) enum Ready {
     Yes,
     Behind { next: bool },
     Failed(String),
@@ -398,7 +397,7 @@ fn script(url: &str, window: Window, id: u64, more: bool) -> String {
 
 /// The stretch heard of a render of two tracks: from `LEAD` before the first
 /// track's transition starts to `TAIL` after it ends, within the stream.
-fn window(render: &MixRender) -> Result<Window, String> {
+pub(crate) fn window(render: &MixRender) -> Result<Window, String> {
     let (from, to) = render
         .tracks
         .first()
@@ -416,7 +415,7 @@ fn window(render: &MixRender) -> Result<Window, String> {
 
 /// Whether the render reaches the end of the window, so the preview plays
 /// through without waiting. What a failed render got to still plays.
-fn readiness(render: &MixRender, window: Window) -> Ready {
+pub(crate) fn readiness(render: &MixRender, window: Window) -> Ready {
     if render.done || render.rendered >= window.end {
         return Ready::Yes;
     }

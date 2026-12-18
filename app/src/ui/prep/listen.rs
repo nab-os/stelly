@@ -16,31 +16,31 @@ use stelly_core::listen::{cant_play, place_at, ready, stretch_at, track_named, P
 use stelly_core::session::Playing;
 
 /// Why listening is off while a set is live on the session.
-#[allow(dead_code)] // wired in task 7
 pub const LIVE_NOW: &str = "a set is live: listening here would pause it";
 
 /// The elements a key pressed in is typing, not a command to the player.
-#[allow(dead_code)] // wired in task 7
-pub const TYPING_TAGS: [&str; 5] = ["INPUT", "TEXTAREA", "SELECT", "BUTTON", "A"];
+pub const TYPING_TAGS: [&str; 3] = ["INPUT", "TEXTAREA", "SELECT"];
+
+/// The elements space presses: left to them rather than playing or
+/// pausing. N in them still drops a note, as after clicking play.
+pub const PRESSABLE_TAGS: [&str; 2] = ["BUTTON", "A"];
 
 /// Why a track a run needs rendered is skipped when the summary lists it
 /// as unplayable.
-#[allow(dead_code)] // wired in task 7
 const CANT_FETCH: &str = "can't be fetched to render";
 
 /// How the set is listened to: the whole night from a second of it, or its
 /// transitions only.
-#[allow(dead_code)] // wired in task 7
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Mode {
     #[default]
     Night,
+    #[allow(dead_code)] // wired in task 8
     Transitions,
 }
 
 /// Where listening is: a second of the set's clock, or a stretch of
 /// *transitions only* by its index.
-#[allow(dead_code)] // wired in task 7
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Cursor {
     Night(f64),
@@ -48,7 +48,6 @@ pub enum Cursor {
 }
 
 /// What to play at a cursor.
-#[allow(dead_code)] // wired in task 7
 #[derive(Clone, Debug, PartialEq)]
 pub enum Play {
     /// A run's render, from stream second `at`, to `end` or its own end.
@@ -67,7 +66,6 @@ pub enum Play {
 }
 
 /// What the player is doing.
-#[allow(dead_code)] // wired in task 7
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum Now {
     #[default]
@@ -84,7 +82,6 @@ pub enum Now {
 /// One listen to a set: how and where, the playhead's second of the set,
 /// what the player is doing, the tracks skipped and why, the id of the
 /// play asked for last, and the set's runs as `/renders` last said them.
-#[allow(dead_code)] // wired in task 7
 #[derive(Clone, Debug, PartialEq)]
 pub struct Listen {
     pub set: i64,
@@ -98,7 +95,6 @@ pub struct Listen {
 }
 
 /// A key the player hears.
-#[allow(dead_code)] // wired in task 7
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Key {
     Toggle,
@@ -111,7 +107,6 @@ pub enum Key {
 /// with a track that can't be fetched to render, rather than waited for.
 /// A render that failed further on plays what it rendered, to there, and
 /// is skipped from there; a refused run's ways are skipped, not rehearsed.
-#[allow(dead_code)] // wired in task 7
 pub fn what_to_play(runs: &[SetRun], stretches: &[Stretch], cursor: Cursor, unplayable: &[i64]) -> Play {
     match cursor {
         Cursor::Night(second) => {
@@ -144,7 +139,6 @@ pub fn what_to_play(runs: &[SetRun], stretches: &[Stretch], cursor: Cursor, unpl
 
 /// Why the way `from` to `to` can't be rehearsed: the keeper refused the
 /// run it lies in, for one of its two tracks, or for no track it names.
-#[allow(dead_code)] // wired in task 7
 fn refused_way(runs: &[SetRun], from: i64, to: i64) -> Option<(i64, String)> {
     let run = runs.iter().find(|run| run.tracks.windows(2).any(|way| way == [from, to]))?;
     let why = run.failed.as_ref()?;
@@ -157,7 +151,6 @@ fn refused_way(runs: &[SetRun], from: i64, to: i64) -> Option<(i64, String)> {
 
 /// What to play of `run` (index `index`) from stream second `at`, to `end`
 /// or its stream's end; `then` is where a skip goes on from.
-#[allow(dead_code)] // wired in task 7
 fn play_run(run: &SetRun, index: usize, at: f64, end: Option<f64>, then: Cursor, unplayable: &[i64]) -> Play {
     if let Some((track, why)) = cant_play(run, at) {
         return Play::Skip { track, why, then };
@@ -190,7 +183,6 @@ fn play_run(run: &SetRun, index: usize, at: f64, end: Option<f64>, then: Cursor,
 
 /// Where to go on once run `run` played to its end: in *whole night*, its
 /// end on the set's clock; in *transitions*, the next stretch.
-#[allow(dead_code)] // wired in task 7
 pub fn after_ended(runs: &[SetRun], cursor: Cursor, run: usize) -> Cursor {
     match cursor {
         Cursor::Night(second) => Cursor::Night(runs.get(run).map_or(second, |run| run.to)),
@@ -201,7 +193,6 @@ pub fn after_ended(runs: &[SetRun], cursor: Cursor, run: usize) -> Cursor {
 /// Where a seek to a second of the set goes: that second, never before the
 /// top, in *whole night*; the nearest stretch, the earlier of two as near,
 /// in *transitions*. Past the end stays past it, where nothing plays.
-#[allow(dead_code)] // wired in task 7
 pub fn seek(_runs: &[SetRun], stretches: &[Stretch], mode: Mode, second: f64) -> Cursor {
     match mode {
         Mode::Night => Cursor::Night(second.max(0.0)),
@@ -212,7 +203,6 @@ pub fn seek(_runs: &[SetRun], stretches: &[Stretch], mode: Mode, second: f64) ->
 /// Switch how `listen` plays, on from its playhead: the same second in
 /// *whole night*, the stretch nearest it in *transitions*. The same mode
 /// changes nothing.
-#[allow(dead_code)] // wired in task 7
 pub fn set_mode(listen: &mut Listen, runs: &[SetRun], stretches: &[Stretch], mode: Mode) {
     if listen.mode == mode {
         return;
@@ -223,20 +213,20 @@ pub fn set_mode(listen: &mut Listen, runs: &[SetRun], stretches: &[Stretch], mod
 
 /// Why listening is off: a set live on the session, which listening here
 /// would pause. A session playing no set, or a set that ended, is held.
-#[allow(dead_code)] // wired in task 7
 pub fn blocked(live: Option<&Playing>) -> Option<&'static str> {
     live.filter(|playing| !playing.ended).map(|_| LIVE_NOW)
 }
 
 /// The key a press of `key` in an element tagged `tag` is, if any: none
-/// while typing, in one of `TYPING_TAGS` or a contenteditable.
-#[allow(dead_code)] // wired in task 7
+/// while typing, in one of `TYPING_TAGS` or a contenteditable, and no
+/// space in one of `PRESSABLE_TAGS`, which presses it.
 pub fn key_action(key: &str, tag: &str, editable: bool) -> Option<Key> {
-    if editable || TYPING_TAGS.iter().any(|typing| typing.eq_ignore_ascii_case(tag)) {
+    let among = |tags: &[&str]| tags.iter().any(|listed| listed.eq_ignore_ascii_case(tag));
+    if editable || among(&TYPING_TAGS) {
         return None;
     }
     match key {
-        "space" => Some(Key::Toggle),
+        "space" if !among(&PRESSABLE_TAGS) => Some(Key::Toggle),
         "note" => Some(Key::Note),
         _ => None,
     }
@@ -244,13 +234,11 @@ pub fn key_action(key: &str, tag: &str, editable: bool) -> Option<Key> {
 
 /// Whether listening to set `set` goes on with the screen showing `tab`,
 /// `step` and set `open`: only on Prep's Build or Check of that same set.
-#[allow(dead_code)] // wired in task 7
 pub fn keeps_listening(tab: Tab, step: Option<Step>, open: Option<i64>, set: i64) -> bool {
     tab == Tab::Prep && matches!(step, Some(Step::Build | Step::Check)) && open == Some(set)
 }
 
 /// The minute of the set a note at the playhead's `second` is at.
-#[allow(dead_code)] // wired in task 7
 pub fn note_minute(second: f64) -> u32 {
     (second.max(0.0) / 60.0).floor() as u32
 }
@@ -259,7 +247,6 @@ pub fn note_minute(second: f64) -> u32 {
 /// `reason`: the session taken back, or a transition heard on Check,
 /// pauses it where it was, the playhead kept; stopped, left or ended
 /// leaves it idle. A reason not known changes nothing.
-#[allow(dead_code)] // wired in task 7
 pub fn on_over(now: &Now, reason: &str) -> Now {
     match reason {
         "taken" | "replaced" => Now::Paused,
@@ -270,7 +257,6 @@ pub fn on_over(now: &Now, reason: &str) -> Now {
 
 /// Whether run `run` is the same in both: its tracks and its render's key,
 /// so what plays of it can play on.
-#[allow(dead_code)] // wired in task 7
 pub fn same_run(old: &SetRenders, new: &SetRenders, run: usize) -> bool {
     match (old.runs.get(run), new.runs.get(run)) {
         (Some(old), Some(new)) => old.tracks == new.tracks && old.key == new.key,
@@ -282,7 +268,6 @@ pub fn same_run(old: &SetRenders, new: &SetRenders, run: usize) -> bool {
 /// `new`: a run moved, its tracks or starts changed, or its render came,
 /// went, or has another length or cues. How far a render has got, or
 /// whether it failed, moves nothing.
-#[allow(dead_code)] // wired in task 7
 pub fn plan_changed(old: &SetRenders, new: &SetRenders) -> bool {
     let moved = |old: &SetRun, new: &SetRun| {
         let (old_render, new_render) = (old.render.as_ref(), new.render.as_ref());
@@ -441,8 +426,14 @@ mod tests {
         assert_eq!(key_action("note", "DIV", false), Some(Key::Note));
         for tag in TYPING_TAGS {
             assert_eq!(key_action("note", tag, false), None, "{tag}");
+            assert_eq!(key_action("space", tag, false), None, "{tag}");
+        }
+        for tag in PRESSABLE_TAGS {
+            assert_eq!(key_action("space", tag, false), None, "space presses the {tag}");
+            assert_eq!(key_action("note", tag, false), Some(Key::Note), "a note after clicking play, focus on the {tag}");
         }
         assert_eq!(key_action("note", "DIV", true), None, "contenteditable");
+        assert_eq!(key_action("space", "DIV", true), None, "contenteditable");
         assert_eq!(key_action("other", "BODY", false), None);
     }
 
