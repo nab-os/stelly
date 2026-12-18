@@ -4,6 +4,7 @@
 
 pub mod api;
 pub mod catalogue;
+pub mod checklist;
 pub mod export;
 pub mod logbuffer;
 pub mod mix_edit;

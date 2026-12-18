@@ -820,8 +820,12 @@ pub struct SetSummary {
     pub tracks: usize,
     /// The set's length in seconds, as far as the server knows it.
     pub seconds: f64,
-    /// Transitions that are risky, a cut among them.
+    /// Transitions that are risky, a cut among them, leaving out those the
+    /// person marked fine as is.
     pub risky: usize,
+    /// Risky transitions the person marked fine as is.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub accepted: usize,
     /// How much of the set is ready to play, 0..1, from its start: what is
     /// rendered and what plays as plain rows, of the set as it is now: 0
     /// while it waits for its turn; none for a set with no tracks, or one
@@ -832,13 +836,27 @@ pub struct SetSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub render_failed: Option<String>,
     /// The set's track that can't be fetched to render, and why, when that
-    /// is why: for the app to name it and offer to swap it.
+    /// is why: for the app to name it and offer to swap it. Kept as the
+    /// first of `unplayables` for old apps.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unplayable: Option<Unplayable>,
-    /// Minutes the set falls short of its slot, when it does.
+    /// Every track of the set that can't be fetched to render, and why,
+    /// from every failed run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unplayables: Vec<Unplayable>,
+    /// Minutes the set falls short of its slot, when it does, as
+    /// `sets::fit` works it out.
     pub short_by: Option<u32>,
+    /// Minutes the set runs over its slot, when it does, as `sets::fit`
+    /// works it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over_by: Option<u32>,
     /// Unix seconds.
     pub created_at: i64,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
 }
 
 /// A track of a set that can't be fetched to render it, and why.
@@ -1194,6 +1212,17 @@ mod tests {
         assert_eq!(Unavailable::NoProvider.words(), "isn't on any music provider right now");
         assert_eq!(Unavailable::Unknown.words(), "can't be fetched");
         assert!(serde_json::to_value(SetSummary::default()).unwrap().get("unplayable").is_none());
+    }
+
+    /// A summary from a server that predates the checklist reads with none
+    /// of its new fields, and a summary with nothing new to say writes none.
+    #[test]
+    fn a_summary_from_an_old_server_reads_with_nothing_new() {
+        let old: SetSummary = serde_json::from_str(r#"{"id":1,"risky":2,"unplayable":{"track":7,"why":"gone"}}"#).unwrap();
+        assert_eq!((old.over_by, old.unplayables.clone(), old.accepted), (None, vec![], 0));
+        let json = serde_json::to_value(SetSummary::default()).unwrap();
+        assert!(json.get("over_by").is_none() && json.get("unplayables").is_none());
+        assert!(json.get("accepted").is_none());
     }
 
     #[test]

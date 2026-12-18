@@ -322,10 +322,13 @@ fn summary(doc: &SetDoc) -> SetSummary {
         tracks: doc.tracks.len(),
         seconds: played_seconds(doc),
         risky: risky_of(doc),
+        accepted: 0,
         render,
         render_failed,
         unplayable,
+        unplayables: Vec::new(),
         short_by: doc.short_by,
+        over_by: None,
         created_at: doc.created_at,
     }
 }
