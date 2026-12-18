@@ -349,10 +349,10 @@ fn StartHere(id: i64, idle: bool) -> Element {
     });
     let listed = use_resource(move || async move {
         let _ = tick();
-        backend().sets().await.ok().map(|sets| sets.into_iter().find(|set| set.id == id))
+        super::prep::summary_of(id).await
     });
     // The track that can't play, by its title once known.
-    let unplayable = listed.read().clone().flatten().flatten().and_then(|set| set.unplayable).map(|unplayable| unplayable.track);
+    let unplayable = listed.read().clone().flatten().and_then(|set| set.unplayable).map(|unplayable| unplayable.track);
     let named = use_resource(use_reactive!(|unplayable| async move {
         let track = unplayable?;
         let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
@@ -360,14 +360,14 @@ fn StartHere(id: i64, idle: bool) -> Element {
     }));
     let set = match listed.read().clone() {
         None => return rsx! {},
-        Some(Some(Some(set))) => set,
+        Some(Some(set)) => set,
         // Gone, or the list not to be had: not offered.
         Some(_) => return if idle { rsx! { NothingPlaying {} } } else { rsx! {} },
     };
     let name = set.name.clone();
     let state = super::sets::start_label(&set, named.read().clone().flatten().as_ref());
     let label = if idle { state } else { format!("open in Prep · {state}") };
-    let ready = set.render.is_some_and(|done| done >= 1.0) && set.unplayable.is_none() && set.render_failed.is_none();
+    let ready = stelly_core::checklist::ready_to_start(&set);
 
     rsx! {
         section { class: if idle { "live-start idle" } else { "live-start" },

@@ -15,6 +15,7 @@ use crate::backend::backend;
 use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use stelly_core::checklist::{live_warnings, ready_to_start};
 use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary, Unavailable};
 use stelly_core::sets::{days_of, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
@@ -91,8 +92,8 @@ pub fn rendered_to(s: &SetSummary, done: f32) -> String {
 }
 
 /// What Live says of set `s` beside its name, offering to start it:
-/// "ready" only when it is rendered whole and nothing in it can't play,
-/// else what is not, in a few words, and its risky transitions. `named`
+/// "ready" only when `ready_to_start`, else what is not, in a few words,
+/// then its `live_warnings` (risky transitions, how short or over). `named`
 /// is the title and artist of its track that can't play, when known.
 pub fn start_label(s: &SetSummary, named: Option<&(String, String)>) -> String {
     let mut parts = Vec::new();
@@ -106,15 +107,14 @@ pub fn start_label(s: &SetSummary, named: Option<&(String, String)>) -> String {
         parts.push("can't render".to_string());
     } else {
         parts.push(match s.render {
-            Some(done) if done >= 1.0 => "ready".to_string(),
+            Some(done) if done >= 1.0 && ready_to_start(s) => "ready".to_string(),
+            Some(done) if done >= 1.0 => "rendered".to_string(),
             Some(done) if done > 0.0 => format!("rendered to {}", rendered_to(s, done)),
             Some(_) => "waiting to render".to_string(),
             None => "not rendered ahead".to_string(),
         });
     }
-    if s.risky > 0 {
-        parts.push(format!("{} risky", s.risky));
-    }
+    parts.extend(live_warnings(s));
     parts.join(" · ")
 }
 
@@ -406,8 +406,6 @@ pub fn SetsScreen() -> Element {
 enum Asking {
     Rename(String),
     Delete,
-    /// Starting it would replace the queue there is.
-    Start,
 }
 
 /// Whether *Start set* asks first: `queued` tracks are in the queue, playing
@@ -502,7 +500,6 @@ async fn rename(id: i64, name: String) -> anyhow::Result<()> {
 #[component]
 fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed: EventHandler<()>) -> Element {
     let library = use_context::<Library>();
-    let player = use_context::<Player>();
     let mut asking = use_signal(|| None::<Asking>);
     let id = set.id;
     let words = summary_words(&set, Some(now));
@@ -532,13 +529,16 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
         }
     };
 
-    let start_now = move || start_noted(player, library, id, note);
+    let mut more = use_signal(|| false);
 
     rsx! {
         li { class: "set-item",
-            div { class: "row", onclick: move |_| open_in_prep(library, id),
-                span { class: "title ellipsis", "{set.name}" }
-                span { class: "muted", "{words}" }
+            div { class: "row", title: "{words}",
+                span { class: "title ellipsis", onclick: move |_| open_in_prep(library, id), "{set.name}" }
+                if let Some(slot) = &set.slot {
+                    span { class: "muted", "{slot_words(slot, Some(now))}" }
+                }
+                super::prep::checks::Dots { summary: set.clone() }
             }
             if let Some(failed) = &failed {
                 div {
@@ -549,35 +549,35 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 }
             }
             div { class: "actions",
+                button { class: "chip", onclick: move |_| open_in_prep(library, id), "Open" }
+                StartButton { id, name: set.name.clone(), primary: false }
                 button {
                     class: "chip",
-                    title: "play the set in Live, from where the clock says",
-                    onclick: move |_| {
-                        if asks_first(player) {
-                            asking.set(Some(Asking::Start));
-                        } else {
-                            start_now();
-                        }
-                    },
-                    "Start set"
+                    title: "rename, duplicate, delete, export",
+                    aria_expanded: more(),
+                    onclick: move |_| more.set(!more()),
+                    "\u{22ef}"
                 }
-                button { class: "chip", onclick: move |_| open_in_prep(library, id), "open" }
-                button { class: "chip", onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "rename" }
-                button {
-                    class: "chip",
-                    onclick: move |_| {
-                        let mut note = note;
-                        spawn_forever(async move {
-                            match backend().duplicate_set(id).await {
-                                Ok(_) => changed.call(()),
-                                Err(err) => note.set(Some((id, (failure(&err), true)))),
-                            }
-                        });
-                    },
-                    "duplicate"
+            }
+            if more() {
+                div { class: "actions set-more",
+                    button { class: "chip", onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "rename" }
+                    button {
+                        class: "chip",
+                        onclick: move |_| {
+                            let mut note = note;
+                            spawn_forever(async move {
+                                match backend().duplicate_set(id).await {
+                                    Ok(_) => changed.call(()),
+                                    Err(err) => note.set(Some((id, (failure(&err), true)))),
+                                }
+                            });
+                        },
+                        "duplicate"
+                    }
+                    button { class: "chip danger", onclick: move |_| asking.set(Some(Asking::Delete)), "delete" }
+                    super::dj_export::DjExport { id }
                 }
-                button { class: "chip danger", onclick: move |_| asking.set(Some(Asking::Delete)), "delete" }
-                super::dj_export::DjExport { id }
             }
             match asking() {
                 Some(Asking::Rename(name)) => rsx! {
@@ -609,16 +609,6 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                             "rename"
                         }
                         button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
-                    }
-                },
-                Some(Asking::Start) => rsx! {
-                    ReplaceAsk {
-                        name: set.name.clone(),
-                        start: move |_| {
-                            asking.set(None);
-                            start_now();
-                        },
-                        cancel: move |_| asking.set(None),
                     }
                 },
                 Some(Asking::Delete) => rsx! {
@@ -1033,6 +1023,10 @@ mod tests {
         assert_eq!(start_label(&partly, None), "rendered to 00:15");
         assert_eq!(start_label(&SetSummary { render: Some(0.0), ..set.clone() }, None), "waiting to render");
         assert_eq!(start_label(&SetSummary { render: None, ..set.clone() }, None), "not rendered ahead");
+        assert_eq!(start_label(&SetSummary { short_by: Some(12), risky: 2, ..set.clone() }, None), "ready · 2 risky · 12 min short");
+        assert_eq!(start_label(&SetSummary { over_by: Some(40), ..set.clone() }, None), "ready · 40 min over");
+        assert_eq!(start_label(&SetSummary { render: None, short_by: Some(12), ..set.clone() }, None), "not rendered ahead · 12 min short");
+        assert_eq!(start_label(&SetSummary { accepted: 3, ..set.clone() }, None), "ready", "fine as is is no warning");
         let gone = SetSummary {
             render_failed: Some("track 7 is no longer available".into()),
             unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }),

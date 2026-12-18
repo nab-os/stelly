@@ -2528,3 +2528,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
 .prep-block-hatch { pointer-events: none; }
 .prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }
+
+/* A set's row: name, slot and checklist dots on one line, wrapping on a phone. */
+.set-item .row { flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.set-more { flex-wrap: wrap; }
