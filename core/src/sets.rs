@@ -298,6 +298,10 @@ pub struct SetDoc {
     /// while the two are still neighbours.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub fine: Vec<(i64, i64)>,
+    /// The curve the last build followed, to tell when the curve has
+    /// changed since.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_curve: Option<Curve>,
     pub opened_at: i64,
     pub created_at: i64,
 }
@@ -1034,6 +1038,7 @@ mod tests {
     fn a_set_without_a_slot_reads_and_starts_from_zero() {
         let set: SetDoc = serde_json::from_str(r#"{"id":4,"name":"Old mix","tracks":[{"id":7},{"id":8}]}"#).unwrap();
         assert!(set.slot.is_none() && set.curve.is_none() && set.seams.is_empty());
+        assert!(set.built_curve.is_none() && set.fine.is_empty());
         assert_eq!(starts(&set), vec![0.0, UNKNOWN_LENGTH]);
         let edit: SetEdit = serde_json::from_str(r#"{"edit":"crate-only","on":true}"#).unwrap();
         assert_eq!(edit, SetEdit::CrateOnly { on: true });

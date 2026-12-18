@@ -804,6 +804,7 @@ impl Drafter<'_> {
             lengths: self.lengths,
             tracks: self.rows,
             seams: Vec::new(),
+            built_curve: doc.curve.clone(),
             ..doc.clone()
         };
         split_runs(&mut drafted);
@@ -930,6 +931,15 @@ mod tests {
             curve: Some(Curve::preset(shape)),
             ..SetDoc::default()
         }
+    }
+
+    #[test]
+    fn a_build_remembers_the_curve_it_followed() {
+        let (mix, ids) = library(400);
+        let doc = set(30, Shape::WarmUpPeakClose);
+        let out = drafted(&mix, &ids, &doc);
+        assert!(out.built_curve.is_some());
+        assert_eq!(out.built_curve, doc.curve);
     }
 
     fn drafted(mix: &Mix, space: &[i64], doc: &SetDoc) -> SetDoc {
