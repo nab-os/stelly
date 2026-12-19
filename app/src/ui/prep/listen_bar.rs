@@ -307,7 +307,10 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
                     input {
                         class: "search",
                         placeholder: "what's at {at_words(&doc, minute)}? (optional)",
-                        value: "{text}",
+                        // Not bound to `text`: the bar draws again as the
+                        // playhead moves, and a value written back while
+                        // typing loses keys. The box closes once the note
+                        // is added or cancelled.
                         maxlength: "200",
                         autofocus: true,
                         oninput: move |event| text.set(event.value()),
