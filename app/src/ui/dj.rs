@@ -20,6 +20,8 @@
 //! way chooser, picker and crate, is gone: Prep is now a set's night, see
 //! `prep`, and what is here is what Live is built from.
 
+use crate::ui::backend;
+use stelly_core::mixing::Level;
 use super::dj_ways::{heard, played_to, tell};
 use super::generate::Generator;
 use super::library::{Library, View};
@@ -469,6 +471,12 @@ pub(super) fn NowDeck(track: RemoteTrack, #[props(default = true)] mix_now: bool
         }
     }));
     let incoming = incoming_of(&session);
+    // On Live, the deck says its tempo and key where the DJ view says how
+    // it plays; and the countdown wears the way in's mark.
+    let id = track.id;
+    let brief = use_resource(move || async move { backend().mix_briefs(vec![id]).await.ok().and_then(|briefs| briefs.into_iter().find(|brief| brief.track_id == id)) });
+    let shape = brief.read().clone().flatten().map(|brief| [brief.bpm.map(|bpm| format!("{} BPM", bpm.round())), brief.camelot].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")).filter(|shape| !shape.is_empty());
+    let way = super::live::gap_level(session.gap(session.index)).0;
     let how = match session.streamed(session.index) {
         Some(_) if session.mixed(session.index).is_some() => {
             let group = session.mixed(session.index).map(|mixed| mixed.group);
@@ -492,9 +500,13 @@ pub(super) fn NowDeck(track: RemoteTrack, #[props(default = true)] mix_now: bool
                 div { class: "dj-now-text",
                     span { class: "card-label", "now" }
                     span { class: "title ellipsis", "{track.title}" }
-                    span { class: "muted ellipsis", "{track.artist} · {how}" }
+                    if mix_now {
+                        span { class: "muted ellipsis", "{track.artist} · {how}" }
+                    } else {
+                        span { class: "muted ellipsis", {match &shape { Some(shape) => format!("{} · {shape}", track.artist), None => track.artist.clone() }} }
+                    }
                 }
-                Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.clone().map(|next| next.title) }
+                Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.clone().map(|next| next.title), way }
                 if mix_now {
                     for next_id in std::iter::once(next.as_ref().map_or(0, |next| next.id)) {
                         MixNow { key: "{next_id}", from: track.id }
@@ -522,7 +534,7 @@ pub(super) fn NowDeck(track: RemoteTrack, #[props(default = true)] mix_now: bool
 /// its own component so that the position, which moves twice a second,
 /// redraws this and not the deck.
 #[component]
-fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Element {
+fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>, #[props(default)] way: Option<Level>) -> Element {
     let player = use_context::<Player>();
     let position = player.position.read().0;
     let line = countdown(&out, position, length, next.is_none());
@@ -543,7 +555,10 @@ fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Elemen
                 }
             }
             if let Some(next) = next {
-                span { class: "muted ellipsis", "then {next}" }
+                span { class: format!("muted ellipsis live-way {}", way.map_or("unknown", super::mix_next::level_words)),
+                    span { class: "live-way-mark" }
+                    {match way { Some(level) => format!("then {next}, {}", super::mix_next::level_words(level)), None => format!("then {next}") }}
+                }
             }
         }
     }

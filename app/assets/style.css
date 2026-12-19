@@ -22,6 +22,11 @@
   --path-a: #9fd49a;
   --path-b: #ff5a4e;
   --danger: #ff5a4e;
+  /* The chart's own shades: a plate's edge, a tray under a card, a star. */
+  --neatline: #2c3a78;
+  --tray: #0f1730;
+  --tray-edge: #1f2a56;
+  --star: #c9d0e6;
   --font: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
@@ -2267,7 +2272,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   pointer-events: none;
 }
 .mix-wave-tag.swap { top: auto; bottom: 3px; color: var(--path-a); }
-.mix-wave-tag.came { color: #9ece6a; }
+.mix-wave-tag.came { color: var(--path-a); }
 .mix-wave-legend i.mix-in { height: 8px; background: rgba(159, 212, 154, 0.5); }
 .mix-wave-legend i.mix-out { height: 8px; background: rgba(169, 197, 255, 0.5); }
 .mix-wave-legend i.swap { background: var(--path-a); }
@@ -2741,7 +2746,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-strip-now { stroke: var(--text); stroke-width: 2; }
 .live .prep-scroll { min-height: 64px; }
 .live-focus { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.live .live-focus > .dj-now:first-child { padding: 28px; border: 1px solid #2c3a78; border-radius: 14px; gap: 18px; }
+.live .live-focus > .dj-now:first-child { padding: 28px; border: 1px solid var(--neatline); border-radius: 14px; gap: 18px; }
 .live .live-focus > .dj-now:first-child .dj-now-head { align-items: center; gap: 28px; }
 .live .live-focus > .dj-now:first-child .dj-now-cover { width: 168px; height: 168px; border-radius: 10px; }
 .live .live-focus > .dj-now:first-child .dj-now-text { gap: 6px; }
@@ -2750,13 +2755,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live .live-focus > .dj-now:first-child .dj-countdown { max-width: none; gap: 6px; }
 .live .live-focus > .dj-now:first-child .dj-countdown-time { font-size: 88px; font-weight: 700; line-height: 1; color: var(--amber); }
 .live .live-focus > .dj-now:first-child .dj-countdown .muted { font-size: 15px; }
-.live .live-next { background: #0f1730; border: 1px solid #1f2a56; padding: 16px 22px; }
+.live .live-next { background: var(--tray); border: 1px solid var(--tray-edge); padding: 16px 22px; }
 .live .live-next .dj-now-cover { width: 48px; height: 48px; }
 .live .live-next .dj-now-text .title { font-size: 22px; font-weight: 700; }
 .live-ways { display: flex; flex-wrap: wrap; gap: 18px; font-size: 15px; }
 .live-way { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
 .live-way-mark { width: 14px; height: 14px; flex: none; }
-.live-way.smooth .live-way-mark { height: 2px; background: #c9d0e6; }
+.live-way.smooth .live-way-mark { height: 2px; background: var(--star); }
 .live-way.ok { color: var(--amber); }
 .live-way.ok .live-way-mark { height: 0; border-top: 2px dashed var(--amber); }
 .live-way.risky { color: var(--danger); }
@@ -2790,3 +2795,26 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .live .live-focus > .dj-now:first-child .mix-wave-legend { display: none; }
   .live .live-focus > .dj-now:first-child .mix-wave { height: 64px; }
 }
+
+/* Live after review: no labels over the titles, the wave quiet, the
+   request in the tray, the clock along the strip, room for the map button. */
+.live .live-focus .dj-now .card-label { display: none; }
+.live .live-focus > .dj-now:first-child .mix-wave-legend { display: none; }
+.live .live-focus > .dj-now:first-child .mix-wave text { display: none; }
+.live .live-focus .dj-countdown .live-way { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
+.live .live-next { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 18px; }
+.live .live-next .dj-now-head { grid-column: 1 / -1; }
+.live .live-next .live-ways { grid-column: 1; }
+.live .live-request { grid-column: 2; justify-self: end; }
+.live-state { display: inline-flex; align-items: center; gap: 6px; }
+.live-state .icon { width: 16px; height: 16px; }
+.night-strip-tick { stroke: var(--amber); opacity: .6; }
+.night-strip-clock { fill: var(--amber); font-size: 10px; }
+@media (max-width: 900px) {
+  .live { padding-bottom: 96px; }
+  .live .live-focus .dj-countdown .live-way { justify-content: flex-start; }
+  .live .live-next { grid-template-columns: minmax(0, 1fr); }
+  .live .live-request { grid-column: 1; justify-self: stretch; }
+}
+.live .live-focus > .dj-now:first-child .mix-wave-tag.came, .live .live-focus > .dj-now:first-child .mix-wave-tag.swap { display: none; }
+.live .live-state { flex-direction: row; white-space: nowrap; }

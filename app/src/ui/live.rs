@@ -407,6 +407,10 @@ fn StartHere(id: i64, idle: bool) -> Element {
     }
 }
 
+/// Whether *Take a request…*'s search is open: the button is in the next
+/// track's tray, the search under it with the other controls.
+static REQUESTING: GlobalSignal<bool> = Signal::global(|| false);
+
 /// How long *Stop set* waits for its second press.
 const STOP_ARMED: std::time::Duration = std::time::Duration::from_secs(4);
 
@@ -509,7 +513,7 @@ fn NextDeck(track: RemoteTrack) -> Element {
         .filter(|seen| session.streamed(session.index).is_some_and(|streamed| streamed.render.key == seen.key))
         .map(|seen| seen.rendered);
     let (state, class) = match next_state(&session, rendered) {
-        NextState::Ready => ("\u{2713} ready".to_string(), "ready"),
+        NextState::Ready => ("ready".to_string(), "ready"),
         NextState::Rendering => ("rendering\u{2026}".to_string(), "rendering"),
         NextState::Mixed => ("mixed".to_string(), "mixed"),
         NextState::Cuts(why) => (format!("cuts: {why}"), "cuts"),
@@ -533,7 +537,12 @@ fn NextDeck(track: RemoteTrack) -> Element {
                         span { class: "muted", "{shape}" }
                     }
                 }
-                span { class: "live-state {class}", "{state}" }
+                span { class: "live-state {class}",
+                    if class == "ready" {
+                        {super::icons::check()}
+                    }
+                    "{state}"
+                }
             }
             div { class: "live-ways",
                 for (side, level) in [("in", way_in), ("out", way_out)] {
@@ -545,6 +554,12 @@ fn NextDeck(track: RemoteTrack) -> Element {
                         }}
                     }
                 }
+            }
+            // The one filled action, where the eye already is.
+            button {
+                class: if REQUESTING() { "live-btn on live-request" } else { "live-btn primary live-request" },
+                onclick: move |_| *REQUESTING.write() = !REQUESTING(),
+                "Take a request\u{2026}"
             }
         }
     }
@@ -612,7 +627,6 @@ fn LiveControls() -> Element {
     let steer = *player.steer.read();
     let undo = player.undo.read().clone();
     let undone = use_undone(player);
-    let mut requesting = use_signal(|| false);
     let mut said = use_signal(|| None::<Result<String, String>>);
     let mut asking = use_signal(|| false);
     // Sent from here, not from the search: closed while it is asked, the
@@ -623,7 +637,7 @@ fn LiveControls() -> Element {
             let now = local_seconds().await;
             said.set(Some(request(player, track, now).await));
             asking.set(false);
-            requesting.set(false);
+            *REQUESTING.write() = false;
         });
     };
     let session = player.session();
@@ -653,11 +667,6 @@ fn LiveControls() -> Element {
                     MixNow { key: "{next_id}", from, said: true }
                 }
             }
-            button {
-                class: if requesting() { "live-btn on" } else { "live-btn primary" },
-                onclick: move |_| requesting.toggle(),
-                "Take a request\u{2026}"
-            }
             if let Some(label) = undo {
                 button {
                     class: "live-btn",
@@ -671,7 +680,7 @@ fn LiveControls() -> Element {
         if let Some((_, words)) = undone() {
             p { class: "muted live-said", "{words}" }
         }
-        if requesting() {
+        if REQUESTING() {
             Request { asking, ask }
         }
         match said() {

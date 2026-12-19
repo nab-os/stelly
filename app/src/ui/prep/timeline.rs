@@ -655,7 +655,7 @@ pub(crate) fn NightStrip(doc: SetDoc) -> Element {
             let along = track.duration.filter(|length| *length > 0).map_or(0.0, |length| (position / length as f64).clamp(0.0, 1.0) as f32);
             Some(block.x + block.w * along)
         });
-    let y = |block: &Block| STRIP_H - 8.0 - (block.h / ENERGY_H).clamp(0.0, 1.0) * (STRIP_H - 18.0);
+    let y = |block: &Block| STRIP_H - 18.0 - (block.h / ENERGY_H).clamp(0.0, 1.0) * (STRIP_H - 28.0);
     let at = |block: &Block| (block.x + block.w / 2.0, y(block), 1.5 + 4.0 * (block.h / ENERGY_H).clamp(0.0, 1.0));
     let now = heard.or(night.now_x);
     let played = move |x: f32| now.is_some_and(|now| x < now);
@@ -684,6 +684,11 @@ pub(crate) fn NightStrip(doc: SetDoc) -> Element {
                         let class = format!("{}{}", block_class(block.known, gone, block.mine, false).replace("prep-block", "prep-star"), if played(x) { " played" } else { "" });
                         rsx! { circle { key: "{block.track}", class, cx: "{x}", cy: "{cy}", r: "{r}" } }
                     }
+                }
+                // The clock along its edge, as an atlas labels its neatline.
+                for tick in laid.ticks.iter() {
+                    line { class: "night-strip-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{STRIP_H - 14.0}", y2: "{STRIP_H - 10.0}" }
+                    text { class: "night-strip-clock", x: "{tick.x + 2.0}", y: "{STRIP_H - 2.0}", "{tick.label}" }
                 }
                 if let Some(x) = now {
                     line { class: "night-strip-now", x1: "{x}", x2: "{x}", y1: "2", y2: "{STRIP_H - 2.0}" }
