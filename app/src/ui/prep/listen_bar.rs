@@ -146,16 +146,19 @@ pub fn with_skipped(unplayable: &[i64], skipped: &[i64]) -> Vec<i64> {
     marked
 }
 
+/// How long, in the set's seconds past the run a skipped track lay in,
+/// the bar still says it was skipped.
+const SKIP_SAID: f64 = 60.0;
+
 /// Whether the bar still says listening skipped `track`: while the
-/// playhead is in the run it lay in, or the one after, where listening
-/// went on; always while the runs are not known. The night's hatching
-/// keeps the mark after.
+/// playhead is in the run it lay in, or just past it, where listening went
+/// on; always while the runs are not known. The night's hatching keeps the
+/// mark after.
 fn skip_fresh(listen: &Listen, track: i64) -> bool {
     let Some(renders) = listen.renders.as_ref() else { return true };
     let runs = &renders.runs;
-    let Some(run) = runs.iter().position(|run| run.tracks.contains(&track)) else { return false };
-    let to = runs.get(run + 1).unwrap_or(&runs[run]).to;
-    (runs[run].from..to).contains(&listen.second)
+    let Some(run) = runs.iter().find(|run| run.tracks.contains(&track)) else { return false };
+    (run.from..run.to + SKIP_SAID).contains(&listen.second)
 }
 
 /// Where "skip ahead" goes from a wait for a render: in *whole night*, the
@@ -475,6 +478,7 @@ mod tests {
         };
         let titles = HashMap::new();
         assert_eq!(where_words(&at(420.0), &doc, &titles, &[]), "23:07 · skipped track 2: gone", "just after, in the run listening went on in");
+        assert_eq!(where_words(&at(470.0), &doc, &titles, &[]), "23:07", "a minute on, the bar says what plays again");
         assert_eq!(where_words(&at(650.0), &doc, &titles, &[]), "23:10", "a run further on: the bar says what plays");
     }
 
