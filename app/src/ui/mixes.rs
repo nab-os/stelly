@@ -236,7 +236,7 @@ pub(super) fn LibraryChips(#[props(default)] sets: bool) -> Element {
                 }
                 button { class: "chip", onclick: move |_| library.go(View::Playlists), "playlists" }
                 button { class: if sets { "chip" } else { "chip active" }, onclick: move |_| library.go(View::Mixes), "mixes" }
-                button { class: if sets { "chip active" } else { "chip" }, onclick: move |_| library.go(View::Sets), "Sets" }
+                button { class: if sets { "chip active" } else { "chip" }, onclick: move |_| library.go(View::Sets), "sets" }
             }
         }
     }

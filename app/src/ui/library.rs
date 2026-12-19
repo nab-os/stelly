@@ -1864,7 +1864,7 @@ fn BrowseScreen() -> Element {
                         class: if view.is_sets() { "chip active" } else { "chip" },
                         title: "the sets you planned, and the mixes you saved",
                         onclick: move |_| library.go(View::Sets),
-                        "Sets"
+                        "sets"
                     }
                 }
                 if searching {
@@ -1899,48 +1899,48 @@ fn BrowseScreen() -> Element {
             div { class: "actions",
                 if any_tracks {
                     button {
-                        class: "chip",
+                        class: "primary",
                         onclick: move |_| {
                             let queue = library.shelf.peek().visible_tracks(&blocklist);
                             play_list(player, queue, 0);
                         },
-                        "play all"
+                        "Play all"
                     }
                     button {
-                        class: "chip",
+                        class: "",
                         onclick: move |_| {
                             let queue = library.shelf.peek().visible_tracks(&blocklist);
                             play_next(player, queue);
                         },
-                        "next"
+                        "Play next"
                     }
                     button {
-                        class: "chip",
+                        class: "",
                         onclick: move |_| {
                             let queue = library.shelf.peek().visible_tracks(&blocklist);
                             enqueue(player, queue);
                         },
-                        "queue"
+                        "Add to queue"
                     }
                 }
                 // Home is what you know: the way out of it starts here, and
                 // so does staying inside it.
                 if home {
                     button {
-                        class: "chip",
+                        class: "",
                         title: "a walk from what you like and play to somewhere next to it you haven't been",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.explore(),
                         {icons::excursion()}
-                        "somewhere new"
+                        "Somewhere new"
                     }
                     button {
-                        class: "chip",
+                        class: "",
                         title: "a radio that keeps to the tracks you like and those of the albums you like, from one of your newest likes",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.favourites_radio(),
                         {icons::heart(true)}
-                        "favourites radio"
+                        "Favourites radio"
                     }
                 }
             }
@@ -2258,6 +2258,18 @@ fn MixedRows() -> Element {
                     }
                     if grid {
                         {space_mark(local.0.read().contains(&track.id))}
+                        // Play it now, from here in what is shown, without
+                        // opening it: the menu's *Play now*, one click away.
+                        button {
+                            class: "tile-play",
+                            title: "play now",
+                            onclick: move |event: Event<MouseData>| {
+                                event.stop_propagation();
+                                let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                super::player::play_list(player, queue, index);
+                            },
+                            {super::icons::play()}
+                        }
                         span { class: "title", "{track.title}" }
                         {artist_link(library, track.artist_id, track.artist.clone(), "artist")}
                     } else {

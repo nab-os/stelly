@@ -2829,3 +2829,30 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .live .live-request { grid-row: 2; }
   .live .live-next .live-ways { grid-row: 3; }
 }
+
+/* ---------------------------------------------------------- library polish
+   The kinds one segmented choice, the actions rectangles, a play button on
+   a track's cover, the "in your space" mark quiet: the accent means chosen. */
+.toolbar .filters { display: inline-flex; flex-wrap: wrap; gap: 2px; padding: 2px; border-radius: 8px; background: var(--row); }
+.toolbar .filters .chip { background: transparent; border-radius: 6px; padding: 5px 12px; font-size: 12px; color: var(--muted); }
+.toolbar .filters .chip:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
+.toolbar .filters .chip.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.toolbar .actions button { font-size: 13px; padding: 6px 12px; }
+.tile .space-mark { width: 6px; height: 6px; background: var(--star); opacity: .8; box-shadow: 0 0 0 2px var(--bg); }
+.tile .cover:not([src]), .tile .cover.empty { background: var(--row); }
+.tile-play {
+  position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; padding: 0;
+  display: grid; place-items: center; border-radius: 8px;
+  background: rgba(11, 17, 36, 0.35);
+  opacity: 0; transition: opacity 120ms ease;
+}
+.tile-play:hover:not(:disabled) { background: rgba(11, 17, 36, 0.45); }
+.tile-play .icon { width: 46px; height: 46px; padding: 13px; box-sizing: border-box; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
+@media (hover: hover) and (pointer: fine) {
+  .tile:hover .tile-play, .tile-play:focus-visible { opacity: 1; }
+}
+@media (hover: none) {
+  .tile-play { opacity: 1; background: none; place-items: end start; padding: 8px; }
+  .tile-play .icon { width: 36px; height: 36px; padding: 10px; }
+}
+@media (prefers-reduced-motion: reduce) { .tile-play { transition: none; } }
