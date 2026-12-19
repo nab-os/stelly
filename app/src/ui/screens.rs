@@ -6,9 +6,8 @@
 //! it, a radio, its neighbours, a path to it or a drift away from it, which
 //! lands in the queue as a section of its own.
 
-use super::generate::{Generator, Mode, PathEnd};
+use super::generate::{Generator, Mode};
 use super::pipeline::queued_label;
-use super::side::title_for;
 use super::icons;
 use super::library::{ArtistRows, Library, TracksView, View, ViewToggle};
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
@@ -156,45 +155,6 @@ fn AddOrBadge(
                 });
             },
             if held == Held::Some { "Add the rest to space" } else { "Add to space" }
-        }
-    }
-}
-
-/// The two path ends, green for where it starts and red for where it goes.
-/// Disabled for a track the space does not hold: it has no coordinates to
-/// walk from or to.
-#[component]
-pub(crate) fn PathButtons(track: RemoteTrack, enabled: bool, compact: bool) -> Element {
-    let generator = use_context::<Generator>();
-    let track_id = track.id;
-    if enabled {
-        // So the panel can name the end even with the server out of reach.
-        super::glimpse(&track);
-    }
-    let from = *generator.from.read();
-    let to = *generator.to.read();
-    let why = if enabled { "" } else { ", only for tracks in your space" };
-
-    rsx! {
-        button {
-            class: if from == Some(track_id) { "path-end a set" } else { "path-end a" },
-            disabled: !enabled,
-            title: "start a path here{why}",
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                generator.set_path_end(PathEnd::A, track_id);
-            },
-            if compact { "A" } else { "Path A" }
-        }
-        button {
-            class: if to == Some(track_id) { "path-end b set" } else { "path-end b" },
-            disabled: !enabled,
-            title: "end a path here{why}",
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                generator.set_path_end(PathEnd::B, track_id);
-            },
-            if compact { "B" } else { "Path B" }
         }
     }
 }
@@ -452,7 +412,7 @@ fn energy_words(energy: f32) -> &'static str {
 enum Intent {
     /// The radios and the neighbours.
     Like,
-    /// A drift towards words, somewhere new, a path.
+    /// A drift towards words, or somewhere new.
     Somewhere,
     /// A mix, or a wave.
     Mix,
@@ -470,7 +430,7 @@ impl Intent {
     fn hint(self) -> &'static str {
         match self {
             Intent::Like => "radios and neighbours from this track",
-            Intent::Somewhere => "away from this track: towards words, somewhere new, or to another track",
+            Intent::Somewhere => "away from this track: towards words, or somewhere new",
             Intent::Mix => "a mix or a wave from this track, played as one stream",
         }
     }
@@ -508,7 +468,6 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let mut sounds_like = use_signal(String::new);
 
     let id = track.id;
-    let from = *generator.from.read();
     let busy = *generator.busy.read();
     let steer = generator.can_steer();
     let drifting = *generator.drift_for.read() == Some(id);
@@ -593,57 +552,12 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                                         }
                                     }
                                 }
-                                // A path is two tracks apart: started here,
-                                // walked to from another track's page.
-                                if intent == Intent::Somewhere && from.is_none() {
-                                    button {
-                                        class: "split-item",
-                                        onclick: move |_| {
-                                            open_intent.set(None);
-                                            generator.start_path(id);
-                                        },
-                                        {icons::path()}
-                                        span { class: "split-text",
-                                            span { class: "title", "A path from here…" }
-                                            span { class: "muted", "Then open another track and pick “Path to here”" }
-                                        }
-                                    }
-                                }
                                 div { class: "split-foot muted",
                                     "{generator.count} tracks, after what is playing · change in settings"
                                 }
                             }
                         }
                     }
-                }
-
-                // A path is two tracks apart: its start set on one page, then
-                // walked to from another.
-                match from {
-                    Some(a) if a != id => rsx! {
-                        button {
-                            class: "path-to",
-                            disabled: locked || busy,
-                            title: "walk from {title_for(a)} to this track{why}",
-                            onclick: move |_| {
-                                selection.set(Some(id));
-                                generator.set_path_end(PathEnd::B, id);
-                            },
-                            {icons::path()}
-                            "Path to here"
-                        }
-                    },
-                    Some(_) => rsx! {
-                        button {
-                            class: "path-to set",
-                            title: "this track starts the path; open another and pick “Path to here”. Click to cancel.",
-                            onclick: move |_| generator.cancel_path(),
-                            {icons::path()}
-                            "Path starts here ×"
-                        }
-                    },
-                    // Started from Take me somewhere.
-                    None => rsx! {},
                 }
 
                 span { class: "spacer" }
@@ -1203,11 +1117,6 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                     {icons::play()}
                                 }
                                 super::working::AddToWorking { track: track.id, title: track.title.clone(), enabled: local_ids.contains(&track.id) }
-                                PathButtons {
-                                    track: track.clone(),
-                                    enabled: local_ids.contains(&track.id),
-                                    compact: true,
-                                }
                             }
                             {menu_button(menu, MenuTarget::ShelfTrack(index))}
                         }

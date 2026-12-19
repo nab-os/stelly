@@ -64,7 +64,6 @@ pub use pipeline::Pipeline;
 pub use player::{use_session, use_transport, Player, PlayerBar};
 pub use queue::QueueView;
 pub use release::{ReleaseNotice, Releases};
-pub use side::PathPill;
 
 use dioxus::prelude::*;
 use crate::api::{BlockedArtist, Device, SpaceIndex, SpaceInfo, TrackMeta};

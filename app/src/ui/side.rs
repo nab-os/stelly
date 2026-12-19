@@ -282,31 +282,3 @@ pub fn GenerateRow() -> Element {
     }
 }
 
-/// A path half-built: its start is set and its end is whichever track's
-/// page "Path to here" is pressed on next. Above the player, so it follows
-/// you from page to page while you look for that track.
-#[component]
-pub fn PathPill() -> Element {
-    let generator = use_context::<Generator>();
-
-    let (Some(from), None) = (*generator.from.read(), *generator.to.read()) else {
-        return rsx! {};
-    };
-
-    rsx! {
-        div { class: "path-pill",
-            span { class: "path-end a set", "A" }
-            span { class: "ellipsis",
-                "Path from "
-                strong { {label_for(Some(from))} }
-                ". Open a track and pick “Path to here”."
-            }
-            button {
-                class: "chip",
-                title: "cancel this path",
-                onclick: move |_| generator.cancel_path(),
-                "×"
-            }
-        }
-    }
-}

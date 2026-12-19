@@ -8,7 +8,7 @@ use crate::backend::{self, backend};
 use crate::catalogue::RemoteTrack;
 use crate::ui::{
     icons, Blocklist, ContextMenu, ContextMenuView, Crawler, Family, Generator,
-    Library, LocalIds, MainScreen, MapView, Me, PathPill, Provider, Pipeline, Player, PlayerBar, QueueView,
+    Library, LocalIds, MainScreen, MapView, Me, Provider, Pipeline, Player, PlayerBar, QueueView,
     ReleaseNotice, Releases, Search, Selection, Space, SpaceMatches, SpaceReach, SpaceRow, TitleBar,
     View, Weights,
 };
@@ -1179,8 +1179,6 @@ fn Shell() -> Element {
                 QueueView {}
             }
 
-            // A path's start, while its end is looked for page to page.
-            PathPill {}
 
             PlayerBar {}
             crate::ui::nav::TabBar {}

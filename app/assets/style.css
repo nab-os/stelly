@@ -988,13 +988,9 @@ button.adding:disabled {
 .split-text .muted { font-size: 12px; }
 .split-foot { padding: 6px 8px 2px; border-top: 1px solid var(--row); font-size: 11px; }
 
-.path-to { gap: 6px; }
-.path-to .icon { color: var(--path-a); }
-.path-to.set { color: var(--path-a); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--path-a) 55%, transparent); }
 
 .start-box.locked .split-main,
 .start-box.locked .split-more,
-.start-box.locked .path-to { color: var(--muted); }
 .start-box.locked .icon { color: inherit; }
 
 /* A track not analysed for mixing yet: where it stands, and the button to
@@ -1084,33 +1080,13 @@ button.adding:disabled {
 .bio p { margin: 0 0 8px; }
 .bio-toggle { align-self: flex-start; margin-top: -8px; }
 
-/* Green A, red B: where a path starts and where it goes. Outlined until the
-   track is that end, filled once it is. */
-.path-end { font-weight: 700; background: transparent; }
-.path-end.a { color: var(--path-a); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--path-a) 55%, transparent); }
-.path-end.b { color: var(--path-b); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent); }
-.path-end.a:hover:not(:disabled) { background: color-mix(in srgb, var(--path-a) 15%, transparent); }
-.path-end.b:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 15%, transparent); }
-.path-end.a.set { background: var(--path-a); color: var(--on-accent); }
-.path-end.b.set { background: var(--path-b); color: var(--on-accent); }
-span.path-end {
-  display: inline-grid;
-  place-items: center;
-  width: 22px;
-  height: 22px;
-  border-radius: 50%;
-  font-size: 11px;
-  flex: none;
-}
-
-/* An album's tracklist: play, A, B on every row. */
+/* An album's tracklist: play and + on every row. */
 .album-tracks .row { padding: 4px 7px; }
 .album-tracks .title .muted { font-size: 12px; }
 /* Tempo and key, lined up down the list. */
 .mix-brief { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }
 .row-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .row-actions .icon-btn .icon { width: 14px; height: 14px; }
-.row-actions .path-end { width: 28px; height: 28px; padding: 0; border-radius: 50%; font-size: 12px; }
 @media (hover: hover) and (pointer: fine) {
   .album-tracks .row-actions { opacity: 0.5; }
   .album-tracks .row:hover .row-actions { opacity: 1; }
@@ -1156,19 +1132,6 @@ span.path-end {
 }
 .weights-toggle:hover:not(:disabled) { background: transparent; color: var(--text); }
 .weights-disclosure .slider { margin-bottom: 4px; }
-
-/* A path half-built: its start is set, its end is being looked for. */
-.path-pill {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  margin: 8px 12px 0;
-  padding: 6px 8px 6px 10px;
-  background: var(--panel);
-  border-radius: 10px;
-  flex: none;
-}
-.path-pill .ellipsis { flex: 1; min-width: 0; font-size: 12px; }
 
 /* Mood, beside the search box: the same words, played as a sound. */
 .mood-search { gap: 6px; flex: none; }
@@ -2019,7 +1982,6 @@ span.path-end {
   /* Under the queue drawer. */
   .fabs { right: 14px; bottom: 14px; gap: 10px; z-index: 26; }
 
-  .path-pill { margin: 6px 10px 0; }
 
   .start-box { max-width: none; }
   .details { grid-template-columns: minmax(0, 1fr); gap: 20px; }
@@ -2111,7 +2073,6 @@ span.path-end {
   button { padding: 9px 12px; }
   .chip { padding: 7px 10px; font-size: 12px; }
   .icon-btn { width: 38px; height: 38px; padding: 0; }
-  .row-actions .path-end { width: 34px; height: 34px; }
   .album-tracks .row { flex-wrap: wrap; }
   .album-tracks .row .title { flex: 1 1 60%; }
 
@@ -2910,8 +2871,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .hero-actions .hero-hide { margin-left: auto; background: transparent; }
 .hero-actions .hero-hide:hover:not(:disabled) { background: var(--danger); color: var(--on-accent); }
 @media (hover: hover) and (pointer: fine) {
-  .row .path-end:not(.set) { opacity: 0; transition: opacity 120ms ease; }
-  .row:hover .path-end, .row .path-end:focus-visible { opacity: 1; }
 }
 
 /* ---------------------------------------------------------------- settings
@@ -2986,7 +2945,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .album-cols,
 .album-tracks .row {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) 14px 48px 44px 48px 140px 32px;
+  grid-template-columns: 28px minmax(0, 1fr) 14px 48px 44px 48px 72px 32px;
   gap: 8px;
   align-items: center;
 }

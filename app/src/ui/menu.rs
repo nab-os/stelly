@@ -11,7 +11,7 @@
 //! re-reads that list when the item is chosen, and does nothing if the row has
 //! since gone.
 
-use super::generate::{Generator, Mode, PathEnd};
+use super::generate::{Generator, Mode};
 use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
@@ -818,10 +818,6 @@ fn MoreWaysItems(track_id: i64) -> Element {
     let mut selection = use_context::<Selection>().0;
     let mut menu = use_context::<ContextMenu>().0;
 
-    // Path's second end is only worth offering once a first one exists, and
-    // naming A twice is how you get a path from a track to itself.
-    let from = *generator.from.read();
-    let to = *generator.to.read();
     // Whose catalogue an artist radio from this track keeps to, when the
     // space has told us whose it is.
     let by = super::space_row_or_glimpse(track_id)
@@ -887,32 +883,6 @@ fn MoreWaysItems(track_id: i64) -> Element {
                 menu.set(None);
             },
             "Go somewhere new from here"
-        }
-        button {
-            class: "menu-item",
-            disabled: from == Some(track_id),
-            onclick: move |_| {
-                generator.set_path_end(PathEnd::A, track_id);
-                menu.set(None);
-            },
-            if to.is_some() && from != Some(track_id) {
-                "Set as path A, and go"
-            } else {
-                "Set as path A"
-            }
-        }
-        button {
-            class: "menu-item",
-            disabled: to == Some(track_id),
-            onclick: move |_| {
-                generator.set_path_end(PathEnd::B, track_id);
-                menu.set(None);
-            },
-            if from.is_some() && to != Some(track_id) {
-                "Set as path B, and go"
-            } else {
-                "Set as path B"
-            }
         }
         div { class: "menu-group", "Make a mix" }
         button {
