@@ -394,9 +394,9 @@ pub fn PipelineControls() -> Element {
                                     div { class: "step-run",
                                         if stage == Stage::Crawl && crawling {
                                             button {
-                                                class: "chip danger",
+                                                class: "danger",
                                                 onclick: move |_| crawler.request_stop(),
-                                                "stop"
+                                                "Stop"
                                             }
                                         } else if now != StepState::Queued && now != StepState::Running {
                                             button {
@@ -687,10 +687,9 @@ pub fn PipelineLog() -> Element {
                 span { class: "spacer" }
                 if admin {
                     button {
-                        class: "chip",
                         disabled: count == 0,
                         onclick: move |_| pipeline.clear_log(),
-                        "clear"
+                        "Clear"
                     }
                 }
             }

@@ -27,8 +27,10 @@ mod listen_player;
 mod ready;
 pub mod steps;
 mod timeline;
+pub(crate) use timeline::NightStrip;
 pub mod undo;
 
+use crate::ui::icons;
 use super::dj_shape::briefs_of;
 use super::player::Player;
 use crate::api::{MixBrief, SetEditRequest, TrackMeta};
@@ -680,7 +682,7 @@ pub fn Prep() -> Element {
 }
 
 /// What a step showing the open set's night works from, see `use_night`.
-pub(super) struct NightData {
+pub(crate) struct NightData {
     /// The energy and key of the set's tracks and its crate's.
     pub briefs: Vec<MixBrief>,
     /// Their titles and artists, by track.
@@ -718,7 +720,7 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
 /// zoom is chosen, unless the step keeps the `whole_night` in view; with
 /// its summary, the tracks that can't play, and a line at the clock time
 /// while it is the set playing.
-pub(super) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
+pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     // The clock, read now and every half minute after.
@@ -779,7 +781,7 @@ fn opens_on(whole_night: bool, zoom: Zoom, width: f32, bars: &[Bar]) -> Option<Z
 /// The timeline's scroller, which measures the width the night is laid out
 /// to; it fits the whole night when `fit`, else scrolls.
 #[component]
-pub(super) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> Element {
+pub(crate) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> Element {
     let mut width = width;
     rsx! {
         div {
@@ -852,7 +854,7 @@ pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<S
                     let bars = bars.clone();
                     move |_| step(&bars, false)
                 },
-                "‹"
+                span { class: "chev chev-left", {icons::chevron()} }
             }
             if let Some(count) = count {
                 button {
@@ -869,7 +871,7 @@ pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<S
                 class: "chip prep-risky-step",
                 title: "next risky transition",
                 onclick: move |_| step(&bars, true),
-                "›"
+                span { class: "chev chev-right", {icons::chevron()} }
             }
         }
     }
@@ -904,6 +906,9 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
     rsx! {
         div { class: "prep-head",
             h3 { class: "prep-name ellipsis", "{doc.name}" }
+            if let Some(words) = slot_line(&doc, summary.as_ref()) {
+                span { class: "prep-slot", "{words}" }
+            }
             checks::ChecklistRow { summary }
             {children}
             button {
@@ -918,6 +923,18 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
         if let Some(said) = (prepping.said)() {
             p { class: "section-status muted", "{said}" }
         }
+    }
+}
+
+/// The line beside the set's name: its slot and, once known, its size and
+/// length, "21:00–23:00 · 49 tracks · 2 h 05 min".
+fn slot_line(doc: &SetDoc, summary: Option<&SetSummary>) -> Option<String> {
+    let slot = doc.slot.as_ref().map(|slot| crate::ui::sets::slot_words(slot, None));
+    let size = summary.map(crate::ui::sets::size_words);
+    match (slot, size) {
+        (None, None) => None,
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        (Some(slot), Some(size)) => Some(format!("{slot} · {size}")),
     }
 }
 

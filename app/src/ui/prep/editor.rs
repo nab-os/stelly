@@ -191,7 +191,7 @@ pub fn ways_hint(asking: Option<String>, chosen: bool, offered: usize) -> Option
         (Some(asking), _, _) => return Some(asking),
         (None, true, 0 | 1) => return None,
         (None, true, _) => "Each colour is a way to mix them: click one to mix there.",
-        (None, false, 0) => "No way to mix these two: swap one of the tracks, or let it cut.",
+        (None, false, 0) => "No way to mix these two: they cut here. Swap one of the tracks, or call it fine as is.",
         (None, false, _) => "They cut here for now: click a colour to mix them there instead, or swap one of the tracks.",
     };
     Some(words.to_string())
@@ -265,9 +265,12 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
             p { class: "muted prep-editor-note", "{hint}" }
         }
         div { class: "prep-editor-actions",
+            // How the two blend: one of three, a choice, not an action.
+            div { class: "segmented prep-blend",
             for (blend, words) in BLENDS {
                 button {
-                    class: if chosen.as_ref().and_then(|way| way.blend) == Some(blend) { "chip active" } else { "chip" },
+                    // With no way chosen the two cut: cut is lit, as what happens.
+                    class: if chosen.as_ref().and_then(|way| way.blend) == Some(blend) || (chosen.is_none() && blend == Blend::Cut) { "active" } else { "" },
                     disabled: chosen.is_none(),
                     title: if chosen.is_none() { "a cut has no blend: choose a mix point first" } else { "blend the two this way" },
                     onclick: {
@@ -281,29 +284,33 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                     "{words}"
                 }
             }
+            }
             if let Some(way) = chosen.clone() {
                 span { class: "prep-hear", title: "hear the transition, about thirty seconds", Hear { from, way } "hear 30 s" }
             }
             button {
-                class: if swapping() { "chip active" } else { "chip" },
+                class: match (swapping(), level == Level::Risky) {
+                    (true, _) => "on",
+                    (false, true) => "primary",
+                    (false, false) => "",
+                },
                 title: "put another track in its place, one that goes between its neighbours",
                 onclick: move |_| swapping.toggle(),
-                "swap the track…"
+                "Swap the track…"
             }
             if let Some(edit) = fine {
                 button {
-                    class: if called_fine { "chip active" } else { "chip" },
+                    class: if called_fine { "on" } else { "" },
                     title: if called_fine { "called fine as is: not counted as risky. Click to count it again" } else { "it sounds fine to you: stop counting it as risky" },
                     onclick: move |_| prepping.edit(edit.clone()),
-                    "fine as is"
+                    "Fine as is"
                 }
             }
             if !mine.is_empty() {
                 button {
-                    class: "chip",
                     title: "make it one of your tracks, where it plays and as it mixes: a new build keeps it",
                     onclick: move |_| prepping.edits(mine.clone()),
-                    "make it mine"
+                    "Make it mine"
                 }
             }
         }
@@ -425,7 +432,6 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                     span { class: "muted prep-card-yours", title: "one of your tracks: a new build keeps it", "yours" }
                 } else {
                     button {
-                        class: "chip",
                         title: "make it one of your tracks, where it plays and as it mixes: a new build keeps it",
                         onclick: move |_| {
                             let edits = prepping.doc.peek().as_ref().map(|doc| make_mine(doc, track)).unwrap_or_default();
@@ -433,17 +439,17 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                                 prepping.edits(edits);
                             }
                         },
-                        "make it mine"
+                        "Make it mine"
                     }
                 }
                 button {
-                    class: "chip",
+                    class: "danger",
                     title: "take it out of the set",
                     onclick: move |_| {
                         *super::BLOCK.write() = None;
                         prepping.edit(SetEdit::Remove { track });
                     },
-                    "remove"
+                    "Remove"
                 }
             }
         }
@@ -553,7 +559,7 @@ mod tests {
         assert_eq!(ways_hint(Some("finding other mix points…".into()), true, 0).as_deref(), Some("finding other mix points…"));
         assert_eq!(ways_hint(None, true, 3).as_deref(), Some("Each colour is a way to mix them: click one to mix there."));
         assert_eq!(ways_hint(None, true, 1), None, "the one chosen alone");
-        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: swap one of the tracks, or let it cut."));
+        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: they cut here. Swap one of the tracks, or call it fine as is."));
         assert_eq!(ways_hint(None, false, 2).as_deref(), Some("They cut here for now: click a colour to mix them there instead, or swap one of the tracks."));
     }
 

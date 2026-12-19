@@ -10,6 +10,18 @@ use stelly_core::api::{SetSummary, Unavailable};
 use stelly_core::checklist::{checklist, Check, Item, Mark};
 
 /// The class a check's mark is drawn with.
+/// Which check an item is, for the mark it wears: a ring for risky, a
+/// crosshair for what can't play or render, as on the night.
+pub fn check_class(check: Check) -> &'static str {
+    match check {
+        Check::Fits => "check-fits",
+        Check::Risky => "check-risky",
+        Check::CantPlay => "check-cant-play",
+        Check::Rendered => "check-rendered",
+        Check::Offline => "check-offline",
+    }
+}
+
 pub fn mark_class(mark: Mark) -> &'static str {
     match mark {
         Mark::Done => "done",
@@ -80,7 +92,7 @@ pub fn Dots(summary: SetSummary) -> Element {
     rsx! {
         span { class: "check-dots",
             for item in checklist(&summary) {
-                span { class: "check-dot {mark_class(item.mark)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
+                span { class: "check-dot {mark_class(item.mark)} {check_class(item.check)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
             }
         }
     }
@@ -110,7 +122,7 @@ pub(super) fn ChecklistRow(summary: Option<SetSummary>) -> Element {
                     };
                     rsx! {
                         button {
-                            class: "checklist-item {mark_class(item.mark)}",
+                            class: "checklist-item {mark_class(item.mark)} {check_class(item.check)}",
                             disabled: step.is_none(),
                             title: "{title}",
                             onclick: move |_| {

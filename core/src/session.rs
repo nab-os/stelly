@@ -2929,6 +2929,22 @@ mod tests {
     }
 
     #[test]
+    fn stopping_the_playing_group_goes_on_to_what_follows() {
+        // What the queue card's Stop and Remove do on the segment playing:
+        // its rows to come out, then on to the next segment, so nothing of
+        // it is left to come and it folds into what has played.
+        let mut session = Session::default();
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: None });
+        let group = session.groups[0].id;
+        apply(&mut session, Op::DropGroup { group });
+        apply(&mut session, Op::SkipGroup { group });
+        assert_eq!(ids(&session), vec![1, 2, 4, 5]);
+        assert_eq!(session.current().map(|t| t.id), Some(4));
+        assert_eq!(runs(&session), vec![vec![1, 2]], "only what has played is left of it");
+    }
+
+    #[test]
     fn a_group_whose_rows_all_left_is_forgotten() {
         let mut session = loaded(&[1], 0);
         apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: Some(album("a")) });

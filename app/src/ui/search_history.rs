@@ -84,10 +84,10 @@ pub(crate) fn SearchHistory() -> Element {
                 span { class: "spacer" }
                 if !confirming() {
                     button {
-                        class: "chip danger",
+                        class: "danger",
                         title: "forget every recent search",
                         onclick: move |_| confirming.set(true),
-                        "clear all"
+                        "Clear all"
                     }
                 }
             }

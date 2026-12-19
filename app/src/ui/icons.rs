@@ -277,6 +277,15 @@ pub fn mix() -> Element {
     })
 }
 
+/// A record, its label and a groove: your sets, the top bar's way to them.
+pub fn record() -> Element {
+    stroked(rsx! {
+        circle { cx: "12", cy: "12", r: "9" }
+        circle { cx: "12", cy: "12", r: "2.5" }
+        path { d: "M12 5.5a6.5 6.5 0 0 1 6.5 6.5" }
+    })
+}
+
 /// Hop to the nearest, then the nearest from there, with nowhere in
 /// particular to end.
 pub fn radio() -> Element {

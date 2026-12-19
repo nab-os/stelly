@@ -155,7 +155,7 @@ fn AddOrBadge(
                     }
                 });
             },
-            if held == Held::Some { "Add the rest" } else { "Add to space" }
+            if held == Held::Some { "Add the rest to space" } else { "Add to space" }
         }
     }
 }
@@ -270,19 +270,44 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
         }
     });
 
-    let quality = if track.hires { "hi-res available" } else { "CD quality" };
     let credits = by_role(track.performers.as_deref().unwrap_or_default());
 
+    // The few numbers a DJ decides on, as chips over the rest: the whole
+    // track's tempo and key once analysed, the space's tempo before.
+    let tempo = mixed
+        .as_ref()
+        .and_then(|m| m.bpm)
+        .or_else(|| meta.as_ref().and_then(|m| m.bpm).map(f64::from))
+        .map(|bpm| format!("{bpm:.0} BPM"));
+    let key = mixed.as_ref().and_then(|m| match (&m.camelot, &m.key) {
+        (Some(camelot), Some(key)) => Some(format!("{camelot} · {key}")),
+        (Some(camelot), None) => Some(camelot.clone()),
+        (None, key) => key.clone(),
+    });
+    let length = track.duration.filter(|d| *d > 0).map(clock);
+    // Its energy among the space's tracks, once analysed for mixing.
+    let energy_id = track.id;
+    let energy = use_resource(move || async move {
+        backend().mix_briefs(vec![energy_id]).await.ok()?.into_iter().find_map(|brief| brief.energy)
+    });
+    let energy = energy.read().flatten();
+    let chips: Vec<String> = [tempo, key, length, Some(if track.hires { "hi-res" } else { "CD quality" }.to_string())]
+        .into_iter()
+        .flatten()
+        .collect();
+
     rsx! {
-        div { class: "page",
-            div { class: "hero",
+        div { class: "page page-split",
+            // Cover, names and what to do with it, kept in view while the
+            // rest scrolls past.
+            aside { class: "page-side",
                 // Dragged by its cover onto the queue, see `mix_drag`.
                 div {
                     class: "hero-drag",
                     "data-mix-drag": "",
                     "data-track": "{track.id}",
                     title: "drag it into the queue",
-                    Cover { url: track.image.clone(), class: "hero-art eager" }
+                    Cover { url: track.image.clone(), class: "hero-art split-art eager" }
                 }
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{track.title}" }
@@ -333,62 +358,86 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                 }
             }
 
-            div { class: "details",
-                dl { class: "facts",
-                    {fact("Released", track.released.clone())}
-                    {fact("Duration", track.duration.filter(|d| *d > 0).map(clock))}
-                    {fact("Genre", meta.as_ref().map(|m| m.genre.clone()))}
-                    {fact("Tempo", mixed.as_ref().and_then(|m| m.bpm).or_else(|| meta.as_ref().and_then(|m| m.bpm).map(f64::from)).map(|bpm| format!("{bpm:.0} bpm")))}
-                    {fact("Key", mixed.as_ref().and_then(|m| Some(format!("{} · {}", m.key.as_ref()?, m.camelot.as_ref()?))))}
-                    {fact("Quality", Some(quality.to_string()))}
-                    {fact("Streamable", Some(if track.streamable { "yes" } else { "not here" }.to_string()))}
-                    if !in_space {
-                        div { class: "fact",
-                            dt { "In your space" }
-                            dd { class: "no", "no" }
+            div { class: "page-main",
+                div { class: "track-chips",
+                    for chip in chips {
+                        span { key: "{chip}", class: "track-chip", "{chip}" }
+                    }
+                    if let Some(energy) = energy {
+                        span {
+                            class: "track-chip",
+                            title: "more energy than {(energy * 100.0).round()}% of your space",
+                            "{energy_words(energy)} energy"
                         }
                     }
-                    {fact("Crawl distance", meta.as_ref().map(|m| format!("{} hops from a like", m.seed_distance)))}
-                    {fact("On the map", meta.as_ref().and_then(|m| Some(format!("{:.2}, {:.2}", m.x?, m.y?))))}
-                    {fact("ISRC", track.isrc.clone().or_else(|| meta.as_ref().and_then(|m| m.isrc.clone())))}
-                    {fact("Track id", Some(track.id.to_string()))}
-                    {fact("Album id", track.album_id.clone())}
+                    if !in_space {
+                        span { class: "track-chip off", "not in your space" }
+                    }
+                    if !track.streamable {
+                        span { class: "track-chip off", "not streamable here" }
+                    }
                 }
 
-                div { class: "credits-col",
-                    if !credits.is_empty() {
-                        h3 { class: "shelf-head", "Credits" }
-                        dl { class: "credits",
-                            for (role, who) in credits {
-                                div { key: "{role}", class: "fact",
-                                    dt { "{role}" }
-                                    dd { "{who}" }
+                ForMixing { track_id: track.id, mix }
+
+                if in_space && generator.can_steer() {
+                    Described { key: "{track.id}", track_id: track.id }
+                }
+
+                // Who made it and the catalogue's facts: looked up now and
+                // then, so folded away.
+                details { class: "folded",
+                    summary { "Credits and facts" }
+                    div { class: "details",
+                        dl { class: "facts",
+                            {fact("Released", track.released.clone())}
+                            {fact("Genre", meta.as_ref().map(|m| m.genre.clone()))}
+                            {fact("Crawl distance", meta.as_ref().map(|m| format!("{} hops from a like", m.seed_distance)))}
+                            {fact("On the map", meta.as_ref().and_then(|m| Some(format!("{:.2}, {:.2}", m.x?, m.y?))))}
+                            {fact("ISRC", track.isrc.clone().or_else(|| meta.as_ref().and_then(|m| m.isrc.clone())))}
+                            {fact("Track id", Some(track.id.to_string()))}
+                            {fact("Album id", track.album_id.clone())}
+                        }
+                        div { class: "credits-col",
+                            if !credits.is_empty() {
+                                dl { class: "credits",
+                                    for (role, who) in credits {
+                                        div { key: "{role}", class: "fact",
+                                            dt { "{role}" }
+                                            dd { "{who}" }
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some(artist_id) = track.artist_id.filter(|_| *blocklist.editable.read()) {
+                                button {
+                                    class: "danger page-foot",
+                                    onclick: {
+                                        let name = track.artist.clone();
+                                        move |_| {
+                                            blocklist.block.call((artist_id, name.clone()));
+                                            library.back();
+                                        }
+                                    },
+                                    "Hide {track.artist}"
                                 }
                             }
                         }
                     }
-                    if let Some(artist_id) = track.artist_id.filter(|_| *blocklist.editable.read()) {
-                        button {
-                            class: "danger page-foot",
-                            onclick: {
-                                let name = track.artist.clone();
-                                move |_| {
-                                    blocklist.block.call((artist_id, name.clone()));
-                                    library.back();
-                                }
-                            },
-                            "Hide {track.artist}"
-                        }
-                    }
                 }
             }
-
-            ForMixing { track_id: track.id, mix }
-
-            if in_space && generator.can_steer() {
-                Described { key: "{track.id}", track_id: track.id }
-            }
         }
+    }
+}
+
+/// Where a track's energy sits among the space's, 0 to 1, in a word.
+fn energy_words(energy: f32) -> &'static str {
+    if energy < 0.34 {
+        "Low"
+    } else if energy < 0.67 {
+        "Medium"
+    } else {
+        "High"
     }
 }
 
@@ -637,7 +686,9 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
 /// that came out with the same people are one line ("Composer, lyricist").
 fn by_role(performers: &str) -> Vec<(String, String)> {
     let mut roles: Vec<(String, Vec<String>)> = Vec::new();
-    for credit in performers.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+    // People are split by ";" or, as Qobuz also runs them, by " - "; a
+    // hyphen inside a name has no spaces round it and stays.
+    for credit in performers.split(';').flat_map(|part| part.split(" - ")).map(str::trim).filter(|c| !c.is_empty()) {
         let mut parts = credit.split(',').map(str::trim).filter(|p| !p.is_empty());
         let Some(name) = parts.next() else { continue };
         let mut any = false;
@@ -794,12 +845,6 @@ fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> El
     }
 }
 
-/// "128 · 5A", or whichever of the two there is.
-fn brief_label(brief: &MixBrief) -> String {
-    let bpm = brief.bpm.map(|bpm| format!("{bpm:.0}"));
-    [bpm, brief.camelot.clone()].into_iter().flatten().collect::<Vec<_>>().join(" · ")
-}
-
 fn mix_facts(summary: &MixSummary) -> Element {
     let tempo = summary.bpm.map(|bpm| match (summary.steady, summary.on_grid) {
         (true, _) => format!("{bpm:.1} bpm, on a grid"),
@@ -898,6 +943,8 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
     let status = use_signal(|| None::<String>);
     // A box set runs to hundreds of tracks.
     let window = use_rows();
+    // Running order, or by tempo, key or length to find what mixes.
+    let mut order = use_signal(|| AlbumOrder::Running);
 
     library.ensure_liked_loaded();
     let liked = library.is_liked("album", &album.id);
@@ -924,7 +971,11 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
     let no_tracks = tracks.is_empty();
     let visible = window.shown().min(tracks.len());
     let more = visible < tracks.len();
-    let keys = row_keys(tracks.iter().take(visible).map(|track| track.id));
+    // Each keeps its place in the album, which is what play and the menu
+    // address, however the rows are sorted.
+    let mut rows: Vec<(usize, &RemoteTrack)> = tracks.iter().copied().enumerate().collect();
+    sort_rows(&mut rows, order(), &briefs);
+    let keys = row_keys(rows.iter().take(visible).map(|(_, track)| track.id));
     let loading = *library.loading.read();
     let now_playing = player.current().map(|t| t.id);
     let local_ids = local.0.read().clone();
@@ -962,9 +1013,9 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
     .collect();
 
     rsx! {
-        div { class: "page",
-            div { class: "hero",
-                Cover { url: album.image.clone(), class: "hero-art eager" }
+        div { class: "page page-split",
+            aside { class: "page-side",
+                Cover { url: album.image.clone(), class: "hero-art split-art eager" }
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{album.title}" }
                     {artist_link(library, album.artist_id, album.artist.clone(), "hero-line")}
@@ -1018,15 +1069,29 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                 }
             }
 
-            div { class: "rule" }
-
+            div { class: "page-main",
             if loading {
                 p { class: "muted", "loading…" }
             } else if let Some(message) = library.error.read().clone() {
                 p { class: "muted error", "{message}" }
             } else {
+                div { class: "album-cols", role: "group", "aria-label": "sort the tracks",
+                    for (choice, label, class) in AlbumOrder::COLUMNS {
+                        button {
+                            key: "{label}",
+                            class: if order() == choice { "col {class} on" } else { "col {class}" },
+                            "aria-pressed": "{order() == choice}",
+                            title: if choice == AlbumOrder::Running { "in the album's order" } else { "sort by this, again for the album's order" },
+                            onclick: move |_| {
+                                let now = order();
+                                order.set(if now == choice { AlbumOrder::Running } else { choice });
+                            },
+                            "{label}"
+                        }
+                    }
+                }
                 ol { class: "list album-tracks",
-                    for ((index, track), key) in tracks.iter().copied().enumerate().take(visible).zip(keys) {
+                    for ((index, track), key) in rows.iter().copied().take(visible).zip(keys) {
                         li {
                             key: "{key}",
                             class: if now_playing == Some(track.id) { "row playing" } else { "row" },
@@ -1040,22 +1105,27 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                 event.prevent_default();
                                 open_menu(&mut menu, &event, MenuTarget::ShelfTrack(index));
                             },
+                            span { class: "num muted", "{index + 1}" }
                             span { class: "title",
                                 "{track.title}"
                                 if track.artist != album.artist {
                                     span { class: "muted", " · {track.artist}" }
                                 }
                             }
+                            // Always there, empty when not, so the columns stay put.
                             if local_ids.contains(&track.id) {
                                 span { class: "in-space-dot", title: "in your space", "•" }
+                            } else {
+                                span { class: "in-space-dot" }
                             }
-                            // Empty for a track not analysed, so the column stays put.
-                            span {
-                                class: "muted mix-brief",
-                                title: "tempo and key of the whole track",
-                                {briefs.get(&track.id).map(brief_label).unwrap_or_default()}
+                            // Empty for a track not analysed, so the columns stay put.
+                            span { class: "bpm", title: "tempo of the whole track",
+                                {briefs.get(&track.id).and_then(|b| b.bpm).map(|bpm| format!("{bpm:.0}")).unwrap_or_default()}
                             }
-                            span { class: "muted", "{track.duration_label()}" }
+                            span { class: "key", title: "key, Camelot",
+                                {briefs.get(&track.id).and_then(|b| b.camelot.clone()).unwrap_or_default()}
+                            }
+                            span { class: "time muted", "{track.duration_label()}" }
                             div { class: "row-actions",
                                 button {
                                     class: "icon-btn",
@@ -1071,6 +1141,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                     },
                                     {icons::play()}
                                 }
+                                RowAddToSet { track_id: track.id, enabled: local_ids.contains(&track.id) }
                                 PathButtons {
                                     track: track.clone(),
                                     enabled: local_ids.contains(&track.id),
@@ -1085,7 +1156,106 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                     MoreRows { key: "{visible}", rows: window }
                 }
             }
+            }
         }
+    }
+}
+
+/// A row's way into a set, beside its play: the sets, at the button, to
+/// put the track in one's My tracks. Only for a track the space holds,
+/// which is all a set can plan with.
+#[component]
+fn RowAddToSet(track_id: i64, enabled: bool) -> Element {
+    let mut at = use_signal(|| None::<(f64, f64)>);
+    use_effect(move || {
+        if at().is_some() {
+            // Back inside the window, as the context menu is.
+            document::eval(
+                "const el = document.querySelector('.row-set-menu');
+                 if (el) {
+                   const box = el.getBoundingClientRect();
+                   const dx = Math.min(0, window.innerWidth - 8 - box.right);
+                   const dy = Math.min(0, window.innerHeight - 8 - box.bottom);
+                   el.style.transform = `translate(${dx}px, ${dy}px)`;
+                 }",
+            );
+        }
+    });
+    rsx! {
+        button {
+            class: "icon-btn",
+            title: if enabled { "add it to a set" } else { "add it to a set, once it is in your space" },
+            "aria-label": "add it to a set",
+            disabled: !enabled,
+            onclick: move |event: Event<MouseData>| {
+                event.stop_propagation();
+                let point = event.client_coordinates();
+                at.set(Some((point.x, point.y)));
+            },
+            {icons::added()}
+        }
+        if let Some((x, y)) = at() {
+            div {
+                class: "menu-backdrop",
+                onclick: move |event: Event<MouseData>| {
+                    event.stop_propagation();
+                    at.set(None);
+                },
+            }
+            div {
+                class: "context-menu row-set-menu",
+                style: "left: {x}px; top: {y}px;",
+                onclick: move |event: Event<MouseData>| event.stop_propagation(),
+                super::sets::AddToSet { track_id, opened: true }
+            }
+        }
+    }
+}
+
+/// How an album's tracks are listed.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum AlbumOrder {
+    Running,
+    Title,
+    Tempo,
+    Key,
+    Length,
+}
+
+impl AlbumOrder {
+    /// The column heads, each the order it sorts by, and its class.
+    const COLUMNS: [(AlbumOrder, &'static str, &'static str); 5] = [
+        (AlbumOrder::Running, "#", "num"),
+        (AlbumOrder::Title, "Title", "title"),
+        (AlbumOrder::Tempo, "BPM", "bpm"),
+        (AlbumOrder::Key, "Key", "key"),
+        (AlbumOrder::Length, "Time", "time"),
+    ];
+}
+
+/// "8A" to (8, 'A'), so 2A comes before 10A; anything else is no key.
+fn camelot_rank(camelot: &str) -> Option<(u8, char)> {
+    let letter = camelot.chars().last()?.to_ascii_uppercase();
+    let number = camelot.strip_suffix(|c: char| c.is_ascii_alphabetic())?.parse().ok()?;
+    matches!(letter, 'A' | 'B').then_some((number, letter))
+}
+
+/// Sorts the rows in place, keeping album order among equals; a track not
+/// analysed yet has no tempo or key and goes last.
+fn sort_rows(rows: &mut [(usize, &RemoteTrack)], order: AlbumOrder, briefs: &HashMap<i64, MixBrief>) {
+    let brief = |track: &RemoteTrack| briefs.get(&track.id);
+    match order {
+        AlbumOrder::Running => {}
+        AlbumOrder::Title => rows.sort_by_key(|(_, t)| t.title.to_lowercase()),
+        AlbumOrder::Tempo => rows.sort_by(|(_, a), (_, b)| {
+            let bpm = |t| brief(t).and_then(|b| b.bpm).unwrap_or(f64::INFINITY);
+            bpm(a).total_cmp(&bpm(b))
+        }),
+        AlbumOrder::Key => rows.sort_by_key(|(_, t)| {
+            let rank = brief(t).and_then(|b| b.camelot.as_deref()).and_then(camelot_rank);
+            (rank.is_none(), rank)
+        }),
+        AlbumOrder::Length => rows.sort_by_key(|(_, t)| t.duration.unwrap_or(i64::MAX)),
     }
 }
 
@@ -1204,7 +1374,9 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{artist.name}" }
                     if let Some(count) = albums_count {
-                        span { class: "hero-line muted", "{count} albums" }
+                        // The catalogue's count, compilations and all; the
+                        // grid below keeps to their own.
+                        span { class: "hero-line muted", "{count} releases in the catalogue" }
                     }
                     div { class: "hero-actions",
                         button {
@@ -1226,20 +1398,19 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                         // all the radio can play.
                         if on_map {
                             button {
-                                class: "chip",
+                                class: "primary",
                                 title: "a radio that keeps to their tracks on the map, from one near the middle of them",
                                 disabled: *generator.busy.read(),
                                 onclick: {
                                     let (id, name) = (artist.id, artist.name.clone());
                                     move |_| generator.artist_radio(id, name.clone(), None)
                                 },
-                                {icons::artist()}
-                                "radio"
+                                "Artist radio"
                             }
                         }
                         if *blocklist.editable.read() {
                             button {
-                                class: "danger",
+                                class: "danger hero-hide",
                                 onclick: {
                                     let (id, name) = (artist.id, artist.name.clone());
                                     move |_| {
@@ -1277,6 +1448,13 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
 
             div { class: "rule" }
 
+            // Theirs already in the space beside the discography: what a set
+            // can use today, next to what there is to add.
+            div { class: if on_map { "artist-split" } else { "artist-split solo" },
+            if on_map {
+                TheirsInSpace { key: "{artist.id}", artist_id: artist.id }
+            }
+            div { class: "artist-wall",
             // The view toggle rides on the first heading, whichever that is.
             if loading || library.error.read().is_some() || sections.is_empty() {
                 div { class: "shelf-head",
@@ -1345,6 +1523,8 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                     MoreRows { key: "{visible}", rows: window }
                 }
             }
+            }
+            }
 
             if has_similar {
                 ArtistRows { heading: "Similar artists".to_string(), similar: true }
@@ -1353,9 +1533,161 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     }
 }
 
+/// How a track of theirs stands with this listener.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
+enum Yours {
+    Liked,
+    Played,
+    Neither,
+}
+
+/// Their tracks among the space's, liked first, then played, then the rest,
+/// each group in the space's order. `ids` and `artists` run side by side, as
+/// the space's index sends them.
+fn theirs_ranked(
+    ids: &[i64],
+    artists: &[i64],
+    artist_id: i64,
+    liked: &std::collections::HashSet<i64>,
+    heard: &std::collections::HashSet<i64>,
+) -> Vec<(i64, Yours)> {
+    let mut theirs: Vec<(i64, Yours)> = ids
+        .iter()
+        .zip(artists)
+        .filter(|(_, artist)| **artist == artist_id)
+        .map(|(&id, _)| {
+            let yours = if liked.contains(&id) {
+                Yours::Liked
+            } else if heard.contains(&id) {
+                Yours::Played
+            } else {
+                Yours::Neither
+            };
+            (id, yours)
+        })
+        .collect();
+    theirs.sort_by_key(|(_, yours)| *yours);
+    theirs
+}
+
+/// How many of their space tracks the artist page lists.
+const THEIRS_SHOWN: usize = 8;
+
+/// An artist's tracks already in the space, the ones you like or have played
+/// first: what a set can use today, beside the discography.
+#[component]
+fn TheirsInSpace(artist_id: i64) -> Element {
+    let library = use_context::<Library>();
+    let selection = use_context::<Selection>().0;
+    let index = use_context::<super::Space>().index;
+    let found = use_resource(move || async move {
+        let index = index.read().clone();
+        let mine = backend().space_mine().await.unwrap_or_default();
+        let liked = mine.liked.into_iter().collect();
+        let heard = mine.heard.into_iter().collect();
+        let ranked = theirs_ranked(&index.ids, &index.artists, artist_id, &liked, &heard);
+        let total = ranked.len();
+        let head: Vec<(i64, Yours)> = ranked.into_iter().take(THEIRS_SHOWN).collect();
+        let rows = backend().space_tracks(head.iter().map(|(id, _)| *id).collect()).await.unwrap_or_default();
+        super::remember(&rows);
+        let by_id: HashMap<i64, crate::api::TrackMeta> = rows.into_iter().map(|row| (row.track_id, row)).collect();
+        let shown: Vec<(crate::api::TrackMeta, Yours)> =
+            head.into_iter().filter_map(|(id, yours)| Some((by_id.get(&id)?.clone(), yours))).collect();
+        (total, shown)
+    });
+
+    let Some((total, shown)) = found.read().clone() else {
+        return rsx! {
+            section { class: "theirs",
+                h3 { class: "shelf-head", "In your space" }
+                p { class: "muted", "…" }
+            }
+        };
+    };
+    if shown.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "theirs",
+            h3 { class: "shelf-head",
+                "In your space"
+                span { class: "muted", "{total}" }
+            }
+            p { class: "muted theirs-note", "liked and played first" }
+            ol { class: "list theirs-list",
+                for (row, yours) in shown {
+                    li {
+                        key: "{row.track_id}",
+                        class: "row",
+                        onclick: move |_| super::open_track(library, selection, row.track_id),
+                        Cover { url: row.image.clone(), class: "thumb" }
+                        span { class: "title", "{row.title}" }
+                        span { class: "muted theirs-bpm",
+                            {row.bpm.map(|bpm| format!("{bpm:.0} BPM")).unwrap_or_default()}
+                        }
+                        match yours {
+                            Yours::Liked => rsx! { span { class: "theirs-mark liked", title: "you like it", {icons::heart(true)} } },
+                            Yours::Played => rsx! { span { class: "theirs-mark", title: "you have played it", "played" } },
+                            Yours::Neither => rsx! {},
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
-    use super::by_role;
+    use super::{by_role, camelot_rank, energy_words, theirs_ranked, Yours};
+
+    #[test]
+    fn energy_reads_as_a_word() {
+        assert_eq!(energy_words(0.0), "Low");
+        assert_eq!(energy_words(0.5), "Medium");
+        assert_eq!(energy_words(0.67), "High");
+        assert_eq!(energy_words(1.0), "High");
+    }
+
+    #[test]
+    fn theirs_are_liked_then_played_then_the_rest() {
+        let ids = [1, 2, 3, 4, 5];
+        let artists = [7, 9, 7, 7, 7];
+        let liked = [5].into_iter().collect();
+        let heard = [4, 2].into_iter().collect();
+        assert_eq!(
+            theirs_ranked(&ids, &artists, 7, &liked, &heard),
+            vec![(5, Yours::Liked), (4, Yours::Played), (1, Yours::Neither), (3, Yours::Neither)]
+        );
+        assert!(theirs_ranked(&ids, &artists, 8, &liked, &heard).is_empty());
+    }
+
+    #[test]
+    fn camelot_keys_sort_by_number_then_letter() {
+        assert_eq!(camelot_rank("8A"), Some((8, 'A')));
+        assert_eq!(camelot_rank("11b"), Some((11, 'B')));
+        assert!(camelot_rank("2A") < camelot_rank("10A"));
+        assert_eq!(camelot_rank("C minor"), None);
+        assert_eq!(camelot_rank(""), None);
+        assert_eq!(camelot_rank("8é"), None);
+    }
+
+    #[test]
+    /// Qobuz also runs its credits together with " - " between people,
+    /// the way Random Access Memories comes: each person is still their
+    /// own credit, and a hyphen inside a name is not a split.
+    #[test]
+    fn credits_split_on_a_spaced_dash_too() {
+        let got = by_role("Daft Punk, Performer - Thomas Bangalter, Composer, Producer - Guy-Manuel de Homem-Christo, Composer");
+        assert_eq!(
+            got,
+            vec![
+                ("Performer".to_string(), "Daft Punk".to_string()),
+                ("Composer".to_string(), "Thomas Bangalter, Guy-Manuel de Homem-Christo".to_string()),
+                ("Producer".to_string(), "Thomas Bangalter".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn credits_are_grouped_by_role() {

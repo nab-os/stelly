@@ -1570,6 +1570,7 @@ pub fn MainScreen() -> Element {
     let searching = matches!(view, View::Search { .. });
     let settings = matches!(view, View::Settings);
     let releases = matches!(view, View::Releases);
+    let sets = view.is_sets() || view.is_mixes();
 
     rsx! {
         section { class: "screen",
@@ -1595,6 +1596,27 @@ pub fn MainScreen() -> Element {
                         library.home();
                     },
                     {icons::home()}
+                }
+                // The map, from the top bar rather than floating over the
+                // page's corner; the map's own bar closes it.
+                button {
+                    class: "icon-btn map-btn",
+                    title: "the map",
+                    "aria-label": "the map",
+                    onclick: move |_| map.toggle(),
+                    {icons::constellation()}
+                }
+                // Sets, saved mixes among them: the DJ's own place, from
+                // anywhere rather than a chip among the library's filters.
+                button {
+                    class: if sets { "icon-btn active" } else { "icon-btn" },
+                    title: "your sets",
+                    "aria-label": "your sets",
+                    onclick: move |_| {
+                        map.close();
+                        library.go(View::Sets);
+                    },
+                    {icons::record()}
                 }
                 button {
                     class: if releases { "icon-btn active" } else { "icon-btn" },
@@ -1854,18 +1876,6 @@ fn BrowseScreen() -> Element {
                         onclick: move |_| library.go(View::Playlists),
                         "playlists"
                     }
-                    button {
-                        class: if view.is_mixes() { "chip active" } else { "chip" },
-                        title: "the mixes you saved",
-                        onclick: move |_| library.go(View::Mixes),
-                        "mixes"
-                    }
-                    button {
-                        class: if view.is_sets() { "chip active" } else { "chip" },
-                        title: "the sets you planned, and the mixes you saved",
-                        onclick: move |_| library.go(View::Sets),
-                        "Sets"
-                    }
                 }
                 if searching {
                     button {
@@ -1889,7 +1899,9 @@ fn BrowseScreen() -> Element {
                 span { class: "busy-dot", title: "searching" }
             }
             SortMenu {}
-            if mixed {
+            // A list always goes by kind, its rows alike but for what they
+            // are; tiles say what they are, so a grid may mix them.
+            if mixed && library.layout() == TracksView::Grid {
                 GroupingToggle {}
             }
             ViewToggle {}
@@ -1899,48 +1911,48 @@ fn BrowseScreen() -> Element {
             div { class: "actions",
                 if any_tracks {
                     button {
-                        class: "chip",
+                        class: "primary",
                         onclick: move |_| {
                             let queue = library.shelf.peek().visible_tracks(&blocklist);
                             play_list(player, queue, 0);
                         },
-                        "play all"
+                        "Play all"
                     }
                     button {
-                        class: "chip",
+                        class: "",
                         onclick: move |_| {
                             let queue = library.shelf.peek().visible_tracks(&blocklist);
                             play_next(player, queue);
                         },
-                        "next"
+                        "Play next"
                     }
                     button {
-                        class: "chip",
+                        class: "",
                         onclick: move |_| {
                             let queue = library.shelf.peek().visible_tracks(&blocklist);
                             enqueue(player, queue);
                         },
-                        "queue"
+                        "Add to queue"
                     }
                 }
                 // Home is what you know: the way out of it starts here, and
                 // so does staying inside it.
                 if home {
                     button {
-                        class: "chip",
+                        class: "",
                         title: "a walk from what you like and play to somewhere next to it you haven't been",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.explore(),
                         {icons::excursion()}
-                        "somewhere new"
+                        "Somewhere new"
                     }
                     button {
-                        class: "chip",
+                        class: "",
                         title: "a radio that keeps to the tracks you like and those of the albums you like, from one of your newest likes",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.favourites_radio(),
                         {icons::heart(true)}
-                        "favourites radio"
+                        "Favourites radio"
                     }
                 }
             }
@@ -2232,7 +2244,7 @@ fn MixedRows() -> Element {
     }
 
     let tile = if grid { "tile" } else { "row" };
-    let split = library.grouping() == Grouping::Split;
+    let split = !grid || library.grouping() == Grouping::Split;
 
     let row = move |item: Item| -> Element {
         let mut menu = menu;
@@ -2258,6 +2270,18 @@ fn MixedRows() -> Element {
                     }
                     if grid {
                         {space_mark(local.0.read().contains(&track.id))}
+                        // Play it now, from here in what is shown, without
+                        // opening it: the menu's *Play now*, one click away.
+                        button {
+                            class: "tile-play",
+                            title: "play now",
+                            onclick: move |event: Event<MouseData>| {
+                                event.stop_propagation();
+                                let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                super::player::play_list(player, queue, index);
+                            },
+                            {super::icons::play()}
+                        }
                         span { class: "title", "{track.title}" }
                         {artist_link(library, track.artist_id, track.artist.clone(), "artist")}
                     } else {

@@ -8,8 +8,12 @@
 use stelly_core::mixing::{level, level_why, CutWhy, Level, UNKNOWN_LENGTH};
 use stelly_core::sets::{Curve, SetDoc, Shape};
 
-/// How tall a block of the highest energy is, and where the blocks stand.
-pub const PLOT_H: f32 = 120.0;
+/// Where the blocks stand, the night's floor.
+pub const PLOT_H: f32 = 200.0;
+/// Room kept over the highest energy, so its star and title stay inside.
+const TOP_PAD: f32 = 22.0;
+/// How tall a block of the highest energy is.
+pub const ENERGY_H: f32 = PLOT_H - TOP_PAD;
 /// The transitions' row under the blocks: where it starts, and how tall.
 pub const LANE_Y: f32 = PLOT_H + 4.0;
 pub const LANE_H: f32 = 8.0;
@@ -48,7 +52,7 @@ pub struct Block {
     pub track: i64,
     pub x: f32,
     pub w: f32,
-    /// As tall as its energy, out of `PLOT_H`.
+    /// As tall as its energy, out of `ENERGY_H`.
     pub h: f32,
     /// The person's own, in the accent; Stelly's are plain.
     pub mine: bool,
@@ -189,7 +193,7 @@ impl Layout {
     pub fn curve_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let slot = self.slot_seconds?;
         let along = f64::from(x) / f64::from(self.per_second) / slot;
-        Some(((along as f32).clamp(0.0, 1.0), ((PLOT_H - y) / PLOT_H).clamp(0.0, 1.0)))
+        Some(((along as f32).clamp(0.0, 1.0), ((PLOT_H - y) / ENERGY_H).clamp(0.0, 1.0)))
     }
 }
 
@@ -250,7 +254,7 @@ pub fn layout(
                 track: row.id,
                 x: x(starts[i]),
                 w: (x(end_of(i)) - x(starts[i]) - 1.0).max(1.0),
-                h: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0) * PLOT_H,
+                h: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0) * ENERGY_H,
                 mine: doc.is_mine(row.id),
                 open: row.open,
                 known: known.is_some(),
@@ -298,7 +302,7 @@ pub fn layout(
 /// `slot` seconds at `per_second` pixels a second.
 pub fn curve_marks(curve: &Curve, slot: f64, per_second: f32) -> (Vec<Handle>, String) {
     let x = |along: f32| (f64::from(along) * slot * f64::from(per_second)) as f32;
-    let y = |energy: f32| PLOT_H - energy.clamp(0.0, 1.0) * PLOT_H;
+    let y = |energy: f32| PLOT_H - energy.clamp(0.0, 1.0) * ENERGY_H;
     let handles = curve.points.iter().enumerate().map(|(i, &(along, energy))| Handle { i, x: x(along), y: y(energy) }).collect();
     let path = (0..=CURVE_SAMPLES)
         .map(|step| {
@@ -468,8 +472,8 @@ mod tests {
         let doc = set(4, night());
         let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), Zoom::Night, 1600.0);
         let [one, two, three, four] = &night.blocks[..] else { panic!("four blocks") };
-        assert!((one.h - PLOT_H / 4.0).abs() < 0.01);
-        assert!((four.h - PLOT_H).abs() < 0.01);
+        assert!((one.h - ENERGY_H / 4.0).abs() < 0.01);
+        assert!((four.h - ENERGY_H).abs() < 0.01);
         assert!(two.h < four.h);
         assert!(!three.known && three.h < one.h, "an unknown energy is drawn low");
         assert!(two.mine && !one.mine);

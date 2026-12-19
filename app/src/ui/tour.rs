@@ -44,7 +44,7 @@ const STEPS: &[Step] = &[
         title: "The map",
         body: "The whole space drawn as a night sky, coloured by genre. Zoom into a crowded \
                patch to pull it apart, and pick a star to see which track it is.",
-        targets: &[".fab-map"],
+        targets: &[".map-btn"],
     },
     Step {
         title: "Player and queue",

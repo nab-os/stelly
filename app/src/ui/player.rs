@@ -2169,9 +2169,11 @@ fn OutputPicker() -> Element {
         div { class: "output-picker",
             button {
                 class: if elsewhere.is_some() { "icon-btn output-btn active" } else { "icon-btn output-btn" },
-                title: match &elsewhere {
-                    Some(name) => format!("playing on {name}"),
-                    None => "play on…".to_string(),
+                // Not while its list is open, where the tooltip would cover it.
+                title: match (&elsewhere, open()) {
+                    (_, true) => String::new(),
+                    (Some(name), false) => format!("playing on {name}"),
+                    (None, false) => "play on…".to_string(),
                 },
                 onclick: move |_| open.set(!open()),
                 {icons::speaker()}
@@ -2193,9 +2195,9 @@ fn OutputPicker() -> Element {
                                 send_output(player, Some(device.device_id));
                                 open.set(false);
                             },
-                            "{device.name}"
+                            span { class: "output-device ellipsis", "{device.name}" }
                             if device.device_id == me {
-                                span { class: "muted", " · this device" }
+                                span { class: "muted output-here", "this device" }
                             }
                         }
                     }
@@ -2209,7 +2211,7 @@ fn OutputPicker() -> Element {
                                 send_output(player, None);
                                 open.set(false);
                             },
-                            "disconnect"
+                            "Stop playing everywhere"
                         }
                     }
                 }

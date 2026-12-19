@@ -172,7 +172,7 @@ fn UpdateAction(release: Release) -> Element {
     match state {
         Updating::Idle => rsx! {
             {notes}
-            button { class: "chip active", onclick: update, "Update" }
+            button { class: "primary", onclick: update, "Update" }
         },
         Updating::Downloading(100) => rsx! {
             button { class: "adding", style: "--progress: 100%", disabled: true, "Installing…" }
@@ -187,11 +187,11 @@ fn UpdateAction(release: Release) -> Element {
         },
         Updating::Done(Done::HandedOff) => rsx! {
             span { class: "muted", "Finish in the system's installer." }
-            button { class: "chip", onclick: update, "Again" }
+            button { onclick: update, "Try again" }
         },
         Updating::Done(Done::NeedsPermission) => rsx! {
             span { class: "muted", "Allow Stelly to install apps, then try again." }
-            button { class: "chip active", onclick: update, "Update" }
+            button { class: "primary", onclick: update, "Update" }
         },
         Updating::Failed(reason) => rsx! {
             span { class: "muted", title: "{reason}", "Update failed: {reason}" }

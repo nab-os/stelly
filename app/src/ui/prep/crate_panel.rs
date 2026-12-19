@@ -389,10 +389,9 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
                                 span { class: "muted", "in my tracks" }
                             } else {
                                 button {
-                                    class: "chip",
                                     title: "add it to my tracks, anywhere",
                                     onclick: move |_| prepping.edit(SetEdit::CrateAdd { track: track.track_id, anchor: None }),
-                                    "add"
+                                    "Add"
                                 }
                             }
                         }

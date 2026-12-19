@@ -310,7 +310,7 @@
     if (regions.length === 0) return;
     if (!background) readBackground();
     ctx.save();
-    ctx.font = "600 12px system-ui, -apple-system, sans-serif";
+    ctx.font = "600 12px 'Atkinson Hyperlegible Next', system-ui, -apple-system, sans-serif";
     ctx.textBaseline = "middle";
     ctx.lineJoin = "round";
     ctx.globalAlpha = dim ? 0.45 : 1;
@@ -326,10 +326,11 @@
       const w = dot * 2 + gap + r.width;
       const x0 = x - w / 2, x1 = x + w / 2, y0 = y - 9, y1 = y + 9;
       if (x0 < 4 || y0 < 4 || x1 > width - 4 || y1 > height - 4) continue;
-      if (taken.some((t) => x0 < t.x1 + 8 && x1 > t.x0 - 8 && y0 < t.y1 + 4 && y1 > t.y0 - 4)) continue;
-      // Two islands of one genre that a zoom out has run together are one
-      // place on screen, and named once.
-      if (taken.some((t) => t.genre === r.genre && Math.hypot(t.x - x, t.y - y) < 160)) continue;
+      // Clear air around each name, so two never read as one.
+      if (taken.some((t) => x0 < t.x1 + 24 && x1 > t.x0 - 24 && y0 < t.y1 + 8 && y1 > t.y0 - 8)) continue;
+      // A genre is named once on screen: its other islands get their name
+      // back as a zoom pulls them apart.
+      if (taken.some((t) => t.genre === r.genre && Math.hypot(t.x - x, t.y - y) < Math.min(width, height) * 0.6)) continue;
       taken.push({ x0, x1, y0, y1, x, y, genre: r.genre });
 
       ctx.beginPath();
