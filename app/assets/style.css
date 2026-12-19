@@ -2360,7 +2360,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-shape { width: auto; }
 .prep-zoom { margin-left: auto; }
 .prep .section-status { margin: 0; border-radius: 8px; }
-.prep-body { display: grid; grid-template-columns: minmax(0, 1fr) 240px; gap: 10px; align-items: start; }
+/* The night across the whole width, the work on it under it: My tracks
+   on Build, To check on Check, each in columns as wide as fit. */
+.prep-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
 .prep-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
 .prep-scroll.fit { overflow-x: hidden; }
@@ -2410,6 +2412,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .prep-crate p { margin: 0; }
 .prep-crate ul { margin: 0; padding: 0; list-style: none; }
+.prep-crate-list, .prep-crate-found { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); column-gap: 16px; align-items: start; }
+/* The crate scrolls on its own, so the night stays in view above it. */
+.prep-crate-list { max-height: max(180px, calc(100vh - 560px)); overflow-y: auto; }
 .prep-crate-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--row); font-size: 12px; min-width: 0; }
 .prep-crate-row[data-mix-drag] { cursor: grab; }
 .prep-crate-cover { flex: none; width: 28px; height: 28px; border-radius: 4px; object-fit: cover; }
@@ -2419,7 +2424,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-only { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
 .prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
 .prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
-.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
+.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 420px; }
 .prep-crate .prep-crate-found { margin-bottom: 10px; }
 .prep-crate-found .prep-energy { margin-left: 6px; }
 .prep-crate-found .prep-energy-bar { width: 40px; height: 4px; }
@@ -2456,7 +2461,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .to-check { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
 .to-check h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
 .to-check p { margin: 0; }
-.to-check ul { margin: 0; padding: 0; list-style: none; }
+.to-check ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); column-gap: 16px; align-items: start; }
 .to-check-item { padding: 2px 0; border-bottom: 1px solid var(--row); }
 .to-check-go { display: block; width: 100%; min-height: 32px; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
 .to-check-go:hover { background: var(--row-hover); }
@@ -2526,7 +2531,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .ready-start > .actions, .ready-start > .live-said { flex-basis: 100%; }
 
 @media (max-width: 900px) {
-  .prep-body { grid-template-columns: minmax(0, 1fr); }
   .brief { grid-template-columns: minmax(0, 1fr); }
   .checklist-row { flex-basis: 100%; order: 1; }
   .checklist-item { min-height: 36px; }

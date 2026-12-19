@@ -404,7 +404,7 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
         if rows.is_empty() {
             p { class: "muted", "No tracks of yours yet: search above, or “Add to set …” from a track's menu." }
         }
-        ul {
+        ul { class: "prep-crate-list",
             for (mine, said) in rows {
                 MyRow { key: "{mine.track}", offered: time_offered(&doc, &starts, &mine), mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
             }
