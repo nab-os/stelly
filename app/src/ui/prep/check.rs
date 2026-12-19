@@ -116,7 +116,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                 },
                 RiskyStepper { bars: laid.bars.clone(), zoom, summary: night.summary.clone() }
             }
-            div { class: "prep-body",
+            div { class: "prep-body check",
                 div { class: "prep-main",
                     NightScroll { width: night.width, fit: zoom() == Zoom::Night,
                         Timeline {
@@ -152,7 +152,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                     } else {
                         ul {
                             for item in left {
-                                li { class: "to-check-item",
+                                li { class: "to-check-item {mark_of(&item)}",
                                     button {
                                         class: "to-check-go",
                                         title: match &item {
@@ -275,8 +275,31 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], st
     }
 }
 
+/// The mark an item of To check wears, the same as on the night: a ring
+/// for a risky transition, a crosshair for a track that can't play or
+/// render, amber for a note, a plain one for the rest.
+fn mark_of(item: &ToCheck) -> &'static str {
+    match item {
+        ToCheck::Risky { .. } => "mark-risky",
+        ToCheck::CantPlay(_) | ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. } => "mark-gone",
+        ToCheck::Note { .. } => "mark-note",
+        ToCheck::Outside { .. } => "mark-other",
+    }
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// Every item of To check wears the night's own mark for its kind.
+    #[test]
+    fn each_item_wears_the_mark_it_has_on_the_night() {
+        assert_eq!(super::mark_of(&ToCheck::Risky { from: 1, to: 2 }), "mark-risky");
+        assert_eq!(super::mark_of(&ToCheck::CantPlay(Unplayable { track: 3, why: Unavailable::Gone })), "mark-gone");
+        assert_eq!(super::mark_of(&ToCheck::CantRender { track: 3, why: "no".into() }), "mark-gone");
+        assert_eq!(super::mark_of(&ToCheck::Note { id: 1, minute: 4, text: None }), "mark-note");
+        assert_eq!(super::mark_of(&ToCheck::Outside { track: 5, minute: 400 }), "mark-other");
+    }
+
     use super::super::tests::set;
     use super::*;
     use stelly_core::api::{Unavailable, Unplayable};

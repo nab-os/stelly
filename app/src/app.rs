@@ -61,6 +61,7 @@ pub fn App() -> Element {
     use_context_provider(|| Pairing { phase, epoch });
 
     rsx! {
+        style { {include_str!("../assets/fonts.css")} }
         style { {include_str!("../assets/style.css")} }
         // The desktop window has no system title bar, so its own sits above
         // whichever screen is showing, the setup one included.

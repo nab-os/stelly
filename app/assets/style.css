@@ -1,17 +1,27 @@
 :root {
-  --bg: #12131a;
-  --panel: #1b1d26;
-  --row: #23262f;
-  --row-hover: #2c303b;
-  --accent: #7aa2f7;
-  --text: #e5e7ef;
-  --muted: #8b90a3;
+  /* The Night chart: a deep navy sky, a lighter plate, chalk-white text,
+     a blue-white star for what is selected or acted on, amber for
+     annotations, night-vision red for what needs the eye. Dark because the
+     app is read in a dark booth and at home late at night. */
+  color-scheme: dark;
+  --bg: #0b1124;
+  --panel: #111a36;
+  --row: #1a2448;
+  --row-hover: #24305c;
+  --accent: #a9c5ff;
+  --accent-lit: #c6d8ff;
+  /* Text on any filled accent, status or amber colour. */
+  --on-accent: #0b1124;
+  --text: #e8ebf2;
+  --muted: #8f99bc;
+  --amber: #e9b45a;
   /* A path's two ends, the same green and red map.js draws a route's first
      and last point in, so the buttons that set them and the line on the map
-     agree about which end is which. */
-  --path-a: #9ece6a;
-  --path-b: #f7768e;
-  --danger: #f7768e;
+     agree about which end is which. Green is also "fits" and "ready". */
+  --path-a: #9fd49a;
+  --path-b: #ff5a4e;
+  --danger: #ff5a4e;
+  --font: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
 * { box-sizing: border-box; }
@@ -20,7 +30,8 @@ body {
   margin: 0;
   background: var(--bg);
   color: var(--text);
-  font: 13px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+  font: 13px/1.5 var(--font);
+  font-variant-numeric: tabular-nums;
 }
 
 /* Drawn by hand. WebKitGTK's own scrollbars are overlays that fade out, and
@@ -259,12 +270,12 @@ button:hover:not(:disabled) { background: var(--row-hover); }
 button:disabled { opacity: 0.4; cursor: default; }
 button .icon { width: 16px; height: 16px; }
 
-button.primary { background: var(--accent); color: #12131a; font-weight: 600; }
-button.primary:hover:not(:disabled) { background: #8fb3ff; }
+button.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+button.primary:hover:not(:disabled) { background: var(--accent-lit); }
 
 button.danger, .chip.danger { color: var(--danger); }
 button.danger:hover:not(:disabled),
-.chip.danger:hover:not(:disabled) { background: var(--danger); color: #12131a; }
+.chip.danger:hover:not(:disabled) { background: var(--danger); color: var(--on-accent); }
 
 /* A pill: a tag or a toggle. A rectangle is a verb. */
 .chip {
@@ -275,8 +286,8 @@ button.danger:hover:not(:disabled),
   font-size: 11px;
   flex: none;
 }
-.chip.active { background: var(--accent); color: #12131a; }
-.chip.active:hover:not(:disabled) { background: #8fb3ff; }
+.chip.active { background: var(--accent); color: var(--on-accent); }
+.chip.active:hover:not(:disabled) { background: var(--accent-lit); }
 
 /* An artist, album or track name that opens its own page. Stays the colour
    of the text around it until pointed at: every row has one, and a column of
@@ -359,9 +370,9 @@ button.danger:hover:not(:disabled),
   box-shadow: 0 4px 14px rgba(0, 0, 0, 0.4);
 }
 
-.fab-map { width: 54px; height: 54px; background: var(--accent); color: #12131a; }
+.fab-map { width: 54px; height: 54px; background: var(--accent); color: var(--on-accent); }
 .fab-map .icon { width: 26px; height: 26px; }
-.fab-map:hover:not(:disabled) { background: #8fb3ff; }
+.fab-map:hover:not(:disabled) { background: var(--accent-lit); }
 .fab-map.active { box-shadow: 0 0 0 3px var(--panel), 0 0 0 5px var(--accent), 0 4px 14px rgba(0, 0, 0, 0.4); }
 
 /* --------------------------------------------------------------------- map
@@ -533,8 +544,8 @@ ol.list .row::before {
   touch-action: pan-y;
 }
 
-.row.selected { background: var(--accent); color: #12131a; }
-.row.selected .artist, .row.selected .muted { color: #12131a; }
+.row.selected { background: var(--accent); color: var(--on-accent); }
+.row.selected .artist, .row.selected .muted { color: var(--on-accent); }
 .row.playing { color: var(--accent); }
 .row.playing .title { font-weight: 600; }
 
@@ -736,8 +747,8 @@ ol.list .row::before {
 }
 .segmented button { background: transparent; color: var(--muted); padding: 5px 12px; font-size: 12px; }
 .segmented button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.segmented button.active { background: var(--accent); color: #12131a; font-weight: 600; }
-.segmented button.active:hover:not(:disabled) { background: #8fb3ff; color: #12131a; }
+.segmented button.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.segmented button.active:hover:not(:disabled) { background: var(--accent-lit); color: var(--on-accent); }
 
 /* ------------------------------------------------------------ detail pages
    Track, album, artist. Cover and names up top, what you can do with it
@@ -803,7 +814,7 @@ button.adding:disabled {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   background: linear-gradient(to right,
-    rgba(122, 162, 247, 0.35) var(--progress),
+    rgba(169, 197, 255, 0.35) var(--progress),
     var(--row) var(--progress));
 }
 
@@ -907,7 +918,7 @@ button.adding:disabled {
 
 .path-to { gap: 6px; }
 .path-to .icon { color: var(--path-a); }
-.path-to.set { color: var(--path-a); box-shadow: inset 0 0 0 1px rgba(158, 206, 106, 0.55); }
+.path-to.set { color: var(--path-a); box-shadow: inset 0 0 0 1px rgba(159, 212, 154, 0.55); }
 
 .start-box.locked .split-main,
 .start-box.locked .split-more,
@@ -933,11 +944,11 @@ button.adding:disabled {
 .mix-wave.playing { cursor: pointer; }
 .mix-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .mix-wave svg * { vector-effect: non-scaling-stroke; }
-.mix-wave .peak { fill: none; stroke: #3b4360; stroke-width: 1; }
-.mix-wave .rms { fill: none; stroke: #6b7698; stroke-width: 1; }
+.mix-wave .peak { fill: none; stroke: #2a3870; stroke-width: 1; }
+.mix-wave .rms { fill: none; stroke: #6f7fb0; stroke-width: 1; }
 .mix-wave .bar { stroke: #ffffff12; stroke-width: 1; }
 .mix-wave .phrase { stroke: #7aa2f766; stroke-width: 1; }
-.mix-wave .section { stroke: #e0af68; stroke-width: 1.5; }
+.mix-wave .section { stroke: var(--amber); stroke-width: 1.5; }
 .mix-wave .drop { stroke: var(--danger); stroke-width: 2.5; }
 .mix-wave-head {
   position: absolute;
@@ -952,7 +963,7 @@ button.adding:disabled {
 .mix-wave-legend i { display: inline-block; width: 10px; height: 2px; margin-right: 5px; vertical-align: middle; }
 .mix-wave-legend i.bar { background: #ffffff40; }
 .mix-wave-legend i.phrase { background: var(--accent); }
-.mix-wave-legend i.section { background: #e0af68; }
+.mix-wave-legend i.section { background: var(--amber); }
 .mix-wave-legend i.drop { background: var(--danger); }
 
 /* Where to go next, under the waveform: a row per way out, the track over
@@ -979,7 +990,7 @@ button.adding:disabled {
   text-align: right;
 }
 .mix-next-score.high { color: var(--path-a); }
-.mix-next-score.mid { color: #e0af68; }
+.mix-next-score.mid { color: var(--amber); }
 .mix-next-score.low { color: var(--muted); }
 /* A way being heard: what the render or the preview is on, over a bar that
    sweeps while it waits and fills as it plays; or why it could not be. */
@@ -1004,12 +1015,12 @@ button.adding:disabled {
 /* Green A, red B: where a path starts and where it goes. Outlined until the
    track is that end, filled once it is. */
 .path-end { font-weight: 700; background: transparent; }
-.path-end.a { color: var(--path-a); box-shadow: inset 0 0 0 1px rgba(158, 206, 106, 0.55); }
-.path-end.b { color: var(--path-b); box-shadow: inset 0 0 0 1px rgba(247, 118, 142, 0.55); }
-.path-end.a:hover:not(:disabled) { background: rgba(158, 206, 106, 0.15); }
-.path-end.b:hover:not(:disabled) { background: rgba(247, 118, 142, 0.15); }
-.path-end.a.set { background: var(--path-a); color: #12131a; }
-.path-end.b.set { background: var(--path-b); color: #12131a; }
+.path-end.a { color: var(--path-a); box-shadow: inset 0 0 0 1px rgba(159, 212, 154, 0.55); }
+.path-end.b { color: var(--path-b); box-shadow: inset 0 0 0 1px rgba(255, 90, 78, 0.55); }
+.path-end.a:hover:not(:disabled) { background: rgba(159, 212, 154, 0.15); }
+.path-end.b:hover:not(:disabled) { background: rgba(255, 90, 78, 0.15); }
+.path-end.a.set { background: var(--path-a); color: var(--on-accent); }
+.path-end.b.set { background: var(--path-b); color: var(--on-accent); }
 span.path-end {
   display: inline-grid;
   place-items: center;
@@ -1387,7 +1398,7 @@ span.path-end {
   visibility: hidden;
   flex: none;
 }
-.queue-remove:hover:not(:disabled) { background: rgba(247, 118, 142, 0.15); }
+.queue-remove:hover:not(:disabled) { background: rgba(255, 90, 78, 0.15); }
 .queue-remove .icon { width: 16px; height: 16px; }
 
 /* A track's pin: shown on hover, and always, filled, once pinned. */
@@ -1556,10 +1567,10 @@ span.path-end {
   color: var(--muted);
   background: var(--row);
 }
-.access.admin { color: #e0af68; background: rgba(224, 175, 104, 0.14); }
+.access.admin { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
 
 .device .chip.danger { background: transparent; }
-.device .chip.danger.armed { background: var(--danger); color: #12131a; }
+.device .chip.danger.armed { background: var(--danger); color: var(--on-accent); }
 @media (hover: hover) and (pointer: fine) {
   .device .chip.danger { opacity: 0; }
   .device:hover .chip.danger, .device .chip.danger.armed { opacity: 1; }
@@ -1582,7 +1593,7 @@ span.path-end {
 /* Two options, one chosen: a switch rather than a pair of loose chips. */
 .segmented { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--row); }
 .segmented button { background: transparent; color: var(--muted); padding: 4px 14px; border-radius: 5px; }
-.segmented button.active { background: var(--accent); color: #12131a; font-weight: 600; }
+.segmented button.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 
 .token-card { border-left: 3px solid var(--accent); }
 .token-card p { margin: 0; flex: 1 1 100%; }
@@ -1641,8 +1652,8 @@ span.path-end {
   font-size: 11px;
   font-weight: 600;
 }
-.server-state.ok { color: var(--path-a); background: rgba(158, 206, 106, 0.12); }
-.server-state.down { color: var(--danger); background: rgba(247, 118, 142, 0.12); }
+.server-state.ok { color: var(--path-a); background: rgba(159, 212, 154, 0.12); }
+.server-state.down { color: var(--danger); background: rgba(255, 90, 78, 0.12); }
 .server-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .server-state.down .server-dot { animation: sync-notice-pulse 1.4s ease-in-out infinite; }
 
@@ -1676,10 +1687,10 @@ span.path-end {
   background: var(--row);
   color: var(--muted);
 }
-.pipeline-state.running { color: var(--accent); background: rgba(122, 162, 247, 0.14); }
-.pipeline-state.done { color: var(--path-a); background: rgba(158, 206, 106, 0.12); }
-.pipeline-state.down { color: var(--danger); background: rgba(247, 118, 142, 0.12); }
-.pipeline-state.needed { color: #e0af68; background: rgba(224, 175, 104, 0.14); }
+.pipeline-state.running { color: var(--accent); background: rgba(169, 197, 255, 0.14); }
+.pipeline-state.done { color: var(--path-a); background: rgba(159, 212, 154, 0.12); }
+.pipeline-state.down { color: var(--danger); background: rgba(255, 90, 78, 0.12); }
+.pipeline-state.needed { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
 
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .step {
@@ -1713,10 +1724,10 @@ span.path-end {
   z-index: 1;
 }
 .step-icon .icon { width: 18px; height: 18px; }
-.step.done .step-icon { color: var(--path-a); background: rgba(158, 206, 106, 0.14); }
-.step.needed .step-icon { color: #e0af68; background: rgba(224, 175, 104, 0.14); }
+.step.done .step-icon { color: var(--path-a); background: rgba(159, 212, 154, 0.14); }
+.step.needed .step-icon { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
 .step.running .step-icon {
-  color: #12131a;
+  color: var(--on-accent);
   background: var(--accent);
 }
 /* A ring pulsing out of the running step, for as long as it runs. A disc
@@ -1729,7 +1740,7 @@ span.path-end {
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: rgba(122, 162, 247, 0.5);
+  background: rgba(169, 197, 255, 0.5);
   pointer-events: none;
   animation: step-glow 1.6s ease-in-out infinite;
 }
@@ -1751,8 +1762,8 @@ span.path-end {
   color: var(--muted);
   background: var(--row);
 }
-.step-badge.running { color: var(--accent); background: rgba(122, 162, 247, 0.14); }
-.step-badge.needed { color: #e0af68; background: rgba(224, 175, 104, 0.14); }
+.step-badge.running { color: var(--accent); background: rgba(169, 197, 255, 0.14); }
+.step-badge.needed { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
 .step-figure { font-variant-numeric: tabular-nums; }
 .step-blurb { line-height: 1.4; }
 .step-last { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11px; }
@@ -1781,7 +1792,7 @@ span.path-end {
 
 .log-panel h2 .muted { font-weight: 400; }
 .log-line.error { color: var(--danger); }
-.log-line.warn { color: #e0af68; }
+.log-line.warn { color: var(--amber); }
 .log {
   user-select: text;
   -webkit-user-select: text;
@@ -1853,7 +1864,7 @@ span.path-end {
   display: grid;
   place-items: center;
   padding: 2rem 1.25rem;
-  background: radial-gradient(ellipse at top, #1d2233 0%, var(--bg) 60%);
+  background: radial-gradient(ellipse at top, #16204a 0%, var(--bg) 60%);
 }
 .setup-card {
   width: 100%;
@@ -1878,7 +1889,7 @@ span.path-end {
   place-items: center;
   border-radius: 50%;
   background: var(--accent);
-  color: #12131a;
+  color: var(--on-accent);
 }
 .setup-mark .icon { width: 30px; height: 30px; }
 
@@ -1905,7 +1916,7 @@ span.path-end {
   padding: 10px 12px;
   border-radius: 8px;
   border-left: 3px solid var(--danger);
-  background: rgba(247, 118, 142, 0.1);
+  background: rgba(255, 90, 78, 0.1);
   color: var(--danger);
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -2081,12 +2092,12 @@ span.path-end {
 .tour-ring {
   position: fixed;
   border-radius: 12px;
-  box-shadow: 0 0 0 2px var(--accent), 0 0 0 100vmax rgba(8, 9, 14, 0.72);
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 100vmax rgba(5, 8, 20, 0.72);
   pointer-events: none;
   transition: top 260ms cubic-bezier(0.2, 0, 0, 1), left 260ms cubic-bezier(0.2, 0, 0, 1),
     width 260ms cubic-bezier(0.2, 0, 0, 1), height 260ms cubic-bezier(0.2, 0, 0, 1);
 }
-.tour-ring.none { box-shadow: 0 0 0 100vmax rgba(8, 9, 14, 0.72); }
+.tour-ring.none { box-shadow: 0 0 0 100vmax rgba(5, 8, 20, 0.72); }
 
 .tour-card {
   position: fixed;
@@ -2175,7 +2186,7 @@ span.path-end {
   pointer-events: none;
 }
 .drop-gap.good { color: var(--path-a); }
-.drop-gap.fair { color: #e0af68; }
+.drop-gap.fair { color: var(--amber); }
 .drop-gap.poor, .drop-gap.none { color: var(--danger); }
 .drop-gap.waiting, .drop-gap.plain, .drop-gap.queued { color: var(--muted); }
 .drop-gap.target { transform: translateY(50%) scale(1.25); font-weight: 600; }
@@ -2218,9 +2229,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 /* The transition out of the track playing, over its waveform in the DJ
    view: the stretch where it mixes out shaded in the accent, which is where
    the next track comes in, and the bass swap a dashed green line. */
-.mix-wave .mix-out { fill: rgba(122, 162, 247, 0.16); stroke: none; }
+.mix-wave .mix-out { fill: rgba(169, 197, 255, 0.16); stroke: none; }
 /* Where the track before mixed into this one: its way in, in green. */
-.mix-wave .mix-in { fill: rgba(158, 206, 106, 0.16); stroke: none; }
+.mix-wave .mix-in { fill: rgba(159, 212, 154, 0.16); stroke: none; }
 .mix-wave .swap { stroke: var(--path-a); stroke-width: 2; stroke-dasharray: 4 3; }
 .mix-wave-tag {
   position: absolute;
@@ -2233,8 +2244,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 }
 .mix-wave-tag.swap { top: auto; bottom: 3px; color: var(--path-a); }
 .mix-wave-tag.came { color: #9ece6a; }
-.mix-wave-legend i.mix-in { height: 8px; background: rgba(158, 206, 106, 0.5); }
-.mix-wave-legend i.mix-out { height: 8px; background: rgba(122, 162, 247, 0.5); }
+.mix-wave-legend i.mix-in { height: 8px; background: rgba(159, 212, 154, 0.5); }
+.mix-wave-legend i.mix-out { height: 8px; background: rgba(169, 197, 255, 0.5); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
 /* The Set screen's Live page: the track playing and what comes. */
@@ -2262,7 +2273,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
 /* The tab chosen stays lit under the pointer too: `button:hover` would
    otherwise grey it, the pointer still over it from the click. */
-.set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: #12131a; }
+.set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .set-tab .step-name { margin-left: 6px; }
 /* No room lost to the side: the bar fits a 360 px phone, Live in it. */
 .set-tabs { min-width: 0; }
@@ -2291,7 +2302,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-at { flex: none; font-variant-numeric: tabular-nums; }
 .live-level { flex: none; font-weight: 600; }
 .live-level.smooth { color: var(--path-a); }
-.live-level.ok { color: #e0af68; }
+.live-level.ok { color: var(--amber); }
 .live-level.risky { color: var(--danger); }
 .live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .live-btn {
@@ -2299,8 +2310,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   background: var(--row); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer;
 }
 .live-btn:hover:not(:disabled) { background: var(--row-hover); }
-.live-btn.on, .live-btn.primary { background: var(--accent); color: #12131a; font-weight: 600; }
-.live-btn.on:hover:not(:disabled), .live-btn.primary:hover:not(:disabled) { background: #8fb3ff; }
+.live-btn.on, .live-btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.live-btn.on:hover:not(:disabled), .live-btn.primary:hover:not(:disabled) { background: var(--accent-lit); }
 .live-btn:disabled { opacity: 0.5; cursor: default; }
 .live-undo-label { color: var(--muted); font-size: 12px; }
 .live-mix-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
@@ -2387,19 +2398,19 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.5; }
 .prep-block.mine.unknown:not(.unplayable) { stroke: var(--accent); }
 .prep-block-title { fill: var(--text); font-size: 10px; pointer-events: none; }
-.prep-block.mine:not(.unknown) ~ .prep-block-title { fill: #12131a; }
+.prep-block.mine:not(.unknown) ~ .prep-block-title { fill: var(--on-accent); }
 .prep-asked { fill: var(--text); }
 .prep-seam { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
 .prep-bar { cursor: pointer; }
 .prep-bar-hit { fill: transparent; }
 .prep-bar-line { fill: var(--muted); }
 .prep-bar-line.high, .prep-dot.high { fill: var(--path-a); background: var(--path-a); }
-.prep-bar-line.mid, .prep-dot.mid { fill: #e0af68; background: #e0af68; }
+.prep-bar-line.mid, .prep-dot.mid { fill: var(--amber); background: var(--amber); }
 .prep-bar-line.low, .prep-dot.low { fill: var(--danger); background: var(--danger); }
 .prep-bar:hover .prep-bar-line, .prep-bar.chosen .prep-bar-line { stroke: var(--text); stroke-width: 1.5; }
 .prep-bar.fine .prep-bar-line { opacity: 0.45; }
-.prep-curve { fill: none; stroke: #ffb347; stroke-width: 2; pointer-events: none; }
-.prep-handle { fill: #ffb347; stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
+.prep-curve { fill: none; stroke: var(--amber); stroke-width: 2; pointer-events: none; }
+.prep-handle { fill: var(--amber); stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
 .prep-handle:hover { stroke: var(--text); }
 .prep-now { stroke: var(--accent); stroke-width: 2; }
 
@@ -2447,7 +2458,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .brief-vibe-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .brief-vibe-strength input { flex: 1 1 120px; min-width: 0; }
 .brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.brief-warning p { flex-basis: 100%; color: #e0af68; font-size: 13px; }
+.brief-warning p { flex-basis: 100%; color: var(--amber); font-size: 13px; }
 
 /* Build: the build button with what it says beside it, and what the last
    build changed, with undo. */
@@ -2482,7 +2493,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .mix-wave .mix-point line { stroke-width: 2; stroke-opacity: 0.75; pointer-events: none; }
 .mix-wave .mix-point.chosen line { stroke-width: 4; stroke-opacity: 1; }
 .mix-wave .mix-point:hover line { stroke-opacity: 1; stroke-width: 3; }
-.mix-wave .mix-point.c0 line { stroke: #e0af68; }
+.mix-wave .mix-point.c0 line { stroke: var(--amber); }
 .mix-wave .mix-point.c1 line { stroke: #7dcfff; }
 .mix-wave .mix-point.c2 line { stroke: #bb9af7; }
 .mix-wave .mix-point.c3 line { stroke: #ff9e64; }
@@ -2494,7 +2505,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-card-actions { display: flex; gap: 6px; flex: none; }
 .prep-energy { display: inline-flex; align-items: center; gap: 6px; }
 .prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
-.prep-energy-bar span { display: block; height: 100%; background: #ffb347; }
+.prep-energy-bar span { display: block; height: 100%; background: var(--amber); }
 
 /* Blocks drag along the night; the one whose card shows is outlined. While
    a track is dragged over the night, each gap glows by how it fits. */
@@ -2514,7 +2525,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .check-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .check-dot.done { background: var(--path-a); }
 .check-dot.todo { background: var(--danger); }
-.check-dot.waiting { background: #e0af68; }
+.check-dot.waiting { background: var(--amber); }
 .check-dot.na { background: var(--row-hover); }
 .check-dots { display: inline-flex; align-items: center; gap: 4px; }
 .checklist-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
@@ -2605,3 +2616,67 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .listen-bar { gap: 6px; padding: 6px 8px; }
   .listen-mode button { padding: 4px 8px; }
 }
+
+/* ------------------------------------------------------------ night chart
+   The night drawn as a star chart: the plate a slightly lighter navy with a
+   meridian at every mark of the clock, each track a star (height and size
+   its energy) with a faint trail as long as it plays, the transitions a
+   constellation line between stars in their level, a red ring on a risky
+   one, the energy curve an amber dotted ecliptic. */
+.prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, #142047 0%, var(--panel) 75%); }
+.prep-meridian { stroke: #1f2a56; stroke-width: 1; stroke-dasharray: 2 4; }
+.prep-axis { stroke: #26326a; }
+.prep-clock { fill: var(--amber); font-size: 11px; }
+.prep-tick { stroke: var(--amber); opacity: .6; }
+.prep-block-hit { fill: transparent; }
+.prep-trail { stroke: #c9d0e6; stroke-width: 1; opacity: .18; }
+.prep-trail.mine { stroke: var(--accent); opacity: .45; }
+.prep-trail.unplayable { stroke: var(--danger); opacity: .45; }
+.prep-star { fill: #c9d0e6; stroke: none; pointer-events: none; }
+.prep-star.mine { fill: var(--accent); }
+.prep-star.unknown { fill: none; stroke: #c9d0e6; stroke-width: 1; stroke-dasharray: 2 2; }
+.prep-star.off-vibe { fill-opacity: .45; }
+.prep-star.unplayable { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: none; }
+.prep-star-halo { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .7; pointer-events: none; }
+.prep-cross { stroke: var(--danger); stroke-width: 1; pointer-events: none; }
+.prep-star-name { fill: var(--text); font-size: 12px; font-weight: 600; pointer-events: none; paint-order: stroke; stroke: var(--panel); stroke-width: 3px; stroke-linejoin: round; }
+.prep-star-name.gone { fill: var(--danger); }
+.prep-block-g.picked .prep-star { stroke: var(--text); stroke-width: 2; }
+.prep-block-g:hover .prep-trail { opacity: .5; }
+.prep-link { pointer-events: none; }
+.prep-link line { stroke: #c9d0e6; stroke-width: 1; opacity: .5; }
+.prep-link.mid line { stroke: var(--amber); stroke-width: 1.4; stroke-dasharray: 4 3; opacity: .9; }
+.prep-link.low line { stroke: var(--danger); stroke-width: 2; opacity: 1; }
+.prep-link.fine line { opacity: .3; stroke-dasharray: 1 3; }
+.prep-ring { fill: none; stroke: var(--danger); stroke-width: 1.6; }
+.prep-ring-chosen { fill: none; stroke: var(--text); stroke-width: 1; }
+.prep-link.chosen line { opacity: 1; stroke-width: 2.4; }
+.prep-curve { stroke-width: 1.5; stroke-dasharray: 1 5; stroke-linecap: round; }
+.prep-bar-line.high { fill: #c9d0e6; opacity: .55; }
+.prep-now { stroke: var(--text); stroke-width: 1.5; }
+
+/* Check: the night across the top, then the chosen transition and To check
+   side by side, To check an index of what needs the eye, each entry wearing
+   the night's own mark. */
+.prep-body.check { grid-template-columns: minmax(0, 1fr) 400px; gap: 12px 16px; }
+.prep-body.check > .prep-main { display: contents; }
+.prep-body.check > .prep-main > * { grid-column: 1; }
+.prep-body.check > .prep-main > .prep-scroll { grid-column: 1 / -1; }
+.prep-body.check > .to-check { grid-column: 2; grid-row: 2; }
+.prep-body.check .to-check ul { display: block; }
+.to-check-item { display: flex; align-items: center; gap: 4px; }
+.to-check-item::before { content: ""; flex: none; width: 12px; height: 12px; margin-left: 6px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; }
+.to-check-item.mark-risky::before { border-color: var(--danger); }
+.to-check-item.mark-gone::before { border-color: var(--danger); background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; }
+.to-check-item.mark-note::before { border-color: var(--amber); background: var(--amber); }
+.to-check-item .to-check-go { flex: 1; }
+.prep-head .prep-name, .prep-name { font-size: 20px; letter-spacing: 0.005em; }
+@media (max-width: 900px) {
+  .prep-body.check { grid-template-columns: minmax(0, 1fr); }
+  .prep-body.check > .to-check { grid-column: 1; grid-row: auto; }
+}
+/* The transition editor: the blend a segmented choice, the rest actions,
+   rectangles; a toggled action lit with the accent ring. */
+.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.prep-editor-actions > button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.prep-blend button:disabled { opacity: .45; }

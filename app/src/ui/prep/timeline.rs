@@ -18,7 +18,8 @@
 //! (`checking`): Build's.
 
 use super::listen_bar::Playhead;
-use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
+use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, ENERGY_H, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
+use stelly_core::mixing::Level;
 use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
@@ -175,6 +176,42 @@ fn block_class(known: bool, unplayable: bool, mine: bool, off_vibe: bool) -> Str
         }
     }
     class
+}
+
+/// The smallest and largest a track's star is drawn, by radius.
+const STAR_MIN: f32 = 2.5;
+const STAR_MAX: f32 = 9.0;
+/// The widest a block can be and still go unnamed on the night: past it
+/// there is room for its title beside its star.
+const NAMED_FROM: f32 = 90.0;
+
+/// A track drawn as a star: where it sits, as high as its energy and in the
+/// middle of the time it plays, and how big, by its energy too.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Star {
+    pub x: f32,
+    pub y: f32,
+    pub r: f32,
+}
+
+/// The star of `block`.
+pub fn star(block: &Block) -> Star {
+    let energy = (block.h / ENERGY_H).clamp(0.0, 1.0);
+    Star { x: block.x + block.w / 2.0, y: PLOT_H - block.h, r: STAR_MIN + (STAR_MAX - STAR_MIN) * energy }
+}
+
+/// The line drawn between the stars of a transition's two tracks, from and
+/// to, when both are on the night.
+pub fn link(blocks: &[Block], bar: &Bar) -> Option<(Star, Star)> {
+    let of = |track: i64| blocks.iter().find(|block| block.track == track).map(star);
+    Some((of(bar.from)?, of(bar.to)?))
+}
+
+/// Whether a track's title is written beside its star: always for the
+/// person's own, one that can't play or the one chosen; else only when its
+/// block is wide enough, zoomed in.
+fn named(mine: bool, unplayable: bool, picked: bool, w: f32) -> bool {
+    mine || unplayable || picked || w >= NAMED_FROM
 }
 
 #[component]
@@ -344,7 +381,35 @@ pub(super) fn Timeline(
                 line { class: "prep-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{AXIS_Y}", y2: "{AXIS_Y + 4.0}" }
                 text { class: "prep-clock", x: "{tick.x + 2.0}", y: "{HEIGHT - 4.0}", "{tick.label}" }
             }
-            // The tracks.
+            // The night's grid: a meridian at every mark of the clock.
+            for tick in laid.ticks.iter() {
+                line { class: "prep-meridian", x1: "{tick.x}", x2: "{tick.x}", y1: "0", y2: "{PLOT_H}" }
+            }
+            // The constellation: a line between each transition's two
+            // stars in its level, a ring on a risky one and on the one
+            // chosen. Only drawn: the row under the night takes the clicks.
+            for bar in laid.bars.iter() {
+                if let Some((from, to)) = link(&laid.blocks, bar) {
+                    g {
+                        key: "link-{bar.from}-{bar.to}",
+                        class: format!(
+                            "prep-link {}{}{}",
+                            level_class(bar.level),
+                            if bar.fine { " fine" } else { "" },
+                            if chosen == Some(bar.to) { " chosen" } else { "" }
+                        ),
+                        line { x1: "{from.x}", y1: "{from.y}", x2: "{to.x}", y2: "{to.y}" }
+                        if bar.level == Level::Risky && !bar.fine {
+                            circle { class: "prep-ring", cx: "{(from.x + to.x) / 2.0}", cy: "{(from.y + to.y) / 2.0}", r: "10" }
+                        }
+                        if chosen == Some(bar.to) {
+                            circle { class: "prep-ring-chosen", cx: "{(from.x + to.x) / 2.0}", cy: "{(from.y + to.y) / 2.0}", r: "15" }
+                        }
+                    }
+                }
+            }
+            // The tracks: each a star as high and as big as its energy, its
+            // trail as long as it plays; the whole block answers the pointer.
             for block in laid.blocks.iter() {
                 g {
                     key: "{block.track}",
@@ -368,34 +433,53 @@ pub(super) fn Timeline(
                             moving.set(Some((track, event.client_coordinates().x, 0.0)));
                         }
                     },
-                    rect {
-                        class: block_class(block.known, unplayable.contains(&block.track), block.mine, off_vibe.contains(&block.track)),
-                        x: "{block.x}",
-                        y: "{PLOT_H - block.h}",
-                        width: "{block.w}",
-                        height: "{block.h}",
-                        rx: "2",
-                        title {
-                            {format!(
-                                "{}{}{}{}{}",
-                                names.get(&block.track).map(String::as_str).unwrap_or("…"),
-                                if unplayable.contains(&block.track) { " · can't be fetched to render: swap it" } else { "" },
-                                if block.mine { " · yours" } else { " · Stelly's pick" },
-                                if off_vibe.contains(&block.track) { " · off-vibe" } else { "" },
-                                match (can_move, choosing) {
-                                    (true, true) => " · drag to move it, click for its card",
-                                    (true, false) => " · drag to move it",
-                                    (false, true) => " · click for its card",
-                                    (false, false) => "",
+                    {
+                        let lit = star(block);
+                        let gone = unplayable.contains(&block.track);
+                        let class = block_class(block.known, gone, block.mine, off_vibe.contains(&block.track));
+                        let top = (lit.y - lit.r - 6.0).max(0.0);
+                        let label_y = if lit.y - lit.r < 14.0 { lit.y + lit.r + 12.0 } else { lit.y - lit.r - 4.0 };
+                        rsx! {
+                            rect {
+                                class: "prep-block-hit",
+                                x: "{block.x}",
+                                y: "{top}",
+                                width: "{block.w}",
+                                height: "{PLOT_H - top}",
+                                title {
+                                    {format!(
+                                        "{}{}{}{}{}",
+                                        names.get(&block.track).map(String::as_str).unwrap_or("…"),
+                                        if gone { " · can't be fetched to render: swap it" } else { "" },
+                                        if block.mine { " · yours" } else { " · Stelly's pick" },
+                                        if off_vibe.contains(&block.track) { " · off-vibe" } else { "" },
+                                        match (can_move, choosing) {
+                                            (true, true) => " · drag to move it, click for its card",
+                                            (true, false) => " · drag to move it",
+                                            (false, true) => " · click for its card",
+                                            (false, false) => "",
+                                        }
+                                    )}
                                 }
-                            )}
+                            }
+                            line { class: "prep-trail {class}", x1: "{block.x + 1.0}", x2: "{(block.x + block.w - 1.0).max(block.x + 1.0)}", y1: "{lit.y}", y2: "{lit.y}" }
+                            if block.mine {
+                                circle { class: "prep-star-halo", cx: "{lit.x}", cy: "{lit.y}", r: "{lit.r + 4.0}" }
+                            }
+                            circle { class: "prep-star {class}", cx: "{lit.x}", cy: "{lit.y}", r: "{lit.r}" }
+                            if gone {
+                                line { class: "prep-cross", x1: "{lit.x - lit.r - 5.0}", x2: "{lit.x + lit.r + 5.0}", y1: "{lit.y}", y2: "{lit.y}" }
+                                line { class: "prep-cross", x1: "{lit.x}", x2: "{lit.x}", y1: "{lit.y - lit.r - 5.0}", y2: "{lit.y + lit.r + 5.0}" }
+                            }
+                            if let Some(name) = names.get(&block.track).filter(|_| named(block.mine, gone, picked == Some(block.track), block.w)) {
+                                text {
+                                    class: if gone { "prep-star-name gone" } else { "prep-star-name" },
+                                    x: "{(lit.x - block.w / 2.0 + 2.0).max(block.x + 2.0)}",
+                                    y: "{label_y}",
+                                    "{fitted(name, block.w.max(NAMED_FROM * 1.6))}"
+                                }
+                            }
                         }
-                    }
-                    if unplayable.contains(&block.track) {
-                        rect { class: "prep-block-hatch", x: "{block.x}", y: "{PLOT_H - block.h}", width: "{block.w}", height: "{block.h}", rx: "2", fill: "url(#prep-hatch)" }
-                    }
-                    if let Some(name) = names.get(&block.track) {
-                        text { class: "prep-block-title", x: "{block.x + 3.0}", y: "{PLOT_H - block.h + 11.0}", "{fitted(name, block.w)}" }
                     }
                     if let Some(asked) = block.asked_x {
                         path { class: "prep-asked", d: "M{asked - 4.0},0 L{asked + 4.0},0 L{asked},7 Z",
@@ -519,6 +603,32 @@ mod tests {
         assert_eq!(hit_rect((88.0, 24.0)), (88.0, PLOT_H, 24.0, SEEK_Y - PLOT_H));
         assert!(SEEK_Y > LANE_Y + LANE_H + 4.0 && SEEK_Y < HEIGHT, "a near miss below a transition is still the transition");
         assert!(LANE_Y >= PLOT_H && LANE_Y + LANE_H <= AXIS_Y && AXIS_Y + AXIS_H == HEIGHT);
+    }
+
+    /// A track's star stands at the middle of its time, as high as its
+    /// energy, and grows with it; a transition's line joins its two stars.
+    #[test]
+    fn a_track_is_a_star_and_a_transition_a_line_between_two() {
+        let block = |track: i64, x: f32, h: f32| Block { track, x, w: 40.0, h, mine: false, open: true, known: true, asked_x: None };
+        let low = star(&block(1, 0.0, 0.0));
+        let high = star(&block(2, 40.0, ENERGY_H));
+        assert_eq!((low.x, low.y, low.r), (20.0, PLOT_H, STAR_MIN));
+        assert_eq!((high.x, high.y, high.r), (60.0, PLOT_H - ENERGY_H, STAR_MAX));
+        assert!(high.y - high.r > 0.0, "the brightest star stays inside the plate");
+        let blocks = [block(1, 0.0, 0.0), block(2, 40.0, ENERGY_H)];
+        let bar = |from: i64, to: i64| Bar { from, to, x: 38.0, level: Level::Risky, why: None, seam: false, fine: false };
+        assert_eq!(link(&blocks, &bar(1, 2)), Some((low, high)));
+        assert_eq!(link(&blocks, &bar(1, 9)), None, "a track not on the night");
+    }
+
+    /// Titles go beside the stars that need one, and the rest only zoomed in.
+    #[test]
+    fn only_the_stars_that_matter_are_named_on_the_whole_night() {
+        assert!(named(true, false, false, 10.0), "the person's own");
+        assert!(named(false, true, false, 10.0), "one that can't play");
+        assert!(named(false, false, true, 10.0), "the one chosen");
+        assert!(!named(false, false, false, 10.0));
+        assert!(named(false, false, false, NAMED_FROM));
     }
 
     /// A block is drawn as the person's or Stelly's, and a track that can't
