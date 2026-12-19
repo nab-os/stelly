@@ -191,7 +191,7 @@ pub fn ways_hint(asking: Option<String>, chosen: bool, offered: usize) -> Option
         (Some(asking), _, _) => return Some(asking),
         (None, true, 0 | 1) => return None,
         (None, true, _) => "Each colour is a way to mix them: click one to mix there.",
-        (None, false, 0) => "No way to mix these two: swap one of the tracks, or let it cut.",
+        (None, false, 0) => "No way to mix these two: they cut here. Swap one of the tracks, or call it fine as is.",
         (None, false, _) => "They cut here for now: click a colour to mix them there instead, or swap one of the tracks.",
     };
     Some(words.to_string())
@@ -288,7 +288,11 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 span { class: "prep-hear", title: "hear the transition, about thirty seconds", Hear { from, way } "hear 30 s" }
             }
             button {
-                class: if swapping() { "on" } else { "" },
+                class: match (swapping(), level == Level::Risky) {
+                    (true, _) => "on",
+                    (false, true) => "primary",
+                    (false, false) => "",
+                },
                 title: "put another track in its place, one that goes between its neighbours",
                 onclick: move |_| swapping.toggle(),
                 "Swap the track…"
@@ -554,7 +558,7 @@ mod tests {
         assert_eq!(ways_hint(Some("finding other mix points…".into()), true, 0).as_deref(), Some("finding other mix points…"));
         assert_eq!(ways_hint(None, true, 3).as_deref(), Some("Each colour is a way to mix them: click one to mix there."));
         assert_eq!(ways_hint(None, true, 1), None, "the one chosen alone");
-        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: swap one of the tracks, or let it cut."));
+        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: they cut here. Swap one of the tracks, or call it fine as is."));
         assert_eq!(ways_hint(None, false, 2).as_deref(), Some("They cut here for now: click a colour to mix them there instead, or swap one of the tracks."));
     }
 

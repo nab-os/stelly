@@ -29,6 +29,7 @@ pub mod steps;
 mod timeline;
 pub mod undo;
 
+use crate::ui::icons;
 use super::dj_shape::briefs_of;
 use super::player::Player;
 use crate::api::{MixBrief, SetEditRequest, TrackMeta};
@@ -852,7 +853,7 @@ pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<S
                     let bars = bars.clone();
                     move |_| step(&bars, false)
                 },
-                "‹"
+                span { class: "chev chev-left", {icons::chevron()} }
             }
             if let Some(count) = count {
                 button {
@@ -869,7 +870,7 @@ pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<S
                 class: "chip prep-risky-step",
                 title: "next risky transition",
                 onclick: move |_| step(&bars, true),
-                "›"
+                span { class: "chev chev-right", {icons::chevron()} }
             }
         }
     }
@@ -904,6 +905,9 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
     rsx! {
         div { class: "prep-head",
             h3 { class: "prep-name ellipsis", "{doc.name}" }
+            if let Some(words) = slot_line(&doc, summary.as_ref()) {
+                span { class: "prep-slot", "{words}" }
+            }
             checks::ChecklistRow { summary }
             {children}
             button {
@@ -918,6 +922,18 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
         if let Some(said) = (prepping.said)() {
             p { class: "section-status muted", "{said}" }
         }
+    }
+}
+
+/// The line beside the set's name: its slot and, once known, its size and
+/// length, "21:00–23:00 · 49 tracks · 2 h 05 min".
+fn slot_line(doc: &SetDoc, summary: Option<&SetSummary>) -> Option<String> {
+    let slot = doc.slot.as_ref().map(|slot| crate::ui::sets::slot_words(slot, None));
+    let size = summary.map(crate::ui::sets::size_words);
+    match (slot, size) {
+        (None, None) => None,
+        (Some(one), None) | (None, Some(one)) => Some(one),
+        (Some(slot), Some(size)) => Some(format!("{slot} · {size}")),
     }
 }
 

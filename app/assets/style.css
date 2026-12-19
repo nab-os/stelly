@@ -1297,7 +1297,7 @@ span.path-end {
   background: var(--bg);
   transition: transform 120ms ease;
 }
-.queue-card.playing { box-shadow: inset 3px 0 0 var(--accent); }
+.queue-card.playing { box-shadow: inset 0 0 0 1px var(--accent); }
 .queue-card.played { opacity: 0.75; }
 .card-head {
   display: flex;
@@ -1619,7 +1619,7 @@ span.path-end {
 .segmented button { background: transparent; color: var(--muted); padding: 4px 14px; border-radius: 5px; }
 .segmented button.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 
-.token-card { border-left: 3px solid var(--accent); }
+.token-card { border: 1px solid var(--accent); }
 .token-card p { margin: 0; flex: 1 1 100%; }
 .token-line { flex: 1 1 100%; display: flex; gap: 8px; align-items: center; }
 .token {
@@ -1698,7 +1698,7 @@ span.path-end {
 .mix-select { display: flex; gap: 8px; align-items: center; }
 .mix-select input { flex: 1; }
 .mix-next .row .title { flex: 1; }
-.server-confirm { border-left: 3px solid var(--danger); }
+.server-confirm { border: 1px solid var(--danger); }
 
 /* The pipeline as steps down a line, each with its own count and state. */
 .pipeline h2 { flex-wrap: wrap; }
@@ -1799,7 +1799,7 @@ span.path-end {
 .pipeline-note {
   padding: 8px 12px;
   border-radius: 8px;
-  border-left: 3px solid var(--accent);
+  border: 1px solid var(--accent);
   background: var(--bg);
   font-size: 12px;
 }
@@ -1939,7 +1939,7 @@ span.path-end {
 .setup-error {
   padding: 10px 12px;
   border-radius: 8px;
-  border-left: 3px solid var(--danger);
+  border: 1px solid var(--danger);
   background: rgba(255, 90, 78, 0.1);
   color: var(--danger);
   font-size: 12px;
@@ -2366,7 +2366,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .live-why { max-width: none; text-align: center; }
   .live-coming-line { min-height: 48px; }
   .set-tab { min-height: 44px; flex: 1; }
-  .set-tab:not(.active) .step-name { display: none; }
 }
 
 /* A phone's width: less padding and gap, Live a compact button, so the
@@ -2704,3 +2703,25 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .prep-editor-actions > button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .prep-blend button:disabled { opacity: .45; }
+
+/* Finish review: the sky plate drawn as a plate, its edge a neatline over
+   the panel; a risky ring hides the line through it; the checklist wears the
+   night's marks; the slot beside the set's name; icons, not glyphs. */
+.prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, #1a2758 0%, #131d42 75%); border: 1px solid #2c3a78; }
+.prep-ring { fill: #16214a; }
+.check-dot.todo.check-risky, .checklist-item.check-risky.todo .check-dot { background: none; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
+.checklist-item.todo.check-cant-play .check-dot, .checklist-item.todo.check-rendered .check-dot { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
+.prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
+.chev { display: inline-flex; }
+.chev .icon { width: 14px; height: 14px; }
+.chev-left .icon { transform: rotate(90deg); }
+.chev-right .icon { transform: rotate(-90deg); }
+.step-done { display: inline-flex; }
+.step-done .icon { width: 14px; height: 14px; }
+@media (max-width: 900px) {
+  .prep-body.check > .prep-main > .prep-scroll { order: 0; }
+  .prep-body.check > .to-check { order: 1; }
+  .prep-body.check > .prep-main > :not(.prep-scroll) { order: 2; }
+  .prep { padding-bottom: 72px; }
+  .set-tab .step-name { font-size: 12px; }
+}

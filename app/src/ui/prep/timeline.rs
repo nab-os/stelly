@@ -207,6 +207,15 @@ pub fn link(blocks: &[Block], bar: &Bar) -> Option<(Star, Star)> {
     Some((of(bar.from)?, of(bar.to)?))
 }
 
+/// About how wide a star's name is drawn, a character at a time.
+const NAME_CHAR_W: f32 = 7.0;
+
+/// Where a star's name starts, `x` but kept inside a drawing `width` wide.
+fn label_x(x: f32, name: &str, width: f32) -> f32 {
+    let w = name.chars().count() as f32 * NAME_CHAR_W;
+    x.min(width - w - 4.0).max(2.0)
+}
+
 /// Whether a track's title is written beside its star: always for the
 /// person's own, one that can't play or the one chosen; else only when its
 /// block is wide enough, zoomed in.
@@ -491,7 +500,7 @@ pub(super) fn Timeline(
                             text {
                                 key: "name-{block.track}",
                                 class: if gone { "prep-star-name gone" } else { "prep-star-name" },
-                                x: "{(lit.x - block.w / 2.0 + 2.0).max(block.x + 2.0) + shift}",
+                                x: "{label_x(lit.x - block.w / 2.0 + 2.0, &fitted(name, block.w.max(NAMED_FROM * 1.6)), width) + shift}",
                                 y: "{lit.y + lit.r + 13.0}",
                                 "{fitted(name, block.w.max(NAMED_FROM * 1.6))}"
                             }

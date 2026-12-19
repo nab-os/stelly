@@ -180,7 +180,7 @@ pub fn StepsBar() -> Element {
                                 span { class: "step-at", "{at + 1}" }
                                 span { class: "step-name", "{name}" }
                                 if done {
-                                    span { class: "step-done", "✓" }
+                                    span { class: "step-done", title: "done", {crate::ui::icons::check()} }
                                 }
                             }
                         }

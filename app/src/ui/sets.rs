@@ -30,7 +30,7 @@ fn clock(minute: i64) -> String {
 
 /// What a slot is called: "Sat 23:00–02:00", with "Tonight" for a day that
 /// is on at `now` (unix seconds), and no day for a slot without one.
-fn slot_words(slot: &Slot, now: Option<i64>) -> String {
+pub(crate) fn slot_words(slot: &Slot, now: Option<i64>) -> String {
     let hours = format!("{}–{}", clock(i64::from(slot.start)), clock(i64::from(slot.end)));
     let Some(days) = slot.date.as_deref().and_then(days_of) else { return hours };
     let tonight = now.is_some_and(|now| {
