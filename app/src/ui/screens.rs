@@ -155,7 +155,7 @@ fn AddOrBadge(
                     }
                 });
             },
-            if held == Held::Some { "Add the rest" } else { "Add to space" }
+            if held == Held::Some { "Add the rest to space" } else { "Add to space" }
         }
     }
 }
@@ -1213,7 +1213,9 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{artist.name}" }
                     if let Some(count) = albums_count {
-                        span { class: "hero-line muted", "{count} albums" }
+                        // The catalogue's count, compilations and all; the
+                        // grid below keeps to their own.
+                        span { class: "hero-line muted", "{count} releases in the catalogue" }
                     }
                     div { class: "hero-actions",
                         button {
@@ -1235,20 +1237,19 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                         // all the radio can play.
                         if on_map {
                             button {
-                                class: "chip",
+                                class: "primary",
                                 title: "a radio that keeps to their tracks on the map, from one near the middle of them",
                                 disabled: *generator.busy.read(),
                                 onclick: {
                                     let (id, name) = (artist.id, artist.name.clone());
                                     move |_| generator.artist_radio(id, name.clone(), None)
                                 },
-                                {icons::artist()}
-                                "radio"
+                                "Artist radio"
                             }
                         }
                         if *blocklist.editable.read() {
                             button {
-                                class: "danger",
+                                class: "danger hero-hide",
                                 onclick: {
                                     let (id, name) = (artist.id, artist.name.clone());
                                     move |_| {

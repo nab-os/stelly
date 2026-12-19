@@ -2866,3 +2866,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .more-facts .facts { margin-top: 6px; }
 .credits dd { overflow-wrap: anywhere; }
 .mix-next { max-width: 980px; }
+
+/* ---------------------------------------------------- album and artist
+   One filled action, Hide kept apart at the row's end, and the path ends
+   on a tracklist shown only where the pointer is, unless one is set. */
+.hero-actions .hero-hide { margin-left: auto; background: transparent; }
+.hero-actions .hero-hide:hover:not(:disabled) { background: var(--danger); color: var(--on-accent); }
+@media (hover: hover) and (pointer: fine) {
+  .row .path-end:not(.set) { opacity: 0; transition: opacity 120ms ease; }
+  .row:hover .path-end, .row .path-end:focus-visible { opacity: 1; }
+}
