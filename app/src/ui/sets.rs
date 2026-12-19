@@ -562,6 +562,8 @@ async fn rename(id: i64, name: String) -> anyhow::Result<()> {
 fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed: EventHandler<()>) -> Element {
     let library = use_context::<Library>();
     let provider_title = use_context::<super::Provider>().title();
+    let working = use_context::<super::working::WorkingSet>();
+    let working_on = *working.id.read() == Some(set.id);
     let mut asking = use_signal(|| None::<Asking>);
     let id = set.id;
     let words = summary_words(&set, Some(now));
@@ -637,6 +639,16 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
             }
             div { class: "actions",
                 button { class: "set-open-btn", onclick: move |_| open_in_prep(library, id), "Open" }
+                // The set every + in the app adds to.
+                if working_on {
+                    span { class: "working-mark", {super::icons::check()} "Working on" }
+                } else {
+                    button {
+                        title: "make it the set every + adds to",
+                        onclick: move |_| working.pick(id),
+                        "Work on this"
+                    }
+                }
                 StartButton { id, name: set.name.clone(), primary: false, chip: false, refused: start_refusal(&set).map(String::from) }
                 button {
                     class: "icon-btn",

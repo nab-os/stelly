@@ -2124,10 +2124,21 @@ pub fn PlayerBar() -> Element {
                 }
                 button {
                     class: if queue_open() { "icon-btn queue-btn active" } else { "icon-btn queue-btn" },
-                    title: "queue",
+                    title: "what plays next",
+                    // On a phone, the drawer; on a wide screen the queue is
+                    // Live's, so this goes there, and back again.
                     onclick: move |_| {
-                        let next = !queue_open();
-                        queue_open.set(next);
+                        spawn(async move {
+                            let narrow = document::eval("return window.matchMedia('(max-width: 900px)').matches;").join::<bool>().await.unwrap_or(false);
+                            if narrow {
+                                let next = !*queue_open.peek();
+                                queue_open.set(next);
+                            } else if *library.view.peek() == super::library::View::Dj {
+                                library.back();
+                            } else {
+                                super::dj::open_dj(library, player);
+                            }
+                        });
                     },
                     {icons::queue()}
                     if queue_length > 0 {

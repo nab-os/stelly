@@ -351,6 +351,12 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             }
                         }
                     }
+                    // Into the set being worked on, in one click.
+                    if in_space {
+                        div { class: "working-add-row",
+                            super::working::AddToWorking { track: track.id, title: track.title.clone(), named: true }
+                        }
+                    }
                     StartBox { track: track.clone(), in_space, status }
                     if let Some(message) = status() {
                         p { class: "muted", "{message}" }
@@ -1141,7 +1147,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                     },
                                     {icons::play()}
                                 }
-                                RowAddToSet { track_id: track.id, enabled: local_ids.contains(&track.id) }
+                                super::working::AddToWorking { track: track.id, title: track.title.clone(), enabled: local_ids.contains(&track.id) }
                                 PathButtons {
                                     track: track.clone(),
                                     enabled: local_ids.contains(&track.id),
@@ -1156,57 +1162,6 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                     MoreRows { key: "{visible}", rows: window }
                 }
             }
-            }
-        }
-    }
-}
-
-/// A row's way into a set, beside its play: the sets, at the button, to
-/// put the track in one's My tracks. Only for a track the space holds,
-/// which is all a set can plan with.
-#[component]
-fn RowAddToSet(track_id: i64, enabled: bool) -> Element {
-    let mut at = use_signal(|| None::<(f64, f64)>);
-    use_effect(move || {
-        if at().is_some() {
-            // Back inside the window, as the context menu is.
-            document::eval(
-                "const el = document.querySelector('.row-set-menu');
-                 if (el) {
-                   const box = el.getBoundingClientRect();
-                   const dx = Math.min(0, window.innerWidth - 8 - box.right);
-                   const dy = Math.min(0, window.innerHeight - 8 - box.bottom);
-                   el.style.transform = `translate(${dx}px, ${dy}px)`;
-                 }",
-            );
-        }
-    });
-    rsx! {
-        button {
-            class: "icon-btn",
-            title: if enabled { "add it to a set" } else { "add it to a set, once it is in your space" },
-            "aria-label": "add it to a set",
-            disabled: !enabled,
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                let point = event.client_coordinates();
-                at.set(Some((point.x, point.y)));
-            },
-            {icons::added()}
-        }
-        if let Some((x, y)) = at() {
-            div {
-                class: "menu-backdrop",
-                onclick: move |event: Event<MouseData>| {
-                    event.stop_propagation();
-                    at.set(None);
-                },
-            }
-            div {
-                class: "context-menu row-set-menu",
-                style: "left: {x}px; top: {y}px;",
-                onclick: move |event: Event<MouseData>| event.stop_propagation(),
-                super::sets::AddToSet { track_id, opened: true }
             }
         }
     }

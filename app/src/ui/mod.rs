@@ -11,6 +11,7 @@ pub mod generate;
 pub mod icons;
 pub mod library;
 mod live;
+pub mod nav;
 pub mod menu;
 pub mod mix_edit;
 mod mix_drag;
@@ -39,6 +40,7 @@ pub mod side;
 #[cfg(all(feature = "desktop", not(feature = "mobile")))]
 mod titlebar;
 pub mod tour;
+pub mod working;
 mod waveform;
 pub(crate) mod window;
 

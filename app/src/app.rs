@@ -387,6 +387,7 @@ fn Shell() -> Element {
     let crawler = use_context_provider(Crawler::new);
     let pipeline = use_context_provider(Pipeline::new);
     use_context_provider(Family::new);
+    use_context_provider(crate::ui::working::WorkingSet::new);
     use_context_provider(crate::ui::mixes::Mixes::new);
 
     // What is known of the space: nothing for the first frame, then what the
@@ -1104,6 +1105,7 @@ fn Shell() -> Element {
             // queue, when it is open. On a phone the queue is a drawer over
             // the main area instead.
             div { class: "workspace",
+                crate::ui::nav::SideNav {}
                 main { class: "main",
                     MainScreen {}
 
@@ -1181,6 +1183,8 @@ fn Shell() -> Element {
             PathPill {}
 
             PlayerBar {}
+            crate::ui::nav::TabBar {}
+            crate::ui::working::AddedLine {}
 
             // Last, so it paints over everything it can be opened from.
             ContextMenuView {}

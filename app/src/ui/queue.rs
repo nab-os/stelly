@@ -206,7 +206,6 @@ pub fn QueueView() -> Element {
             })));
         }
     });
-    let shown = queue_open() || rows_up();
 
     let total = player.queue.read().len();
     let endless = *player.endless.read();
@@ -214,16 +213,20 @@ pub fn QueueView() -> Element {
     let current = *player.index.read();
     let library = use_context::<Library>();
     let in_dj = *library.view.read() == super::library::View::Dj;
+    // Live, not Prep: on a wide screen the queue is Live's column.
+    let on_live = in_dj && super::dj::showing_live();
+    // Docked on Live, its rows are always up.
+    let shown = queue_open() || rows_up() || on_live;
     let mut clear_armed = use_signal(|| false);
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
         // The Set screen has the queue's job to itself while it shows, so the
         // panel steps aside, and stays mounted for its gestures.
-        section { class: match (queue_open(), in_dj) {
-                (true, true) => "panel queue-drawer open aside",
+        section { class: match (queue_open(), on_live) {
+                (true, true) => "panel queue-drawer open on-live",
                 (true, false) => "panel queue-drawer open",
-                (false, true) => "panel queue-drawer aside",
+                (false, true) => "panel queue-drawer on-live",
                 (false, false) => "panel queue-drawer",
             },
             // Phone only: dragged down, or tapped, it closes the drawer.
@@ -236,7 +239,8 @@ pub fn QueueView() -> Element {
                 }
                 span { class: "spacer" }
                 // How the tracks mix, and the mixed queue's switch, are
-                // Live's; lit while the queue is mixed.
+                // Live's; lit while the queue is mixed. Not on Live itself.
+                if !on_live {
                 button {
                     class: if mixed { "queue-live lit" } else { "queue-live" },
                     title: if mixed {
@@ -247,6 +251,7 @@ pub fn QueueView() -> Element {
                     onclick: move |_| open_dj(library, player),
                     "Live"
                     {icons::chevron()}
+                }
                 }
             }
             div { class: "queue-tools",

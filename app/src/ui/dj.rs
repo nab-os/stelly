@@ -394,6 +394,11 @@ pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
     Ok(Some(MixNowFrom { row, from: session.queue[row].id, to: session.queue[row + 1].id, position, current }))
 }
 
+/// Whether the Set screen shows Live rather than Prep.
+pub fn showing_live() -> bool {
+    TAB() != Tab::Prep || super::prep::OPEN_SET().is_none()
+}
+
 /// The Set screen: the steps bar, and Prep at the step chosen, or Live,
 /// which it falls back to with no set open.
 #[component]

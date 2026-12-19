@@ -50,6 +50,9 @@
   /* The window's close button, red as every desktop has it. */
   --window-close: #e5484d;
   --white: #ffffff;
+  /* On a light ground, the notice at the foot: done, and its link. */
+  --ok-on-light: #2f6b2a;
+  --link-on-light: #2b4fa0;
   --font: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
@@ -1303,20 +1306,18 @@ span.path-end {
 }
 
 /* ------------------------------------------------------------------ queue
-   The right-hand column beside the main area, there while the queue button
-   is on and gone, giving the main area its width back, while it is off. On
-   a phone, a drawer instead; see the `@media` block. */
+   On a wide screen, Live's own right-hand column, and nowhere else: what
+   plays next is Live's. On a phone, a drawer instead, opened from the
+   player and never over Live; see the `@media` block. */
 
 .queue-drawer {
-  width: 360px;
+  width: 380px;
   flex: none;
   gap: 8px;
   padding: 0 8px 8px;
   display: none;
 }
-.queue-drawer.open { display: flex; }
-/* Hidden while the Set screen shows. */
-.queue-drawer.aside { display: none !important; }
+.queue-drawer.on-live { display: flex; }
 
 .queue-head {
   display: flex;
@@ -2074,6 +2075,7 @@ span.path-end {
     visibility: visible;
     transition: transform 200ms ease;
   }
+  .queue-drawer.on-live { display: none; }
   .queue-head { margin: 0 -12px; border-bottom: none; padding-top: 0; }
   .drawer-handle {
     display: block;
@@ -3162,3 +3164,187 @@ button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 
 /* A row's set list, over the backdrop it closes with. */
 .context-menu.row-set-menu { z-index: 31; }
+
+/* ------------------------------------------------------- the working set
+   The set every + adds to: its card in the sidebar, the + itself, the mark
+   for what it holds already, and the line that says what was added. */
+button.add-working {
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  border-radius: 50%;
+  flex: none;
+}
+button.add-working .icon { width: 15px; height: 15px; }
+button.add-working.named {
+  width: auto;
+  padding: 5px 12px 5px 9px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+  font-size: 13px;
+  gap: 4px;
+}
+button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
+.in-working {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex: none;
+  color: var(--path-a);
+  font-size: 12px;
+  font-weight: 600;
+}
+.in-working .icon { width: 14px; height: 14px; }
+.working-add-row { display: flex; margin-top: 4px; }
+
+/* Over a tile's cover, bottom left; shown on hover, but what the set holds
+   already always says so. */
+.tile-add {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  aspect-ratio: 1;
+  box-sizing: border-box;
+  padding: 8px;
+  display: flex;
+  align-items: flex-end;
+  pointer-events: none;
+}
+.tile-add > * { pointer-events: auto; }
+.tile-add .in-working { padding: 4px 10px 4px 7px; border-radius: 999px; background: color-mix(in srgb, var(--bg) 85%, transparent); }
+@media (hover: hover) and (pointer: fine) {
+  .tile-add .add-working { opacity: 0; transition: opacity 120ms ease; }
+  .tile:hover .tile-add .add-working, .tile-add .add-working:focus-visible { opacity: 1; }
+}
+@media (hover: none) {
+  .tile-add { justify-content: flex-end; }
+}
+
+.working-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin-top: 6px;
+  padding: 14px;
+  border-radius: 12px;
+  background: var(--panel);
+  border: 1px dashed var(--neatline);
+}
+.working-card.empty p { margin: 0; font-size: 12px; }
+.working-head { display: flex; align-items: baseline; gap: 6px; }
+.working-head .link { margin-left: auto; font-size: 12px; }
+.working-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
+.working-name { font-weight: 700; font-size: 16px; }
+.working-when, .working-fill { font-size: 12px; }
+.working-bar { height: 6px; border-radius: 3px; background: var(--row-hover); margin-bottom: 4px; }
+.working-bar > div { height: 6px; border-radius: 3px; background: var(--accent); }
+.working-recent { display: flex; flex-direction: column; gap: 3px; font-size: 12px; min-width: 0; }
+.working-mark { display: inline-flex; align-items: center; gap: 4px; color: var(--path-a); font-size: 13px; font-weight: 600; }
+.working-mark .icon { width: 14px; height: 14px; }
+
+.added-line {
+  position: fixed;
+  left: 50%;
+  bottom: 110px;
+  transform: translateX(-50%);
+  z-index: 40;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  max-width: calc(100vw - 32px);
+  padding: 10px 16px;
+  border-radius: 10px;
+  background: var(--text);
+  color: var(--bg);
+  font-weight: 600;
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.45);
+}
+.added-line .icon { width: 16px; height: 16px; color: var(--ok-on-light); flex: none; }
+.added-line .link { color: var(--link-on-light); font-weight: 700; }
+.added-line.failed { background: var(--danger-ground); color: var(--danger-soft); }
+
+/* ------------------------------------------------------------- the places
+   Library, Sets, Live and the Map by name: a sidebar on a wide screen, a
+   tab bar at the foot on a phone. */
+.side-nav {
+  flex: 0 0 236px;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 4px 2px 12px;
+}
+.side-brand { display: flex; align-items: center; gap: 8px; padding: 6px 10px 12px; font-weight: 700; font-size: 16px; }
+.side-brand .icon { width: 20px; height: 20px; color: var(--accent); }
+.side-search {
+  justify-content: flex-start;
+  gap: 10px;
+  margin-bottom: 8px;
+  padding: 8px 12px;
+  color: var(--muted);
+}
+.side-search.on { color: var(--text); box-shadow: inset 0 0 0 1px var(--accent); }
+.side-link {
+  justify-content: flex-start;
+  gap: 12px;
+  padding: 9px 12px;
+  border-radius: 8px;
+  background: transparent;
+  color: var(--star);
+  font-size: 15px;
+}
+.side-link .icon { width: 18px; height: 18px; }
+.side-link:hover:not(:disabled) { background: var(--row); }
+.side-link.on { background: var(--row); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
+.side-link.minor { font-size: 13px; color: var(--muted); padding: 7px 12px; }
+.side-link.minor.on { color: var(--text); }
+.side-live { margin-left: auto; font-size: 11px; color: var(--path-a); }
+.side-nav .working-card { margin: 10px 4px 0; }
+.side-nav .spacer { flex: 1; min-height: 12px; }
+
+.tab-bar { display: none; }
+.phone-only { display: none !important; }
+
+@media (max-width: 900px) {
+  .side-nav { display: none; }
+  .phone-only { display: inline-flex !important; }
+  .tab-bar {
+    display: flex;
+    flex: none;
+    border-top: 1px solid var(--tray-edge);
+    background: var(--tray);
+    padding-bottom: env(safe-area-inset-bottom);
+  }
+  .tab {
+    flex: 1;
+    flex-direction: column;
+    gap: 2px;
+    min-height: 54px;
+    padding: 6px 0 8px;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11px;
+  }
+  .tab .icon { width: 22px; height: 22px; }
+  .tab.on { color: var(--accent); font-weight: 600; }
+  .working-pill {
+    display: flex !important;
+    align-items: center;
+    gap: 10px;
+    margin: 8px 12px 0;
+    padding: 8px 12px;
+    border-radius: 10px;
+    border: 1px dashed var(--neatline);
+    background: var(--panel);
+    text-align: left;
+    justify-content: flex-start;
+  }
+  .working-pill-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 13px; }
+  .working-pill-change { color: var(--accent); font-size: 13px; flex: none; }
+  .added-line { bottom: 150px; }
+}
