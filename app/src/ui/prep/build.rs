@@ -133,10 +133,9 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                         }
                         if drafting.is_some() {
                             button {
-                                class: "chip",
                                 title: "stop building; the tracks stay as they were",
                                 onclick: move |_| prepping.stop_draft(),
-                                "cancel"
+                                "Cancel"
                             }
                         }
                         if !can_build {
@@ -149,11 +148,10 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                         div { class: "build-changed",
                             span { "{changed_words(&built.changed)}" }
                             button {
-                                class: "chip",
                                 disabled: drafting.is_some(),
                                 title: "put the set back as it was before this build",
                                 onclick: move |_| prepping.undo(),
-                                "undo"
+                                "Undo"
                             }
                         }
                     }

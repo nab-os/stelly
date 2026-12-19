@@ -96,6 +96,11 @@ pub struct MenuState {
 #[derive(Clone, Copy)]
 pub struct ContextMenu(pub Signal<Option<MenuState>>);
 
+/// Whether the open menu shows its second page, every way to start from a
+/// track, in place of the first. Back to the first each time a menu opens.
+#[derive(Clone, Copy)]
+struct MoreWays(Signal<bool>);
+
 /// Open the menu at the pointer. Shared by the `⋯` button and the row's own
 /// right-click, which differ only in needing the native menu suppressed.
 pub fn open_menu(menu: &mut Signal<Option<MenuState>>, event: &Event<MouseData>, target: MenuTarget) {
@@ -128,11 +133,17 @@ pub fn ContextMenuView() -> Element {
     // Only the menu's own state: each item set reads the contexts it needs,
     // so adding a target does not widen this.
     let mut menu = use_context::<ContextMenu>().0;
+    let mut more = use_context_provider(|| MoreWays(Signal::new(false))).0;
+    use_effect(move || {
+        menu.read();
+        more.set(false);
+    });
 
     // Nudge the menu back inside the window once it has a size. Opened near
     // the right or bottom edge it would otherwise hang off; this is what a
     // native menu does, and if the eval is lost the menu is merely clipped.
     use_effect(move || {
+        more.read();
         if menu.read().is_some() {
             document::eval(
                 "const el = document.querySelector('.context-menu');
@@ -190,6 +201,7 @@ pub fn ContextMenuView() -> Element {
 
 #[component]
 fn ShelfTrackItems(index: usize) -> Element {
+    let more_ways = use_context::<MoreWays>().0;
     let library = use_context::<Library>();
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
@@ -217,6 +229,9 @@ fn ShelfTrackItems(index: usize) -> Element {
         glimpse(&track);
     }
     let artist = track.artist_id.map(|id| (id, track.artist.clone()));
+    if in_space && more_ways() {
+        return rsx! { MoreWaysPage { track_id: track.id, title: track.title.clone(), artist: track.artist.clone() } };
+    }
 
     rsx! {
         div { class: "menu-head",
@@ -718,7 +733,7 @@ fn CrateItem(track: RemoteTrack) -> Element {
     rsx! {
         button {
             class: "menu-item",
-            title: if kept { "take it out of the DJ view's crate" } else { "keep it in the DJ view's crate, to play at some point" },
+            title: if kept { "take it out of Live's crate" } else { "keep it in Live's crate, to play at some point" },
             onclick: move |_| {
                 if kept {
                     uncrate(player, id);
@@ -741,6 +756,63 @@ fn CrateItem(track: RemoteTrack) -> Element {
 fn GenerationItems(track_id: i64) -> Element {
     let generator = use_context::<Generator>();
     let player = use_context::<Player>();
+    let mut selection = use_context::<Selection>().0;
+    let mut menu = use_context::<ContextMenu>().0;
+    let mut more = use_context::<MoreWays>().0;
+
+    rsx! {
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Radio, track_id);
+                menu.set(None);
+            },
+            "Start radio here"
+        }
+        if has_mix(player) {
+            button {
+                class: "menu-item",
+                title: "mix it into the mix in the queue, right after the track it is on",
+                onclick: move |_| {
+                    if let Some(track) = super::space_row_or_glimpse(track_id).map(|meta| super::generate::as_remote(&meta)) {
+                        add_to_mix(player, generator, track);
+                    }
+                    menu.set(None);
+                },
+                "Mix it in next"
+            }
+        }
+        button {
+            class: "menu-item menu-more",
+            title: "neighbours, other radios, a wave, a mix, a path, a drift",
+            onclick: move |_| more.set(true),
+            "More ways from here"
+            span { class: "menu-arrow", "\u{203a}" }
+        }
+    }
+}
+
+/// The menu's second page: a head to go back by, then every way to start
+/// from the track but the radio.
+#[component]
+fn MoreWaysPage(track_id: i64, title: String, artist: String) -> Element {
+    let mut more = use_context::<MoreWays>().0;
+    rsx! {
+        button { class: "menu-head menu-back", onclick: move |_| more.set(false),
+            span { class: "menu-arrow back", "\u{2039}" }
+            span { class: "menu-back-text",
+                span { class: "title", "{title}" }
+                span { class: "muted", "{artist}" }
+            }
+        }
+        MoreWaysItems { track_id }
+    }
+}
+
+#[component]
+fn MoreWaysItems(track_id: i64) -> Element {
+    let generator = use_context::<Generator>();
     let library = use_context::<Library>();
     let mut selection = use_context::<Selection>().0;
     let mut menu = use_context::<ContextMenu>().0;
@@ -766,15 +838,6 @@ fn GenerationItems(track_id: i64) -> Element {
                 menu.set(None);
             },
             "Find neighbours"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Radio, track_id);
-                menu.set(None);
-            },
-            "Start radio here"
         }
         button {
             class: "menu-item",
@@ -825,19 +888,6 @@ fn GenerationItems(track_id: i64) -> Element {
             },
             "Start a mix here"
         }
-        if has_mix(player) {
-            button {
-                class: "menu-item",
-                title: "mix it into the mix in the queue, right after the track it is on",
-                onclick: move |_| {
-                    if let Some(track) = super::space_row_or_glimpse(track_id).map(|meta| super::generate::as_remote(&meta)) {
-                        add_to_mix(player, generator, track);
-                    }
-                    menu.set(None);
-                },
-                "Mix it in next"
-            }
-        }
         button {
             class: "menu-item",
             disabled: from == Some(track_id),
@@ -883,6 +933,7 @@ fn GenerationItems(track_id: i64) -> Element {
 
 #[component]
 fn SpaceTrackItems(track_id: i64) -> Element {
+    let more_ways = use_context::<MoreWays>().0;
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let selection = use_context::<Selection>().0;
@@ -896,6 +947,9 @@ fn SpaceTrackItems(track_id: i64) -> Element {
 
     let mut menu = menu;
     let mut selection = selection;
+    if more_ways() {
+        return rsx! { MoreWaysPage { track_id, title: track.title.clone(), artist: track.artist.clone() } };
+    }
 
     rsx! {
         div { class: "menu-head",

@@ -158,6 +158,10 @@ pub fn StepsBar() -> Element {
     let summary = doc.as_ref().and_then(|doc| prepping.summary_for(doc));
     let left = doc.as_ref().map(|doc| to_check(doc, summary.as_ref())).unwrap_or_default();
     let live = tab == Tab::Live || open.is_none();
+    // With no set open there is only Live, and a lone tab says nothing.
+    if open.is_none() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "set-tabs", role: "tablist",
             if open.is_some() {

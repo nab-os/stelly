@@ -1597,6 +1597,15 @@ pub fn MainScreen() -> Element {
                     },
                     {icons::home()}
                 }
+                // The map, from the top bar rather than floating over the
+                // page's corner; the map's own bar closes it.
+                button {
+                    class: "icon-btn map-btn",
+                    title: "the map",
+                    "aria-label": "the map",
+                    onclick: move |_| map.toggle(),
+                    {icons::constellation()}
+                }
                 // Sets, saved mixes among them: the DJ's own place, from
                 // anywhere rather than a chip among the library's filters.
                 button {

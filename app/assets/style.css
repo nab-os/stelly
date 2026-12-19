@@ -429,8 +429,24 @@ button.danger:hover:not(:disabled),
 }
 #map:active { cursor: grabbing; }
 
-.map-route { position: absolute; top: 12px; left: 12px; z-index: 11; }
-.map-chips { position: absolute; top: 12px; right: 12px; z-index: 11; display: flex; gap: 6px; }
+.map-bar {
+  position: absolute;
+  top: 12px;
+  left: 12px;
+  right: 12px;
+  z-index: 11;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  pointer-events: none;
+}
+.map-bar > * { pointer-events: auto; }
+.map-close { gap: 6px; padding: 6px 12px 6px 8px; font-weight: 600; background: rgba(17, 26, 54, 0.85); }
+.map-chips { display: flex; gap: 4px; padding: 3px; border-radius: 8px; background: rgba(17, 26, 54, 0.85); }
+.map-chips button { padding: 5px 10px; font-size: 12px; background: transparent; color: var(--muted); }
+.map-chips button.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.map-route { position: absolute; top: 56px; left: 12px; z-index: 11; gap: 6px; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.map-route .icon { width: 14px; height: 14px; }
 
 /* Pinned over the selected point by map.js, which translates it to the
    point and owns `visibility`. The second translate, repeated there, lifts it
@@ -2974,7 +2990,7 @@ ol.list.album-tracks .row::before { content: none; display: none; }
   min-height: 0;
 }
 .album-cols .col:hover { color: var(--text); }
-.album-cols .col.on { color: var(--accent); background: transparent; }
+.album-cols .col.on { color: var(--accent); background: transparent; box-shadow: none; }
 .album-cols .col { justify-content: flex-start; }
 .album-cols .num { grid-column: 1; text-align: right; justify-content: flex-end; }
 .album-cols .title { grid-column: 2; }
@@ -3059,3 +3075,68 @@ ol.list.album-tracks .row::before { content: none; display: none; }
   .status-value { font-size: 19px; }
   .status-line { white-space: normal; }
 }
+
+/* ------------------------------------------------------------ queue panel
+   Its head says where the queue is and opens Live; under it the tools that
+   change the queue, as buttons, Clear set apart at the end. */
+.queue-live { padding: 5px 8px 5px 12px; font-size: 13px; font-weight: 600; }
+.queue-live .icon { transform: rotate(-90deg); width: 14px; height: 14px; }
+.queue-live.lit { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.queue-tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  margin: 0 -8px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--row);
+}
+.queue-tools button { padding: 5px 10px; font-size: 12px; }
+.queue-tools button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+button.danger.quiet { background: transparent; }
+button.danger.armed { background: var(--danger); color: var(--on-accent); }
+
+/* A segment's actions, opened: small buttons, large enough to hit. */
+.card-actions { gap: 6px; padding: 2px 10px 8px; }
+.card-actions > button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+.save-mix button { min-height: 30px; padding: 4px 10px; font-size: 12px; }
+@media (max-width: 900px) {
+  .card-actions > button, .save-mix button, .queue-tools button { min-height: 40px; }
+}
+
+/* How a row goes into the next, quiet: a short stroke and its word in the
+   level's colour, the details on hover. */
+.way-line { margin: -6px 0 -4px 50px; gap: 5px; opacity: 1; }
+.way-mark { width: 12px; height: 2px; border-radius: 1px; background: var(--muted); font-size: 0; }
+.way-mark.high { background: var(--path-a); }
+.way-mark.mid { background: var(--amber); }
+.way-mark.low { background: var(--danger); }
+.way-word { font-size: 10px; color: var(--muted); }
+.way-word.low { color: var(--danger); }
+
+/* The menu's way to its second page, and back. */
+.menu-more { display: flex; align-items: center; }
+.menu-arrow { margin-left: auto; color: var(--muted); font-size: 16px; line-height: 1; }
+.menu-arrow.back { margin: 0 8px 0 0; }
+.menu-back {
+  flex-direction: row;
+  display: flex;
+  align-items: center;
+  width: 100%;
+  text-align: left;
+  background: transparent;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.menu-back:hover { background: var(--row-hover); }
+.menu-back-text { display: flex; flex-direction: column; min-width: 0; }
+
+/* Play on: each device on one line, this one said at the end. */
+.context-menu.output-menu { min-width: 240px; }
+.output-menu .menu-item { display: flex; align-items: baseline; gap: 12px; }
+.output-device { flex: 1; min-width: 0; }
+.output-here { flex: none; font-size: 11px; white-space: nowrap; }
+
+/* A button that opens something in place, lit while it is open. */
+button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

@@ -249,7 +249,8 @@ pub fn DjExport(id: i64) -> Element {
     rsx! {
         div { class: "actions",
             button {
-                class: if open() { "chip active" } else { "chip" },
+                class: if open() { "on" } else { "" },
+                "aria-expanded": "{open()}",
                 title: "a folder of its tracks in order, with a playlist and the mix points as cues, for Rekordbox, Traktor, Engine, Serato or Mixxx",
                 disabled: going,
                 onclick: move |_| {
@@ -258,7 +259,7 @@ pub fn DjExport(id: i64) -> Element {
                     }
                     open.toggle();
                 },
-                "export for DJ software…"
+                "Export for DJ software…"
             }
         }
         if open() && !going {

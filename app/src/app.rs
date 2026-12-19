@@ -1118,54 +1118,60 @@ fn Shell() -> Element {
                         MapCard {}
                         if map_route() {
                             button {
-                                class: "chip active map-route",
+                                class: "map-route",
                                 title: "stop isolating the result",
                                 onclick: move |_| map_route.set(false),
-                                "showing a route ×"
+                                "Showing a route"
+                                {icons::close()}
                             }
                         }
-                        div { class: "map-chips",
-                        button {
-                            class: if lit() == Some(Lit::Liked) { "chip active" } else { "chip" },
-                            title: "pick out the tracks you like, and those off albums you like",
-                            onclick: move |_| light(Lit::Liked),
-                            "likes"
-                        }
-                        button {
-                            class: if lit() == Some(Lit::Heard) { "chip active" } else { "chip" },
-                            title: "pick out the tracks you have played",
-                            onclick: move |_| light(Lit::Heard),
-                            "heard"
-                        }
-                        button {
-                            class: if every_dot() { "chip active" } else { "chip" },
-                            title: if every_dot() {
-                                "group crowded patches again"
-                            } else {
-                                "draw every track, without thinning crowded patches"
-                            },
-                            onclick: move |_| {
-                                let on = !every_dot();
-                                every_dot.set(on);
-                                crate::ui::prefs::update(|prefs| prefs.every_dot = on);
-                            },
-                            "every dot"
-                        }
+                        // Says what it is and how to leave it, beside the
+                        // ways to light some of it up.
+                        div { class: "map-bar",
+                            button {
+                                class: "map-close",
+                                title: "close the map",
+                                onclick: move |_| map.toggle(),
+                                {icons::close()}
+                                "Map"
+                            }
+                            span { class: "spacer" }
+                            div { class: "map-chips", role: "group", "aria-label": "pick out",
+                                button {
+                                    class: if lit() == Some(Lit::Liked) { "on" } else { "" },
+                                    "aria-pressed": "{lit() == Some(Lit::Liked)}",
+                                    title: "pick out the tracks you like, and those off albums you like",
+                                    onclick: move |_| light(Lit::Liked),
+                                    "Liked"
+                                }
+                                button {
+                                    class: if lit() == Some(Lit::Heard) { "on" } else { "" },
+                                    "aria-pressed": "{lit() == Some(Lit::Heard)}",
+                                    title: "pick out the tracks you have played",
+                                    onclick: move |_| light(Lit::Heard),
+                                    "Played"
+                                }
+                                button {
+                                    class: if every_dot() { "on" } else { "" },
+                                    "aria-pressed": "{every_dot()}",
+                                    title: if every_dot() {
+                                        "group crowded patches again"
+                                    } else {
+                                        "draw every track, without thinning crowded patches"
+                                    },
+                                    onclick: move |_| {
+                                        let on = !every_dot();
+                                        every_dot.set(on);
+                                        crate::ui::prefs::update(|prefs| prefs.every_dot = on);
+                                    },
+                                    "Every dot"
+                                }
+                            }
                         }
                     }
 
                     OfflineNotice {}
 
-                    // Bottom right of the main area, over the map as well,
-                    // since its own button is how you close it again.
-                    div { class: "fabs",
-                        button {
-                            class: if map_open() { "fab fab-map active" } else { "fab fab-map" },
-                            title: if map_open() { "close the map" } else { "the map" },
-                            onclick: move |_| map.toggle(),
-                            {icons::constellation()}
-                        }
-                    }
                 }
 
                 QueueView {}

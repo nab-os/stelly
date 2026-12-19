@@ -229,7 +229,7 @@ fn ServerRow() -> Element {
                     }
                     span { class: "spacer" }
                     button {
-                        class: "chip danger",
+                        class: "danger",
                         onclick: move |_| {
                             failure.set(None);
                             confirming.set(true);
@@ -438,9 +438,8 @@ fn HiddenArtists() -> Element {
                             }
                             if *blocklist.editable.read() {
                                 button {
-                                    class: "chip",
                                     onclick: move |_| blocklist.unblock.call(entry.artist_id),
-                                    "unhide"
+                                    "Unhide"
                                 }
                             }
                         }

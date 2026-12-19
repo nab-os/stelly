@@ -1237,8 +1237,15 @@ pub fn way_words(way: &MixWay) -> String {
 /// the row.
 #[component]
 pub fn WayLine(way: MixWay) -> Element {
-    let words = way_words(&way);
-    let mut hint = format!("out at {} of this track, into the next at {}", clock(way.out_at.0), clock(way.into_at.0));
+    // Only how it goes, as a mark and a word: the times, tempo and key are
+    // the hover's, and Live's.
+    let level = stelly_core::mixing::level_of_score(way.score);
+    let mut hint = format!(
+        "{}: out at {} of this track, into the next at {}",
+        way_words(&way),
+        clock(way.out_at.0),
+        clock(way.into_at.0)
+    );
     if way.cuts_drop {
         hint.push_str("; a drop falls inside the transition");
     }
@@ -1247,10 +1254,10 @@ pub fn WayLine(way: MixWay) -> Element {
             class: "way-line clickable",
             title: "{hint}",
             onclick: move |event: Event<MouseData>| event.stop_propagation(),
-            span { class: "way-mark", "↘" }
-            span { class: "muted ellipsis", "{words}" }
+            span { class: "way-mark {super::mix_next::level_class(level)}" }
+            span { class: "way-word {super::mix_next::level_class(level)}", "{super::mix_next::level_words(level)}" }
             if way.cuts_drop {
-                span { class: "way-warn", title: "a drop falls inside the transition", "drop" }
+                span { class: "way-warn", "drop inside" }
             }
         }
     }

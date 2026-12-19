@@ -102,7 +102,7 @@ impl Mixes {
         spawn_forever(async move {
             let note = match backend().save_mix(&SaveMix { name, ..mix }).await {
                 Ok(saved) => {
-                    let said = format!("saved as “{}”, under mixes in Library", saved.name);
+                    let said = format!("saved as “{}”, under your sets", saved.name);
                     if let Some(mixes) = list.write().as_mut() {
                         mixes.insert(0, saved);
                     }
@@ -182,10 +182,9 @@ pub fn SaveMixAction(group: u64) -> Element {
         match naming() {
             None => rsx! {
                 button {
-                    class: "link",
-                    title: "keep it under mixes in Library, to play again or export",
+                    title: "keep it as a set with no time slot, under your sets, to play again, prepare or export",
                     onclick: move |_| naming.set(Some(default_name(&from))),
-                    "save"
+                    "Save as a set"
                 }
                 if let Some((message, failed)) = note {
                     span { class: if failed { "error" } else { "muted" }, "{message}" }
@@ -211,12 +210,12 @@ pub fn SaveMixAction(group: u64) -> Element {
                         },
                     }
                     button {
-                        class: "link",
+                        class: "primary",
                         disabled: name.trim().is_empty(),
                         onclick: move |_| save(naming.peek().clone().unwrap_or_default()),
-                        "keep"
+                        "Save"
                     }
-                    button { class: "link", title: "never mind", onclick: move |_| naming.set(None), "×" }
+                    button { title: "never mind", onclick: move |_| naming.set(None), "Cancel" }
                 }
             },
         }
@@ -452,11 +451,10 @@ fn SavedMixPage(opened: Opened) -> Element {
                 None => rsx! {
                     div { class: "actions",
                         button {
-                            class: "chip",
                             title: "queue it as a mix, rendered by the server as one stream",
                             disabled: busy,
                             onclick: play,
-                            "play"
+                            "Play"
                         }
                         if provider.exports() {
                             button {
@@ -467,9 +465,8 @@ fn SavedMixPage(opened: Opened) -> Element {
                             }
                         }
                         button {
-                            class: "chip",
                             onclick: move |_| asking.set(Some(Asking::Rename(name.peek().clone()))),
-                            "rename"
+                            "Rename"
                         }
                         button { class: "chip", onclick: move |_| asking.set(Some(Asking::Delete)), "delete" }
                     }

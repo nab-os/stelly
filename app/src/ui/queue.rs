@@ -140,6 +140,9 @@ async fn sort_upcoming(mut player: Player, weights: std::collections::HashMap<St
 /// a phone.
 const SLIDE: std::time::Duration = std::time::Duration::from_millis(200);
 
+/// How long *Clear* waits for its second press.
+const CLEAR_ARMED: std::time::Duration = std::time::Duration::from_secs(4);
+
 #[component]
 pub fn QueueView() -> Element {
     let player = use_context::<Player>();
@@ -211,6 +214,7 @@ pub fn QueueView() -> Element {
     let current = *player.index.read();
     let library = use_context::<Library>();
     let in_dj = *library.view.read() == super::library::View::Dj;
+    let mut clear_armed = use_signal(|| false);
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
@@ -231,43 +235,60 @@ pub fn QueueView() -> Element {
                     span { class: "muted queue-where", "{(current + 1).min(total)} of {total}" }
                 }
                 span { class: "spacer" }
+                // How the tracks mix, and the mixed queue's switch, are
+                // Live's; lit while the queue is mixed.
+                button {
+                    class: if mixed { "queue-live lit" } else { "queue-live" },
+                    title: if mixed {
+                        "the queue is mixed: open Live to see how it mixes and what comes next"
+                    } else {
+                        "open Live: how the tracks go into each other, what to mix next, and mixing the whole queue"
+                    },
+                    onclick: move |_| open_dj(library, player),
+                    "Live"
+                    {icons::chevron()}
+                }
+            }
+            div { class: "queue-tools",
                 // The queue keeping itself going: the session's, so every
                 // device shows it, and the server does the keeping.
                 button {
-                    class: if endless { "chip active" } else { "chip" },
+                    class: if endless { "on" } else { "" },
+                    "aria-pressed": "{endless}",
                     title: if endless {
-                        "the queue keeps going in its last segment's mode; tap to let it end"
+                        "the queue keeps going in its last segment's mode; press to let it end"
                     } else {
                         "keep the queue going: near its end, more in its last segment's mode"
                     },
                     onclick: move |_| set_endless(player, !endless),
-                    "endless"
-                }
-                // How the tracks mix, and the mixed queue's switch, are the
-                // Set screen's; lit while the queue is mixed.
-                button {
-                    class: if mixed { "chip lit" } else { "chip" },
-                    title: if mixed {
-                        "the queue is mixed: see how it mixes and what to mix next"
-                    } else {
-                        "see how the tracks go into each other, what to mix next, and mix the whole queue"
-                    },
-                    onclick: move |_| open_dj(library, player),
-                    "Set ▸"
+                    if endless { "Keeps going" } else { "Keep going" }
                 }
                 button {
-                    class: "chip",
-                    title: "reorder what follows by the shortest route through the space",
+                    title: "reorder what follows by the shortest route through the space, each track nearest the last",
                     disabled: total < current + 3,
                     onclick: move |_| sort_queue(player),
-                    "sort by distance"
+                    "Smoothest order"
                 }
+                span { class: "spacer" }
+                // Emptying asks for a second press, and forgets the first
+                // after a few seconds: there is no undo.
                 button {
-                    class: "chip danger",
+                    class: if clear_armed() { "danger armed" } else { "danger quiet" },
                     title: "empty the queue and stop",
                     disabled: total == 0,
-                    onclick: move |_| clear_queue(player),
-                    "clear"
+                    onclick: move |_| {
+                        if clear_armed() {
+                            clear_armed.set(false);
+                            clear_queue(player);
+                        } else {
+                            clear_armed.set(true);
+                            spawn(async move {
+                                tokio::time::sleep(CLEAR_ARMED).await;
+                                clear_armed.set(false);
+                            });
+                        }
+                    },
+                    if clear_armed() { "Press again" } else { "Clear" }
                 }
             }
 
@@ -849,58 +870,52 @@ fn CardHead(
                 // what is joined onto it.
                 if !done {
                     button {
-                        class: "link",
                         title: "more, carried on from its last track in the mode of the last list or mix up to it",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.extend(id),
-                        "extend"
+                        "Extend"
                     }
                 }
                 if playing {
                     button {
-                        class: "link",
                         title: "on to what follows it",
                         onclick: move |_| skip_group(player, id),
-                        "skip"
+                        "Skip"
                     }
                 }
                 if let Some(recipe) = recipe.filter(|_| !done) {
                     button {
-                        class: "link",
                         title: "make it again, in place of what is left of it",
                         disabled: *generator.busy.read(),
                         onclick: move |_| generator.reroll(id, &recipe),
-                        "reroll"
+                        "Reroll"
                     }
                 }
                 if generated {
                     button {
-                        class: "link",
                         title: "trace it on the map",
                         onclick: move |_| {
                             shown.set(route.clone());
                             map.show_route();
                         },
-                        "map"
+                        "Show on map"
                     }
                     if provider.exports() {
                         button {
-                            class: "link",
-                            title: "save it as a playlist",
+                                title: "save it as a playlist in your account",
                             onclick: move |_| export_group(generator, id, tracks.clone()),
-                            "save"
+                            "Save as playlist"
                         }
                     }
                 }
-                // A mix is kept by its plan, under mixes in Library, and
-                // followed and edited in the DJ view.
+                // A mix is kept by its plan, as a set with no slot, and
+                // followed and edited in Live.
                 if matches!(group.kind, GroupKind::Mix(_)) {
                     if !done {
                         button {
-                            class: "link",
-                            title: "follow it in the DJ view: how each track goes into the next, and what to mix in",
+                                title: "follow it in Live: how each track goes into the next, and what to mix in",
                             onclick: move |_| open_dj(library, player),
-                            "open in DJ view"
+                            "Open in Live"
                         }
                     }
                     super::mixes::SaveMixAction { group: id }
@@ -908,10 +923,18 @@ fn CardHead(
                 // Played through, there is nothing left of it to take out.
                 if !done {
                     button {
-                        class: "link",
-                        title: "take what is left of it out of the queue",
-                        onclick: move |_| if generated { generator.stop(id) } else { drop_group(player, id) },
-                        if generated { "stop" } else { "remove" }
+                        class: "danger quiet",
+                        title: if playing { "take it out of the queue and go on to what follows" } else { "take it out of the queue" },
+                        onclick: move |_| {
+                            if generated { generator.stop(id) } else { drop_group(player, id) }
+                            // Playing, the track it is on would keep its card
+                            // up: on to the next segment, so none of it is
+                            // left to come.
+                            if playing {
+                                skip_group(player, id);
+                            }
+                        },
+                        if generated { "Stop" } else { "Remove" }
                     }
                 }
             }
