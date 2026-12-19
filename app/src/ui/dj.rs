@@ -557,7 +557,7 @@ fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>, #[props(d
             if let Some(next) = next {
                 span { class: format!("muted ellipsis live-way {}", way.map_or("unknown", super::mix_next::level_words)),
                     span { class: "live-way-mark" }
-                    {match way { Some(level) => format!("then {next}, {}", super::mix_next::level_words(level)), None => format!("then {next}") }}
+                    {match way { Some(level) => format!("then {}, {}", next.trim(), super::mix_next::level_words(level)), None => format!("then {}", next.trim()) }}
                 }
             }
         }

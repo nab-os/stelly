@@ -687,11 +687,12 @@ pub(crate) fn NightStrip(doc: SetDoc) -> Element {
                 }
                 // The clock along its edge, as an atlas labels its neatline.
                 for tick in laid.ticks.iter() {
-                    line { class: "night-strip-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{STRIP_H - 14.0}", y2: "{STRIP_H - 10.0}" }
-                    text { class: "night-strip-clock", x: "{tick.x + 2.0}", y: "{STRIP_H - 2.0}", "{tick.label}" }
+                    line { class: "night-strip-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{STRIP_H - 17.0}", y2: "{STRIP_H - 14.0}" }
+                    text { class: "night-strip-clock", x: "{(tick.x + 2.0).min(width - 30.0)}", y: "{STRIP_H - 3.0}", "{tick.label}" }
                 }
                 if let Some(x) = now {
                     line { class: "night-strip-now", x1: "{x}", x2: "{x}", y1: "2", y2: "{STRIP_H - 2.0}" }
+                    text { class: "night-strip-at", x: "{(x + 4.0).min(width - 34.0)}", y: "11", {super::editor::at_words(&doc, laid.minute_at(x))} }
                 }
             }
         }

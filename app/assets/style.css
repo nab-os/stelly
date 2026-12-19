@@ -2818,3 +2818,14 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 }
 .live .live-focus > .dj-now:first-child .mix-wave-tag.came, .live .live-focus > .dj-now:first-child .mix-wave-tag.swap { display: none; }
 .live .live-state { flex-direction: row; white-space: nowrap; }
+.night-strip-at { fill: var(--text); font-size: 10px; font-weight: 600; }
+@media (max-width: 900px) {
+  /* On a phone the countdown says when; the wave goes, so the next track
+     and the request reach the first screen, clear of the map button. */
+  .live .live-focus > .dj-now:first-child .mix-wave { display: none; }
+  .live .live-focus > .dj-now:first-child .dj-countdown .live-way { padding-right: 8px; }
+  .live .live-next { padding-right: 76px; }
+  .live .live-next .dj-now-head { grid-row: 1; }
+  .live .live-request { grid-row: 2; }
+  .live .live-next .live-ways { grid-row: 3; }
+}
