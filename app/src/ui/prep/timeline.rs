@@ -20,6 +20,7 @@
 use super::listen_bar::Playhead;
 use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, ENERGY_H, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
 use stelly_core::mixing::Level;
+use stelly_core::sets::SetDoc;
 use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
@@ -623,6 +624,70 @@ pub(super) fn Timeline(
             }
             if let Some(x) = now_x {
                 line { class: "prep-now", x1: "{x}", x2: "{x}", y1: "0", y2: "{AXIS_Y + AXIS_H / 2.0}" }
+            }
+        }
+    }
+}
+
+
+/// How tall Live's strip of the night is drawn.
+const STRIP_H: f32 = 64.0;
+
+/// The open set's night as a thin strip for Live: every track a star along
+/// the clock, as high and as big as its energy, the transitions a line in
+/// their level with a ring on a risky one, what has played dimmed, and the
+/// playhead at the clock while the set plays. Only drawn, never clicked.
+#[component]
+pub(crate) fn NightStrip(doc: SetDoc) -> Element {
+    let night = super::use_night(&doc, true);
+    let laid = night.laid.clone();
+    let width = laid.width.max(1.0);
+    // While this set plays, the playhead follows what plays, along its
+    // track's block, whatever the clock says; else the clock's, in its slot.
+    let player = use_context::<crate::ui::player::Player>();
+    let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
+    let position = player.position.read().0;
+    let heard = playing
+        .then(|| player.session().current().cloned())
+        .flatten()
+        .and_then(|track| {
+            let block = laid.blocks.iter().find(|block| block.track == track.id)?;
+            let along = track.duration.filter(|length| *length > 0).map_or(0.0, |length| (position / length as f64).clamp(0.0, 1.0) as f32);
+            Some(block.x + block.w * along)
+        });
+    let y = |block: &Block| STRIP_H - 8.0 - (block.h / ENERGY_H).clamp(0.0, 1.0) * (STRIP_H - 18.0);
+    let at = |block: &Block| (block.x + block.w / 2.0, y(block), 1.5 + 4.0 * (block.h / ENERGY_H).clamp(0.0, 1.0));
+    let now = heard.or(night.now_x);
+    let played = move |x: f32| now.is_some_and(|now| x < now);
+    rsx! {
+        super::NightScroll { width: night.width, fit: true,
+            svg { class: "night-strip", width: "{width}", height: "{STRIP_H}", view_box: "0 0 {width} {STRIP_H}",
+                for bar in laid.bars.iter() {
+                    if let (Some(from), Some(to)) = (laid.blocks.iter().find(|block| block.track == bar.from), laid.blocks.iter().find(|block| block.track == bar.to)) {
+                        {
+                            let ((x1, y1, _), (x2, y2, _)) = (at(from), at(to));
+                            rsx! {
+                                g { key: "{bar.from}-{bar.to}", class: format!("prep-link {}{}", level_class(bar.level), if bar.fine { " fine" } else { "" }),
+                                    line { x1: "{x1}", y1: "{y1}", x2: "{x2}", y2: "{y2}" }
+                                    if bar.level == Level::Risky && !bar.fine {
+                                        circle { class: "prep-ring", cx: "{(x1 + x2) / 2.0}", cy: "{(y1 + y2) / 2.0}", r: "6" }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                for block in laid.blocks.iter() {
+                    {
+                        let (x, cy, r) = at(block);
+                        let gone = night.unplayable.contains(&block.track);
+                        let class = format!("{}{}", block_class(block.known, gone, block.mine, false).replace("prep-block", "prep-star"), if played(x) { " played" } else { "" });
+                        rsx! { circle { key: "{block.track}", class, cx: "{x}", cy: "{cy}", r: "{r}" } }
+                    }
+                }
+                if let Some(x) = now {
+                    line { class: "night-strip-now", x1: "{x}", x2: "{x}", y1: "2", y2: "{STRIP_H - 2.0}" }
+                }
             }
         }
     }

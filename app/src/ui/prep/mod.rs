@@ -27,6 +27,7 @@ mod listen_player;
 mod ready;
 pub mod steps;
 mod timeline;
+pub(crate) use timeline::NightStrip;
 pub mod undo;
 
 use crate::ui::icons;
@@ -681,7 +682,7 @@ pub fn Prep() -> Element {
 }
 
 /// What a step showing the open set's night works from, see `use_night`.
-pub(super) struct NightData {
+pub(crate) struct NightData {
     /// The energy and key of the set's tracks and its crate's.
     pub briefs: Vec<MixBrief>,
     /// Their titles and artists, by track.
@@ -719,7 +720,7 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
 /// zoom is chosen, unless the step keeps the `whole_night` in view; with
 /// its summary, the tracks that can't play, and a line at the clock time
 /// while it is the set playing.
-pub(super) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
+pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     // The clock, read now and every half minute after.
@@ -780,7 +781,7 @@ fn opens_on(whole_night: bool, zoom: Zoom, width: f32, bars: &[Bar]) -> Option<Z
 /// The timeline's scroller, which measures the width the night is laid out
 /// to; it fits the whole night when `fit`, else scrolls.
 #[component]
-pub(super) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> Element {
+pub(crate) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> Element {
     let mut width = width;
     rsx! {
         div {

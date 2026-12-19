@@ -260,6 +260,9 @@ pub fn offers_start(open: Option<i64>, playing: Option<&Playing>) -> Option<i64>
 #[component]
 pub fn Live() -> Element {
     let player = use_context::<Player>();
+    // The open set, whose night the strip on top draws.
+    let prepping = try_use_context::<super::prep::Prepping>();
+    let night = prepping.and_then(|prepping| prepping.doc.read().clone());
     let session = player.session();
     let open = offers_start(super::prep::OPEN_SET(), player.set.read().as_ref());
     let Some(playing) = session.current().cloned() else {
@@ -278,13 +281,17 @@ pub fn Live() -> Element {
 
     rsx! {
         div { class: "live",
+            if let Some(doc) = night {
+                super::prep::NightStrip { doc }
+            }
             if player.set.read().is_some() {
                 SetBar {}
             }
             if let Some(id) = open {
                 StartHere { key: "{id}", id, idle: false }
             }
-            div { class: "live-decks",
+            // What plays owns the screen, the next track just under it.
+            div { class: "live-decks live-focus",
                 // In lists of one: a deck's hooks are its track's.
                 for track in std::iter::once(playing) {
                     NowDeck { key: "{track.id}", track, mix_now: false }
@@ -313,8 +320,8 @@ pub fn Live() -> Element {
                     }
                 }
             } else {
-                ComingUpList {}
                 LiveControls {}
+                ComingUpList {}
             }
         }
     }
@@ -400,10 +407,13 @@ fn StartHere(id: i64, idle: bool) -> Element {
     }
 }
 
-/// The set started here: its name and *Stop set* while it plays, with a
-/// line when the saved set was edited since, looked at every half minute;
-/// once it has ended, *Keep as played*, which saves what played as a new
-/// set with no slot.
+/// How long *Stop set* waits for its second press.
+const STOP_ARMED: std::time::Duration = std::time::Duration::from_secs(4);
+
+/// The set started here: its name and *Stop set* while it plays, which asks
+/// for a second press, with a line when the saved set was edited since,
+/// looked at every half minute; once it has ended, *Keep as played*, which
+/// saves what played as a new set with no slot.
 #[component]
 fn SetBar() -> Element {
     let player = use_context::<Player>();
@@ -412,6 +422,9 @@ fn SetBar() -> Element {
     // What keeping what played came to, by set.
     let mut kept = use_signal(|| None::<(i64, Result<String, String>)>);
     let mut keeping = use_signal(|| false);
+    // Stopping the set asks for a second press, and forgets the first after
+    // a few seconds.
+    let mut arming = use_signal(|| false);
     use_future(move || async move {
         loop {
             let playing = player.set.peek().clone().filter(|set| !set.ended);
@@ -444,10 +457,21 @@ fn SetBar() -> Element {
             span { class: "title ellipsis", "{set.name}" }
             if !set.ended {
                 button {
-                    class: "live-btn",
+                    class: if arming() { "live-btn danger armed" } else { "live-btn" },
                     title: "stop the set: the queue plays on",
-                    onclick: move |_| end_set(player),
-                    "Stop set"
+                    onclick: move |_| {
+                        if arming() {
+                            arming.set(false);
+                            end_set(player);
+                        } else {
+                            arming.set(true);
+                            spawn(async move {
+                                tokio::time::sleep(STOP_ARMED).await;
+                                arming.set(false);
+                            });
+                        }
+                    },
+                    if arming() { "Press again to stop" } else { "Stop set" }
                 }
             } else if said.is_none() {
                 button {
@@ -490,6 +514,9 @@ fn NextDeck(track: RemoteTrack) -> Element {
         NextState::Mixed => ("mixed".to_string(), "mixed"),
         NextState::Cuts(why) => (format!("cuts: {why}"), "cuts"),
     };
+    // Its way in and its way out, as the night marks them.
+    let way_in = gap_level(session.gap(session.index)).0;
+    let way_out = gap_level(session.gap(session.index + 1)).0;
     let shape = brief.read().clone().flatten().map(|brief| {
         [brief.bpm.map(|bpm| format!("{} BPM", bpm.round())), brief.camelot].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
     });
@@ -507,6 +534,17 @@ fn NextDeck(track: RemoteTrack) -> Element {
                     }
                 }
                 span { class: "live-state {class}", "{state}" }
+            }
+            div { class: "live-ways",
+                for (side, level) in [("in", way_in), ("out", way_out)] {
+                    span { key: "{side}", class: format!("live-way {}", level.map_or("unknown", level_words)),
+                        span { class: "live-way-mark" }
+                        {match level {
+                            Some(level) => format!("{} {side}", level_words(level)),
+                            None => format!("{side}: not known yet"),
+                        }}
+                    }
+                }
             }
         }
     }
@@ -616,9 +654,9 @@ fn LiveControls() -> Element {
                 }
             }
             button {
-                class: if requesting() { "live-btn on" } else { "live-btn" },
+                class: if requesting() { "live-btn on" } else { "live-btn primary" },
                 onclick: move |_| requesting.toggle(),
-                "request\u{2026}"
+                "Take a request\u{2026}"
             }
             if let Some(label) = undo {
                 button {

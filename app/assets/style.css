@@ -2731,3 +2731,62 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .set-tab { padding-left: 8px; padding-right: 8px; gap: 2px; }
   .set-tab .step-done { margin-right: 2px; }
 }
+
+/* ------------------------------------------------------------------ live
+   The Focus card: the night as a strip on top, what plays now at stage
+   size with its countdown in amber, the next track in a tray under it with
+   the marks of its way in and out, the request the one filled action. */
+.night-strip { display: block; }
+.night-strip .prep-star.played, .night-strip .prep-star.played + * { opacity: .35; }
+.night-strip-now { stroke: var(--text); stroke-width: 2; }
+.live .prep-scroll { min-height: 64px; }
+.live-focus { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+.live .live-focus > .dj-now:first-child { padding: 28px; border: 1px solid #2c3a78; border-radius: 14px; gap: 18px; }
+.live .live-focus > .dj-now:first-child .dj-now-head { align-items: center; gap: 28px; }
+.live .live-focus > .dj-now:first-child .dj-now-cover { width: 168px; height: 168px; border-radius: 10px; }
+.live .live-focus > .dj-now:first-child .dj-now-text { gap: 6px; }
+.live .live-focus > .dj-now:first-child .dj-now-text .title { font-size: 44px; font-weight: 700; line-height: 1.05; white-space: normal; }
+.live .live-focus > .dj-now:first-child .dj-now-text .muted { font-size: 16px; }
+.live .live-focus > .dj-now:first-child .dj-countdown { max-width: none; gap: 6px; }
+.live .live-focus > .dj-now:first-child .dj-countdown-time { font-size: 88px; font-weight: 700; line-height: 1; color: var(--amber); }
+.live .live-focus > .dj-now:first-child .dj-countdown .muted { font-size: 15px; }
+.live .live-next { background: #0f1730; border: 1px solid #1f2a56; padding: 16px 22px; }
+.live .live-next .dj-now-cover { width: 48px; height: 48px; }
+.live .live-next .dj-now-text .title { font-size: 22px; font-weight: 700; }
+.live-ways { display: flex; flex-wrap: wrap; gap: 18px; font-size: 15px; }
+.live-way { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+.live-way-mark { width: 14px; height: 14px; flex: none; }
+.live-way.smooth .live-way-mark { height: 2px; background: #c9d0e6; }
+.live-way.ok { color: var(--amber); }
+.live-way.ok .live-way-mark { height: 0; border-top: 2px dashed var(--amber); }
+.live-way.risky { color: var(--danger); }
+.live-way.risky .live-way-mark { border: 1.6px solid var(--danger); border-radius: 50%; box-sizing: border-box; }
+.live-way.unknown { color: var(--muted); }
+.live-way.unknown .live-way-mark { border: 1px dashed var(--muted); border-radius: 50%; box-sizing: border-box; }
+.live-btn.primary { padding: 10px 18px; font-size: 14px; }
+.live-btn.danger.armed { background: var(--danger); color: var(--on-accent); font-weight: 600; }
+@media (max-width: 900px) {
+  .live .live-focus > .dj-now:first-child { padding: 18px; }
+  .live .live-focus > .dj-now:first-child .dj-now-head { flex-wrap: wrap; gap: 14px; }
+  .live .live-focus > .dj-now:first-child .dj-now-cover { width: 72px; height: 72px; }
+  .live .live-focus > .dj-now:first-child .dj-now-text .title { font-size: 28px; }
+  .live .live-focus > .dj-now:first-child .dj-countdown { flex-basis: 100%; align-items: flex-start; text-align: left; }
+  .live .live-focus > .dj-now:first-child .dj-countdown-time { font-size: 64px; }
+}
+/* Live's focus card: the countdown's words small over the time; one slim
+   waveform with its mix point, the incoming one left to the DJ view. */
+.dj-countdown-words { font-size: inherit; }
+.live .live-focus > .dj-now:first-child .dj-countdown-time { display: flex; flex-direction: column; align-items: flex-end; }
+.live .live-focus > .dj-now:first-child .dj-countdown-words { font-size: 16px; font-weight: 400; color: var(--muted); }
+.live .live-focus > .dj-now:first-child .mix-wave { height: 84px; }
+.live .live-focus > .dj-now:first-child .mix-wave.mix-wave-in { display: none; }
+@media (max-width: 900px) {
+  .live .live-focus > .dj-now:first-child .dj-countdown-time { align-items: flex-start; }
+}
+/* Live's buttons are actions and choices among actions: rectangles. */
+.live-btn { border-radius: 8px; }
+@media (max-width: 900px) {
+  .live-set .live-btn { width: auto; flex: none; }
+  .live .live-focus > .dj-now:first-child .mix-wave-legend { display: none; }
+  .live .live-focus > .dj-now:first-child .mix-wave { height: 64px; }
+}

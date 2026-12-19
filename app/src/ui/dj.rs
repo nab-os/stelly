@@ -529,7 +529,18 @@ fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>) -> Elemen
     rsx! {
         div { class: "dj-countdown",
             if let Some(line) = line {
-                span { class: "dj-countdown-time", "{line}" }
+                {
+                    // The words small, the time itself at the deck's size.
+                    let (words, time) = line.rsplit_once(' ').unwrap_or(("", line.as_str()));
+                    rsx! {
+                        span { class: "dj-countdown-time",
+                            if !words.is_empty() {
+                                span { class: "dj-countdown-words", "{words} " }
+                            }
+                            "{time}"
+                        }
+                    }
+                }
             }
             if let Some(next) = next {
                 span { class: "muted ellipsis", "then {next}" }
