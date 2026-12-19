@@ -338,8 +338,9 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                     {fact("Released", track.released.clone())}
                     {fact("Duration", track.duration.filter(|d| *d > 0).map(clock))}
                     {fact("Genre", meta.as_ref().map(|m| m.genre.clone()))}
-                    {fact("Tempo", mixed.as_ref().and_then(|m| m.bpm).or_else(|| meta.as_ref().and_then(|m| m.bpm).map(f64::from)).map(|bpm| format!("{bpm:.0} bpm")))}
-                    {fact("Key", mixed.as_ref().and_then(|m| Some(format!("{} · {}", m.key.as_ref()?, m.camelot.as_ref()?))))}
+                    // Tempo and key are For mixing's own once the track is
+                    // analysed; before, the space's tempo is all there is.
+                    {fact("Tempo", mixed.is_none().then(|| meta.as_ref().and_then(|m| m.bpm)).flatten().map(|bpm| format!("{bpm:.0} bpm")))}
                     {fact("Quality", Some(quality.to_string()))}
                     {fact("Streamable", Some(if track.streamable { "yes" } else { "not here" }.to_string()))}
                     if !in_space {
@@ -348,11 +349,17 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             dd { class: "no", "no" }
                         }
                     }
-                    {fact("Crawl distance", meta.as_ref().map(|m| format!("{} hops from a like", m.seed_distance)))}
-                    {fact("On the map", meta.as_ref().and_then(|m| Some(format!("{:.2}, {:.2}", m.x?, m.y?))))}
-                    {fact("ISRC", track.isrc.clone().or_else(|| meta.as_ref().and_then(|m| m.isrc.clone())))}
-                    {fact("Track id", Some(track.id.to_string()))}
-                    {fact("Album id", track.album_id.clone())}
+                    // The rest, for whoever looks it up: folded away.
+                    details { class: "more-facts",
+                        summary { "More facts" }
+                        dl { class: "facts",
+                            {fact("Crawl distance", meta.as_ref().map(|m| format!("{} hops from a like", m.seed_distance)))}
+                            {fact("On the map", meta.as_ref().and_then(|m| Some(format!("{:.2}, {:.2}", m.x?, m.y?))))}
+                            {fact("ISRC", track.isrc.clone().or_else(|| meta.as_ref().and_then(|m| m.isrc.clone())))}
+                            {fact("Track id", Some(track.id.to_string()))}
+                            {fact("Album id", track.album_id.clone())}
+                        }
+                    }
                 }
 
                 div { class: "credits-col",
@@ -637,7 +644,9 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
 /// that came out with the same people are one line ("Composer, lyricist").
 fn by_role(performers: &str) -> Vec<(String, String)> {
     let mut roles: Vec<(String, Vec<String>)> = Vec::new();
-    for credit in performers.split(';').map(str::trim).filter(|c| !c.is_empty()) {
+    // People are split by ";" or, as Qobuz also runs them, by " - "; a
+    // hyphen inside a name has no spaces round it and stays.
+    for credit in performers.split(';').flat_map(|part| part.split(" - ")).map(str::trim).filter(|c| !c.is_empty()) {
         let mut parts = credit.split(',').map(str::trim).filter(|p| !p.is_empty());
         let Some(name) = parts.next() else { continue };
         let mut any = false;
@@ -1356,6 +1365,23 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
 #[cfg(test)]
 mod tests {
     use super::by_role;
+
+    #[test]
+    /// Qobuz also runs its credits together with " - " between people,
+    /// the way Random Access Memories comes: each person is still their
+    /// own credit, and a hyphen inside a name is not a split.
+    #[test]
+    fn credits_split_on_a_spaced_dash_too() {
+        let got = by_role("Daft Punk, Performer - Thomas Bangalter, Composer, Producer - Guy-Manuel de Homem-Christo, Composer");
+        assert_eq!(
+            got,
+            vec![
+                ("Performer".to_string(), "Daft Punk".to_string()),
+                ("Composer".to_string(), "Thomas Bangalter, Guy-Manuel de Homem-Christo".to_string()),
+                ("Producer".to_string(), "Thomas Bangalter".to_string()),
+            ]
+        );
+    }
 
     #[test]
     fn credits_are_grouped_by_role() {

@@ -2856,3 +2856,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .tile-play .icon { width: 36px; height: 36px; padding: 10px; }
 }
 @media (prefers-reduced-motion: reduce) { .tile-play { transition: none; } }
+
+/* ------------------------------------------------------------- track page
+   Facts in one column with the rest folded; credits one line per role; the
+   ways out kept at a readable width so each level sits by its track. */
+.more-facts { grid-column: 1 / -1; margin-top: 4px; }
+.more-facts summary { cursor: pointer; color: var(--muted); font-size: 12px; padding: 4px 0; }
+.more-facts summary:hover { color: var(--text); }
+.more-facts .facts { margin-top: 6px; }
+.credits dd { overflow-wrap: anywhere; }
+.mix-next { max-width: 980px; }
