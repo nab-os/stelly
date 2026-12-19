@@ -901,6 +901,27 @@ impl Unavailable {
     }
 }
 
+/// How a render's failure to fetch a track starts, before the track's id.
+pub const FETCHING: &str = "fetching track ";
+
+/// The track a render's failure `failed` (as `{:#}` words it) could not
+/// fetch, and why, from what the provider said: none when it failed
+/// otherwise.
+pub fn unplayable(failed: &str) -> Option<Unplayable> {
+    let after = &failed[failed.find(FETCHING)? + FETCHING.len()..];
+    let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+    let track = after[..digits].parse().ok()?;
+    let said = &after[digits..];
+    let why = if said.contains("no music provider that is answering has") {
+        Unavailable::NoProvider
+    } else if ["not streamable", "delisted", "HTTP 404", "provider 404"].iter().any(|words| said.contains(words)) {
+        Unavailable::Gone
+    } else {
+        Unavailable::Unknown
+    };
+    Some(Unplayable { track, why })
+}
+
 /// A new set: its name, and optionally the slot and the shape of its curve.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]

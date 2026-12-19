@@ -66,7 +66,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
-use stelly_core::api::{MixCue, MixRender, Unavailable, Unplayable};
+use stelly_core::api::{MixCue, MixRender};
 use stelly_mix::api::Way;
 use stelly_mix::decode::Stereo;
 use stelly_mix::library::Track;
@@ -886,26 +886,7 @@ fn unfetched(err: anyhow::Error, id: i64) -> anyhow::Error {
     err.context(format!("{FETCHING}{id}"))
 }
 
-/// How a render's failure to fetch a track starts, before the track's id.
-const FETCHING: &str = "fetching track ";
-
-/// The track a render's failure `failed` (as `{:#}` words it) could not
-/// fetch, and why, from what the provider said: none when it failed
-/// otherwise.
-pub fn unplayable(failed: &str) -> Option<Unplayable> {
-    let after = &failed[failed.find(FETCHING)? + FETCHING.len()..];
-    let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
-    let track = after[..digits].parse().ok()?;
-    let said = &after[digits..];
-    let why = if said.contains("no music provider that is answering has") {
-        Unavailable::NoProvider
-    } else if ["not streamable", "delisted", "HTTP 404", "provider 404"].iter().any(|words| said.contains(words)) {
-        Unavailable::Gone
-    } else {
-        Unavailable::Unknown
-    };
-    Some(Unplayable { track, why })
-}
+pub use stelly_core::api::{unplayable, FETCHING};
 
 /// `source`'s track, tried again after a moment when the provider fails.
 fn fetch(source: &dyn Source, id: i64) -> Result<Stereo> {
@@ -1867,6 +1848,7 @@ impl Reading {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use stelly_core::api::{Unavailable, Unplayable};
     use super::*;
 
     const SOURCE_RATE: u32 = 44_100;

@@ -21,7 +21,7 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use stelly_core::listen::{place_at, stretches, READY_AHEAD};
-use stelly_core::api::Unplayable;
+use stelly_core::api::{unplayable, Unavailable, Unplayable};
 use stelly_core::session::Playing;
 use stelly_core::sets::{starts, SetDoc, SetEdit};
 
@@ -70,12 +70,13 @@ fn named(titles: &HashMap<i64, TrackMeta>, track: i64) -> String {
 /// The longest a skip's reason is said, in characters.
 const SKIP_WORDS_MAX: usize = 80;
 
-/// Why `track` was skipped, said short: what the set's `unplayables` say
-/// of it, else `why` the server gave, cut before any answer it quotes and
-/// to `SKIP_WORDS_MAX`.
+/// Why `track` was skipped, said short: what the set's `unplayables`, or
+/// the server's failure `why` itself, say of it, else `why` cut before any
+/// answer it quotes and to `SKIP_WORDS_MAX`.
 pub fn skip_words(track: i64, why: &str, unplayables: &[Unplayable]) -> String {
-    if let Some(unplayable) = unplayables.iter().find(|unplayable| unplayable.track == track) {
-        return unplayable.why.words().to_string();
+    let read = unplayable(why).filter(|read| read.track == track && read.why != Unavailable::Unknown);
+    if let Some(known) = unplayables.iter().find(|known| known.track == track).copied().or(read) {
+        return known.why.words().to_string();
     }
     let said = why.split('{').next().unwrap_or(why).trim_end().trim_end_matches(':').trim_end();
     if said.chars().count() <= SKIP_WORDS_MAX {
@@ -439,10 +440,10 @@ mod tests {
 
     #[test]
     fn a_skip_says_why_in_a_few_words() {
-        use stelly_core::api::Unavailable;
         let raw = r#"fetching track 7: HTTP 404: track 7 is not streamable, likely delisted: no url in the answer: {"bit_depth":16}"#;
         assert_eq!(skip_words(7, raw, &[Unplayable { track: 7, why: Unavailable::Gone }]), "is no longer available");
-        assert_eq!(skip_words(7, raw, &[]), "fetching track 7: HTTP 404: track 7 is not streamable, likely delisted: no url…");
+        assert_eq!(skip_words(7, raw, &[]), "is no longer available", "read from the server's own words");
+        assert_eq!(skip_words(8, raw, &[]), "fetching track 7: HTTP 404: track 7 is not streamable, likely delisted: no url…", "another track's failure");
         assert_eq!(skip_words(7, "the disk is full", &[Unplayable { track: 8, why: Unavailable::Gone }]), "the disk is full");
         assert_eq!(skip_words(7, "no url: {}", &[]), "no url");
     }
