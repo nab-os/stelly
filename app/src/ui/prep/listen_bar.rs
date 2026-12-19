@@ -9,7 +9,7 @@
 //! drops it, and listening plays on meanwhile.
 
 use super::editor::at_words;
-use super::layout::{Layout, AXIS_H, AXIS_Y, HEIGHT};
+use super::layout::{Layout, HEIGHT, SEEK_Y};
 use super::listen::{blocked, note_minute, position, Cursor, Listen, Mode, Now};
 use super::listen_player::{self, holds, play, seek, set_mode, stop, toggle, Listening, OLD_SERVER};
 use super::steps::unplayables_in;
@@ -367,8 +367,8 @@ pub(super) fn use_heard(set: i64) -> Memo<(bool, Vec<i64>)> {
     }))
 }
 
-/// While the night has a playhead: the clock's strip, all of it, seeks
-/// to where it is clicked; the transitions keep their bars above it. Over
+/// While the night has a playhead: the clock's strip, under the
+/// transitions' reach, seeks to where it is clicked. Over
 /// the drawing `width` wide at `per_second`.
 #[component]
 pub(super) fn ListenScrub(width: f32, per_second: f32) -> Element {
@@ -376,7 +376,7 @@ pub(super) fn ListenScrub(width: f32, per_second: f32) -> Element {
     rsx! {
         div {
             class: "listen-scrub",
-            style: "left: 0px; top: {AXIS_Y}px; height: {AXIS_H}px; width: {width}px",
+            style: "left: 0px; top: {SEEK_Y}px; height: {HEIGHT - SEEK_Y}px; width: {width}px",
             title: "click to play from here",
             onclick: move |event: Event<MouseData>| seek(listening, scrub_second(event.element_coordinates().x, per_second)),
         }

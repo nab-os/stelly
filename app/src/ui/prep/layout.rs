@@ -15,7 +15,11 @@ pub const LANE_Y: f32 = PLOT_H + 4.0;
 pub const LANE_H: f32 = 8.0;
 /// The clock's strip under the transitions: where it starts, how tall.
 pub const AXIS_Y: f32 = LANE_Y + LANE_H + 4.0;
-pub const AXIS_H: f32 = 18.0;
+pub const AXIS_H: f32 = 22.0;
+/// Where a click on the clock's strip seeks while listening: under the
+/// transitions' reach, so a click that just misses a transition does not
+/// move the playhead.
+pub const SEEK_Y: f32 = AXIS_Y + 8.0;
 /// The whole drawing's height.
 pub const HEIGHT: f32 = AXIS_Y + AXIS_H;
 /// How wide a transition's bar is drawn, whatever the zoom.

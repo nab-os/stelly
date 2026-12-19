@@ -18,7 +18,7 @@
 //! (`checking`): Build's.
 
 use super::listen_bar::Playhead;
-use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H};
+use super::layout::{curve_marks, hit_spans, Layout, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
 use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
@@ -139,10 +139,11 @@ fn lane_piece((hit_x, hit_w): (f32, f32)) -> (f32, f32) {
 }
 
 /// Where a transition answers a click or a tap, as x, y, width and height:
-/// its whole span, from under the blocks down the clock's strip, so the
-/// blocks keep every click above it.
+/// its whole span, from under the blocks into the top of the clock's
+/// strip, down to where a click seeks while listening; the blocks keep
+/// every click above it.
 fn hit_rect((hit_x, hit_w): (f32, f32)) -> (f32, f32, f32, f32) {
-    (hit_x, PLOT_H, hit_w, HEIGHT - PLOT_H)
+    (hit_x, PLOT_H, hit_w, SEEK_Y - PLOT_H)
 }
 /// The narrowest block a title is written in.
 const TITLED_FROM: f32 = 40.0;
@@ -515,7 +516,8 @@ mod tests {
     fn a_transition_is_drawn_and_clicked_under_the_blocks() {
         assert_eq!(lane_piece((88.0, 24.0)), (89.0, 22.0));
         assert_eq!(lane_piece((99.0, 6.0)), (99.0, BAR_W), "never narrower than a bar");
-        assert_eq!(hit_rect((88.0, 24.0)), (88.0, PLOT_H, 24.0, HEIGHT - PLOT_H));
+        assert_eq!(hit_rect((88.0, 24.0)), (88.0, PLOT_H, 24.0, SEEK_Y - PLOT_H));
+        assert!(SEEK_Y > LANE_Y + LANE_H + 4.0 && SEEK_Y < HEIGHT, "a near miss below a transition is still the transition");
         assert!(LANE_Y >= PLOT_H && LANE_Y + LANE_H <= AXIS_Y && AXIS_Y + AXIS_H == HEIGHT);
     }
 
