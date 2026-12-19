@@ -216,6 +216,22 @@ fn label_x(x: f32, name: &str, width: f32) -> f32 {
     x.min(width - w - 4.0).max(2.0)
 }
 
+/// Where a star's name goes, as the y of its baseline: under the star or
+/// over it, whichever box, `w` wide from `x`, the fewest of the `others`
+/// stars fall in; under it on a tie, where the chart is emptier.
+fn label_y(lit: Star, x: f32, w: f32, others: &[Star]) -> f32 {
+    let under = lit.y + lit.r + 13.0;
+    let over = lit.y - lit.r - 5.0;
+    let in_box = |base: f32| {
+        others
+            .iter()
+            .filter(|other| **other != lit)
+            .filter(|other| other.x + other.r > x && other.x - other.r < x + w && other.y + other.r > base - 11.0 && other.y - other.r < base + 3.0)
+            .count()
+    };
+    if over > 10.0 && in_box(over) < in_box(under) { over } else { under }
+}
+
 /// Whether a track's title is written beside its star: always for the
 /// person's own, one that can't play or the one chosen; else only when its
 /// block is wide enough, zoomed in.
@@ -495,13 +511,14 @@ pub(super) fn Timeline(
                     let lit = star(block);
                     let gone = unplayable.contains(&block.track);
                     let shift = landing_shift(landing(), block.track, block.x).unwrap_or(0.0);
+                    let stars: Vec<Star> = laid.blocks.iter().map(star).collect();
                     rsx! {
                         if let Some(name) = names.get(&block.track).filter(|_| named(block.mine, gone, picked == Some(block.track), block.w)) {
                             text {
                                 key: "name-{block.track}",
                                 class: if gone { "prep-star-name gone" } else { "prep-star-name" },
                                 x: "{label_x(lit.x - block.w / 2.0 + 2.0, &fitted(name, block.w.max(NAMED_FROM * 1.6)), width) + shift}",
-                                y: "{lit.y + lit.r + 13.0}",
+                                y: "{label_y(lit, label_x(lit.x - block.w / 2.0 + 2.0, &fitted(name, block.w.max(NAMED_FROM * 1.6)), width), fitted(name, block.w.max(NAMED_FROM * 1.6)).chars().count() as f32 * NAME_CHAR_W, &stars)}",
                                 "{fitted(name, block.w.max(NAMED_FROM * 1.6))}"
                             }
                         }
@@ -639,6 +656,17 @@ mod tests {
         let bar = |from: i64, to: i64| Bar { from, to, x: 38.0, level: Level::Risky, why: None, seam: false, fine: false };
         assert_eq!(link(&blocks, &bar(1, 2)), Some((low, high)));
         assert_eq!(link(&blocks, &bar(1, 9)), None, "a track not on the night");
+    }
+
+    /// A name goes over its star when under it is crowded, else under.
+    #[test]
+    fn a_name_goes_where_fewer_stars_are() {
+        let lit = Star { x: 100.0, y: 80.0, r: 5.0 };
+        assert_eq!(label_y(lit, 98.0, 60.0, &[lit]), 98.0, "nothing near: under");
+        let below = Star { x: 120.0, y: 96.0, r: 6.0 };
+        assert_eq!(label_y(lit, 98.0, 60.0, &[lit, below]), 70.0, "a star under the name: over");
+        let high = Star { x: 100.0, y: 12.0, r: 5.0 };
+        assert_eq!(label_y(high, 98.0, 60.0, &[high, Star { x: 110.0, y: 30.0, r: 6.0 }]), 30.0, "no room over the top of the plate: under");
     }
 
     /// Titles go beside the stars that need one, and the rest only zoomed in.

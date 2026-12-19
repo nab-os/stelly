@@ -189,7 +189,7 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible, input[type="ran
   padding: 6px 8px 6px 14px;
   border-radius: 8px;
   background: var(--panel);
-  border-left: 3px solid var(--accent);
+  border: 1px solid var(--accent);
 }
 .release-notice > span:first-child { flex: 1; }
 .release-notice a, .setting a { color: var(--accent); }
@@ -2710,7 +2710,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, #1a2758 0%, #131d42 75%); border: 1px solid #2c3a78; }
 .prep-ring { fill: #16214a; }
 .check-dot.todo.check-risky, .checklist-item.check-risky.todo .check-dot { background: none; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.checklist-item.todo.check-cant-play .check-dot, .checklist-item.todo.check-rendered .check-dot { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
+.checklist-item.todo.check-cant-play .check-dot { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 .prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
 .chev { display: inline-flex; }
 .chev .icon { width: 14px; height: 14px; }
@@ -2724,4 +2724,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .prep-body.check > .prep-main > :not(.prep-scroll) { order: 2; }
   .prep { padding-bottom: 72px; }
   .set-tab .step-name { font-size: 12px; }
+}
+/* Can't render: a broken ring, apart from can't play's crosshair. */
+.checklist-item.todo.check-rendered .check-dot { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
+@media (max-width: 900px) {
+  .set-tab { padding-left: 8px; padding-right: 8px; gap: 2px; }
+  .set-tab .step-done { margin-right: 2px; }
 }

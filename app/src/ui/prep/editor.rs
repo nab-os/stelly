@@ -269,7 +269,8 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
             div { class: "segmented prep-blend",
             for (blend, words) in BLENDS {
                 button {
-                    class: if chosen.as_ref().and_then(|way| way.blend) == Some(blend) { "active" } else { "" },
+                    // With no way chosen the two cut: cut is lit, as what happens.
+                    class: if chosen.as_ref().and_then(|way| way.blend) == Some(blend) || (chosen.is_none() && blend == Blend::Cut) { "active" } else { "" },
                     disabled: chosen.is_none(),
                     title: if chosen.is_none() { "a cut has no blend: choose a mix point first" } else { "blend the two this way" },
                     onclick: {
