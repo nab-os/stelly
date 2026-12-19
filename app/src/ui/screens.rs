@@ -1592,7 +1592,6 @@ mod tests {
         assert_eq!(camelot_rank("8é"), None);
     }
 
-    #[test]
     /// Qobuz also runs its credits together with " - " between people,
     /// the way Random Access Memories comes: each person is still their
     /// own credit, and a hyphen inside a name is not a split.

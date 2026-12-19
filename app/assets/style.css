@@ -3326,3 +3326,15 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .intent-caret { display: grid; place-items: center; color: var(--muted); }
 .intent-caret .icon { width: 14px; height: 14px; }
 .intent-btn.on .intent-caret { transform: rotate(180deg); }
+
+/* What is going on, above settings in the sidebar, or behind a dot in the
+   phone's top bar. */
+.activity { display: flex; flex-direction: column; gap: 4px; margin: 8px 6px 6px; padding: 10px 10px; border-radius: 10px; background: var(--panel); font-size: 12px; }
+.activity-line { display: flex; align-items: center; gap: 8px; min-width: 0; color: var(--star); }
+.activity-line.failed { color: var(--danger); }
+.activity-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: sync-notice-pulse 1.4s ease-in-out infinite; }
+.activity-line.failed .activity-dot { background: var(--danger); animation: none; }
+.activity-picker { position: relative; }
+.activity-btn { width: auto; gap: 6px; padding: 0 10px; font-size: 12px; }
+.context-menu.activity-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 31; min-width: 240px; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
+@media (prefers-reduced-motion: reduce) { .activity-dot { animation: none; } }

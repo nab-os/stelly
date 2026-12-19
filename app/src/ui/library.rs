@@ -1591,7 +1591,8 @@ pub fn MainScreen() -> Element {
                 }
                 span { class: "spacer" }
                 // The places are the sidebar's and, on a phone, the tab
-                // bar's; a phone keeps these three here.
+                // bar's; a phone keeps these three here, and what is going.
+                super::nav::ActivityButton {}
                 button {
                     class: if releases { "icon-btn phone-only active" } else { "icon-btn phone-only" },
                     title: "new releases",
