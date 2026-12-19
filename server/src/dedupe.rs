@@ -185,6 +185,18 @@ fn groups(n: usize, pairs: &[(usize, usize, f32)], keep: impl Fn(usize) -> (i64,
 
 /// Make `from` `into`: its providers' items, likes and crawl distance, then
 /// let its rows go.
+/// How many tracks have been merged into others so far: a dedupe that
+/// leaves it as it was moved no mix analysis about.
+pub fn merges(db_path: &std::path::Path) -> Result<i64> {
+    #[derive(QueryableByName)]
+    struct Count {
+        #[diesel(sql_type = BigInt)]
+        n: i64,
+    }
+    let conn = &mut crate::db::open_for_write(db_path)?;
+    Ok(diesel::sql_query("SELECT COUNT(*) AS n FROM track_merges").get_result::<Count>(conn)?.n)
+}
+
 pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32) -> Result<()> {
     let (from_s, into_s) = (from.to_string(), into.to_string());
     let text = |sql: &str| diesel::sql_query(sql.to_string());
@@ -438,7 +450,10 @@ mod tests {
              INSERT INTO mix_peaks (track_id, peaks, made_at) VALUES (2, X'0102', 'then');",
         )
         .unwrap();
+        let db = dir.join("stelly.db");
+        assert_eq!(merges(&db).unwrap(), 0, "nothing merged yet");
         merge(conn, 2, 1, 0.999).unwrap();
+        assert_eq!(merges(&db).unwrap(), 1, "the count the mix library is read again on");
         let mut routes = crate::refs::routes(conn, crate::refs::Kind::Track, "1").unwrap();
         routes.sort();
         assert_eq!(routes, [("local".to_string(), "9".to_string()), ("qobuz".to_string(), "1".to_string())]);

@@ -567,7 +567,10 @@ impl Reading {
             if self.stale.load(Ordering::SeqCst) {
                 self.refresh();
             }
-            return Ok(self.with_added(None));
+            // Let go since it was looked at, for a read again: wait for it.
+            if let Some(mix) = self.with_added(None) {
+                return Ok(mix);
+            }
         }
         self.refresh();
         loop {
@@ -575,7 +578,10 @@ impl Reading {
             let now = loaded.borrow_and_update();
             if now.mix.is_some() {
                 drop(now);
-                return Ok(self.with_added(None));
+                if let Some(mix) = self.with_added(None) {
+                    return Ok(mix);
+                }
+                continue;
             }
             if let Some(why) = &now.failed {
                 bail!("reading the mix library: {why}");
@@ -592,16 +598,20 @@ impl Reading {
     /// what is loaded, or the loaded one grown. Under the lock on `added`
     /// through the publishing, so a read landing and an ask growing the
     /// library at once neither lose nor double an entry.
-    fn with_added(&self, fresh: Option<Mix>) -> Arc<Mix> {
+    fn with_added(&self, fresh: Option<Mix>) -> Option<Arc<Mix>> {
         let mut added = self.added.lock().unwrap_or_else(|e| e.into_inner());
-        let entries = std::mem::take(&mut *added);
         let mut grown = None;
         self.loaded.send_if_modified(|loaded| {
             let read = fresh.is_some();
             let base = match fresh {
                 Some(fresh) => Arc::new(fresh),
-                None => loaded.mix.clone().expect("asked of a loaded library"),
+                // Let go for a read again: what was added waits for it.
+                None => match loaded.mix.clone() {
+                    Some(mix) => mix,
+                    None => return false,
+                },
             };
+            let entries = std::mem::take(&mut *added);
             let mix = if entries.is_empty() { base } else { Arc::new(base.with(entries)) };
             let changed = read || !matches!(&loaded.mix, Some(was) if Arc::ptr_eq(was, &mix));
             if read {
@@ -612,7 +622,7 @@ impl Reading {
             grown = Some(mix);
             changed
         });
-        grown.expect("set just above")
+        grown
     }
 
     /// Read the library on a task of its own, unless one already is. The
@@ -662,6 +672,10 @@ impl Reading {
             return;
         }
         self.stale.store(true, Ordering::SeqCst);
+        // Let go of the copy held before reading the next: two at once is
+        // gigabytes more, and what asks meanwhile waits for the read, as on
+        // the first ask. Those holding it already keep it until they are done.
+        self.loaded.send_modify(|loaded| loaded.mix = None);
         self.refresh();
         // A read under way when this was called goes on to another, which
         // sees what this was called for; the task says when it is done.
