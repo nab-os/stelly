@@ -12,6 +12,9 @@
 
 use crate::api::{MixCue, MixWay, Recipe};
 use crate::catalogue::{RemoteAlbum, RemoteTrack, TrackIdentity};
+use crate::mix_edit::first_change;
+use crate::mixing::{CutWhy, UNKNOWN_LENGTH};
+use crate::sets::{Curve, SetDoc, Slot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
 use std::time::Instant;
@@ -34,6 +37,20 @@ pub struct Session {
     /// row.
     pub queue_version: u64,
     pub queue: Vec<RemoteTrack>,
+    /// Tracks the listener set aside to play at some point, at most
+    /// `CRATE_KEPT`, the latest last. A track the queue holds, on any row,
+    /// is not put in: the queue holds each track once, so it could never be
+    /// placed. One in it leaves once it is queued or playing; a new queue
+    /// may leave it on a played row. After the queue, as it holds text.
+    /// Absent from servers older than it.
+    #[serde(default, rename = "crate", skip_serializing_if = "Vec::is_empty")]
+    pub crate_tracks: Vec<RemoteTrack>,
+    /// The track a mixed queue is laid out and rendered as far as, past the
+    /// usual ten minutes when it is further, see `Op::PlanUntil`. Forgotten
+    /// once it is played past or leaves the queue. Absent from servers older
+    /// than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_until: Option<i64>,
     pub index: usize,
     pub playing: bool,
     /// Seconds into the current track, as of when this copy was taken.
@@ -89,6 +106,180 @@ pub struct Session {
     /// instead. With `mixing`, what the queue marks between its rows.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub cuts: Vec<i64>,
+    /// The server's own, while `mixed` is on: why each track of `cuts` is
+    /// cut, where it says.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cut_why: Vec<(i64, CutWhy)>,
+    /// The server's own, while `mixed` is on: the tracks whose way picked
+    /// into the row after them does not fit the run they are in, so is set
+    /// aside, see `Session::picks`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub unfit: Vec<i64>,
+    /// The server's own, while `mixed` is on: the `queue_version` the
+    /// mixer's layout, `mixing`, `cuts` and `cut_why`, was laid out for. An
+    /// edit since leaves them saying how the old queue joined until the
+    /// mixer lays it out again. `0` when nothing is laid out.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub laid_for: u64,
+    /// The ways the listener picked between two tracks of a mixed queue, at
+    /// most one for each two, kept while both are queued however far apart
+    /// they are moved.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub picks: Vec<Pick>,
+    /// The tracks the listener pinned where they are, which the app's edits
+    /// leave in place. Only tracks the queue holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pins: Vec<i64>,
+    /// The tracks a device put in by hand, a `Place` or a single track
+    /// played next or appended, which the server's keepers leave alone, see
+    /// `Session::is_locked`. Only tracks the queue holds.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locked: Vec<i64>,
+    /// Auto is on: the server replaces an unlocked track whose way in is
+    /// risky, and keeps the queue endless. Set by `Op::Auto`, which sets
+    /// `endless` with it. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub auto: bool,
+    /// Which way the server steers the energy of what is unlocked ahead, if
+    /// it does. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steer: Option<Steer>,
+    /// The track id of the last row steered so far, which a steering after
+    /// it goes on from. Cleared whenever `steer` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub steered_to: Option<i64>,
+    /// The last edits that can be undone, the latest last, at most
+    /// `UNDO_KEPT` of them. The server's own: never sent, as every device
+    /// needs only `undo_top` and `undo_len`, and never read, so a device's
+    /// copy holds only the edits it made since the server's last word.
+    #[serde(skip)]
+    pub undo: Vec<Undo>,
+    /// The label of the edit on top of `undo`, what an undo would undo.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undo_top: Option<String>,
+    /// How many edits `undo` holds.
+    #[serde(default, skip_serializing_if = "is_zero_len")]
+    pub undo_len: usize,
+    /// What the last op, when it was an `Op::Undo`, came to: what it undid,
+    /// or why it could not. Cleared by the next op applied.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub undone: Option<String>,
+    /// The session's `version` when the last undo was asked for, so that the
+    /// same word twice in a row still reads as two undos.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub undone_at: u64,
+    /// The saved set started in Live, see `Op::StartSet`: a copy of what it
+    /// was when started, which later edits of the saved one leave as it is.
+    /// Kept once it has ended, for *Keep as played*, until another queue
+    /// is loaded. After the queue, as it holds text. Absent from servers
+    /// older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub set: Option<Playing>,
+}
+
+/// A saved set as started in Live: which one, its slot and curve, and the
+/// revision it was at, as they were when it started; then what of it has
+/// played, and whether it has ended.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Playing {
+    pub id: i64,
+    pub name: String,
+    pub slot: Option<Slot>,
+    pub curve: Option<Curve>,
+    pub revision: u64,
+    /// The track of the set's last row, whose end is the set's: the one
+    /// that took its row when a swap took it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last: Option<i64>,
+    /// The tracks that have played since the set started, in order, each
+    /// once: every track that was the one playing.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub played: Vec<i64>,
+    /// Its last row ended, or it was stopped, see `Op::EndSet`.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub ended: bool,
+}
+
+impl Playing {
+    /// The set as started from `doc`.
+    pub fn of(doc: &SetDoc) -> Self {
+        Playing {
+            id: doc.id,
+            name: doc.name.clone(),
+            slot: doc.slot.clone(),
+            curve: doc.curve.clone(),
+            revision: doc.revision,
+            ..Playing::default()
+        }
+    }
+
+    /// Whether the saved set, at revision `saved`, was edited since it was
+    /// started.
+    pub fn edited_since(&self, saved: u64) -> bool {
+        saved > self.revision
+    }
+}
+
+/// One piece of a set as *Start set* loads it, see `sets::render_runs`: its
+/// rows, and the mix segment that streams them, or none for a piece of one
+/// track, which plays as a plain row.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetPiece {
+    pub tracks: Vec<RemoteTrack>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<GroupKind>,
+}
+
+fn is_zero(value: &u64) -> bool {
+    *value == 0
+}
+
+fn is_zero_len(value: &usize) -> bool {
+    *value == 0
+}
+
+/// How many tracks the crate keeps, the oldest dropped for a new one.
+pub const CRATE_KEPT: usize = 50;
+
+/// How many edits the session keeps to undo.
+pub const UNDO_KEPT: usize = 10;
+
+/// How many seconds ahead of the position the queue is locked, see
+/// `Session::lock_row`.
+pub const LOCK_AHEAD: f64 = 600.0;
+
+/// How many seconds ahead of the position Auto and Steer look.
+pub const STEER_AHEAD: f64 = 1200.0;
+
+/// The way the listener picked from track `from` into track `to` in a
+/// mixed queue, or a cut between them when there is none.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Pick {
+    pub from: i64,
+    pub to: i64,
+    #[serde(default)]
+    pub way: Option<MixWay>,
+}
+
+/// How to undo one edit: the ops that put back what it changed, applied in
+/// order, and the track each row the edit left must still hold for them to
+/// mean what they meant, by row and track id.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Undo {
+    pub label: String,
+    pub ops: Vec<Op>,
+    #[serde(default)]
+    pub expect: Vec<(usize, i64)>,
+}
+
+/// Which way the energy of the queue is steered, see `Session::steer`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Steer {
+    Calmer,
+    Hold,
+    More,
 }
 
 /// How a mixed queue cuts its tracks into each other, see `Session::mixed`.
@@ -211,6 +402,7 @@ impl Recipe {
                 Recipe::Artist { artist: *artist, name: name.clone(), seed: Some(last), skip: 0 }
             }
             Recipe::Neighbours { .. } => Recipe::Neighbours { seed: last },
+            Recipe::Steer { steer, .. } => Recipe::Steer { seed: last, steer: *steer, from_energy: None },
             // A mode this build cannot make goes on as radio, as one with
             // nowhere further to go does.
             Recipe::Radio { .. } | Recipe::Path { .. } | Recipe::Other => Recipe::Radio { seed: last },
@@ -368,6 +560,20 @@ impl Mixed {
     pub fn length(&self) -> f64 {
         self.end - self.start
     }
+}
+
+/// How a row goes on into the next, see `Session::gap`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Gap<'a> {
+    /// Mixed into it, both being one stream's tracks one after the other,
+    /// by this way when the stream says.
+    Mixed(Option<&'a MixWay>),
+    /// Cut into it, for this reason: the mixed queue found no way.
+    Cut(CutWhy),
+    /// The queue is mixed and the mixer has not said of the queue as it is.
+    Waiting,
+    /// Played whole, then the next: the queue is not mixed.
+    Whole,
 }
 
 /// A moment of a mix's stream as the current track's, see
@@ -556,15 +762,31 @@ pub enum Op {
     /// On to whatever follows a group: play the row after its last one.
     SkipGroup { group: u64 },
     /// Keep the queue going, or stop doing so, see `Session::endless`.
+    /// Stopping it stops Auto too, which keeps it going, see `Op::Auto`.
     Endless { on: bool },
+    /// Turn Auto on or off, see `Session::auto`, which also makes the queue
+    /// endless, or not.
+    Auto { on: bool },
+    /// Steer the energy of what is queued, or stop, see `Session::steer`.
+    Steer { steer: Option<Steer> },
+    /// The server's own: how far steering has got, see `Session::steered_to`.
+    Steered { to: i64 },
     /// Mix every two neighbours of the queue, or stop doing so, see
     /// `Session::mixed`.
     Mixed { on: bool },
     /// How a mixed queue cuts its tracks into each other, see `Cut`.
     Cut { cut: Cut },
-    /// The server's own: the runs it has mixed and the tracks it cuts out
-    /// of, see `Session::mixing`. Taken only while the queue is mixed.
-    Mixing { runs: Vec<MixRun>, cuts: Vec<i64> },
+    /// The server's own: the runs it has mixed, the tracks it cuts out of
+    /// and why, and those whose pick it set aside, see `Session::mixing`.
+    /// Taken only while the queue is mixed.
+    Mixing {
+        runs: Vec<MixRun>,
+        cuts: Vec<i64>,
+        #[serde(default)]
+        why: Vec<(i64, CutWhy)>,
+        #[serde(default)]
+        unfit: Vec<i64>,
+    },
     /// The server's own: an endless queue's next segment, at the end, marked
     /// as continued. A mix takes the rows of its tracks still to come into
     /// itself, as with `Section`.
@@ -581,6 +803,21 @@ pub enum Op {
     /// it lands, the replaced row's, or else the row's before it. A track
     /// the queue holds already is not put in again.
     Place { track: RemoteTrack, at: usize, replace: bool },
+    /// Put `tracks` in place of the rows strictly between rows `from` and
+    /// `to`, whatever segments those were in, both of which stay: a planned
+    /// mix between two pins, say. With a `kind` they are one new group of
+    /// it, else plain rows joining the segment of row `from`. Only among the
+    /// rows still to come, `from` the track playing at the earliest, and
+    /// never over what is being heard: the track playing, or the next while
+    /// the stream mixes into it. A track the queue holds elsewhere is not
+    /// put in again. `kind` is left out when `None`.
+    Fill {
+        from: usize,
+        to: usize,
+        tracks: Vec<RemoteTrack>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        kind: Option<GroupKind>,
+    },
     Clear,
     Remove { at: usize },
     Move { from: usize, to: usize },
@@ -601,6 +838,50 @@ pub enum Op {
     /// Set the output's volume. From the output, what its system says it is;
     /// from any other device, a request the output follows.
     Volume { level: f64 },
+    /// Pick a way between two tracks of a mixed queue, in place of any
+    /// picked for them before, see `Session::picks`.
+    Pick { pick: Pick },
+    /// Forget the way picked from `from` into `to`.
+    Unpick { from: i64, to: i64 },
+    /// Pick each of `picks` as `Op::Pick` would, so that keeping many gaps as
+    /// planned is one edit.
+    Picks { picks: Vec<Pick> },
+    /// Forget the ways picked for each of the `(from, to)` pairs, as
+    /// `Op::Unpick` would.
+    Unpicks { pairs: Vec<(i64, i64)> },
+    /// Put a track in the crate, see `Session::crate_tracks`, unless it is
+    /// there already or the queue holds it, played or to come.
+    Crate { track: RemoteTrack },
+    /// Take a track out of the crate.
+    Uncrate { track_id: i64 },
+    /// Lay the mixed queue out and render it as far as `track`, see
+    /// `Session::plan_until`, or only the usual ten minutes for `None` or a
+    /// track not still to come.
+    PlanUntil { track: Option<i64> },
+    /// Pin a track the queue holds, or unpin it, see `Session::pins`.
+    Pin { track: i64, on: bool },
+    /// Make the edit `edit` as it would be made alone, and keep `undo` on
+    /// top of the undo stack only when it was made and changed the queue,
+    /// its groups, picks or pins, leaving the rows `undo` expects: an edit
+    /// skipped as stale or refused leaves nothing to undo.
+    Edit { edit: Box<Op>, undo: Undo },
+    /// Undo the edit on top of the undo stack, which leaves it either way:
+    /// only when the rows it left are still as it left them and none of its
+    /// ops is refused, else nothing changes. `Session::undone` says which.
+    Undo,
+    /// Start a saved set: its pieces, back to back, become the queue,
+    /// played from row `at`, and `playing` the session's `set`, which leads
+    /// with its curve: a steer lit is put out. The queue's mixing is left as it was. `locked` are its tracks not
+    /// marked open, locked as a device's own are.
+    StartSet {
+        playing: Playing,
+        pieces: Vec<SetPiece>,
+        #[serde(default)]
+        at: usize,
+        locked: Vec<i64>,
+    },
+    /// Stop the set playing, see `Playing::ended`: the queue plays on.
+    EndSet,
 }
 
 impl Op {
@@ -612,13 +893,81 @@ impl Op {
             Op::Upcoming { .. }
                 | Op::Remove { .. }
                 | Op::Place { .. }
+                | Op::Fill { .. }
                 | Op::Move { .. }
                 | Op::Shift { .. }
                 | Op::Jump { .. }
                 | Op::MoveGroup { .. }
         )
     }
+
+    /// Whether the op may change the queue, its groups, picks or pins, or
+    /// the undo stack, after which what the last undo came to is old news.
+    /// The output's reports and the transport leave it, so a device a few
+    /// seconds behind still sees it.
+    fn edits(&self) -> bool {
+        matches!(
+            self,
+            Op::Load { .. }
+                | Op::Append { .. }
+                | Op::PlayNext { .. }
+                | Op::Section { .. }
+                | Op::MoveGroup { .. }
+                | Op::DropGroup { .. }
+                | Op::Upcoming { .. }
+                | Op::Extend { .. }
+                | Op::Carry { .. }
+                | Op::After { .. }
+                | Op::Place { .. }
+                | Op::Fill { .. }
+                | Op::Clear
+                | Op::Remove { .. }
+                | Op::Move { .. }
+                | Op::Shift { .. }
+                | Op::Pick { .. }
+                | Op::Unpick { .. }
+                | Op::Picks { .. }
+                | Op::Unpicks { .. }
+                | Op::Crate { .. }
+                | Op::Uncrate { .. }
+                | Op::PlanUntil { .. }
+                | Op::Pin { .. }
+                | Op::Auto { .. }
+                | Op::Steer { .. }
+                | Op::Undo
+                | Op::StartSet { .. }
+                | Op::EndSet
+        )
+    }
+
+    /// Whether an undo could make the op: one of the edits the app undoes,
+    /// or puts back with, a crate track queued going back in the crate
+    /// among them, and nothing else. Only such an op goes in an undo
+    /// entry, or in an `Op::Edit`.
+    fn undo_could_make(&self) -> bool {
+        matches!(
+            self,
+            Op::PlayNext { .. }
+                | Op::Section { .. }
+                | Op::Place { .. }
+                | Op::Fill { .. }
+                | Op::Remove { .. }
+                | Op::Pick { .. }
+                | Op::Unpick { .. }
+                | Op::Picks { .. }
+                | Op::Unpicks { .. }
+                | Op::Pin { .. }
+                | Op::Crate { .. }
+        )
+    }
 }
+
+/// Why an undo is refused: the rows it names are not what it left.
+const QUEUE_CHANGED: &str = "the queue has changed since";
+/// Why an undo is refused: it would cut into what is being heard.
+const WOULD_CHANGE_PLAYING: &str = "it would change what is playing";
+/// Why an undo is refused: it holds an op no undo makes.
+const NOT_AN_UNDO: &str = "it is not an edit an undo makes";
 
 /// What a device sends: the op, and the queue it was looking at.
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -741,11 +1090,30 @@ impl Session {
     /// Apply `op` from device `from`, made against the queue at
     /// `queue_version`.
     pub fn apply(&mut self, op: Op, queue_version: u64, from: i64) -> Result<(), Stale> {
+        if let Op::Edit { edit, undo } = op {
+            return self.edit(*edit, undo, queue_version, from);
+        }
         if op.addresses_rows() && queue_version != self.queue_version {
             return Err(Stale);
         }
 
+        if op.edits() {
+            self.undone = None;
+        }
         let queue_version = self.queue_version;
+        let index = self.index;
+        // The queue as it was, for how far steering got to follow its row.
+        let steered_row = self
+            .steered_to
+            .and_then(|to| self.queue.iter().position(|track| track.id == to))
+            .map(|row| (row, ids(&self.queue)));
+        // And where the set's last row was, to follow it the same way.
+        let set_last_row = self
+            .set
+            .as_ref()
+            .and_then(|set| set.last)
+            .and_then(|last| self.queue.iter().position(|track| track.id == last))
+            .map(|row| (row, ids(&self.queue)));
         match op {
             Op::Load { tracks, index, group } => {
                 let wanted = tracks.get(index).map(|track| track.identity());
@@ -760,6 +1128,7 @@ impl Session {
                     self.group(kind, None, ids(&tracks));
                 }
                 self.queue = tracks;
+                self.set = None;
                 self.queue_changed();
                 self.jump(start, from);
             }
@@ -770,6 +1139,7 @@ impl Session {
                     if let Some(kind) = group {
                         self.group(kind, None, ids(&tracks));
                     }
+                    self.lock_by_hand(&tracks, from);
                     self.queue.extend(tracks);
                     self.queue_changed();
                     if start == 0 {
@@ -791,6 +1161,7 @@ impl Session {
                         }
                     }
                     let at = if length == 0 { 0 } else { (self.index + 1).min(length) };
+                    self.lock_by_hand(&tracks, from);
                     self.queue.splice(at..at, tracks);
                     self.queue_changed();
                     if length == 0 {
@@ -814,19 +1185,40 @@ impl Session {
                     }
                 }
             }
-            Op::Endless { on } => self.endless = on,
+            Op::Endless { on } => {
+                self.endless = on;
+                // Auto keeps the queue endless: stopped, Auto stops too.
+                self.auto &= on;
+            }
+            Op::Auto { on } => {
+                self.auto = on;
+                self.endless = on;
+            }
+            Op::Steer { steer } => {
+                self.steer = steer;
+                self.steered_to = None;
+            }
+            Op::Steered { to } => self.steered_to = Some(to),
             Op::Mixed { on } => {
                 self.mixed = on;
                 if !on {
                     self.mixing.clear();
                     self.cuts.clear();
+                    self.cut_why.clear();
+                    self.unfit.clear();
+                    self.laid_for = 0;
                 }
             }
             Op::Cut { cut } => self.cut = cut,
-            Op::Mixing { runs, cuts } => {
+            Op::Mixing { runs, cuts, why, unfit } => {
                 if self.mixed {
                     self.mixing = runs;
                     self.cuts = cuts;
+                    self.cut_why = why;
+                    self.unfit = unfit;
+                    // The server lays it over the queue it was laid out
+                    // from, see `Playback::mix`.
+                    self.laid_for = queue_version;
                 }
             }
             Op::Carry { tracks, kind } => {
@@ -843,12 +1235,20 @@ impl Session {
             Op::DropGroup { group } => self.drop_group(group),
             Op::Clear => {
                 self.queue.clear();
+                self.set = None;
                 self.queue_changed();
                 self.index = 0;
                 self.stop();
             }
             Op::Remove { at } => self.remove(at),
-            Op::Place { track, at, replace } => self.place(track, at, replace),
+            Op::Place { track, at, replace } => {
+                let id = track.id;
+                self.place(track, at, replace);
+                if from != 0 && self.queue.get(at).is_some_and(|placed| placed.id == id) {
+                    self.lock(id);
+                }
+            }
+            Op::Fill { from: row, to, tracks, kind } => self.fill(row, to, tracks, kind),
             Op::Move { from: at, to } => {
                 let length = self.queue.len();
                 if at < length && to < length && at != to {
@@ -882,6 +1282,10 @@ impl Session {
             }
             Op::Ended { index } => {
                 if index == self.index {
+                    let ending = self.current().map(|track| track.id);
+                    if let Some(set) = self.set_on().filter(|set| set.last.is_some() && set.last == ending) {
+                        set.ended = true;
+                    }
                     if index + 1 < self.queue.len() {
                         self.jump(index + 1, from);
                     } else {
@@ -931,17 +1335,448 @@ impl Session {
                     self.volume = Some(level.clamp(0.0, 1.0));
                 }
             }
+            Op::Pick { pick } => self.set_pick(pick),
+            Op::Unpick { from, to } => self.picks.retain(|pick| (pick.from, pick.to) != (from, to)),
+            Op::Picks { picks } => {
+                for pick in picks {
+                    self.set_pick(pick);
+                }
+            }
+            Op::Unpicks { pairs } => self.picks.retain(|pick| !pairs.contains(&(pick.from, pick.to))),
+            Op::Crate { track } => {
+                if !self.holds(track.id) && !self.crate_tracks.iter().any(|kept| kept.id == track.id) {
+                    self.crate_tracks.push(track);
+                    let over = self.crate_tracks.len().saturating_sub(CRATE_KEPT);
+                    self.crate_tracks.drain(..over);
+                }
+            }
+            Op::Uncrate { track_id } => self.crate_tracks.retain(|track| track.id != track_id),
+            Op::PlanUntil { track } => self.plan_until = track.filter(|&track| self.to_come(track)),
+            Op::Pin { track, on } => {
+                if !on {
+                    self.pins.retain(|pinned| *pinned != track);
+                } else if self.holds(track) && !self.pins.contains(&track) {
+                    self.pins.push(track);
+                }
+            }
+            // Taken by `edit`, above.
+            Op::Edit { .. } => {}
+            Op::Undo => {
+                self.undo_last(from);
+                self.undone_at = self.version;
+            }
+            Op::StartSet { playing, pieces, at, locked } => self.start_set(playing, pieces, at, locked, from),
+            Op::EndSet => {
+                if let Some(set) = self.set_on() {
+                    set.ended = true;
+                }
+            }
         }
 
         if self.queue_version != queue_version {
             self.tidy_groups();
+            self.forget_unqueued();
+            if let Some((row, old)) = steered_row {
+                self.follow_steered(row, &old);
+            }
+            if let Some((row, old)) = set_last_row {
+                let gone = self.set.as_ref().and_then(|set| set.last).is_some_and(|last| !self.holds(last));
+                if gone {
+                    let last = self.followed(row, &old);
+                    if let Some(set) = self.set.as_mut() {
+                        set.last = last;
+                    }
+                }
+            }
+        }
+        self.note_played();
+        if self.queue_version != queue_version || self.index != index {
+            let kept = std::mem::take(&mut self.crate_tracks);
+            self.crate_tracks = kept.into_iter().filter(|track| !self.to_come(track.id)).collect();
+            self.plan_until = self.plan_until.filter(|&track| self.to_come(track));
         }
         self.version += 1;
         Ok(())
     }
 
+    /// See `Op::Edit`. Only an op an undo could make is made this way: any
+    /// other, the server's own say, changes nothing.
+    fn edit(&mut self, op: Op, undo: Undo, queue_version: u64, from: i64) -> Result<(), Stale> {
+        if !op.undo_could_make() {
+            return Ok(());
+        }
+        let before = (self.queue.clone(), self.groups.clone(), self.picks.clone(), self.pins.clone());
+        self.apply(op, queue_version, from)?;
+        let changed = (&self.queue, &self.groups, &self.picks, &self.pins) != (&before.0, &before.1, &before.2, &before.3);
+        let left = undo.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
+        if changed && left {
+            self.remember(undo);
+        }
+        Ok(())
+    }
+
+    /// Put `undo` on top of the undo stack, keeping the last `UNDO_KEPT`.
+    /// A device's copy, holding only the edits it made itself, counts on
+    /// from what the server said.
+    fn remember(&mut self, undo: Undo) {
+        self.undo_top = Some(undo.label.clone());
+        self.undo_len = (self.undo_len + 1).min(UNDO_KEPT);
+        self.undo.push(undo);
+        let over = self.undo.len().saturating_sub(UNDO_KEPT);
+        self.undo.drain(..over);
+    }
+
     fn queue_changed(&mut self) {
         self.queue_version += 1;
+    }
+
+    /// The started set's tracks that played, once it has ended, as a set
+    /// of its own to keep: named "<its name> as played", the tracks in the
+    /// order they played, each with the way it was mixed into, where the
+    /// queue still says, see `way_heard`.
+    pub fn as_played(&self) -> Option<(String, crate::api::MixPlan)> {
+        let set = self.set.as_ref().filter(|set| set.ended)?;
+        let ways = set.played.windows(2).filter_map(|pair| self.way_heard(pair[0], pair[1])).collect();
+        let plan = crate::api::MixPlan { tracks: set.played.clone(), ways, ..crate::api::MixPlan::default() };
+        Some((format!("{} as played", set.name), plan))
+    }
+
+    /// The way track `from` was mixed into `to` by: the two one after the
+    /// other in a stream, a mixed queue's run or a mix segment's, else the
+    /// way picked for them. None for a cut, or two not heard together.
+    fn way_heard(&self, from: i64, to: i64) -> Option<MixWay> {
+        let mixes = self.groups.iter().filter_map(|group| match &group.kind {
+            GroupKind::Mix(mix) => Some(mix),
+            _ => None,
+        });
+        self.mixing
+            .iter()
+            .chain(mixes)
+            .find_map(|render| {
+                let at = render.cues.windows(2).position(|pair| (pair[0].track_id, pair[1].track_id) == (from, to))?;
+                render.ways.get(at).cloned()
+            })
+            .or_else(|| self.picks.iter().find(|pick| (pick.from, pick.to) == (from, to)).and_then(|pick| pick.way.clone()))
+            .map(|way| MixWay { to, ..way })
+    }
+
+    /// The energy the started set's curve asks for `ahead` seconds after
+    /// the unix time `unix`, where that falls in its slot, see
+    /// `Slot::fraction_at`: what the keepers fill its open rows with. None
+    /// while a steer is lit, which leads instead, and when no set is
+    /// playing or it has no slot or no curve.
+    pub fn curve_energy(&self, unix: i64, ahead: f64) -> Option<f32> {
+        if self.steer.is_some() {
+            return None;
+        }
+        let set = self.set.as_ref().filter(|set| !set.ended)?;
+        let (slot, curve) = (set.slot.as_ref()?, set.curve.as_ref()?);
+        let x = slot.fraction_at((unix as f64 + ahead.max(0.0)).round() as i64)?;
+        Some(curve.at(x))
+    }
+
+    /// The set playing, while it is and has not ended.
+    fn set_on(&mut self) -> Option<&mut Playing> {
+        self.set.as_mut().filter(|set| !set.ended)
+    }
+
+    /// See `Op::StartSet`.
+    fn start_set(&mut self, mut playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>, from: i64) {
+        let mut seen = HashSet::new();
+        self.groups.clear();
+        let mut queue = Vec::new();
+        for piece in pieces {
+            let tracks = unduplicated(piece.tracks, &mut seen);
+            if tracks.is_empty() {
+                continue;
+            }
+            if let Some(kind) = piece.kind {
+                self.group(kind, None, ids(&tracks));
+            }
+            queue.extend(tracks);
+        }
+        playing.last = queue.last().map(|track| track.id);
+        playing.played.clear();
+        playing.ended = false;
+        self.queue = queue;
+        self.queue_changed();
+        // Locked as what a device puts in by hand is: never by the server.
+        self.locked = if from != 0 { locked.into_iter().filter(|&id| self.holds(id)).collect() } else { Vec::new() };
+        self.set = Some(playing);
+        self.steer = None;
+        self.steered_to = None;
+        // `mixed` stays as it was: the mixer would join the set's pieces
+        // across their seams and cuts, and the prepared renders go unused.
+        if self.queue.is_empty() {
+            self.index = 0;
+            self.stop();
+        } else {
+            self.jump(at.min(self.queue.len() - 1), from);
+        }
+    }
+
+    /// Keep the set's record up to date after an op: it ends once the row
+    /// playing is past its last row, else the track playing has played.
+    fn note_played(&mut self) {
+        let current = self.current().map(|track| track.id);
+        let past = |session: &Session, last: i64| {
+            session.queue.iter().position(|track| track.id == last).is_some_and(|row| row < session.index)
+        };
+        let ended = self.set.as_ref().and_then(|set| set.last).is_some_and(|last| past(self, last));
+        let Some(set) = self.set_on() else { return };
+        if ended {
+            set.ended = true;
+        } else if let Some(current) = current.filter(|id| !set.played.contains(id)) {
+            set.played.push(current);
+        }
+    }
+
+    /// Whether a row at or after the current one, still to come or playing,
+    /// holds the track.
+    pub fn to_come(&self, track_id: i64) -> bool {
+        self.queue.iter().skip(self.index).any(|track| track.id == track_id)
+    }
+
+    /// Whether any row, played, playing or to come, holds the track.
+    pub fn holds(&self, track_id: i64) -> bool {
+        self.queue.iter().any(|track| track.id == track_id)
+    }
+
+    /// Pick `pick` in place of any for the same two tracks, when the queue
+    /// holds both.
+    fn set_pick(&mut self, pick: Pick) {
+        if self.holds(pick.from) && self.holds(pick.to) {
+            self.picks.retain(|old| (old.from, old.to) != (pick.from, pick.to));
+            self.picks.push(pick);
+        }
+    }
+
+    /// Forget the picks and pins of tracks that left the queue, replaced or
+    /// taken out.
+    fn forget_unqueued(&mut self) {
+        let queued: HashSet<i64> = self.queue.iter().map(|track| track.id).collect();
+        self.picks.retain(|pick| queued.contains(&pick.from) && queued.contains(&pick.to));
+        self.pins.retain(|track| queued.contains(track));
+        self.locked.retain(|track| queued.contains(track));
+    }
+
+    /// Keep `steered_to` on the row it was on, `row` of the queue `old`,
+    /// when its track left the queue: on the track that took its place, the
+    /// last put in when fewer were; on the row before when none did and
+    /// that row is still to come or playing; else nowhere.
+    fn follow_steered(&mut self, row: usize, old: &[i64]) {
+        if self.steered_to.is_none_or(|to| self.holds(to)) {
+            return;
+        }
+        self.steered_to = self.followed(row, old);
+    }
+
+    /// The track now on the row `row` of the queue `old` held, its own
+    /// track having left the queue, as `follow_steered` says.
+    fn followed(&self, row: usize, old: &[i64]) -> Option<i64> {
+        let now = |id: i64| self.queue.iter().position(|track| track.id == id);
+        let (old_prev, new_prev) = (0..row).rev().find_map(|at| now(old[at]).map(|new| (at, new)))?;
+        // Where what followed it, still queued, is now: the rows between are
+        // what took its place.
+        let next = (row + 1..old.len()).find_map(|at| now(old[at])).filter(|&new| new > new_prev).unwrap_or(self.queue.len());
+        let same = new_prev + (row - old_prev);
+        if same < next {
+            Some(self.queue[same].id)
+        } else if new_prev + 1 < next {
+            Some(self.queue[next - 1].id)
+        } else {
+            (new_prev >= self.index).then(|| self.queue[new_prev].id)
+        }
+    }
+
+    /// Lock the track, see `Session::locked`.
+    fn lock(&mut self, track: i64) {
+        if !self.locked.contains(&track) {
+            self.locked.push(track);
+        }
+    }
+
+    /// Lock what a device adds when it is exactly one track.
+    fn lock_by_hand(&mut self, added: &[RemoteTrack], from: i64) {
+        if let [only] = added {
+            if from != 0 {
+                self.lock(only.id);
+            }
+        }
+    }
+
+    /// The last row that is locked by time at `position` seconds into the
+    /// current track: the next one, or the one after while the next is being
+    /// mixed into at that moment, or the last that starts within `LOCK_AHEAD` seconds. A
+    /// row of unknown length counts for `UNKNOWN_LENGTH`.
+    pub fn lock_row(&self, position: f64) -> usize {
+        let last = self.queue.len().saturating_sub(1);
+        let mut row = self.index + if self.mixing_out_at(position) { 2 } else { 1 };
+        for (at, start) in (self.index..=last).zip(self.row_starts(position)) {
+            if start > LOCK_AHEAD {
+                break;
+            }
+            row = row.max(at);
+        }
+        row.min(last)
+    }
+
+    /// When each row from the one playing starts, in seconds from now, at
+    /// `position` seconds into it, and last when the queue ends: each row
+    /// played for its length, see `length`, one of unknown length counting
+    /// for `UNKNOWN_LENGTH`. What the keepers' windows, the lock row and a
+    /// request's gaps are measured by. Empty for an empty queue.
+    pub fn row_starts(&self, position: f64) -> Vec<f64> {
+        if self.index >= self.queue.len() {
+            return Vec::new();
+        }
+        let mut start = -position;
+        let mut starts = vec![start];
+        for row in self.index..self.queue.len() {
+            start += self.length(row).unwrap_or(UNKNOWN_LENGTH);
+            starts.push(start);
+        }
+        starts
+    }
+
+    /// Whether the row is one a keeper must not change: locked by time, see
+    /// `lock_row`, or held by hand.
+    pub fn is_locked(&self, row: usize, position: f64) -> bool {
+        row <= self.lock_row(position) || self.held_by_hand(row)
+    }
+
+    /// Whether the row plays from its mix segment's stream while the queue
+    /// is not mixed, so that a keeper changing it would break the stream
+    /// into whole plays with nothing to lay them out again, see `mixed`.
+    /// Its neighbours outside the segment are free: the segment's first
+    /// and last tracks follow their plan whatever is either side of it.
+    pub fn holds_mix(&self, row: usize) -> bool {
+        !self.mixed && self.mixed(row).is_some()
+    }
+
+    /// Whether the row's track was put in by hand: locked, pinned, or the
+    /// start or end of a way picked.
+    pub fn held_by_hand(&self, row: usize) -> bool {
+        self.queue.get(row).is_some_and(|track| {
+            self.locked.contains(&track.id)
+                || self.pins.contains(&track.id)
+                || self.picks.iter().any(|pick| pick.from == track.id || pick.to == track.id)
+        })
+    }
+
+    /// See `Op::Undo`. The entry's ops are tried on a copy, each against the
+    /// queue as the ones before it left it, and the copy kept only when
+    /// every one of them was taken.
+    fn undo_last(&mut self, from: i64) {
+        // A device's copy without the whole stack leaves it to the server,
+        // whose answer says what it came to.
+        if self.undo.len() < self.undo_len {
+            return;
+        }
+        let Some(entry) = self.undo.pop() else {
+            self.undone = Some("nothing to undo".into());
+            return;
+        };
+        self.undo_len = self.undo.len();
+        self.undo_top = self.undo.last().map(|entry| entry.label.clone());
+        let held = entry.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
+        if !held {
+            self.undone = Some(format!("can't undo {}: the queue has changed since", entry.label));
+            return;
+        }
+        let mut undone = self.clone();
+        for op in entry.ops {
+            let queue_version = undone.queue_version;
+            let why = match undone.refuses(&op) {
+                Some(why) => Some(why),
+                None => undone.apply(op, queue_version, from).err().map(|Stale| QUEUE_CHANGED),
+            };
+            if let Some(why) = why {
+                self.undone = Some(format!("can't undo {}: {why}", entry.label));
+                return;
+            }
+        }
+        undone.undone = Some(format!("undone: {}", entry.label));
+        *self = undone;
+    }
+
+    /// Why an undo's `op` is refused, if it is: it would change the track
+    /// playing or where it is, or the next one while the stream is mixing
+    /// into it, it names a row played or not there, or it is not an edit, an
+    /// undo or the server's own say.
+    fn refuses(&self, op: &Op) -> Option<&'static str> {
+        let length = self.queue.len();
+        let heard = |row: usize| row == self.index || (row == self.index + 1 && self.mixing_out());
+        let row = |row: usize| match row {
+            row if heard(row) => Some(WOULD_CHANGE_PLAYING),
+            row if row < self.index || row >= length => Some(QUEUE_CHANGED),
+            _ => None,
+        };
+        match op {
+            Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => Some(WOULD_CHANGE_PLAYING),
+            op if !op.undo_could_make() => Some(NOT_AN_UNDO),
+            Op::Remove { at } => row(*at),
+            // Put in at the end, after the track playing.
+            Op::Place { at, replace: false, .. } if *at == length && *at > self.index => None,
+            Op::Place { at, .. } => row(*at),
+            Op::Section { kind, replace, .. } => self.changes_heard(kind, *replace).then_some(WOULD_CHANGE_PLAYING),
+            Op::Fill { from, to, tracks, kind } => self.fill_refused(*from, *to, tracks, kind.as_ref()),
+            _ => None,
+        }
+    }
+
+    /// Why a fill between rows `from` and `to` is refused, if it is, see
+    /// `Op::Fill`: a row it replaces is being heard, or the way out of the
+    /// track playing is when it fills right after it, else it names a row
+    /// played or not there, or rows the wrong way round, or it is a mix one
+    /// of whose tracks the queue holds outside the rows it replaces: its
+    /// stream would play a track its rows leave out.
+    fn fill_refused(&self, from: usize, to: usize, tracks: &[RemoteTrack], kind: Option<&GroupKind>) -> Option<&'static str> {
+        if to <= from || to >= self.queue.len() {
+            return Some(QUEUE_CHANGED);
+        }
+        if matches!(kind, Some(GroupKind::Mix(_))) {
+            let kept = self.kept_by_fill(from, to);
+            if tracks.iter().any(|track| kept.contains(&track.identity())) {
+                return Some(QUEUE_CHANGED);
+            }
+        }
+        let heard = |row: usize| row == self.index || (row == self.index + 1 && self.mixing_out());
+        if (from + 1..to).any(heard) || (from == self.index && self.mixing_out()) {
+            return Some(WOULD_CHANGE_PLAYING);
+        }
+        (from < self.index).then_some(QUEUE_CHANGED)
+    }
+
+    /// Whether the stream the track playing plays from is mixing it out
+    /// into the next row, whose way in is then being heard.
+    fn mixing_out(&self) -> bool {
+        self.mixing_out_at(self.position)
+    }
+
+    /// `mixing_out`, at `position` seconds into the track playing.
+    fn mixing_out_at(&self, position: f64) -> bool {
+        self.streamed(self.index).is_some_and(|streamed| {
+            let at = streamed.start + position.clamp(0.0, streamed.length());
+            streamed.render.open_from(at) > streamed.cue
+        })
+    }
+
+    /// Whether a mix planned anew in place of mix `replace` changes the way
+    /// out of a track the mix has already moved on past, which would cut
+    /// into what is being heard: the same check an edit to a mix makes
+    /// before it is sent, see `Session::mix_open_from`.
+    fn changes_heard(&self, kind: &GroupKind, replace: Option<u64>) -> bool {
+        let (GroupKind::Mix(new), Some(group)) = (kind, replace) else {
+            return false;
+        };
+        let Some(GroupKind::Mix(old)) = self.groups.iter().find(|candidate| candidate.id == group).map(|group| &group.kind) else {
+            return false;
+        };
+        let Some(changed) = first_change(&old.plan(), &new.plan()) else {
+            return false;
+        };
+        self.mix_open_from(group, old).is_some_and(|open| open > changed)
     }
 
     /// The group the track with this id is in.
@@ -1109,6 +1944,38 @@ impl Session {
         join_at(&self.queue, &self.mixing, &self.cuts, row)
     }
 
+    /// How the row at `row` goes on into the next, `None` past the queue's
+    /// second-last row: the one reader of a gap, for the app's timeline and
+    /// Live and for Auto.
+    ///
+    /// Mixed, by the way the stream says, when the two play one after the
+    /// other from one stream, a run of the mixed queue or a mix segment
+    /// that plans them so, see `streamed`. Else played whole into it when
+    /// the queue is not mixed, or cut, and why, when the mixer said so.
+    /// What the mixer lays out, its runs and cuts, holds only for the queue
+    /// it was laid out for, see `laid_for`: after an edit such a gap reads
+    /// `Waiting` until it lays the queue out again, as one it has not got to
+    /// does. All but the way out of the row playing, which the player goes
+    /// on with meanwhile. A mix segment's plan is its own, and holds.
+    pub fn gap(&self, row: usize) -> Option<Gap<'_>> {
+        let track = self.queue.get(row)?;
+        self.queue.get(row + 1)?;
+        let laid = self.laid_for == self.queue_version || row == self.index;
+        if let (Some(here), Some(next)) = (self.streamed(row), self.streamed(row + 1)) {
+            if std::ptr::eq(here.render, next.render) && next.cue == here.cue + 1 {
+                let run = self.mixing.iter().any(|run| std::ptr::eq(run, here.render));
+                return Some(if run && !laid { Gap::Waiting } else { Gap::Mixed(here.render.ways.get(here.cue)) });
+            }
+        }
+        Some(if !self.mixed {
+            Gap::Whole
+        } else if laid && self.cuts.contains(&track.id) {
+            Gap::Cut(self.cut_why.iter().find(|(id, _)| *id == track.id).map_or(CutWhy::Unknown, |(_, why)| *why))
+        } else {
+            Gap::Waiting
+        })
+    }
+
     /// How long the row at `row` plays for, see `length_at`.
     pub fn length(&self, row: usize) -> Option<f64> {
         length_at(&self.queue, &self.groups, &self.mixing, row)
@@ -1142,6 +2009,9 @@ impl Session {
 
     /// See `Op::Section`.
     fn section(&mut self, tracks: Vec<RemoteTrack>, kind: GroupKind, replace: Option<u64>, from: i64) {
+        if self.changes_heard(&kind, replace) {
+            return;
+        }
         if self.queue.is_empty() {
             let tracks = unduplicated(tracks, &mut HashSet::new());
             if !tracks.is_empty() {
@@ -1175,12 +2045,16 @@ impl Session {
             .map(|(_, track)| track.clone())
             .collect();
         let new = unduplicated(tracks, &mut identities(&staying));
+        // A mix with no rows still to come, its last the one playing or one
+        // played, goes on right after it: its stream plays on from there,
+        // and what it takes back, cut off as a mix of its own, was there.
+        let ended = matches!(kind, GroupKind::Mix(_)) && self.queue[..=index].iter().any(|track| old.contains(&track.id));
 
         let upcoming = self.queue.split_off(index + 1);
         let at = upcoming
             .iter()
             .position(|track| old.contains(&track.id))
-            .unwrap_or_else(|| self.landing(&upcoming));
+            .unwrap_or_else(|| if ended { 0 } else { self.landing(&upcoming) });
         let keep = |tracks: &[RemoteTrack]| -> Vec<RemoteTrack> {
             tracks
                 .iter()
@@ -1426,6 +2300,28 @@ impl Session {
         if let Some(group) = self.groups.iter_mut().find(|group| group.tracks.contains(&neighbour)) {
             let after = group.tracks.iter().position(|member| *member == neighbour).map_or(group.tracks.len(), |p| p + 1);
             group.tracks.insert(after, id);
+        }
+        self.queue_changed();
+    }
+
+    /// What a fill between rows `from` and `to` keeps: every row but those
+    /// strictly between.
+    fn kept_by_fill(&self, from: usize, to: usize) -> HashSet<TrackIdentity> {
+        self.queue[..=from].iter().chain(&self.queue[to..]).map(|track| track.identity()).collect()
+    }
+
+    /// See `Op::Fill`.
+    fn fill(&mut self, from: usize, to: usize, tracks: Vec<RemoteTrack>, kind: Option<GroupKind>) {
+        if self.fill_refused(from, to, &tracks, kind.as_ref()).is_some() {
+            return;
+        }
+        let anchor = self.queue[from].id;
+        let mut kept = self.kept_by_fill(from, to);
+        let new = unduplicated(tracks, &mut kept);
+        self.queue.splice(from + 1..to, new.iter().cloned());
+        match kind {
+            Some(kind) => self.group(kind, None, ids(&new)),
+            None => self.join_after(anchor, ids(&new)),
         }
         self.queue_changed();
     }
@@ -2139,6 +3035,104 @@ mod tests {
     }
 
     #[test]
+    fn auto_on_makes_the_queue_endless_and_off_stops_it() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Auto { on: true });
+        assert!(session.auto && session.endless);
+        apply(&mut session, Op::Auto { on: false });
+        assert!(!session.auto && !session.endless);
+        // Endless stopped while Auto is on stops Auto with it, Auto
+        // keeping the queue endless; started, it leaves Auto off.
+        apply(&mut session, Op::Auto { on: true });
+        apply(&mut session, Op::Endless { on: false });
+        assert!(!session.auto && !session.endless);
+        apply(&mut session, Op::Endless { on: true });
+        assert!(!session.auto && session.endless);
+    }
+
+    #[test]
+    fn steer_clears_how_far_it_had_steered() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
+        apply(&mut session, Op::Steered { to: 3 });
+        assert_eq!((session.steer, session.steered_to), (Some(Steer::More), Some(3)));
+        apply(&mut session, Op::Steer { steer: Some(Steer::Calmer) });
+        assert_eq!((session.steer, session.steered_to), (Some(Steer::Calmer), None));
+        apply(&mut session, Op::Steer { steer: None });
+        assert_eq!(session.steer, None);
+    }
+
+    #[test]
+    fn how_far_steering_got_follows_a_steered_track_swapped_out() {
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
+        apply(&mut session, Op::Steered { to: 4 });
+        // Auto's swap of the row.
+        apply(&mut session, Op::Place { track: track(40), at: 3, replace: true });
+        assert_eq!(session.steered_to, Some(40));
+        // A fill over it and the row after: the track now on that row.
+        apply(&mut session, Op::Fill { from: 1, to: 5, tracks: tracks(&[7, 8, 9]), kind: None });
+        assert_eq!(ids(&session), vec![1, 2, 7, 8, 9, 6]);
+        assert_eq!(session.steered_to, Some(8));
+        // A fill of fewer rows: the last track put in.
+        apply(&mut session, Op::Fill { from: 1, to: 5, tracks: tracks(&[10]), kind: None });
+        assert_eq!(session.steered_to, Some(10));
+        // Moved, it is still held: nothing to follow.
+        apply(&mut session, Op::Move { from: 2, to: 1 });
+        assert_eq!(session.steered_to, Some(10));
+    }
+
+    #[test]
+    fn how_far_steering_got_steps_back_when_its_track_is_dropped() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        apply(&mut session, Op::Steered { to: 4 });
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!(session.steered_to, Some(3));
+        // Dropped back past the track playing: cleared.
+        let mut session = loaded(&[1, 2, 3, 4, 5], 2);
+        apply(&mut session, Op::Steered { to: 4 });
+        apply(&mut session, Op::Jump { index: 3 });
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!(session.steered_to, None);
+        // The whole queue loaded anew: cleared.
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Steered { to: 3 });
+        apply(&mut session, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None });
+        assert_eq!(session.steered_to, None);
+    }
+
+    /// Review Focus 5: an older build reads a session with the new fields.
+    #[test]
+    fn a_session_with_auto_and_steer_reads_in_an_older_shape() {
+        #[derive(Deserialize)]
+        struct Older {
+            queue: Vec<RemoteTrack>,
+            endless: bool,
+        }
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Auto { on: true });
+        apply(&mut session, Op::Steer { steer: Some(Steer::Hold) });
+        apply(&mut session, Op::Steered { to: 2 });
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.contains("\"auto\":true") && json.contains("\"steer\":\"hold\"") && json.contains("\"steered_to\":2"));
+        let older: Older = serde_json::from_str(&json).unwrap();
+        assert!(older.endless);
+        assert_eq!(older.queue.len(), 2);
+        let again: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!((again.auto, again.steer, again.steered_to), (true, Some(Steer::Hold), Some(2)));
+    }
+
+    #[test]
+    fn an_unknown_recipe_still_reads_as_other() {
+        let group: Group = serde_json::from_str(r#"{"id":4,"kind":{"kind":"generated","recipe":{"mode":"steer-sideways","seed":7}},"tracks":[7]}"#).unwrap();
+        assert_eq!(group.kind, GroupKind::Generated { recipe: Recipe::Other });
+        let steer = Recipe::Steer { seed: 7, steer: Steer::More, from_energy: Some(0.4) };
+        let json = serde_json::to_string(&steer).unwrap();
+        assert_eq!(serde_json::from_str::<Recipe>(&json).unwrap(), steer);
+        assert_eq!(steer.carried_on(9), Recipe::Steer { seed: 9, steer: Steer::More, from_energy: None });
+    }
+
+    #[test]
     fn a_kind_not_known_yet_reads_as_other() {
         let kind: GroupKind = serde_json::from_str(r#"{"kind":"jukebox","plan":{"tracks":[1,2]}}"#).unwrap();
         assert_eq!(kind, GroupKind::Other);
@@ -2324,6 +3318,34 @@ mod tests {
     }
 
     #[test]
+    fn a_mix_with_no_rows_to_come_takes_them_back_right_after_its_last() {
+        // 12 playing, the mix cut after it, 13 and 14 a mix of their own,
+        // and radio after.
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
+        let group = session.group_of(11).unwrap().id;
+        let mut head = mix();
+        head.key = "head".into();
+        head.cues.truncate(2);
+        head.ways.truncate(1);
+        let mut tail = mix();
+        tail.key = "tail".into();
+        tail.cues.drain(..2);
+        tail.ways.drain(..2);
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 12]), kind: GroupKind::Mix(head), replace: Some(group) });
+        apply(&mut session, Op::After { group, tracks: tracks(&[13, 14]), kind: GroupKind::Mix(tail) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
+        assert_ne!(session.group_of(13).map(|tail| tail.id), Some(group));
+
+        // The whole mix again: 13 and 14 go back right after 12.
+        apply(&mut session, Op::Section { tracks: tracks(&[13, 14]), kind: GroupKind::Mix(mix()), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
+        assert_eq!(session.group_of(13).map(|mix| mix.id), Some(group));
+    }
+
+    #[test]
     fn rows_that_leave_the_plan_play_as_plain_tracks() {
         // 13 moved to the end: it, and those it was between, deviate.
         let mut session = mixing();
@@ -2431,6 +3453,102 @@ mod tests {
         }
     }
 
+    #[test]
+    fn a_gap_is_its_runs_way_or_its_cut_or_waiting() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        let scored = |score| MixWay { score, ..MixWay::default() };
+        let run = MixSegment { ways: vec![scored(0.6), scored(0.2)], ..run() };
+        // Not mixed: each played whole into the next.
+        assert_eq!(session.gap(2), Some(Gap::Whole));
+        apply(&mut session, Op::Mixed { on: true });
+        // Mixed, and nothing laid out yet.
+        assert_eq!(session.gap(2), Some(Gap::Waiting));
+        let why = vec![(3, CutWhy::Tempo)];
+        apply(&mut session, Op::Mixing { runs: vec![run], cuts: vec![3, 4], why, unfit: Vec::new() });
+        // Mixed: the run's way out of the row.
+        assert_eq!(session.gap(0), Some(Gap::Mixed(Some(&scored(0.6)))));
+        assert_eq!(session.gap(1), Some(Gap::Mixed(Some(&scored(0.2)))));
+        // Cut: why, as the mixer said, or unknown when it did not.
+        assert_eq!(session.gap(2), Some(Gap::Cut(CutWhy::Tempo)));
+        assert_eq!(session.gap(3), Some(Gap::Cut(CutWhy::Unknown)));
+        // Nothing past the last row.
+        assert_eq!(session.gap(4), None);
+        assert_eq!(session.gap(5), None);
+
+        // An edit leaves the layout speaking of the queue before: its runs
+        // and cuts wait for the next, but for the way out of the row
+        // playing, which the player goes on with meanwhile.
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(session.gap(0), Some(Gap::Mixed(Some(&scored(0.6)))), "being played");
+        assert_eq!(session.gap(1), Some(Gap::Waiting));
+        assert_eq!(session.gap(2), Some(Gap::Waiting));
+        assert_eq!(session.gap(4), Some(Gap::Waiting));
+
+        // Not mixed, each plays whole again.
+        apply(&mut session, Op::Mixed { on: false });
+        assert_eq!(session.gap(2), Some(Gap::Whole));
+    }
+
+    #[test]
+    fn a_gap_out_of_the_row_playing_reads_an_old_cut() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: Vec::new(), cuts: vec![1, 2], why: vec![(1, CutWhy::Playing)], unfit: Vec::new() });
+        apply(&mut session, Op::Append { tracks: tracks(&[4]), group: None });
+        assert_eq!(session.gap(0), Some(Gap::Cut(CutWhy::Playing)));
+        assert_eq!(session.gap(1), Some(Gap::Waiting));
+    }
+
+    #[test]
+    fn a_layout_says_which_queue_it_was_laid_for() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        assert_eq!(session.laid_for, 0);
+        apply(&mut session, Op::Mixed { on: true });
+        let version = session.queue_version;
+        apply(&mut session, Op::Mixing { runs: Vec::new(), cuts: vec![2], why: Vec::new(), unfit: Vec::new() });
+        assert_eq!(session.laid_for, version);
+        // An edit leaves it behind, until the next layout.
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_ne!(session.laid_for, session.queue_version);
+        // Read back, and left out when never laid.
+        let read: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
+        assert_eq!(read.laid_for, version);
+        let never = serde_json::to_value(loaded(&[1], 0)).unwrap();
+        assert!(never.get("laid_for").is_none());
+        // Off, it goes with the rest of the layout.
+        apply(&mut session, Op::Mixed { on: false });
+        assert_eq!(session.laid_for, 0);
+    }
+
+    #[test]
+    fn a_gap_in_a_mix_segment_is_its_plan_whether_mixed_or_laid_out() {
+        let mut session = loaded(&[1], 0);
+        let plan = MixSegment { key: "seg".into(), ..run() };
+        let ways = vec![MixWay { score: 0.4, ..MixWay::default() }, MixWay { score: 0.7, ..MixWay::default() }];
+        let mix = MixSegment { ways: ways.clone(), cues: plan.cues.iter().map(|cue| MixCue { track_id: cue.track_id + 10, ..cue.clone() }).collect(), ..plan };
+        apply(&mut session, Op::Append { tracks: [11, 12, 13].map(|id| RemoteTrack { id, ..Default::default() }).to_vec(), group: Some(GroupKind::Mix(mix)) });
+        assert_eq!(session.gap(1), Some(Gap::Mixed(Some(&ways[0]))));
+        assert_eq!(session.gap(2), Some(Gap::Mixed(Some(&ways[1]))));
+        assert_eq!(session.gap(0), Some(Gap::Whole), "into the segment from a plain track");
+        // Its plan is its own, not a layout's: an edit leaves it known.
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        assert_ne!(session.laid_for, session.queue_version);
+        assert_eq!(session.gap(2), Some(Gap::Mixed(Some(&ways[1]))));
+    }
+
+    #[test]
+    fn a_mix_segments_rows_are_held_while_the_queue_is_not_mixed() {
+        let mut session = loaded(&[1], 0);
+        let mix = MixSegment { key: "seg".into(), cues: run().cues.iter().map(|cue| MixCue { track_id: cue.track_id + 10, ..cue.clone() }).collect(), ..run() };
+        apply(&mut session, Op::Append { tracks: tracks(&[11, 12, 13]), group: Some(GroupKind::Mix(mix)) });
+        apply(&mut session, Op::Append { tracks: tracks(&[2]), group: None });
+        assert_eq!((0..5).map(|row| session.holds_mix(row)).collect::<Vec<_>>(), vec![false, true, true, true, false]);
+        // Mixed, the mixer lays its rows out whatever is changed.
+        apply(&mut session, Op::Mixed { on: true });
+        assert!((0..5).all(|row| !session.holds_mix(row)));
+    }
+
     fn streamed_rows(session: &Session) -> Vec<Option<(i64, usize)>> {
         (0..session.queue.len()).map(|row| session.streamed(row).map(|streamed| (streamed.anchor(), streamed.cue))).collect()
     }
@@ -2440,10 +3558,10 @@ mod tests {
         let mut session = loaded(&[1, 2, 3, 4], 0);
         session.queue[3].duration = Some(200);
         // Taken only while the queue is mixed.
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
         assert!(session.mixing.is_empty());
         apply(&mut session, Op::Mixed { on: true });
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
         assert_eq!(streamed_rows(&session), vec![Some((1, 0)), Some((1, 1)), Some((1, 2)), None]);
         assert_eq!((0..4).map(|row| session.length(row)).collect::<Vec<_>>(), vec![Some(100.0), Some(100.0), Some(100.0), Some(200.0)]);
         assert_eq!((0..4).map(|row| session.join(row)).collect::<Vec<_>>(), vec![Some(Join::Mixed), Some(Join::Mixed), Some(Join::Cut), None]);
@@ -2457,8 +3575,10 @@ mod tests {
         assert_eq!(moved.join(0), None);
 
         // Off, the runs go with it.
+        session.cut_why = vec![(3, CutWhy::Tempo)];
+        session.unfit = vec![1];
         apply(&mut session, Op::Mixed { on: false });
-        assert!(session.mixing.is_empty() && session.cuts.is_empty());
+        assert!(session.mixing.is_empty() && session.cuts.is_empty() && session.cut_why.is_empty() && session.unfit.is_empty());
         assert_eq!(streamed_rows(&session), vec![None; 4]);
     }
 
@@ -2471,7 +3591,7 @@ mod tests {
         // before it here; what matters is the order of its own rows.
         let mut carried = segment.clone();
         carried.key = "carried".into();
-        apply(&mut session, Op::Mixing { runs: vec![carried], cuts: Vec::new() });
+        apply(&mut session, Op::Mixing { runs: vec![carried], cuts: Vec::new(), why: Vec::new(), unfit: Vec::new() });
         let streamed = session.streamed(3).unwrap();
         assert_eq!((streamed.anchor(), streamed.cue, streamed.render.key.as_str()), (11, 1, "carried"));
         assert_eq!(session.mixed(3).map(|mixed| mixed.cue), Some(1), "the segment's own mapping stays");
@@ -2487,17 +3607,28 @@ mod tests {
         let mut session = loaded(&[1, 2, 3], 0);
         apply(&mut session, Op::Mixed { on: true });
         apply(&mut session, Op::Cut { cut: Cut::Whole });
-        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3] });
+        let why = vec![(3, CutWhy::NotAnalysed(4))];
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: why.clone(), unfit: vec![1] });
+        assert_eq!((&session.cut_why, &session.unfit), (&why, &vec![1]));
         let json = serde_json::to_string(&session).unwrap();
         let read: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(read, session);
         // The server cuts the JSON at the queue: nothing with text before it.
         let queue = json.find(r#""queue":"#).unwrap();
-        assert!(!json[..queue].contains(r#""cut""#) && !json[..queue].contains(r#""mixing""#));
+        for field in ["cut", "mixing", "cut_why", "unfit"] {
+            assert!(!json[..queue].contains(&format!(r#""{field}""#)), "{field}");
+        }
+        // A reason a newer build gives reads as unknown.
+        let mut newer: serde_json::Value = serde_json::to_value(&session).unwrap();
+        newer["cut_why"] = serde_json::json!([[3, { "too-far": 2 }]]);
+        assert_eq!(serde_json::from_value::<Session>(newer).unwrap().cut_why, vec![(3, CutWhy::Unknown)]);
+        // An op from a build before the reasons.
+        let op: Op = serde_json::from_str(r#"{"op":"mixing","runs":[],"cuts":[3]}"#).unwrap();
+        assert_eq!(op, Op::Mixing { runs: Vec::new(), cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
 
         // From a build before it, and one with a style this one does not know.
         let mut old: serde_json::Value = serde_json::to_value(&session).unwrap();
-        for field in ["mixed", "cut", "mixing", "cuts"] {
+        for field in ["mixed", "cut", "mixing", "cuts", "cut_why", "unfit"] {
             old.as_object_mut().unwrap().remove(field);
         }
         let read: Session = serde_json::from_value(old.clone()).unwrap();
@@ -2651,5 +3782,1059 @@ mod tests {
         assert_eq!(ids(&session), vec![1, 2, 3, 4, 5, 7]);
         assert!(!session.group_of(7).unwrap().continued);
         assert_eq!(session.group_of(5).unwrap().id, session.group_of(7).unwrap().id);
+    }
+
+    fn pick(from: i64, to: i64, way: Option<MixWay>) -> Pick {
+        Pick { from, to, way }
+    }
+
+    fn way_to(to: i64, out: usize) -> MixWay {
+        MixWay { to, out, ..MixWay::default() }
+    }
+
+    fn undo(label: &str, ops: Vec<Op>, expect: Vec<(usize, i64)>) -> Undo {
+        Undo { label: label.into(), ops, expect }
+    }
+
+    /// Keep `undo` on top of the undo stack as an edit does, by an edit
+    /// that in the end changes nothing: a pin of the queue's last track,
+    /// taken back by a plain unpin.
+    fn remember(session: &mut Session, undo: Undo) {
+        let track = session.queue.last().unwrap().id;
+        let on = !session.pins.contains(&track);
+        let kept = session.undo.len();
+        apply(session, Op::Edit { edit: Box::new(Op::Pin { track, on }), undo });
+        assert_eq!(session.undo.len(), (kept + 1).min(UNDO_KEPT), "kept");
+        apply(session, Op::Pin { track, on: !on });
+    }
+
+    fn timed_queue(ids: &[i64], seconds: i64, index: usize) -> Session {
+        let mut session = loaded(ids, index);
+        for track in &mut session.queue {
+            track.duration = Some(seconds);
+        }
+        session
+    }
+
+    #[test]
+    fn a_track_placed_by_a_device_is_locked() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        let version = session.queue_version;
+        session.apply(Op::Place { track: track(9), at: 2, replace: false }, version, 7).unwrap();
+        assert_eq!(session.locked, vec![9]);
+        let version = session.queue_version;
+        session.apply(Op::Place { track: track(8), at: 3, replace: false }, version, 0).unwrap();
+        assert_eq!(session.locked, vec![9]);
+    }
+
+    #[test]
+    fn play_next_of_one_track_locks_it_but_an_album_does_not() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[5]), group: None });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(session.locked, vec![5, 6]);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[7, 8]), group: Some(album("a")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[9, 10]), group: None });
+        assert_eq!(session.locked, vec![5, 6]);
+    }
+
+    #[test]
+    fn the_lock_row_reaches_ten_minutes_ahead() {
+        let session = timed_queue(&[1, 2, 3, 4, 5, 6], 240, 0);
+        assert_eq!(session.lock_row(0.0), 2);
+        assert_eq!(session.lock_row(200.0), 3);
+        assert!(session.is_locked(2, 0.0) && !session.is_locked(3, 0.0));
+    }
+
+    #[test]
+    fn the_lock_row_is_never_before_next() {
+        let session = timed_queue(&[1, 2, 3, 4], 1000, 1);
+        assert_eq!(session.lock_row(0.0), 2);
+        // Clamped to the queue.
+        let session = timed_queue(&[1, 2], 1000, 1);
+        assert_eq!(session.lock_row(0.0), 1);
+    }
+
+    #[test]
+    fn the_lock_row_covers_the_track_being_mixed_into() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        // 1 plays for 950 s and mixes out into 2 from 900, 2 playing on for
+        // a thousand: by time alone only the next row is locked.
+        let cue = |track_id, enters, leaves, transition| MixCue { own: None, track_id, enters, leaves, transition, swap: None };
+        let long = MixSegment {
+            key: "long".into(),
+            seconds: 1900.0,
+            cues: vec![cue(1, 0.0, 950.0, Some((900.0, 950.0))), cue(2, 900.0, 1900.0, None)],
+            ways: vec![MixWay::default()],
+            ..MixSegment::default()
+        };
+        apply(&mut session, Op::Mixing { runs: vec![long], cuts: vec![], why: Vec::new(), unfit: Vec::new() });
+        session.position = 100.0;
+        assert!(!session.mixing_out());
+        assert_eq!(session.lock_row(100.0), 1);
+        session.position = 920.0;
+        assert!(session.mixing_out());
+        assert_eq!(session.lock_row(920.0), 2);
+        // Asked of another moment than the session's, it reads that one.
+        session.position = 100.0;
+        assert_eq!(session.lock_row(920.0), 2);
+        session.position = 920.0;
+        assert_eq!(session.lock_row(100.0), 1);
+    }
+
+    #[test]
+    fn rows_of_unknown_length_count_for_four_minutes() {
+        let session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        assert!(session.queue.iter().all(|track| track.duration.is_none()));
+        // Rows start at 0, 240 and 480 s, within ten minutes, the fourth at 720.
+        assert_eq!(session.lock_row(0.0), 2);
+        assert!(!session.is_locked(3, 0.0));
+    }
+
+    #[test]
+    fn rows_start_one_after_another_from_now_and_the_queue_ends_last() {
+        let mut session = timed_queue(&[1, 2, 3, 4], 300, 1);
+        session.queue[2].duration = None;
+        // From the row playing, 100 s into it: the next, of unknown length,
+        // at 200, counting four minutes, the last at 440, then the end.
+        assert_eq!(session.row_starts(100.0), vec![-100.0, 200.0, 440.0, 740.0]);
+        assert_eq!(Session::default().row_starts(0.0), Vec::<f64>::new());
+    }
+
+    #[test]
+    fn single_tracks_from_a_device_stay_locked_once_landed() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[5]), group: None });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(ids(&session), vec![1, 5, 2, 6]);
+        assert_eq!(session.locked, vec![5, 6]);
+        // Not added a second time, nor when it does not land.
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[5]), group: None });
+        apply(&mut session, Op::Append { tracks: tracks(&[6]), group: None });
+        assert_eq!(session.locked, vec![5, 6]);
+        session.lock(5);
+        assert_eq!(session.locked, vec![5, 6]);
+    }
+
+    #[test]
+    fn a_place_past_the_end_locks_only_a_track_that_landed() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Place { track: track(9), at: 7, replace: false });
+        assert_eq!(ids(&session), vec![1, 2]);
+        assert!(session.locked.is_empty());
+        apply(&mut session, Op::Place { track: track(8), at: 2, replace: false });
+        assert_eq!(ids(&session), vec![1, 2, 8]);
+        assert_eq!(session.locked, vec![8]);
+    }
+
+    #[test]
+    fn pins_and_picks_lock_their_tracks() {
+        let mut session = timed_queue(&[1, 2, 3, 4, 5], 1000, 0);
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        apply(&mut session, Op::Pick { pick: pick(4, 5, None) });
+        assert_eq!(session.lock_row(0.0), 1);
+        assert!(session.is_locked(2, 0.0));
+        assert!(session.is_locked(3, 0.0) && session.is_locked(4, 0.0));
+    }
+
+    #[test]
+    fn held_by_hand_counts_pinned_picked_and_placed_tracks() {
+        let mut session = timed_queue(&[1, 2, 3, 4, 5], 1000, 0);
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
+        apply(&mut session, Op::Place { track: track(9), at: 5, replace: false });
+        let held: Vec<bool> = (0..6).map(|row| session.held_by_hand(row)).collect();
+        assert_eq!(held, vec![false, true, true, true, false, true]);
+        assert!(!session.held_by_hand(6));
+    }
+
+    #[test]
+    fn a_locked_track_that_leaves_the_queue_is_forgotten() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Place { track: track(9), at: 2, replace: false });
+        assert_eq!(session.locked, vec![9]);
+        apply(&mut session, Op::Remove { at: 2 });
+        assert!(session.locked.is_empty());
+    }
+
+    #[test]
+    fn a_pick_replaces_the_one_for_the_same_pair() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 1))) });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 4))) });
+        assert_eq!(session.picks, vec![pick(2, 3, None), pick(1, 2, Some(way_to(2, 4)))]);
+    }
+
+    #[test]
+    fn unpick_removes_it() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, None) });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, Op::Unpick { from: 1, to: 2 });
+        assert_eq!(session.picks, vec![pick(2, 3, None)]);
+        apply(&mut session, Op::Unpick { from: 7, to: 8 });
+        assert_eq!(session.picks, vec![pick(2, 3, None)]);
+    }
+
+    #[test]
+    fn a_replaced_track_forgets_its_picks_and_pin() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, None) });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        apply(&mut session, Op::Pin { track: 4, on: true });
+        // Moved apart and back, a pair keeps its pick.
+        apply(&mut session, Op::Move { from: 3, to: 1 });
+        apply(&mut session, Op::Move { from: 1, to: 3 });
+        assert_eq!(session.picks.len(), 3);
+
+        apply(&mut session, Op::Place { track: track(9), at: 1, replace: true });
+        assert_eq!(session.picks, vec![pick(3, 4, None)]);
+        assert_eq!(session.pins, vec![4]);
+
+        apply(&mut session, Op::Remove { at: 3 });
+        assert!(session.picks.is_empty() && session.pins.is_empty());
+
+        // A section taking the rows of the group it replaces forgets them too.
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Append { tracks: tracks(&[5, 6]), group: Some(radio(1)) });
+        apply(&mut session, Op::Pin { track: 6, on: true });
+        apply(&mut session, Op::Pick { pick: pick(5, 6, None) });
+        let group = session.group_of(5).unwrap().id;
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 7, 8]);
+        assert!(session.picks.is_empty() && session.pins.is_empty());
+    }
+
+    #[test]
+    fn pins_toggle() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        apply(&mut session, Op::Pin { track: 2, on: true });
+        assert_eq!(session.pins, vec![2, 3]);
+        apply(&mut session, Op::Pin { track: 2, on: false });
+        assert_eq!(session.pins, vec![3]);
+        // Only what the queue holds is pinned.
+        apply(&mut session, Op::Pin { track: 9, on: true });
+        assert_eq!(session.pins, vec![3]);
+    }
+
+    #[test]
+    fn the_undo_stack_keeps_ten() {
+        let mut session = loaded(&[1, 2], 0);
+        for k in 0..12 {
+            remember(&mut session, undo(&format!("edit {k}"), vec![], vec![]));
+        }
+        let labels: Vec<&str> = session.undo.iter().map(|entry| entry.label.as_str()).collect();
+        assert_eq!(labels, (2..12).map(|k| format!("edit {k}")).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn undo_applies_the_top_entry_and_pops_it() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        remember(&mut session, undo("an older edit", vec![], vec![]));
+        // Row 2's 3 replaced by 9, with the way into it picked.
+        apply(&mut session, Op::Place { track: track(9), at: 2, replace: true });
+        apply(&mut session, Op::Pick { pick: pick(2, 9, None) });
+        let back = vec![
+            Op::Unpick { from: 2, to: 9 },
+            Op::Place { track: track(3), at: 2, replace: true },
+            Op::Pin { track: 3, on: true },
+        ];
+        remember(&mut session, undo("replace 3", back, vec![(2, 9)]));
+        apply(&mut session, Op::Undo);
+        assert_eq!(ids(&session), vec![1, 2, 3, 4]);
+        assert!(session.picks.is_empty());
+        assert_eq!(session.pins, vec![3]);
+        assert_eq!(session.undone.as_deref(), Some("undone: replace 3"));
+        assert_eq!(session.undo.len(), 1, "the one below stays");
+        // The output's reports and the transport leave what undo said; the
+        // next edit clears it.
+        session.output = Some(ME);
+        apply(&mut session, Op::Report { index: 0, playing: true, position: 12.0 });
+        apply(&mut session, Op::Volume { level: 0.5 });
+        apply(&mut session, Op::Pause);
+        assert_eq!(session.undone.as_deref(), Some("undone: replace 3"));
+        apply(&mut session, Op::Place { track: track(7), at: 4, replace: false });
+        assert_eq!(session.undone, None);
+    }
+
+    #[test]
+    fn an_edit_is_kept_to_undo_only_when_it_was_made() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        let edit = |op: Op, label: &str, expect| Op::Edit { edit: Box::new(op), undo: undo(label, vec![Op::Remove { at: 2 }], expect) };
+        apply(&mut session, edit(Op::Place { track: track(9), at: 2, replace: false }, "put in 9", vec![(2, 9)]));
+        assert_eq!(ids(&session), vec![1, 2, 9, 3, 4]);
+        assert_eq!(session.undo.len(), 1);
+
+        // Stale: refused as it would be alone, and nothing kept.
+        let seen = session.queue_version;
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        let stale = edit(Op::Remove { at: 3 }, "drop 3", vec![]);
+        assert_eq!(session.apply(stale, seen, ME), Err(Stale));
+        assert_eq!(session.undo.len(), 1);
+        // Made, but changing nothing: a track the queue holds already.
+        apply(&mut session, edit(Op::Place { track: track(3), at: 2, replace: false }, "put in 3", vec![]));
+        assert_eq!(session.undo.len(), 1);
+        // Made, but not leaving the rows its undo expects.
+        apply(&mut session, edit(Op::Place { track: track(8), at: 2, replace: false }, "put in 8", vec![(3, 8)]));
+        assert_eq!(ids(&session), vec![1, 2, 8, 9, 3, 4, 5]);
+        assert_eq!(session.undo.len(), 1);
+        // Not an op an undo makes: nothing made, nothing kept.
+        let before = session.clone();
+        apply(&mut session, edit(Op::Undo, "undo", vec![]));
+        let mixing = Op::Mixing { runs: vec![], cuts: vec![1, 2], why: vec![], unfit: vec![] };
+        session.mixed = true;
+        apply(&mut session, edit(mixing, "mixed", vec![]));
+        let nested = edit(Op::Remove { at: 2 }, "drop 8", vec![]);
+        apply(&mut session, edit(nested, "drop 8 again", vec![]));
+        // Nor anything else no undo is made of: the output, the transport.
+        apply(&mut session, edit(Op::Output { device_id: None }, "output", vec![]));
+        assert_eq!(session.output, before.output, "the output stays");
+        apply(&mut session, edit(Op::Jump { index: 3 }, "jump", vec![]));
+        assert_eq!((&session.queue, &session.undo, &session.cuts), (&before.queue, &before.undo, &before.cuts));
+        assert_eq!((session.index, session.output), (before.index, before.output));
+        remember(&mut session, undo("older", vec![], vec![]));
+        apply(&mut session, Op::Undo);
+        apply(&mut session, Op::Undo);
+        assert!(session.undo.is_empty());
+
+        // An edit clears what the last undo said, and is no undo's op.
+        remember(&mut session, undo("nested", vec![edit(Op::Remove { at: 2 }, "drop", vec![])], vec![]));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("can't undo nested: it is not an edit an undo makes"));
+        apply(&mut session, edit(Op::Pin { track: 4, on: true }, "pin 4", vec![]));
+        assert_eq!(session.undone, None);
+        assert_eq!(session.undo.len(), 1);
+    }
+
+    #[test]
+    fn each_undo_says_when_it_was_asked_for() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Undo);
+        let first = session.undone_at;
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("nothing to undo"));
+        assert!(session.undone_at > first, "the same word, a second undo");
+    }
+
+    #[test]
+    fn undo_refuses_when_the_rows_changed_and_drops_the_entry() {
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 0);
+        remember(&mut session, undo("an older edit", vec![], vec![]));
+        apply(&mut session, Op::Place { track: track(9), at: 5, replace: true });
+        let back = vec![Op::Place { track: track(6), at: 5, replace: true }];
+        remember(&mut session, undo("replace 6", back, vec![(5, 9)]));
+        // Another device puts a track in before row 5 since.
+        apply(&mut session, Op::Place { track: track(8), at: 2, replace: false });
+        let before = session.queue.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.queue, before, "rows untouched");
+        assert_eq!(session.undone.as_deref(), Some("can't undo replace 6: the queue has changed since"));
+        assert_eq!(session.undo.len(), 1, "the entry dropped, the one below kept");
+    }
+
+    #[test]
+    fn undo_that_would_fail_midway_changes_nothing() {
+        let mut session = loaded(&[1, 2, 3, 4], 1);
+        apply(&mut session, Op::Pick { pick: pick(3, 4, None) });
+        // Its first op would apply, its second takes out the track playing.
+        let back = vec![Op::Unpick { from: 3, to: 4 }, Op::Place { track: track(8), at: 3, replace: false }, Op::Remove { at: 1 }];
+        remember(&mut session, undo("drop 8", back, vec![(1, 2)]));
+        let before = session.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!((&session.queue, &session.picks, session.index), (&before.queue, &before.picks, before.index));
+        assert!(session.undo.is_empty());
+        assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: it would change what is playing"));
+
+        // A row played or not there is a queue changed since.
+        for back in [Op::Remove { at: 9 }, Op::Place { track: track(8), at: 0, replace: false }] {
+            remember(&mut session, undo("drop 8", vec![back], vec![]));
+            apply(&mut session, Op::Undo);
+            assert_eq!(session.undone.as_deref(), Some("can't undo drop 8: the queue has changed since"));
+        }
+        // The server's own ops are no undo's.
+        remember(&mut session, undo("mixed", vec![Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] }], vec![]));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("can't undo mixed: it is not an edit an undo makes"));
+
+        // Nothing to undo says so.
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("nothing to undo"));
+    }
+
+    #[test]
+    fn undo_never_changes_a_mix_already_heard() {
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        session.position = 30.0;
+        let group = session.group_of(12).unwrap().id;
+        // Back to a plan where 11 went straight into 13: 12, playing, gone.
+        let mut old = mix();
+        old.key = "without 12".into();
+        old.cues.remove(1);
+        old.ways.remove(1);
+        let back = vec![Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old.clone()), replace: Some(group) }];
+        remember(&mut session, undo("put 12 in", back, vec![(3, 12)]));
+        let before = session.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+        assert_eq!(session.undone.as_deref(), Some("can't undo put 12 in: it would change what is playing"));
+
+        // Sent as an edit, the same plan is refused too.
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old), replace: Some(group) });
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+    }
+
+    #[test]
+    fn undo_never_pulls_out_the_track_a_run_is_mixing_into() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
+        // Each undo, kept with a pin, takes 2 out from under 1 or puts a
+        // track in before it.
+        let backs = [Op::Remove { at: 1 }, Op::Place { track: track(8), at: 1, replace: false }];
+        let edit = |back: &Op| Op::Edit { edit: Box::new(Op::Pin { track: 4, on: true }), undo: undo("pin 4", vec![back.clone(), Op::Pin { track: 4, on: false }], vec![]) };
+        // 1 mixing out into 2 from 90: 2 is being heard.
+        session.position = 95.0;
+        for back in &backs {
+            apply(&mut session, edit(back));
+            let before = session.clone();
+            apply(&mut session, Op::Undo);
+            assert_eq!((&session.queue, &session.pins), (&before.queue, &before.pins));
+            assert_eq!(session.undone.as_deref(), Some("can't undo pin 4: it would change what is playing"));
+            apply(&mut session, Op::Pin { track: 4, on: false });
+        }
+        // Before it mixes out, 2 is still to come and may change.
+        session.position = 50.0;
+        apply(&mut session, edit(&backs[0]));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("undone: pin 4"));
+        assert_eq!(ids(&session), vec![1, 3, 4]);
+    }
+
+    #[test]
+    fn an_edit_to_the_mix_playing_lands_when_the_way_out_it_changes_is_still_ahead() {
+        let mut session = mixing();
+        apply(&mut session, Op::Jump { index: 3 });
+        session.position = 30.0;
+        let group = session.group_of(12).unwrap().id;
+        assert_eq!(session.stream_at(group), Some(145.0));
+        // 12 now mixes out into 8 from 130, before where the stream is: the
+        // old stream plays on into the new one at 12's way out, which has not
+        // been heard yet.
+        let mut new = replanned(12, &[8, 9]);
+        new.cues[1].transition = Some((130.0, 160.0));
+        new.cues[2].enters = 130.0;
+        assert!(mix().agrees_with(&new) <= 145.0);
+        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 8, 9]);
+        assert_eq!(session.group_of(12).unwrap().kind, GroupKind::Mix(new));
+    }
+
+    fn fill(from: usize, to: usize, ids: &[i64], kind: Option<GroupKind>) -> Op {
+        Op::Fill { from, to, tracks: tracks(ids), kind }
+    }
+
+    #[test]
+    fn a_fill_puts_a_mix_in_place_of_the_rows_between() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        apply(&mut session, Op::Pin { track: 5, on: true });
+        apply(&mut session, Op::Pick { pick: pick(2, 3, None) });
+        apply(&mut session, fill(1, 4, &[7, 8], Some(GroupKind::Mix(mix()))));
+        assert_eq!(ids(&session), vec![1, 2, 7, 8, 5]);
+        let group = session.group_of(7).unwrap();
+        assert_eq!((&group.kind, &group.tracks), (&GroupKind::Mix(mix()), &vec![7, 8]));
+        assert_eq!(session.group_of(2).unwrap().id, session.group_of(5).unwrap().id, "2 and 5 kept where they were");
+        assert_eq!((session.pins.clone(), session.picks.clone()), (vec![5], vec![]), "3 forgotten");
+
+        // Nothing changes for rows the wrong way round, past the end, or
+        // from a row played.
+        let mut session = loaded(&[1, 2, 3, 4, 5], 1);
+        let before = session.queue.clone();
+        for (from, to) in [(3, 3), (3, 2), (2, 5), (0, 3)] {
+            apply(&mut session, fill(from, to, &[7], Some(radio(1))));
+            assert_eq!(session.queue, before, "{from} to {to}");
+        }
+    }
+
+    #[test]
+    fn a_fill_with_no_kind_joins_the_segment_before() {
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Append { tracks: tracks(&[2, 3, 4]), group: Some(album("A")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        apply(&mut session, fill(1, 4, &[7, 8], None));
+        assert_eq!(ids(&session), vec![1, 2, 7, 8, 5]);
+        let group = session.group_of(7).unwrap();
+        assert_eq!((&group.kind, &group.tracks), (&album("A"), &vec![2, 7, 8]));
+        // Next to each other, the rows go in between.
+        apply(&mut session, fill(3, 4, &[9], None));
+        assert_eq!(ids(&session), vec![1, 2, 7, 8, 9, 5]);
+        assert_eq!(session.group_of(9).unwrap().id, session.group_of(2).unwrap().id);
+    }
+
+    #[test]
+    fn a_fill_on_a_stale_queue_is_refused() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        let version = session.queue_version;
+        // Another device drops a row between the two since.
+        apply(&mut session, Op::Remove { at: 2 });
+        let before = session.clone();
+        assert_eq!(session.apply(fill(1, 3, &[7, 8], Some(radio(1))), version, ME), Err(Stale));
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+    }
+
+    #[test]
+    fn a_fill_over_a_row_being_heard_is_refused() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Mixing { runs: vec![run()], cuts: vec![3], why: Vec::new(), unfit: Vec::new() });
+        // 1 mixing out into 2 from 90: 2 is being heard, and so is the way
+        // into whatever follows 1.
+        session.position = 95.0;
+        let before = session.clone();
+        for (from, to) in [(0, 2), (0, 1)] {
+            apply(&mut session, fill(from, to, &[7], None));
+            assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups), "{from} to {to}");
+        }
+        // Past 2, a fill is still to come.
+        apply(&mut session, fill(1, 3, &[7], None));
+        assert_eq!(ids(&session), vec![1, 2, 7, 4]);
+
+        // Filled across segments, then the first new track plays: its undo
+        // would take out what is being heard.
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Append { tracks: tracks(&[3, 4]), group: Some(album("A")) });
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        let back = vec![fill(1, 4, &[3, 4], None)];
+        let edit = Op::Edit { edit: Box::new(fill(1, 4, &[7, 8], Some(GroupKind::Mix(mix())))), undo: undo("fill to 5", back, vec![(1, 2), (4, 5)]) };
+        apply(&mut session, edit);
+        apply(&mut session, Op::Jump { index: 2 });
+        let before = session.clone();
+        apply(&mut session, Op::Undo);
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+        assert_eq!(session.undone.as_deref(), Some("can't undo fill to 5: it would change what is playing"));
+    }
+
+    #[test]
+    fn a_mix_filled_in_with_a_track_queued_elsewhere_is_refused() {
+        // 1 played, 5 to come: either one in the mix is refused.
+        let mut session = loaded(&[1, 2, 3, 4, 5, 6], 1);
+        let before = session.clone();
+        for queued in [1, 5] {
+            apply(&mut session, fill(2, 4, &[7, queued], Some(GroupKind::Mix(mix()))));
+            assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups), "{queued}");
+            assert_eq!(session.refuses(&fill(2, 4, &[7, queued], Some(GroupKind::Mix(mix())))), Some(QUEUE_CHANGED));
+        }
+        // A track of the rows it replaces may come back in it.
+        apply(&mut session, fill(2, 5, &[7, 4], Some(GroupKind::Mix(mix()))));
+        assert_eq!(ids(&session), vec![1, 2, 3, 7, 4, 6]);
+        // Anything but a mix goes on without the track queued elsewhere.
+        apply(&mut session, fill(3, 5, &[8, 6], Some(radio(1))));
+        assert_eq!(ids(&session), vec![1, 2, 3, 7, 8, 6]);
+        apply(&mut session, fill(4, 5, &[9, 1], None));
+        assert_eq!(ids(&session), vec![1, 2, 3, 7, 8, 9, 6]);
+    }
+
+    #[test]
+    fn an_edit_of_a_fill_is_kept_to_undo() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        let back = vec![fill(1, 4, &[3, 4], None)];
+        let edit = Op::Edit { edit: Box::new(fill(1, 4, &[7, 8], Some(GroupKind::Mix(mix())))), undo: undo("fill to 5", back, vec![(1, 2), (4, 5)]) };
+        apply(&mut session, edit);
+        assert_eq!(ids(&session), vec![1, 2, 7, 8, 5]);
+        assert_eq!((session.undo.len(), session.undo_top.as_deref()), (1, Some("fill to 5")));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.undone.as_deref(), Some("undone: fill to 5"));
+        assert_eq!(ids(&session), vec![1, 2, 3, 4, 5]);
+        assert_eq!(session.group_of(3).unwrap().id, session.group_of(2).unwrap().id, "back ungrouped, in the segment before");
+
+        // Without a kind, the op leaves it out.
+        let json = serde_json::to_string(&fill(1, 4, &[3], None)).unwrap();
+        assert!(json.contains(r#""op":"fill""#) && !json.contains("kind"));
+        assert_eq!(serde_json::from_str::<Op>(&json).unwrap(), fill(1, 4, &[3], None));
+    }
+
+    #[test]
+    fn a_session_without_the_new_fields_reads() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        for field in ["picks", "pins", "undo", "undo_top", "undo_len", "undone"] {
+            assert!(!json.contains(&format!(r#""{field}""#)), "{field} left out when empty");
+        }
+        let read: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(read, session);
+
+        apply(&mut session, Op::Pick { pick: pick(1, 2, Some(way_to(2, 3))) });
+        apply(&mut session, Op::Pin { track: 3, on: true });
+        remember(&mut session, undo("pin 3", vec![Op::Pin { track: 3, on: false }], vec![(2, 3)]));
+        remember(&mut session, undo("again", vec![], vec![]));
+        apply(&mut session, Op::Undo);
+        let json = serde_json::to_string(&session).unwrap();
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), Session { undo: Vec::new(), ..session.clone() });
+        // The server cuts the JSON at the queue: nothing with text before it.
+        let queue = json.find(r#""queue":"#).unwrap();
+        for field in ["picks", "pins", "undo_top", "undo_len", "undone", "undone_at"] {
+            assert!(json[queue..].contains(&format!(r#""{field}""#)) && !json[..queue].contains(&format!(r#""{field}""#)));
+        }
+    }
+
+    #[test]
+    fn a_session_from_before_dj_controls_reads() {
+        let json = r#"{"version":8,"queue_version":3,"queue":[{"id":1,"title":"one","artist":"","artist_id":null,"album":"","album_id":null,"duration":200,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null},{"id":2,"title":"two","artist":"","artist_id":null,"album":"","album_id":null,"duration":180,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null}],"index":1,"playing":true,"position":12.5,"cue":2,"output":7,"devices":[{"device_id":7,"name":"phone"}],"volume":0.8,"endless":true,"groups":[{"id":1,"kind":{"kind":"added"},"tracks":[1,2],"continued":false}],"mixed":true,"cut":"dj","cuts":[1]}"#;
+        let session: Session = serde_json::from_str(json).unwrap();
+        assert_eq!((session.version, session.index, session.position, session.output), (8, 1, 12.5, Some(7)));
+        assert_eq!((ids(&session), session.cuts.clone(), session.mixed), (vec![1, 2], vec![1], true));
+        assert!(session.picks.is_empty() && session.pins.is_empty() && session.cut_why.is_empty() && session.unfit.is_empty());
+        assert!(session.undo.is_empty() && session.undo_top.is_none() && session.undo_len == 0);
+        assert_eq!((session.undone, session.undone_at), (None, 0));
+        assert!(session.crate_tracks.is_empty() && session.plan_until.is_none());
+    }
+
+    #[test]
+    fn a_session_from_before_planning_ahead_reads() {
+        let json = r#"{"version":9,"queue_version":4,"queue":[{"id":1,"title":"one","artist":"","artist_id":null,"album":"","album_id":null,"duration":200,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null},{"id":2,"title":"two","artist":"","artist_id":null,"album":"","album_id":null,"duration":180,"streamable":true,"hires":false,"image":null,"isrc":null,"released":null,"performers":null,"liked_at":null}],"index":0,"playing":true,"position":3.0,"cue":2,"output":7,"devices":[{"device_id":7,"name":"phone"}],"volume":0.8,"endless":false,"groups":[{"id":1,"kind":{"kind":"added"},"tracks":[1,2],"continued":false}],"mixed":true,"cut":"dj","cuts":[],"picks":[{"from":1,"to":2,"way":null}],"pins":[2],"undo_top":"pin two","undo_len":1}"#;
+        let session: Session = serde_json::from_str(json).unwrap();
+        assert_eq!((ids(&session), session.index, session.mixed), (vec![1, 2], 0, true));
+        assert_eq!((session.picks.clone(), session.pins.clone()), (vec![Pick { from: 1, to: 2, way: None }], vec![2]));
+        assert_eq!((session.undo_top.as_deref(), session.undo_len), (Some("pin two"), 1));
+        assert!(session.crate_tracks.is_empty() && session.plan_until.is_none());
+    }
+
+    #[test]
+    fn the_undo_stack_is_never_sent_nor_read() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        remember(&mut session, undo("first", vec![Op::Pin { track: 2, on: true }], vec![]));
+        remember(&mut session, undo("second", vec![], vec![(1, 2)]));
+        let mut json: serde_json::Value = serde_json::to_value(&session).unwrap();
+        assert!(json.get("undo").is_none(), "the entries stay where they are kept");
+        assert_eq!((json["undo_top"].as_str(), json["undo_len"].as_u64()), (Some("second"), Some(2)));
+        // Whatever an older or a newer build wrote there is left unread.
+        for written in [serde_json::json!([{ "label": "newer", "ops": [{ "op": "warp", "speed": 9 }], "expect": [] }]), serde_json::json!("not a list")] {
+            json["undo"] = written;
+            let read: Session = serde_json::from_value(json.clone()).unwrap();
+            assert!(read.undo.is_empty());
+            assert_eq!((read.undo_top.as_deref(), read.undo_len), (Some("second"), 2));
+        }
+    }
+
+    #[test]
+    fn a_copy_without_the_stack_counts_on_and_leaves_undoing_to_the_server() {
+        let mut server = loaded(&[1, 2, 3], 0);
+        remember(&mut server, undo("first", vec![], vec![]));
+        let mut device: Session = serde_json::from_str(&serde_json::to_string(&server).unwrap()).unwrap();
+        remember(&mut device, undo("second", vec![], vec![]));
+        assert_eq!((device.undo_top.as_deref(), device.undo_len), (Some("second"), 2));
+        let before = device.clone();
+        apply(&mut device, Op::Undo);
+        assert_eq!((device.undo_top.clone(), device.undo_len, device.undone.clone()), (before.undo_top, 2, None), "the server says");
+        // Undone on the server, the top is the one below.
+        remember(&mut server, undo("second", vec![], vec![]));
+        apply(&mut server, Op::Undo);
+        assert_eq!((server.undo_top.as_deref(), server.undo_len), (Some("first"), 1));
+        apply(&mut server, Op::Undo);
+        assert_eq!((server.undo_top, server.undo_len), (None, 0));
+    }
+
+    #[test]
+    fn many_picks_at_once_are_one_edit_and_one_undo() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::Pick { pick: pick(1, 2, None) });
+        let picks = vec![pick(1, 2, Some(way_to(2, 1))), pick(2, 3, None), pick(3, 9, None)];
+        let back = undo("keep as planned", vec![Op::Unpicks { pairs: vec![(2, 3)] }, Op::Picks { picks: vec![pick(1, 2, None)] }], vec![]);
+        apply(&mut session, Op::Edit { edit: Box::new(Op::Picks { picks }), undo: back });
+        // The pair that is not queued is ignored, a repeated pair replaced.
+        assert_eq!(session.picks, vec![pick(1, 2, Some(way_to(2, 1))), pick(2, 3, None)]);
+        assert_eq!((session.undo.len(), session.undo_len), (1, 1));
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.picks, vec![pick(1, 2, None)]);
+        assert_eq!(session.undone.as_deref(), Some("undone: keep as planned"));
+        apply(&mut session, Op::Picks { picks: vec![pick(2, 3, None), pick(3, 4, None)] });
+        apply(&mut session, Op::Unpicks { pairs: vec![(1, 2), (3, 4), (7, 8)] });
+        assert_eq!(session.picks, vec![pick(2, 3, None)]);
+        assert!(Op::Picks { picks: vec![] }.undo_could_make() && Op::Unpicks { pairs: vec![] }.undo_could_make());
+    }
+
+    #[test]
+    fn the_crate_keeps_fifty_and_no_twice() {
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Crate { track: track(100) });
+        apply(&mut session, Op::Crate { track: track(100) });
+        assert_eq!(session.crate_tracks.len(), 1);
+        for id in 101..160 {
+            apply(&mut session, Op::Crate { track: track(id) });
+        }
+        assert_eq!(session.crate_tracks.len(), CRATE_KEPT);
+        assert_eq!((session.crate_tracks[0].id, session.crate_tracks[CRATE_KEPT - 1].id), (110, 159));
+        // A track the queue holds, still to come or played, is not added:
+        // the queue holds each track once, so it could never be put back.
+        apply(&mut session, Op::Crate { track: track(2) });
+        assert!(!session.crate_tracks.iter().any(|kept| kept.id == 2));
+        let mut session = loaded(&[1, 2], 1);
+        apply(&mut session, Op::Crate { track: track(1) });
+        assert!(session.crate_tracks.is_empty());
+        // Both are edits; an undo puts a track it takes out of the queue
+        // back in the crate, see `Op::undo_could_make`.
+        assert!(Op::Crate { track: track(1) }.undo_could_make() && !Op::Uncrate { track_id: 1 }.undo_could_make());
+        assert!(Op::Crate { track: track(1) }.edits() && Op::Uncrate { track_id: 1 }.edits());
+    }
+
+    #[test]
+    fn a_crate_track_leaves_once_queued_or_played() {
+        let mut session = loaded(&[1, 2], 0);
+        for id in [5, 6, 7, 8] {
+            apply(&mut session, Op::Crate { track: track(id) });
+        }
+        apply(&mut session, Op::Append { tracks: tracks(&[5]), group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 7, 8]);
+        apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
+        // A track on an earlier, played row stays through a queue change.
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 9]), index: 1, group: None });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
+    }
+
+    #[test]
+    fn a_crate_track_leaves_when_a_jump_or_the_end_of_a_track_reaches_it() {
+        // A crate that holds a played track (as one a new queue leaves may)
+        // loses it on a jump onto it.
+        let mut session = loaded(&[1, 2, 3, 4], 2);
+        session.crate_tracks = tracks(&[1]);
+        apply(&mut session, Op::Jump { index: 0 });
+        assert!(session.crate_tracks.is_empty());
+        // The end of a track starts the next: a crate that holds it (as one
+        // from before this rule may) loses it.
+        let mut session = loaded(&[1, 2, 3], 0);
+        session.crate_tracks = tracks(&[2, 5]);
+        apply(&mut session, Op::Ended { index: 0 });
+        assert_eq!(session.index, 1);
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![5]);
+    }
+
+    #[test]
+    fn uncrate_removes_it() {
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Crate { track: track(5) });
+        apply(&mut session, Op::Crate { track: track(6) });
+        apply(&mut session, Op::Uncrate { track_id: 5 });
+        apply(&mut session, Op::Uncrate { track_id: 99 });
+        assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6]);
+    }
+
+    #[test]
+    fn plan_until_is_cleared_once_played_past_or_gone() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, Op::PlanUntil { track: Some(3) });
+        assert_eq!(session.plan_until, Some(3));
+        // Playing it still plans as far as it; past it, nothing is.
+        apply(&mut session, Op::Jump { index: 2 });
+        assert_eq!(session.plan_until, Some(3));
+        apply(&mut session, Op::Ended { index: 2 });
+        assert_eq!(session.plan_until, None);
+        // A track that leaves the queue plans nothing, and one not to come
+        // is not planned to.
+        let mut session = loaded(&[1, 2, 3, 4], 1);
+        apply(&mut session, Op::PlanUntil { track: Some(4) });
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!(session.plan_until, None);
+        apply(&mut session, Op::PlanUntil { track: Some(1) });
+        assert_eq!(session.plan_until, None);
+        apply(&mut session, Op::PlanUntil { track: Some(3) });
+        apply(&mut session, Op::PlanUntil { track: None });
+        assert_eq!(session.plan_until, None);
+        // An edit, but not one an undo makes, nor one that names a row.
+        let op = Op::PlanUntil { track: Some(3) };
+        assert!(op.edits() && !op.undo_could_make() && !op.addresses_rows());
+    }
+
+    #[test]
+    fn a_session_without_a_plan_reads() {
+        let mut session = loaded(&[1, 2], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains(r#""plan_until""#), "left out when empty");
+        apply(&mut session, Op::PlanUntil { track: Some(2) });
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json[json.find(r#""queue":"#).unwrap()..].contains(r#""plan_until":2"#));
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    #[test]
+    fn a_session_without_a_crate_reads() {
+        let mut session = loaded(&[1, 2], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains(r#""crate""#), "left out when empty");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+        apply(&mut session, Op::Crate { track: track(5) });
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json[json.find(r#""queue":"#).unwrap()..].contains(r#""crate":["#));
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    // ---------------------------------------------------------- a started set
+
+    use crate::sets::{starting, CrateEntry, SetEdit, SetTrack, Starting};
+
+    /// A way into `to`, mixed out of the track before at its second `out`.
+    fn into(to: i64, out: f64) -> MixWay {
+        MixWay { to, out_at: (out, out + 15.0), into_at: (0.0, 15.0), score: 0.8, ..MixWay::default() }
+    }
+
+    /// A set of `ids` called Friday, each mixed into the next half an hour
+    /// in, 23:00 to 02:00 on no day at UTC, `open` its open tracks.
+    fn set_doc(ids: &[i64], open: &[i64]) -> SetDoc {
+        let ways = ids.iter().skip(1).map(|&to| into(to, 1800.0)).collect();
+        SetDoc {
+            id: 9,
+            name: "Friday".into(),
+            revision: 4,
+            slot: Some(Slot { date: None, start: 23 * 60, end: 2 * 60, utc_offset: 0 }),
+            curve: Some(Curve::preset(crate::sets::Shape::BuildAllNight)),
+            tracks: ids.iter().map(|&id| SetTrack { id, open: open.contains(&id), ..SetTrack::default() }).collect(),
+            plan: crate::api::MixPlan { tracks: ids.to_vec(), ways, ..Default::default() },
+            ..SetDoc::default()
+        }
+    }
+
+    /// The unix time `hours:minutes` on 2026-12-14 at UTC, past midnight
+    /// being the 15th when `hours` is under 12.
+    fn clock(hours: i64, minutes: i64) -> i64 {
+        let day = 20_801; // 2026-12-14
+        let day = if hours < 12 { day + 1 } else { day };
+        day * 86_400 + hours * 3600 + minutes * 60
+    }
+
+    /// The pieces of `starting` as the app lands them: a stream for each
+    /// run of more than one track, its parts 1800 seconds each, and a
+    /// plain row for one of one.
+    fn pieces(starting: &Starting) -> Vec<SetPiece> {
+        starting
+            .runs
+            .iter()
+            .map(|run| {
+                let n = run.tracks.len();
+                let cues = run
+                    .tracks
+                    .iter()
+                    .enumerate()
+                    .map(|(at, &track_id)| {
+                        let start = at as f64 * 1800.0;
+                        let transition = (at + 1 < n).then_some((start + 1800.0, start + 1815.0));
+                        MixCue { track_id, enters: start, leaves: start + 1815.0, transition, swap: None, own: None }
+                    })
+                    .collect();
+                let kind = (n > 1).then(|| {
+                    GroupKind::Mix(MixSegment {
+                        key: format!("{:?}", run.tracks),
+                        seconds: n as f64 * 1800.0,
+                        cues,
+                        ways: run.ways.clone(),
+                        ..MixSegment::default()
+                    })
+                });
+                SetPiece { tracks: tracks(&run.tracks), kind }
+            })
+            .collect()
+    }
+
+    fn start(session: &mut Session, doc: &SetDoc, unix: i64) -> Starting {
+        let starting = starting(doc, unix);
+        let op = Op::StartSet { playing: Playing::of(doc), pieces: pieces(&starting), at: starting.at, locked: starting.locked.clone() };
+        apply(session, op);
+        starting
+    }
+
+    #[test]
+    fn start_set_loads_its_runs_and_locks_what_is_not_open() {
+        let mut doc = set_doc(&[1, 2, 3, 4, 5, 6], &[2, 5]);
+        doc.seams = vec![3];
+        // A cut into 5.
+        doc.plan.ways.retain(|way| way.to != 5);
+        let mut session = loaded(&[40, 41], 1);
+        apply(&mut session, Op::Pin { track: 41, on: true });
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
+        // 20:00, before the slot: from its first track.
+        let starting = start(&mut session, &doc, clock(20, 0));
+        assert_eq!(starting.from, 0);
+        assert_eq!(ids(&session), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!((session.index, session.playing), (0, true));
+        let kinds: Vec<(Vec<i64>, bool)> = session
+            .segments()
+            .iter()
+            .map(|segment| {
+                let group = session.groups.iter().find(|group| group.id == segment.group).unwrap();
+                (ids(&session)[segment.rows.clone()].to_vec(), matches!(group.kind, GroupKind::Mix(_)))
+            })
+            .collect();
+        assert_eq!(kinds, vec![(vec![1, 2, 3], true), (vec![4], false), (vec![5, 6], true)]);
+        assert!(session.mixed(0).is_some() && session.mixed(4).is_some(), "each run plays from its stream");
+        assert_eq!(session.locked, vec![1, 3, 4, 6]);
+        assert!(session.pins.is_empty(), "the old queue is gone");
+        assert_eq!(session.steer, None, "the set's curve leads");
+        assert!(!session.mixed, "starting a set leaves the queue's mixing as it was");
+        assert!(session.mixing.is_empty(), "nothing joins the set's pieces");
+        let set = session.set.clone().unwrap();
+        assert_eq!((set.id, set.name.as_str(), set.revision, set.last, set.played), (9, "Friday", 4, Some(6), vec![1]));
+        // Locked as a device's own: a keeper may not change them.
+        assert!(session.held_by_hand(3) && !session.held_by_hand(4));
+        // Another queue loaded leaves the set.
+        apply(&mut session, Op::Load { tracks: tracks(&[7]), index: 0, group: None });
+        assert_eq!(session.set, None);
+    }
+
+    #[test]
+    fn starting_late_starts_at_the_track_due_now_across_midnight() {
+        // Tracks start at 23:00, 23:30, 00:00, 00:30, 01:00 and 01:30 and a
+        // little: each half an hour, plus half the transition.
+        let doc = set_doc(&[1, 2, 3, 4, 5, 6], &[]);
+        let mut session = Session::default();
+        // 00:20 is 80 minutes in: the third track started at 00:00.
+        let starting = start(&mut session, &doc, clock(0, 20));
+        assert_eq!((starting.from, starting.at), (2, 2));
+        // Its piece is loaded whole, as rendered ahead, the rows before it
+        // behind the one playing.
+        assert_eq!(starting.runs, crate::sets::render_runs(&doc));
+        assert_eq!(ids(&session), vec![1, 2, 3, 4, 5, 6]);
+        assert_eq!((session.index, session.position), (2, 0.0), "from its beginning");
+        assert!(session.mixed(2).is_some(), "played from the stream made for it");
+        assert_eq!(starting.locked, vec![3, 4, 5, 6]);
+        assert_eq!(session.locked, vec![3, 4, 5, 6]);
+        assert_eq!(session.set.as_ref().unwrap().played, vec![3]);
+        // A piece before the one it starts in is not loaded.
+        let mut seamed = doc.clone();
+        seamed.seams = vec![1];
+        let late = crate::sets::starting(&seamed, clock(0, 20));
+        assert_eq!((late.at, late.runs.len()), (1, 1));
+        assert_eq!(late.runs[0], crate::sets::render_runs(&seamed)[1]);
+        // Dated, the 14th's slot: 00:20 on the 15th is still in it.
+        let dated = SetDoc { slot: Some(Slot { date: Some("2026-12-14".into()), ..doc.slot.clone().unwrap() }), ..doc.clone() };
+        assert_eq!(starting_from(&dated, clock(0, 20)), 2);
+        assert_eq!(starting_from(&dated, clock(0, 40)), 3);
+        // A day early, the 13th's slot is not on.
+        assert_eq!(starting_from(&dated, clock(0, 20) - 86_400), 0);
+        // 01:59 is the last track's; 02:00 is past the slot, from the top.
+        assert_eq!(starting_from(&doc, clock(1, 59)), 5);
+        assert_eq!(starting_from(&doc, clock(2, 0)), 0);
+        assert_eq!(starting_from(&doc, clock(22, 0)), 0);
+        // No slot, a former saved mix: from the top.
+        assert_eq!(starting_from(&SetDoc { slot: None, ..doc }, clock(0, 40)), 0);
+    }
+
+    fn starting_from(doc: &SetDoc, unix: i64) -> usize {
+        starting(doc, unix).from
+    }
+
+    #[test]
+    fn editing_the_saved_set_changes_nothing_heard() {
+        let mut doc = set_doc(&[1, 2, 3, 4], &[3]);
+        let mut session = Session::default();
+        start(&mut session, &doc, clock(20, 0));
+        let heard = session.clone();
+        doc.apply(SetEdit::Remove { track: 2 }).unwrap();
+        doc.apply(SetEdit::Lock { track: 4, open: true }).unwrap();
+        doc.apply(SetEdit::Curve { curve: Some(Curve::preset(crate::sets::Shape::Steady)) }).unwrap();
+        doc.apply(SetEdit::CrateAdd { track: 8, anchor: Some(30) }).unwrap();
+        assert_eq!(doc.crate_tracks, vec![CrateEntry { track: 8, anchor: Some(30) }]);
+        assert_eq!(session, heard, "the session's copy is its own");
+        let set = session.set.as_ref().unwrap();
+        assert!(set.edited_since(doc.revision));
+        assert!(!set.edited_since(4));
+        assert_eq!(set.curve, Some(Curve::preset(crate::sets::Shape::BuildAllNight)));
+    }
+
+    #[test]
+    fn as_played_saves_what_played() {
+        let doc = set_doc(&[1, 2, 3, 4, 5], &[]);
+        let mut session = Session::default();
+        start(&mut session, &doc, clock(20, 0));
+        apply(&mut session, Op::Ended { index: 0 });
+        // 3 is skipped over, 4 played.
+        apply(&mut session, Op::Jump { index: 3 });
+        apply(&mut session, Op::Ended { index: 3 });
+        assert!(!session.set.as_ref().unwrap().ended);
+        assert_eq!(session.as_played(), None, "only once it has ended");
+        // The last row ends: the set has.
+        apply(&mut session, Op::Ended { index: 4 });
+        let set = session.set.clone().unwrap();
+        assert!(set.ended);
+        assert_eq!(set.played, vec![1, 2, 4, 5]);
+        let (name, plan) = session.as_played().unwrap();
+        assert_eq!(name, "Friday as played");
+        assert_eq!(plan.tracks, vec![1, 2, 4, 5]);
+        // The ways heard: 1 into 2 and 4 into 5 from the stream; 2 to 4 was
+        // a jump, no way.
+        assert_eq!(plan.ways, vec![into(2, 1800.0), into(5, 1800.0)]);
+
+        // Stopped by hand: what played so far, and the queue plays on.
+        let mut session = Session::default();
+        start(&mut session, &doc, clock(20, 0));
+        apply(&mut session, Op::Ended { index: 0 });
+        apply(&mut session, Op::EndSet);
+        assert!(session.playing);
+        assert_eq!(session.as_played().unwrap().1.tracks, vec![1, 2]);
+        apply(&mut session, Op::Ended { index: 1 });
+        assert_eq!(session.set.as_ref().unwrap().played, vec![1, 2], "nothing more once it ended");
+        // What carries on past the set's last row is not the set's.
+        let mut session = Session::default();
+        start(&mut session, &doc, clock(20, 0));
+        apply(&mut session, Op::Append { tracks: tracks(&[20]), group: None });
+        apply(&mut session, Op::Jump { index: 4 });
+        apply(&mut session, Op::Ended { index: 4 });
+        assert_eq!(session.current().map(|track| track.id), Some(20));
+        assert_eq!(session.as_played().unwrap().1.tracks, vec![1, 5]);
+    }
+
+    #[test]
+    fn the_sets_last_row_swapped_is_still_its_end() {
+        let doc = set_doc(&[1, 2, 3], &[3]);
+        let mut session = Session::default();
+        start(&mut session, &doc, clock(20, 0));
+        session.apply(Op::Place { track: track(30), at: 2, replace: true }, session.queue_version, 0).unwrap();
+        assert_eq!(session.set.as_ref().unwrap().last, Some(30));
+        apply(&mut session, Op::Jump { index: 2 });
+        apply(&mut session, Op::Ended { index: 2 });
+        assert!(session.set.as_ref().unwrap().ended);
+    }
+
+    #[test]
+    fn a_started_sets_curve_leads_at_the_clock_until_a_steer_is_lit() {
+        let doc = set_doc(&[1, 2, 3], &[2, 3]);
+        let mut session = Session::default();
+        assert_eq!(session.curve_energy(clock(23, 0), 0.0), None, "no set");
+        start(&mut session, &doc, clock(20, 0));
+        let curve = doc.curve.clone().unwrap();
+        // 00:30 is half way through a slot of three hours.
+        assert_eq!(session.curve_energy(clock(0, 30), 0.0), Some(curve.at(0.5)));
+        // An hour on from 23:30 is the same moment.
+        assert_eq!(session.curve_energy(clock(23, 30), 3600.0), Some(curve.at(0.5)));
+        // Before the slot is its start, past it its end.
+        assert_eq!(session.curve_energy(clock(21, 0), 0.0), Some(curve.at(0.0)));
+        assert_eq!(session.curve_energy(clock(3, 0), 0.0), Some(curve.at(1.0)));
+        apply(&mut session, Op::Steer { steer: Some(Steer::More) });
+        assert_eq!(session.curve_energy(clock(0, 30), 0.0), None, "a lit steer leads");
+        apply(&mut session, Op::Steer { steer: None });
+        apply(&mut session, Op::EndSet);
+        assert_eq!(session.curve_energy(clock(0, 30), 0.0), None, "the set ended");
+        // No slot, no curve to follow.
+        let mut session = Session::default();
+        start(&mut session, &SetDoc { slot: None, ..doc }, clock(20, 0));
+        assert_eq!(session.curve_energy(clock(0, 30), 0.0), None);
+    }
+
+    #[test]
+    fn a_session_with_a_set_reads_and_one_without_leaves_it_out() {
+        let mut session = loaded(&[1, 2], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains(r#""set""#));
+        start(&mut session, &set_doc(&[1, 2], &[]), clock(20, 0));
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json[json.find(r#""queue":"#).unwrap()..].contains(r#""set":{"#), "after the queue: it holds text");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+        let op = Op::EndSet;
+        assert!(op.edits() && !op.undo_could_make() && !op.addresses_rows());
     }
 }

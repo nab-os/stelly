@@ -6,6 +6,7 @@
 //! see `mix_preview`.
 
 use super::icons;
+use stelly_core::mixing::{level_of_score, Level};
 use super::library::Library;
 use super::mix_preview::{use_previews, Hear, HearLine};
 use super::generate::Generator;
@@ -136,9 +137,9 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
                 HearLine { to: id }
             }
             span {
-                class: "mix-next-score {score_class(way.score)}",
-                title: "how well the two mix, from 0 to 1",
-                "{way.score:.2}"
+                class: "mix-next-score {level_class(level_of_score(way.score))}",
+                title: "how well the two mix",
+                "{level_words(level_of_score(way.score))}"
             }
             div { class: "row-actions",
                 Hear { from: track_id, way: heard }
@@ -215,14 +216,21 @@ pub(super) fn drops_note(drop_lands: Option<f64>, cuts_drop: bool) -> Option<(St
     }
 }
 
-/// stelly-mix's three bands of score.
-pub(super) fn score_class(score: f64) -> &'static str {
-    if score >= 0.6 {
-        "high"
-    } else if score >= 0.4 {
-        "mid"
-    } else {
-        "low"
+/// A level in words: *smooth*, *ok* or *risky*.
+pub(super) fn level_words(level: Level) -> &'static str {
+    match level {
+        Level::Smooth => "smooth",
+        Level::Ok => "ok",
+        Level::Risky => "risky",
+    }
+}
+
+/// The class a level is drawn with, the colours of the bands the scores had.
+pub(super) fn level_class(level: Level) -> &'static str {
+    match level {
+        Level::Smooth => "high",
+        Level::Ok => "mid",
+        Level::Risky => "low",
     }
 }
 
@@ -291,7 +299,7 @@ mod tests {
     #[test]
     fn ways_keep_the_servers_order_with_what_is_known_of_each() {
         let row = |id: i64| TrackMeta { track_id: id, title: format!("t{id}"), ..Default::default() };
-        let brief = |id: i64, key: &str| MixBrief { track_id: id, bpm: Some(124.0), camelot: Some(key.into()) };
+        let brief = |id: i64, key: &str| MixBrief { track_id: id, bpm: Some(124.0), camelot: Some(key.into()), energy: None };
         let ways: Vec<MixWay> = (1..=10).map(way).collect();
         let got = joined(ways, vec![row(3), row(1)], vec![brief(1, "6A"), brief(2, "7B")]);
         assert_eq!(got.len(), SHOWN);

@@ -685,14 +685,52 @@ fn spaced(role: &str) -> String {
     out
 }
 
+/// How many analysed tracks' summaries are kept, see `MIX_STATES`.
+const MIX_STATES_KEPT: usize = 32;
+
+/// The analyses of the last tracks asked about, newest last: an analysis
+/// does not change, so the next track's is kept from before it starts and
+/// its waveform is drawn at once.
+static MIX_STATES: std::sync::Mutex<std::collections::VecDeque<(i64, MixState)>> = std::sync::Mutex::new(std::collections::VecDeque::new());
+
+fn known_mix_state(track_id: i64) -> Option<MixState> {
+    MIX_STATES.lock().ok()?.iter().find(|(id, _)| *id == track_id).map(|(_, state)| state.clone())
+}
+
+fn keep_mix_state(track_id: i64, state: MixState) {
+    let Ok(mut kept) = MIX_STATES.lock() else { return };
+    kept.retain(|(id, _)| *id != track_id);
+    kept.push_back((track_id, state));
+    while kept.len() > MIX_STATES_KEPT {
+        kept.pop_front();
+    }
+}
+
+/// Ask for a track's analysis now and keep it if it is done, for its
+/// waveform to show at once later.
+pub(super) async fn prefetch_mix_state(track_id: i64) {
+    if known_mix_state(track_id).is_some() {
+        return;
+    }
+    if let Ok(analysed @ MixState::Analysed { .. }) = backend().mix_state(track_id).await {
+        keep_mix_state(track_id, analysed);
+    }
+}
+
 /// Where a track stands for mixing, asked again every few seconds while it
 /// waits its turn or is being analysed. The screen is keyed by the track, so
 /// another track starts afresh.
 pub(super) fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, String>>> {
-    let mut state = use_signal(|| None);
+    let mut state = use_signal(|| known_mix_state(track_id).map(Ok));
     use_future(move || async move {
+        if state.peek().is_some() {
+            return;
+        }
         loop {
             let fetched = backend().mix_state(track_id).await.map_err(|err| format!("{err:#}"));
+            if let Ok(analysed @ MixState::Analysed { .. }) = &fetched {
+                keep_mix_state(track_id, analysed.clone());
+            }
             let waiting = matches!(fetched, Ok(MixState::Queued { .. } | MixState::Analysing));
             state.set(Some(fetched));
             if !waiting {

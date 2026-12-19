@@ -29,6 +29,33 @@
   // sent after, and not read as the stream being somewhere it no longer is.
   let swaps = 0;
   let marked = 0;
+  // Whether `element` can seek to its second `at` now.
+  function covers(element, at) {
+    const seekable = element.seekable;
+    for (let i = 0; i < seekable.length; i++) {
+      if (seekable.start(i) <= at && at <= seekable.end(i)) return true;
+    }
+    return false;
+  }
+  // Seek `element` to `there()` once it can, asking again every tenth of a
+  // second for up to five, then `then()`; nothing while `still()` is false.
+  // WebKitGTK knows a stream's length, and so where it can seek, a moment
+  // after its metadata, and a seek before then lands on 0.
+  function seekSoon(element, there, still, then) {
+    const until = performance.now() + 5000;
+    const settle = () => {
+      if (!still()) return;
+      let at = there();
+      if (!covers(element, at) && performance.now() < until) {
+        setTimeout(settle, 100);
+        return;
+      }
+      if (Number.isFinite(element.duration) && element.duration > 0) at = Math.min(at, element.duration);
+      element.currentTime = at;
+      if (then) then();
+    };
+    settle();
+  }
   window.stellyPlayUrl = (url, start, autoplay, mark) => {
     if (mark !== undefined) marked = mark;
     dropHanding();
@@ -40,23 +67,19 @@
     // in some webviews.
     audio.currentTime = start || 0;
     const loaded = () => dioxus.send({ type: "loaded" });
-    if (!autoplay) {
-      setTimeout(loaded, 0);
-    } else if (start > 0) {
-      audio.addEventListener(
-        "canplay",
-        () => {
-          if (swap !== swaps) return;
-          let now = start + (performance.now() - asked) / 1000;
-          if (Number.isFinite(audio.duration)) now = Math.min(now, audio.duration);
-          audio.currentTime = now;
-          audio.play().then(loaded, loaded);
-        },
-        { once: true },
-      );
-    } else {
-      audio.play().then(loaded, loaded);
+    if (!(start > 0)) {
+      if (autoplay) audio.play().then(loaded, loaded);
+      else setTimeout(loaded, 0);
+      return;
     }
+    // Somewhere into the stream: there once the element can seek there,
+    // which WebKitGTK says only a little after the metadata and with no
+    // event of its own, every position set before then landing on 0.
+    if (!autoplay) setTimeout(loaded, 0);
+    const there = () => (autoplay ? start + (performance.now() - asked) / 1000 : start);
+    seekSoon(audio, there, () => swap === swaps, () => {
+      if (autoplay) audio.play().then(loaded, loaded);
+    });
   };
   window.stellyResume = () => audio.play().catch(() => {});
   window.stellyPause = () => audio.pause();
@@ -145,6 +168,11 @@
         setTimeout(take, Math.min(250, Math.max(5, (left / r) * 1000)));
         return;
       }
+      // Not seekable there yet, see `seekSoon`: a moment more.
+      if (!covers(next, there())) {
+        setTimeout(take, 50);
+        return;
+      }
       // Into what it has fetched already, so at once, and as loud.
       next.volume = audio.volume;
       next.muted = audio.muted;
@@ -210,6 +238,10 @@
     pending.next = next;
     next.src = pending.url;
     next.currentTime = pending.start;
+    if (pending.start > 0) {
+      const start = pending.start;
+      seekSoon(next, () => start, () => pending && pending.next === next);
+    }
   }
   // The element has ended: the second one takes over if it has something
   // to play, and says so. Otherwise Rust loads what comes next itself.

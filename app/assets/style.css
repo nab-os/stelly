@@ -1235,6 +1235,8 @@ span.path-end {
   display: none;
 }
 .queue-drawer.open { display: flex; }
+/* Hidden while the Set screen shows. */
+.queue-drawer.aside { display: none !important; }
 
 .queue-head {
   display: flex;
@@ -1336,6 +1338,9 @@ span.path-end {
 .save-mix input { width: 14em; min-width: 0; padding: 2px 6px; font-size: 12px; }
 .section-actions .error, .section-actions > .muted { font-size: 11px; }
 .section-status { margin: 0; padding: 4px 10px; background: var(--bg); font-size: 11px; }
+/* A mix that could not be made keeps its card, saying why in full. */
+.pending-card.failed .section-status { padding: 0; background: none; white-space: normal; }
+.pending-card.failed .card-top > .link { flex: none; align-self: flex-start; font-size: 11px; }
 .section-cover { flex: none; width: 36px; height: 36px; border-radius: 4px; }
 .card-top .section-icon { width: 36px; height: 36px; border-radius: 4px; background: var(--row); }
 
@@ -1385,6 +1390,12 @@ span.path-end {
 .queue-remove:hover:not(:disabled) { background: rgba(247, 118, 142, 0.15); }
 .queue-remove .icon { width: 16px; height: 16px; }
 
+/* A track's pin: shown on hover, and always, filled, once pinned. */
+.pin-btn { color: var(--muted); flex: none; visibility: hidden; }
+.pin-btn.pinned { color: var(--accent); visibility: visible; }
+.pin-btn.pinned .icon { fill: currentColor; }
+.queue-row .pin-btn { width: 28px; height: 28px; }
+.queue-row .pin-btn .icon { width: 14px; height: 14px; }
 /* Under a row of a mix, how it goes on into the next: a short faint line
    under the row's text, which the row wraps onto. The DJ view has the
    rest. */
@@ -1442,7 +1453,7 @@ span.path-end {
 
 @media (hover: hover) and (pointer: fine) {
   .queue-row:hover { background: var(--row-hover); }
-  .queue-row:hover .queue-remove { visibility: visible; }
+  .queue-row:hover .queue-remove, .queue-row:hover .pin-btn { visibility: visible; }
 }
 
 @media (hover: hover) and (pointer: fine) {
@@ -2120,6 +2131,10 @@ span.path-end {
    will not manage beside it. */
 .dj-export .list { margin-top: 4px; }
 .dj-export-target { cursor: default; gap: 10px; }
+/* Its button keeps its width beside a long caveat. */
+.dj-export-target .chip { flex: none; visibility: visible; }
+/* Opened in a row of chips, as on the sets list, it takes a line of its own. */
+.actions > .dj-export, .actions > .stage-progress { flex-basis: 100%; }
 .dj-export-target .muted { font-size: 12px; }
 
 /* Under a row of a mixed queue, how it goes into the next: a short accent
@@ -2204,6 +2219,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    view: the stretch where it mixes out shaded in the accent, which is where
    the next track comes in, and the bass swap a dashed green line. */
 .mix-wave .mix-out { fill: rgba(122, 162, 247, 0.16); stroke: none; }
+/* Where the track before mixed into this one: its way in, in green. */
+.mix-wave .mix-in { fill: rgba(158, 206, 106, 0.16); stroke: none; }
 .mix-wave .swap { stroke: var(--path-a); stroke-width: 2; stroke-dasharray: 4 3; }
 .mix-wave-tag {
   position: absolute;
@@ -2215,20 +2232,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   pointer-events: none;
 }
 .mix-wave-tag.swap { top: auto; bottom: 3px; color: var(--path-a); }
+.mix-wave-tag.came { color: #9ece6a; }
+.mix-wave-legend i.mix-in { height: 8px; background: rgba(158, 206, 106, 0.5); }
 .mix-wave-legend i.mix-out { height: 8px; background: rgba(122, 162, 247, 0.5); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
-/* The DJ view: a page of the main area, the controls, the track playing,
-   the timeline of what comes, then the shelf of candidates. */
-.dj { display: flex; flex-direction: column; gap: 18px; padding: 4px 0 28px; min-width: 0; }
+/* The Set screen's Live page: the track playing and what comes. */
 .dj-empty { margin: 12px 0; }
-.dj-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.dj-controls-label { margin-left: 10px; }
-.dj-section-head { display: flex; align-items: baseline; gap: 10px; min-width: 0; margin-bottom: 8px; }
-.dj-section-head h3 { flex: none; margin: 0; font-size: 14px; font-weight: 600; }
-.dj-section-head h3 .title { color: var(--accent); }
-.dj .mix-pick { margin: -8px 0 0; }
-.dj .section-status { margin: -8px 0 0; border-radius: 8px; }
 
 .dj-now { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--panel); }
 .dj-now-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
@@ -2237,119 +2247,361 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .dj-now-text .title { font-size: 16px; font-weight: 600; }
 .dj-now-note { margin: 0; }
 .dj-now .mix-wave { height: 120px; }
+.dj-now .mix-wave.mix-wave-in { height: 56px; margin-top: -4px; }
 .dj-countdown { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 40%; text-align: right; }
 .dj-countdown-time { font-size: 18px; color: var(--accent); font-variant-numeric: tabular-nums; }
+.dj-mix-now { flex: none; }
 
-/* The timeline: a track, the gap into the next, a track, across the page,
-   scrolled sideways when it does not fit. A gap's line says how the two
-   join: the accent where they are mixed, dashed where cut, faint where
-   played whole, dotted while the server has not said. */
-.dj-timeline {
-  display: flex;
-  align-items: stretch;
-  margin: 0;
-  padding: 0 0 8px;
-  list-style: none;
-  overflow-x: auto;
-}
-.dj-track {
-  flex: none;
-  width: 148px;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  padding: 8px;
-  border-radius: 10px;
-  background: var(--row);
-  min-width: 0;
-}
-.dj-track.playing { box-shadow: inset 0 0 0 1px var(--accent); }
-.dj-track-cover { width: 100%; aspect-ratio: 1; border-radius: 6px; }
-.dj-track-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
-.dj-track-actions { display: flex; align-items: center; justify-content: space-between; gap: 4px; margin-top: auto; }
-.dj-track-actions .link { font-size: 11px; }
-.dj-track-actions .icon-btn { width: 26px; height: 26px; }
-.dj-track-actions .icon-btn .icon { width: 14px; height: 14px; }
-.dj-track > .card-label { margin-top: auto; }
-.dj-gap {
-  position: relative;
-  flex: none;
-  width: 124px;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 6px;
-  padding: 6px 8px;
-  border-radius: 10px;
-  cursor: pointer;
-}
-.dj-gap:hover, .dj-gap.aimed { background: var(--panel); }
-.dj-gap.aimed { box-shadow: inset 0 0 0 1px var(--row-hover); }
-.dj-gap-line { display: block; height: 0; border-top: 2px solid var(--row-hover); }
-.dj-gap.mixed .dj-gap-line { border-top-color: var(--accent); }
-.dj-gap.cut .dj-gap-line { border-top: 1px dashed var(--muted); }
-.dj-gap.waiting .dj-gap-line { border-top: 2px dotted var(--muted); }
-.dj-gap.end .dj-gap-line { border-top-color: transparent; }
-.dj-gap-body { display: flex; flex-direction: column; align-items: center; gap: 4px; min-width: 0; text-align: center; }
-.dj-gap-words { max-width: 100%; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
-.dj-gap-actions { display: flex; align-items: center; gap: 4px; flex-wrap: wrap; justify-content: center; }
-.dj-gap-actions .link { font-size: 11px; }
-.dj-gap-actions .icon-btn { width: 26px; height: 26px; }
-.dj-gap-actions .icon-btn .icon { width: 14px; height: 14px; }
-.dj-gap .mix-hear { flex-basis: 100%; font-size: 10px; }
-/* A dragged track's marker sits at the top of the gap, not at a row's foot,
-   and the gap it would drop in is outlined. */
-.dj-gap .drop-gap { top: 2px; bottom: auto; right: auto; left: 50%; transform: translateX(-50%); }
-.dj-gap .drop-gap.target { transform: translateX(-50%) scale(1.25); }
-.dj-gap .drop-gap.target::before { display: none; }
-.dj-gap:has(.drop-gap.target) { box-shadow: inset 0 0 0 2px var(--accent); }
-.dj-more { flex: none; align-self: center; padding: 0 12px; }
-
-/* The shelf of candidates: tiles a little larger than a list's rows, as
-   many to a line as fit. */
-.dj-shelf-note { margin: 0; }
-.dj-shelf-list { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 8px; }
-.dj-tile {
-  display: grid;
-  grid-template-columns: 56px 1fr;
-  gap: 6px 10px;
-  padding: 8px;
-  border-radius: 10px;
-  background: var(--row);
-  min-width: 0;
-  user-select: none;
-  -webkit-user-select: none;
-}
-.dj-tile-cover { width: 56px; height: 56px; border-radius: 6px; }
-.dj-tile-text { display: flex; flex-direction: column; min-width: 0; font-size: 12px; }
-.dj-tile-detail { font-size: 11px; font-variant-numeric: tabular-nums; }
-.dj-tile-foot { grid-column: 1 / -1; display: flex; align-items: center; gap: 4px; }
-.dj-tile-foot .mix-next-score { margin-right: auto; }
-.dj-tile-foot .icon-btn { width: 28px; height: 28px; }
-.dj-tile-foot .icon-btn .icon { width: 15px; height: 15px; }
-@media (hover: hover) and (pointer: fine) {
-  .dj-tile { cursor: grab; }
-  .dj-tile:hover { background: var(--row-hover); }
-}
-
-/* On a phone the timeline runs down the page: a track a row, the gap into
-   the next an indented line under it with the join's line beside it. */
 @media (max-width: 900px) {
-  .dj-timeline { flex-direction: column; overflow-x: visible; }
-  .dj-track { width: auto; flex-direction: row; align-items: center; gap: 10px; }
-  .dj-track-cover { flex: none; width: 44px; height: 44px; }
-  .dj-track-text { flex: 1; }
-  .dj-track-actions, .dj-track > .card-label { margin-top: 0; }
-  .dj-gap { width: auto; flex-direction: row; align-items: center; padding: 4px 8px 4px 28px; }
-  .dj-gap-line { align-self: stretch; height: auto; min-height: 28px; border-top: none; border-left: 2px solid var(--row-hover); }
-  .dj-gap.mixed .dj-gap-line { border-top: none; border-left-color: var(--accent); }
-  .dj-gap.cut .dj-gap-line { border-top: none; border-left: 1px dashed var(--muted); }
-  .dj-gap.waiting .dj-gap-line { border-top: none; border-left: 2px dotted var(--muted); }
-  .dj-gap.end .dj-gap-line { border-left-color: transparent; }
-  .dj-gap-body { flex: 1; flex-direction: row; flex-wrap: wrap; justify-content: flex-start; text-align: left; }
-  .dj-gap .drop-gap { top: 50%; left: auto; right: 8px; transform: translateY(-50%); }
-  .dj-gap .drop-gap.target { transform: translateY(-50%) scale(1.25); }
-  .dj-more { align-self: flex-start; padding: 6px 28px; }
   .dj-countdown-time { font-size: 15px; }
-  .dj-shelf-list { grid-template-columns: 1fr; }
+}
+
+/* The Set screen: the steps of a set and Live over the page. */
+.set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
+.set-tabs { display: flex; gap: 4px; }
+.set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
+/* The tab chosen stays lit under the pointer too: `button:hover` would
+   otherwise grey it, the pointer still over it from the click. */
+.set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: #12131a; }
+.set-tab .step-name { margin-left: 6px; }
+/* No room lost to the side: the bar fits a 360 px phone, Live in it. */
+.set-tabs { min-width: 0; }
+.set-tab { min-width: 0; white-space: nowrap; }
+.set-tab .step-done { margin-left: 4px; }
+.set-tabs-gap { width: 1px; background: var(--row-hover); margin: 4px 6px; }
+
+/* Live: the two decks side by side, what comes up, and big controls. */
+.live { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 28px; min-width: 0; }
+.live-decks { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; align-items: start; min-width: 0; }
+.live-next .dj-now-head { align-items: flex-start; }
+.live-state { flex: none; font-size: 15px; font-weight: 600; }
+.live-state.ready { color: var(--path-a); }
+.live-state.rendering, .live-state.mixed { color: var(--accent); }
+.live-state.cuts { color: var(--danger); max-width: 45%; text-align: right; }
+.live-coming { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel); }
+/* A card label is narrow beside a track; here it heads the list on its own. */
+.live-coming > .card-label { width: auto; white-space: nowrap; }
+.live-coming ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
+.live-coming-line {
+  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 8px;
+  border: none; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
+}
+.live-coming-line:hover { background: var(--row-hover); }
+.live-coming-line > .ellipsis { flex: 1; min-width: 0; }
+.live-at { flex: none; font-variant-numeric: tabular-nums; }
+.live-level { flex: none; font-weight: 600; }
+.live-level.smooth { color: var(--path-a); }
+.live-level.ok { color: #e0af68; }
+.live-level.risky { color: var(--danger); }
+.live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-btn {
+  min-height: 40px; padding: 8px 16px; border: none; border-radius: 20px;
+  background: var(--row); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer;
+}
+.live-btn:hover:not(:disabled) { background: var(--row-hover); }
+.live-btn.on, .live-btn.primary { background: var(--accent); color: #12131a; font-weight: 600; }
+.live-btn.on:hover:not(:disabled), .live-btn.primary:hover:not(:disabled) { background: #8fb3ff; }
+.live-btn:disabled { opacity: 0.5; cursor: default; }
+.live-undo-label { color: var(--muted); font-size: 12px; }
+.live-mix-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.live-why { max-width: 260px; }
+.live-said { margin: 0; }
+.live-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.live-set .live-said { flex-basis: 100%; }
+.live-start { display: flex; flex-direction: column; gap: 8px; }
+.live-start p { margin: 0; }
+.live-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.live-start-row > .card-label { width: auto; }
+.live-start-row > .actions, .live-start-row > .live-said { flex-basis: 100%; }
+.live-start.idle { padding: 16px; border-radius: 12px; background: var(--panel); }
+.live-start.idle .live-start-row .title { font-size: 17px; }
+.live-unmixed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.live-request { padding: 10px; border-radius: 12px; background: var(--panel); }
+.live-request .mix-pick-search input { font-size: 14px; padding: 6px 10px; }
+
+/* On a phone: the decks stacked, Coming up under them, and the controls a
+   grid of large targets at the bottom, after them rather than held over
+   them, so that nothing is covered; the screen's own bottom padding lets
+   the last row scroll clear of the map button. */
+@media (max-width: 900px) {
+  .live-decks { grid-template-columns: 1fr; }
+  .live-controls { display: grid; grid-template-columns: repeat(2, 1fr); padding: 8px 0; }
+  .live-btn { min-height: 48px; width: 100%; border-radius: 12px; }
+  .live-mix-now { grid-column: 1 / -1; flex-direction: column; align-items: stretch; }
+  .live-why { max-width: none; text-align: center; }
+  .live-coming-line { min-height: 48px; }
+  .set-tab { min-height: 44px; flex: 1; }
+  .set-tab:not(.active) .step-name { display: none; }
+}
+
+/* A phone's width: less padding and gap, Live a compact button, so the
+   four steps and Live fit across 360 px with nothing clipped. */
+@media (max-width: 480px) {
+  .set-tabs { gap: 2px; }
+  .set-tab { padding: 6px 6px; }
+  .set-tab .step-name { margin-left: 4px; }
+  .set-tabs-gap { margin: 4px 2px; }
+  .set-tab.set-live { flex: none; padding: 6px 10px; }
+}
+
+/* Prep: a set's night against the clock. The header sums it up; under it
+   the timeline, the transition chosen on it below, and the crate beside. */
+/* Its own room at the bottom, past the last crate row, so the floating
+   map button never sits over it, the scroller's own padding not always
+   being scrolled to. */
+.prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 84px; min-width: 0; }
+.prep-empty { margin: 12px 0; }
+.prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
+.prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
+.prep-risky { display: inline-flex; align-items: center; gap: 2px; }
+.prep-risky .chip { padding: 2px 8px; }
+.prep-risky .prep-risky-count { color: var(--danger); }
+.prep-swapped { font-size: 12px; color: var(--accent); }
+.prep-shape { width: auto; }
+.prep-zoom { margin-left: auto; }
+.prep .section-status { margin: 0; border-radius: 8px; }
+/* The night across the whole width, the work on it under it: My tracks
+   on Build, To check on Check, each in columns as wide as fit. */
+.prep-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
+.prep-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
+.prep-scroll.fit { overflow-x: hidden; }
+/* Zoomed in, it scrolls: room under the clock for the scrollbar, which
+   would otherwise sit over the bottom of its labels. */
+.prep-scroll:not(.fit) { padding-bottom: 10px; }
+
+/* The night: blocks as tall as their energy, coloured by key; Stelly's
+   lighter, one whose energy is not known outlined; the transitions' bars
+   by level; the orange curve and its handles over them. */
+.prep-night { display: block; user-select: none; -webkit-user-select: none; }
+.prep-night.dragging { cursor: grabbing; }
+.prep-axis { stroke: var(--row-hover); stroke-width: 1; }
+.prep-tick { stroke: var(--muted); stroke-width: 1; }
+.prep-clock { fill: var(--muted); font-size: 10px; font-variant-numeric: tabular-nums; }
+/* Stelly's picks a clear neutral, outlined, their titles light (5.5:1);
+   the person's own in the accent, titles dark (7.3:1), standing out. One
+   whose energy is unknown is half filled and dashed, its title light
+   either way (at least 4.7:1 on the panel or a row). */
+.prep-block { fill: #545b70; stroke: var(--muted); stroke-width: 1; }
+.prep-block.mine { fill: var(--accent); stroke: none; }
+.prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.5; }
+.prep-block.mine.unknown:not(.unplayable) { stroke: var(--accent); }
+.prep-block-title { fill: var(--text); font-size: 10px; pointer-events: none; }
+.prep-block.mine:not(.unknown) ~ .prep-block-title { fill: #12131a; }
+.prep-asked { fill: var(--text); }
+.prep-seam { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
+.prep-bar { cursor: pointer; }
+.prep-bar-hit { fill: transparent; }
+.prep-bar-line { fill: var(--muted); }
+.prep-bar-line.high, .prep-dot.high { fill: var(--path-a); background: var(--path-a); }
+.prep-bar-line.mid, .prep-dot.mid { fill: #e0af68; background: #e0af68; }
+.prep-bar-line.low, .prep-dot.low { fill: var(--danger); background: var(--danger); }
+.prep-bar:hover .prep-bar-line, .prep-bar.chosen .prep-bar-line { stroke: var(--text); stroke-width: 1.5; }
+.prep-bar.fine .prep-bar-line { opacity: 0.45; }
+.prep-curve { fill: none; stroke: #ffb347; stroke-width: 2; pointer-events: none; }
+.prep-handle { fill: #ffb347; stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
+.prep-handle:hover { stroke: var(--text); }
+.prep-now { stroke: var(--accent); stroke-width: 2; }
+
+/* Under the timeline, the transition chosen; beside it, the crate. */
+.prep-editor { padding: 10px 12px; border-radius: 10px; background: var(--panel); }
+.prep-editor p { margin: 0; }
+.prep-editor-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.prep-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
+.prep-crate { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.prep-crate p { margin: 0; }
+.prep-crate ul { margin: 0; padding: 0; list-style: none; }
+.prep-crate-list, .prep-crate-found { display: grid; grid-template-columns: repeat(auto-fill, minmax(260px, 1fr)); column-gap: 16px; align-items: start; }
+/* The crate scrolls on its own, so the night stays in view above it. */
+.prep-crate-list { max-height: max(180px, calc(100vh - 560px)); overflow-y: auto; }
+.prep-crate-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--row); font-size: 12px; min-width: 0; }
+.prep-crate-row[data-mix-drag] { cursor: grab; }
+.prep-crate-cover { flex: none; width: 28px; height: 28px; border-radius: 4px; object-fit: cover; }
+.prep-crate-name { display: flex; flex-direction: column; flex: 1; min-width: 0; }
+.prep-crate-where { font-size: 11px; }
+.prep-crate-where.risky { color: var(--danger); }
+.prep-crate-only { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
+.prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
+.prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
+.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 420px; }
+.prep-crate .prep-crate-found { margin-bottom: 10px; }
+.prep-crate-found .prep-energy { margin-left: 6px; }
+.prep-crate-found .prep-energy-bar { width: 40px; height: 4px; }
+.prep-crate-search .icon { width: 14px; height: 14px; }
+.prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
+.prep-undo { margin-left: auto; }
+
+/* Brief: the slot and the energy over the night, My tracks beside them;
+   one column on a narrow screen, see the `@media` block. */
+.brief { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 10px; align-items: start; }
+.brief-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.brief-part { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.brief-part h4 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.brief-part p { margin: 0; }
+.brief-part .new-set { margin: 0; }
+.brief-shapes { display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-part .prep-scroll { background: var(--row); }
+.brief-hint { font-size: 12px; }
+.brief-vibe-words { width: 100%; box-sizing: border-box; }
+.brief-vibe-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.brief-vibe-strength input { flex: 1 1 120px; min-width: 0; }
+.brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.brief-warning p { flex-basis: 100%; color: #e0af68; font-size: 13px; }
+
+/* Build: the build button with what it says beside it, and what the last
+   build changed, with undo. */
+.build-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.build-hint { font-size: 12px; }
+.build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
+.prep-undo + .prep-zoom { margin-left: 0; }
+
+/* Check: what is left to check beside the night, each a line to click to
+   go to it, with room under it for a suggested fix. */
+.to-check { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.to-check h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.to-check p { margin: 0; }
+.to-check ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); column-gap: 16px; align-items: start; }
+.to-check-item { padding: 2px 0; border-bottom: 1px solid var(--row); }
+.to-check-go { display: block; width: 100%; min-height: 32px; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
+.to-check-go:hover { background: var(--row-hover); }
+.to-check-fix:empty { display: none; }
+.prep-card-yours { font-size: 12px; align-self: center; }
+
+/* The transition editor: the two waveforms with the ways as mix points on
+   them, a colour a way, the chosen one bolder; the blend, hearing, swapping
+   and locking under them. */
+.prep-editor { display: flex; flex-direction: column; gap: 8px; }
+.prep-editor-note { font-size: 12px; }
+.prep-waves .mix-wave { height: 72px; }
+.prep-waves .mix-wave-in { height: 40px; }
+.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.prep-hear { display: inline-flex; align-items: center; gap: 2px; font-size: 12px; }
+.mix-wave .mix-point { cursor: pointer; }
+.mix-wave .mix-point-hit { fill: transparent; stroke: none; pointer-events: all; }
+.mix-wave .mix-point line { stroke-width: 2; stroke-opacity: 0.75; pointer-events: none; }
+.mix-wave .mix-point.chosen line { stroke-width: 4; stroke-opacity: 1; }
+.mix-wave .mix-point:hover line { stroke-opacity: 1; stroke-width: 3; }
+.mix-wave .mix-point.c0 line { stroke: #e0af68; }
+.mix-wave .mix-point.c1 line { stroke: #7dcfff; }
+.mix-wave .mix-point.c2 line { stroke: #bb9af7; }
+.mix-wave .mix-point.c3 line { stroke: #ff9e64; }
+
+/* A track's card, clicked on the timeline. */
+.prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.prep-card-cover { flex: none; width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
+.prep-card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; }
+.prep-card-actions { display: flex; gap: 6px; flex: none; }
+.prep-energy { display: inline-flex; align-items: center; gap: 6px; }
+.prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
+.prep-energy-bar span { display: block; height: 100%; background: #ffb347; }
+
+/* Blocks drag along the night; the one whose card shows is outlined. While
+   a track is dragged over the night, each gap glows by how it fits. */
+.prep-block-g { cursor: grab; }
+.prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
+.prep-block-g.landing { opacity: 0.6; }
+/* Where blocks don't move and nothing is chosen by a click (Brief). */
+.prep-night.fixed .prep-block-g { cursor: default; }
+.prep-night.unchosen .prep-bar { cursor: default; }
+.prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }
+.prep-gap rect { fill: currentColor; fill-opacity: 0.3; stroke: currentColor; stroke-width: 1; }
+.prep-gap.drop-gap.target { transform: none; }
+.prep-gap.target rect { fill-opacity: 0.85; }
+
+/* A set's checklist: a dot per item, on every step's head as a row of
+   buttons to where each is fixed, and in full on Ready. */
+.check-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
+.check-dot.done { background: var(--path-a); }
+.check-dot.todo { background: var(--danger); }
+.check-dot.waiting { background: #e0af68; }
+.check-dot.na { background: var(--row-hover); }
+.check-dots { display: inline-flex; align-items: center; gap: 4px; }
+.checklist-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
+.checklist-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
+.checklist-item.todo { color: var(--text); }
+.checklist-item:disabled { cursor: default; opacity: 1; }
+.ready { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--panel); min-width: 0; }
+.ready-heading { margin: 0; color: var(--path-a); font-size: 17px; }
+.ready p { margin: 0; }
+.ready-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
+.ready-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; border-bottom: 1px solid var(--row); }
+.ready-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.ready-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.ready-start > .actions, .ready-start > .live-said { flex-basis: 100%; }
+
+@media (max-width: 900px) {
+  .brief { grid-template-columns: minmax(0, 1fr); }
+  .checklist-row { flex-basis: 100%; order: 1; }
+  .checklist-item { min-height: 36px; }
+  .ready-item { min-height: 44px; }
+  .prep-name { max-width: 100%; }
+  .prep-zoom { margin-left: 0; }
+  .prep-handle { r: 8px; }
+  .prep-card { flex-wrap: wrap; }
+  .to-check-go { min-height: 44px; }
+}
+
+/* Library, Sets: a set's line over its actions. */
+.set-item { list-style: none; margin-bottom: 6px; }
+.set-item .actions { margin: 2px 7px 0; align-items: center; }
+.new-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
+.new-set label, .new-set-day { display: flex; align-items: center; gap: 4px; }
+
+/* A set's track that can't be fetched to render: a line of its own under
+   the set's name, never pushing it away, and its block hatched in red. */
+.set-failed { margin: 1px 7px 0; color: var(--danger); font-size: 12px; cursor: pointer; }
+.prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
+.prep-block-hatch { pointer-events: none; }
+.prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }
+
+/* A set's row: its name and slot over its size, opening it, then its
+   checklist dots and what is left in words; wrapping on a phone. */
+.set-item .row { flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.set-open { display: flex; flex-direction: column; flex: 1 1 200px; min-width: 0; cursor: pointer; }
+.set-name-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.set-name-line .title { min-width: 0; }
+.set-slot { flex: none; }
+.set-size { font-size: 12px; }
+.set-checks { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--text); }
+.set-left.ready { color: var(--path-a); }
+.set-item .set-open-btn { color: var(--text); font-weight: 600; }
+.set-more { flex-wrap: wrap; }
+
+.prep-block.off-vibe { fill-opacity: 0.55; }
+.vibe-note { font-size: 12px; margin: 6px 0 0; }
+
+.prep-note.open { fill: var(--accent); }
+.prep-note.done { fill: var(--muted); opacity: .45; }
+.to-check-item { display: flex; flex-wrap: wrap; align-items: center; }
+.to-check-item .to-check-go { flex: 1 1 8em; width: auto; }
+.to-check-item .to-check-fix { flex-basis: 100%; }
+.to-check-note { min-height: 28px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
+.to-check-note:hover { background: var(--row-hover); color: inherit; }
+.to-check-done { margin-top: 6px; }
+.to-check-done-item .to-check-go { color: var(--muted); cursor: default; }
+@media (max-width: 900px) { .to-check-note { min-height: 44px; } }
+
+/* Listening to the set on Build and Check: the bar under the steps bar,
+   the playhead on the night, and the clock's strip to seek on, which
+   leaves the transitions' own hit areas to them. */
+.listen-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 6px 10px; border-radius: 10px; background: var(--panel); }
+.listen-bar .icon-btn { color: var(--text); }
+.listen-mode button { font-size: 12px; }
+.listen-where { flex: 1 1 10em; min-width: 0; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.listen-note { display: flex; flex-basis: 100%; align-items: center; gap: 8px; }
+.listen-note input { flex: 1; min-width: 0; }
+.prep-scroll { position: relative; }
+.listen-scrub { position: absolute; cursor: pointer; }
+.listen-scrub:hover { background: var(--row-hover); opacity: .5; }
+.prep-playhead { stroke: var(--text); stroke-width: 2; pointer-events: none; }
+@media (max-width: 900px) {
+  .listen-where { flex-basis: 100%; order: 1; }
+  .listen-skip { order: 1; }
+  .listen-note { flex-basis: 100%; order: 2; }
+  .listen-note input { width: 100%; }
+  .listen-bar button { min-height: 36px; }
+  .listen-bar .icon-btn { width: 36px; height: 36px; }
+  .listen-bar { gap: 6px; padding: 6px 8px; }
+  .listen-mode button { padding: 4px 8px; }
 }

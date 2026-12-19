@@ -14,9 +14,10 @@
 //! one line above the playing segment. Segments are the session's, see
 //! `Session::groups` and `Session::segments`, so they outlive a reload.
 //!
-//! How the tracks mix into each other, and what to mix where, is the DJ
-//! view's, see `dj`, which the head's "DJ ▸" chip and a mix card open: the
-//! queue stays a list of segments. A mix card, opened, still says under each
+//! How the tracks mix into each other, and what to mix where, is the Set
+//! screen's, see `dj` and `live`, which the head's "Set ▸" chip and a mix
+//! card open, and beside which the queue steps aside: the queue stays a list
+//! of segments. A mix card, opened, still says under each
 //! row how it goes into the next, in a short line. Any row still to come can
 //! have a track picked for its place, and any gap after the track playing
 //! one put in it, from the row's menu, see `mix_pick`; a track dragged from
@@ -26,7 +27,9 @@
 use super::dj::open_dj;
 use super::generate::{describe, Generator, Pending, Recipe};
 use super::mix_drag::{use_mix_drag, DropGap};
-use super::mix_edit::{picks_under, remove_row, ways_under, WayLine};
+use super::dj::PinButton;
+use super::dj::cut_words;
+use super::mix_edit::{picks_under, pins_kept, remove_row, ways_under, WayLine};
 use super::mix_pick::PickUnder;
 use super::menu::{open_menu, ContextMenu, MenuTarget};
 use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
@@ -37,9 +40,24 @@ use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
 use crate::session::{join_at, length_at, Group, GroupKind, Join, Segment, Session};
 use std::collections::{HashMap, HashSet};
+use stelly_core::mixing::CutWhy;
 use std::ops::Range;
 use dioxus::core::Task;
 use dioxus::prelude::*;
+
+/// What a mixed queue's join mark under a row says: mixed into the next, or
+/// cut into it and why, see `dj::cut_words`, and when the way the listener
+/// picked there was set aside, that it does not fit.
+fn join_title(join: Join, why: Option<CutWhy>, unfit: bool) -> String {
+    let mut title = match join {
+        Join::Mixed => "mixed into the next".to_string(),
+        Join::Cut => format!("cut into the next without a gap: {}", cut_words(why.unwrap_or(CutWhy::Unknown))),
+    };
+    if unfit && why != Some(CutWhy::PickDoesNotFit) {
+        title.push_str(" · your pick does not fit here");
+    }
+    title
+}
 
 /// Reorder what follows the current track so each step through the space is as
 /// short as possible, the most gradual way through what is already queued.
@@ -47,7 +65,8 @@ use dioxus::prelude::*;
 /// What has played and what is playing stay put: this reshapes the future of
 /// the queue, not its past. Tracks the space has never analysed keep their
 /// order among themselves and follow the sorted ones, since there is no
-/// distance by which to place them.
+/// distance by which to place them. Pinned rows stay where they are, the
+/// others sorted around them.
 fn sort_queue(player: Player) {
     let weights = try_consume_context::<super::Weights>()
         .map(|weights| weights.0.peek().clone())
@@ -106,6 +125,7 @@ async fn sort_upcoming(mut player: Player, weights: std::collections::HashMap<St
     }
     let unplaced = remaining.len();
     sorted.extend(remaining);
+    let sorted = pins_kept(upcoming, sorted, &player.pins.peek());
 
     set_upcoming(player, sorted);
 
@@ -194,7 +214,14 @@ pub fn QueueView() -> Element {
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
-        section { class: if queue_open() { "panel queue-drawer open" } else { "panel queue-drawer" },
+        // The Set screen has the queue's job to itself while it shows, so the
+        // panel steps aside, and stays mounted for its gestures.
+        section { class: match (queue_open(), in_dj) {
+                (true, true) => "panel queue-drawer open aside",
+                (true, false) => "panel queue-drawer open",
+                (false, true) => "panel queue-drawer aside",
+                (false, false) => "panel queue-drawer",
+            },
             // Phone only: dragged down, or tapped, it closes the drawer.
             div { class: "drawer-handle", title: "close" }
 
@@ -217,20 +244,16 @@ pub fn QueueView() -> Element {
                     "endless"
                 }
                 // How the tracks mix, and the mixed queue's switch, are the
-                // DJ view's; lit while the queue is mixed.
+                // Set screen's; lit while the queue is mixed.
                 button {
-                    class: match (mixed, in_dj) {
-                        (_, true) => "chip active",
-                        (true, false) => "chip lit",
-                        _ => "chip",
-                    },
+                    class: if mixed { "chip lit" } else { "chip" },
                     title: if mixed {
                         "the queue is mixed: see how it mixes and what to mix next"
                     } else {
                         "see how the tracks go into each other, what to mix next, and mix the whole queue"
                     },
                     onclick: move |_| open_dj(library, player),
-                    "DJ ▸"
+                    "Set ▸"
                 }
                 button {
                     class: "chip",
@@ -267,10 +290,13 @@ pub fn QueueView() -> Element {
 /// them, so it is nothing queue-drag.js counts or drags past.
 #[component]
 fn PendingCard(pending: Pending) -> Element {
+    let generator = use_context::<Generator>();
+    let class = if pending.failed { "queue-card pending-card failed" } else { "queue-card pending-card" };
     rsx! {
         // A card's head as the others have it, so it sits where they do,
-        // and becomes one in place when the list lands.
-        div { class: "queue-card pending-card",
+        // and becomes one in place when the list lands; or, when it could
+        // not be made, stays saying why until dismissed.
+        div { class: "{class}",
             div { class: "card-head",
                 div { class: "card-top",
                     match pending.image.clone() {
@@ -279,10 +305,27 @@ fn PendingCard(pending: Pending) -> Element {
                     }
                     div { class: "section-text",
                         span { class: "title ellipsis", "{pending.what}" }
-                        span { class: "muted ellipsis", "{pending.doing}" }
+                        if pending.failed {
+                            span { class: "section-status error", title: "{pending.doing}", "{pending.doing}" }
+                        } else {
+                            span { class: "muted ellipsis", "{pending.doing}" }
+                        }
+                    }
+                    if pending.failed {
+                        button {
+                            class: "link",
+                            title: "put this away",
+                            onclick: move |_| {
+                                let mut pending = generator.pending;
+                                pending.set(None);
+                            },
+                            "dismiss"
+                        }
                     }
                 }
-                div { class: "bar waiting", div {} }
+                if !pending.failed {
+                    div { class: "bar waiting", div {} }
+                }
             }
         }
     }
@@ -390,6 +433,8 @@ fn QueueRows() -> Element {
     let groups = player.groups.read().clone();
     let mixing = player.mixing.read().clone();
     let cuts = player.cuts.read().clone();
+    let cut_why = player.cut_why.read().clone();
+    let unfit = player.unfit.read().clone();
     let mixed = *player.mixed.read();
     let index = *player.index.read();
     // The session's own account of its segments, from this device's copy of
@@ -405,11 +450,19 @@ fn QueueRows() -> Element {
             Some((group, _)) => format!("{}:{}", group.id, run.nth),
             None => format!("loose:{}", run.rows.start),
         };
-        // How each row goes on into the next while the queue is mixed, for
-        // the mark under it. A prop, so a new layout from the server draws
-        // the card again.
-        let joins: Vec<Option<Join>> =
-            run.rows.clone().map(|row| if mixed { join_at(&queue, &mixing, &cuts, row) } else { None }).collect();
+        // How each row goes on into the next while the queue is mixed, and
+        // what its mark says of it. A prop, so a new layout from the server
+        // draws the card again.
+        let joins: Vec<Option<(Join, String)>> = run
+            .rows
+            .clone()
+            .map(|row| {
+                let join = join_at(&queue, &mixing, &cuts, row).filter(|_| mixed)?;
+                let id = queue[row].id;
+                let why = cut_why.iter().find(|(track, _)| *track == id).map(|(_, why)| *why);
+                Some((join, join_title(join, why, unfit.contains(&id))))
+            })
+            .collect();
         rsx! { SegmentCard { key: "{key}", run, tracks, index, joins } }
     };
 
@@ -460,7 +513,7 @@ fn QueueRows() -> Element {
 /// queue index. Dragged by its head, a card moves its whole group, any other
 /// run of it included, as `Op::MoveGroup` does.
 #[component]
-fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Option<Join>>) -> Element {
+fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Option<(Join, String)>>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let library = use_context::<Library>();
@@ -513,6 +566,12 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
     // The row after each, for the gap below it that a dragged track is
     // dropped in, see `mix_drag`; and whether the row is a track of a mix
     // still following its plan, where only a track that mixes goes in.
+    // Which rows are pinned: a pinned row shows its pin and has no cross,
+    // nor a swipe, see queue-drag.js.
+    let pinned: Vec<bool> = {
+        let pins = player.pins.read();
+        tracks.iter().map(|track| pins.contains(&track.id)).collect()
+    };
     let (after, in_mix): (Vec<Option<i64>>, Vec<bool>) = {
         let queue = player.queue.peek();
         let groups = player.groups.peek();
@@ -531,13 +590,7 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
         (at, from, to, crate::session::mixed_at(&queue, &groups, at - 1).is_some())
     });
     let (ways, picks) = if opened && mixing {
-        let session = Session {
-            queue: player.queue.peek().clone(),
-            groups: player.groups.peek().clone(),
-            index,
-            position: player.position.peek().0,
-            ..Session::default()
-        };
+        let session = Session { index, ..player.peek_session() };
         (ways_under(&session, rows.clone()), picks_under(&session, rows.clone()))
     } else {
         (vec![None; rows.len()], vec![None; rows.len()])
@@ -566,12 +619,18 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
             }
             if opened {
                 ol { class: "card-rows",
-                    for ((((((((row, track), key), length), way), pick), join), after), in_mix) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins).zip(after).zip(in_mix) {
+                    for (((((((((row, track), key), length), way), pick), join), after), in_mix), pinned) in rows.clone().zip(tracks).zip(keys).zip(lengths).zip(ways).zip(picks).zip(joins).zip(after).zip(in_mix).zip(pinned) {
                         li {
                             key: "{key}",
-                            class: if row == index { "queue-row playing" } else { "queue-row" },
+                            class: match (row == index, pinned) {
+                                (true, true) => "queue-row playing pinned",
+                                (true, false) => "queue-row playing",
+                                (false, true) => "queue-row pinned",
+                                (false, false) => "queue-row",
+                            },
                             "data-track": "{track.id}",
                             "data-row": "{row}",
+                            "data-pinned": pinned.then_some("true"),
                             onclick: move |_| play_at(player, row),
                             // Right-click only: a long press here starts a
                             // drag, see queue-drag.js.
@@ -591,20 +650,25 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                                 }
                             }
                             span { class: "muted duration", "{length}" }
-                            button {
-                                class: "queue-remove",
-                                title: if mixing && row > index { "drop from the mix, mixing across where it was" } else { "remove from the queue" },
-                                onclick: move |event: Event<MouseData>| {
-                                    event.stop_propagation();
-                                    remove_row(player, generator, row);
-                                },
-                                {icons::close()}
+                            if row > index || pinned {
+                                PinButton { track: track.clone(), pinned }
+                            }
+                            if !pinned {
+                                button {
+                                    class: "queue-remove",
+                                    title: if mixing && row > index { "drop from the mix, mixing across where it was" } else { "remove from the queue" },
+                                    onclick: move |event: Event<MouseData>| {
+                                        event.stop_propagation();
+                                        remove_row(player, generator, row);
+                                    },
+                                    {icons::close()}
+                                }
                             }
                             // A mixed queue's join into the next row, unless
                             // the mix's own line says it already.
                             match join.filter(|_| way.is_none()) {
-                                Some(Join::Mixed) => rsx! { span { class: "join-mark mixed", title: "mixed into the next" } },
-                                Some(Join::Cut) => rsx! { span { class: "join-mark cut", title: "these two do not mix: cut into the next without a gap" } },
+                                Some((Join::Mixed, title)) => rsx! { span { class: "join-mark mixed", title: "{title}" } },
+                                Some((Join::Cut, title)) => rsx! { span { class: "join-mark cut", title: "{title}" } },
                                 None => rsx! {},
                             }
                             if let Some((_, way, _)) = way {
@@ -901,6 +965,7 @@ fn heading(recipe: &Recipe) -> (Element, String) {
             return (Mode::Artist.icon(), format!("{} radio · {from}", super::generate::artist_name(name)));
         }
         Recipe::Other => (Mode::Radio, "a newer Stelly's".into()),
+        Recipe::Steer { seed, .. } => (Mode::Radio, title_for(*seed)),
         Recipe::Path { a, b, .. } => (Mode::Path, format!("{} → {}", title_for(*a), title_for(*b))),
         Recipe::Drift { seed, phrase } => (Mode::Drift, format!("{} → “{phrase}”", title_for(*seed))),
         Recipe::Mood { phrase } => (Mode::Mood, format!("“{phrase}”")),
@@ -920,6 +985,19 @@ fn label(id: Option<i64>) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_join_mark_says_why_two_tracks_are_cut() {
+        assert_eq!(join_title(Join::Mixed, None, false), "mixed into the next");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::Tempo), false), "cut into the next without a gap: tempo too far");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::Picked), false), "cut into the next without a gap: cut here by you");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::RunFull), false), "cut into the next without a gap: run too long");
+        assert_eq!(join_title(Join::Cut, None, false), "cut into the next without a gap: no way to mix");
+        // A pick set aside says so, once.
+        assert_eq!(join_title(Join::Mixed, None, true), "mixed into the next · your pick does not fit here");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::Tempo), true), "cut into the next without a gap: tempo too far · your pick does not fit here");
+        assert_eq!(join_title(Join::Cut, Some(CutWhy::PickDoesNotFit), true), "cut into the next without a gap: your pick does not fit here");
+    }
 
     fn track(id: i64) -> RemoteTrack {
         RemoteTrack { id, duration: Some(120), ..Default::default() }

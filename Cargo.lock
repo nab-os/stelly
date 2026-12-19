@@ -6127,8 +6127,8 @@ dependencies = [
 
 [[package]]
 name = "stelly-mix"
-version = "0.7.0"
-source = "git+https://github.com/nab-os/stelly-mix?tag=v0.7.0#1cb590204ab20cbd6d220b64dd0ca1f251ff4f2c"
+version = "0.8.0"
+source = "git+https://github.com/nab-os/stelly-mix?tag=v0.8.0#3c4865c381f28b04a49e94e2f8b6a6c6c2b9e4a6"
 dependencies = [
  "anyhow",
  "argh",

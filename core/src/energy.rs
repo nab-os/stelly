@@ -16,6 +16,7 @@
 
 use crate::api::Shape;
 use crate::db::Catalog;
+use crate::session::Steer;
 use crate::space::Space;
 
 /// The weights: CLAP's energy axis, loudness, groove, tempo.
@@ -166,6 +167,27 @@ pub fn targets(shape: Shape, count: usize) -> Vec<f32> {
         .collect()
 }
 
+/// The energy aimed at on each of the `count` steps after one at `start`,
+/// from step 1: `start` moved 0.1 further per step down for calmer or up for
+/// more, kept within 0.02 to 0.98, or `start` itself for hold.
+pub fn steered_targets(start: f32, steer: Steer, count: usize) -> Vec<f32> {
+    (1..=count)
+        .map(|k| {
+            let moved = match steer {
+                Steer::Calmer => start - STEER_STEP * k as f32,
+                Steer::Hold => start,
+                Steer::More => start + STEER_STEP * k as f32,
+            };
+            moved.clamp(STEER_LOW, STEER_HIGH)
+        })
+        .collect()
+}
+
+/// How far a steered walk moves its aim on each track.
+pub const STEER_STEP: f32 = 0.1;
+const STEER_LOW: f32 = 0.02;
+const STEER_HIGH: f32 = 0.98;
+
 /// The energy aimed at `t` of the way along, 0 to 1.
 ///
 /// The second climb goes higher than the first, and the cool-down between
@@ -195,6 +217,21 @@ pub fn target(shape: Shape, t: f32) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steered_targets_climb_fall_or_hold_and_stay_in_range() {
+        use crate::session::Steer;
+        let near = |got: Vec<f32>, want: &[f32]| {
+            assert_eq!(got.len(), want.len());
+            assert!(got.iter().zip(want).all(|(a, b)| (a - b).abs() < 1e-5), "{got:?} against {want:?}");
+        };
+        near(steered_targets(0.5, Steer::More, 3), &[0.6, 0.7, 0.8]);
+        near(steered_targets(0.5, Steer::Calmer, 3), &[0.4, 0.3, 0.2]);
+        near(steered_targets(0.5, Steer::Hold, 3), &[0.5; 3]);
+        near(steered_targets(0.9, Steer::More, 3), &[0.98; 3]);
+        near(steered_targets(0.1, Steer::Calmer, 3), &[0.02; 3]);
+        assert!(steered_targets(0.5, Steer::More, 0).is_empty());
+    }
 
     #[test]
     fn percentiles_rank_and_share_ties() {

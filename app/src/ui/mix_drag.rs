@@ -1,9 +1,8 @@
 //! Dragging a track onto the queue, from any list of tracks: search results,
-//! album and playlist pages, favourites, the DJ view's shelf of candidates,
-//! the track page. While it is dragged, every gap still to come in the
-//! queue, and in the DJ view's timeline when it is showing, shows whether
-//! the track would mix in there: a marker, green, amber
-//! or red, with the score of the way in from the row before and the way out
+//! album and playlist pages, favourites, the track page; or onto Prep's
+//! night, see `prep::timeline`, which weighs the set's gaps itself. While it is
+//! dragged, every gap still to come in the queue shows whether the track
+//! would mix in there: a marker, green, amber or red, with the score of the way in from the row before and the way out
 //! into the row after as one, see `bridges::combined` on the server. Let go
 //! on a gap, it goes in there: into a mix by those ways when the row before
 //! is a track of one, see `mix_edit::drop_at`, else as a plain row, which
@@ -19,7 +18,8 @@ use super::library::Library;
 use super::mix_edit::drop_at;
 use super::generate::Generator;
 use super::menu::MenuTarget;
-use super::mix_next::score_class;
+use super::mix_next::{level_class, level_words};
+use stelly_core::mixing::level_of_score;
 use super::player::Player;
 use super::Blocklist;
 use crate::api::{MixBridge, MixSpot};
@@ -70,6 +70,11 @@ pub struct Marker {
     pub hint: String,
 }
 
+/// A score in words.
+fn said(score: f64) -> &'static str {
+    level_words(level_of_score(score))
+}
+
 /// The marker for gap `spot` while `drag` is dragged; `in_mix` when the row
 /// before it is a track of a mix, where only a track that mixes goes in.
 pub fn marker(drag: &Drag, spot: MixSpot, in_mix: bool) -> Marker {
@@ -86,18 +91,18 @@ pub fn marker(drag: &Drag, spot: MixSpot, in_mix: bool) -> Marker {
     };
     match fit.filter(|fit| fit.fits(spot.from.is_some(), spot.to.is_some())) {
         Some(fit) => {
-            let class = match score_class(fit.score) {
+            let class = match level_class(level_of_score(fit.score)) {
                 "high" => "good",
                 "mid" => "fair",
                 _ => "poor",
             };
             let hint = match (&fit.into, &fit.out) {
-                (Some(into), Some(out)) => format!("mixes in at {:.2} and out at {:.2}, {:.2} as one", into.score, out.score, fit.score),
-                (Some(into), None) => format!("mixes in at {:.2}", into.score),
-                (None, Some(out)) => format!("mixes out at {:.2}", out.score),
+                (Some(into), Some(out)) => format!("mixes in {} and out {}, {} as one", said(into.score), said(out.score), said(fit.score)),
+                (Some(into), None) => format!("mixes in {}", said(into.score)),
+                (None, Some(out)) => format!("mixes out {}", said(out.score)),
                 (None, None) => String::new(),
             };
-            Marker { class, label: format!("{:.2}", fit.score), hint }
+            Marker { class, label: said(fit.score).to_string(), hint }
         }
         None if in_mix => made("none", "no mix", "does not mix in here: it cannot go into the mix"),
         None => made("none", "cut", "does not mix in or out here: it goes in cut"),
@@ -184,6 +189,8 @@ pub fn use_mix_drag() {
                 Some("start") => {
                     let (id, menu) = track_of(&message);
                     let (Some(track_id), track) = known_track(library, &blocklist, id, menu.as_ref()) else { continue };
+                    // A crate's track may be none the space holds.
+                    let track = track.or_else(|| player.crate_tracks.peek().iter().find(|kept| kept.id == track_id).cloned());
                     let next = *count.peek() + 1;
                     count.set(next);
                     let in_dj = *library.view.peek() == super::library::View::Dj;
@@ -192,6 +199,11 @@ pub fn use_mix_drag() {
                 Some("drop") => {
                     let Some(at) = message.get("at").and_then(|v| v.as_u64()) else { continue };
                     let Some(drag) = DRAG.write().take() else { continue };
+                    // Let go on Prep's night: into the set, not the queue.
+                    if message.get("prep").and_then(|v| v.as_bool()) == Some(true) {
+                        *super::prep::DROPPED.write() = Some((drag.track_id, at as usize));
+                        continue;
+                    }
                     dropped(player, generator, drag, at as usize);
                 }
                 Some("cancel") => {
@@ -302,7 +314,7 @@ mod tests {
         let known = drag(Fits::Known(fits));
         let class = |from, to, in_mix| marker(&known, spot(from, to), in_mix).class;
         assert_eq!(class(1, Some(2), false), "good");
-        assert_eq!(marker(&known, spot(1, Some(2)), false).label, "0.63");
+        assert_eq!(marker(&known, spot(1, Some(2)), false).label, "smooth");
         assert_eq!(class(2, Some(3), false), "fair");
         assert_eq!(class(3, Some(4), false), "poor");
         // Into 5 it does not mix out: cut, or refused in a mix.

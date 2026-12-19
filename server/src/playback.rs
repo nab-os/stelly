@@ -69,6 +69,10 @@ struct Inner {
     kept: bool,
     /// A mixed queue's mixer is running for this session, see `mixer`.
     mixed: bool,
+    /// Auto's keeper is running for this session, see `auto`.
+    auto: bool,
+    /// Steer's keeper is running for this session, see `steer`.
+    steered: bool,
 }
 
 impl Inner {
@@ -183,7 +187,11 @@ impl Playback {
     /// Apply `op`, telling the tracker what it did to the listen.
     fn apply(&self, inner: &mut Inner, op: Op, queue_version: u64, from: i64) -> Result<(), Stale> {
         let before = Moment::of(&inner.clocked);
-        let watched = self.listens.as_ref().map(|_| op.clone());
+        // An edit sent with its undo is the edit, to the tracker too.
+        let watched = self.listens.as_ref().map(|_| match &op {
+            Op::Edit { edit, .. } => (**edit).clone(),
+            op => op.clone(),
+        });
         inner.clocked.apply(op, queue_version, from)?;
         if let (Some(op), Some(listens)) = (watched, &self.listens) {
             let after = Moment::of(&inner.clocked);
@@ -219,13 +227,55 @@ impl Playback {
         self.inner.lock().unwrap().mixed = false;
     }
 
-    /// Lay a mixed queue's runs and cuts over it, see `Op::Mixing`, as laid
-    /// out from the queue at `queue_version` playing row `index`. Refused
+    /// Become this session's Auto keeper, unless one already is.
+    pub fn claim_auto(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.auto, true)
+    }
+
+    pub fn release_auto(&self) {
+        self.inner.lock().unwrap().auto = false;
+    }
+
+    /// Become this session's Steer keeper, unless one already is.
+    pub fn claim_steer(&self) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        !std::mem::replace(&mut inner.steered, true)
+    }
+
+    pub fn release_steer(&self) {
+        self.inner.lock().unwrap().steered = false;
+    }
+
+    /// Record that steering `steer` has got as far as track `to`, see
+    /// `Op::Steered`, unless another steer is lit by now. Not an edit:
+    /// nothing to undo.
+    pub fn steered(&self, steer: stelly_core::session::Steer, to: i64) {
+        let mut inner = self.inner.lock().unwrap();
+        let before = inner.clocked.session.queue_version;
+        if inner.clocked.session.steer != Some(steer) {
+            return;
+        }
+        if self.apply(&mut inner, Op::Steered { to }, before, 0).is_ok() {
+            self.publish(&mut inner);
+        }
+    }
+
+    /// Lay a mixed queue's runs, its cuts and why, and the tracks whose pick
+    /// is set aside over it, see `Op::Mixing`, as laid out from the queue at
+    /// `queue_version` playing row `index`. Refused
     /// when the queue or the row playing has moved since, or when a run
     /// would change the way out of a track the stream it carries on is
     /// already at or past, which the player could not hand over from without
     /// a cut, see `MixSegment::open_from`. Whether it holds now.
-    pub fn mix(&self, queue_version: u64, index: usize, runs: Vec<stelly_core::session::MixRun>, cuts: Vec<i64>) -> bool {
+    pub fn mix(
+        &self,
+        queue_version: u64,
+        index: usize,
+        runs: Vec<stelly_core::session::MixRun>,
+        why: Vec<(i64, stelly_core::mixing::CutWhy)>,
+        unfit: Vec<i64>,
+    ) -> bool {
         use stelly_core::session::anchor_of;
         let mut inner = self.inner.lock().unwrap();
         let session = inner.clocked.snapshot();
@@ -241,10 +291,14 @@ impl Playback {
                 return false;
             }
         }
-        if session.mixing == runs && session.cuts == cuts {
+        let cuts: Vec<i64> = why.iter().map(|(track, _)| *track).collect();
+        // The same layout again is still said to be for this queue, see
+        // `Session::laid_for`.
+        let same = session.mixing == runs && session.cuts == cuts && session.cut_why == why && session.unfit == unfit;
+        if same && session.laid_for == queue_version {
             return true;
         }
-        if self.apply(&mut inner, Op::Mixing { runs, cuts }, queue_version, 0).is_err() {
+        if self.apply(&mut inner, Op::Mixing { runs, cuts, why, unfit }, queue_version, 0).is_err() {
             return false;
         }
         self.publish(&mut inner);
@@ -259,6 +313,34 @@ impl Playback {
         let before = inner.clocked.session.queue_version;
         // No device made it: the server's own, `0`, is never one's id.
         if self.apply(&mut inner, Op::Carry { tracks, kind }, before, 0).is_err() {
+            return false;
+        }
+        let changed = inner.clocked.session.queue_version != before;
+        self.publish(&mut inner);
+        changed
+    }
+
+    /// Make an edit of the server's own, as a keeper does: undone like a
+    /// listener's, under `label`, see `undo_of`. `queue_version` is the one
+    /// the edit was worked out against. Whether the queue changed: not when it
+    /// is stale, or the edit would change nothing.
+    pub fn edit(&self, op: Op, label: String, queue_version: u64) -> bool {
+        self.edit_if(op, label, queue_version, |_| true)
+    }
+
+    /// `edit`, made only when `still` holds of the session as it is when the
+    /// edit lands: a keeper's check that what it worked the edit out for
+    /// still stands, the track playing not having moved on, say, which
+    /// leaves `queue_version` as it was.
+    pub fn edit_if(&self, op: Op, label: String, queue_version: u64, still: impl FnOnce(&Session) -> bool) -> bool {
+        let mut inner = self.inner.lock().unwrap();
+        let session = inner.clocked.snapshot();
+        if !still(&session) {
+            return false;
+        }
+        let Some(undo) = stelly_core::mix_edit::undo_of(&session, &op, label) else { return false };
+        let before = session.queue_version;
+        if self.apply(&mut inner, Op::Edit { edit: Box::new(op), undo }, queue_version, 0).is_err() {
             return false;
         }
         let changed = inner.clocked.session.queue_version != before;
@@ -443,6 +525,56 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_server_edit_is_undone_first_and_says_so() {
+        let playback = Playback::new();
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        command(&playback, Op::Pause);
+        // A device's edit, undoable, then the server's.
+        let remove = |at| Op::Remove { at };
+        let version = playback.snapshot().queue_version;
+        let undo = stelly_core::mix_edit::undo_of(&playback.snapshot(), &remove(4), "drop 4".into()).unwrap();
+        playback.command(&device(1), Command { queue_version: version, op: Op::Edit { edit: Box::new(remove(4)), undo } }).unwrap();
+        let version = playback.snapshot().queue_version;
+        assert!(playback.edit(remove(2), "Auto replaced 2".into(), version));
+        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced 2"));
+        let ids = |playback: &Playback| playback.snapshot().queue.iter().map(|track| track.id).collect::<Vec<_>>();
+        assert_eq!(ids(&playback), vec![0, 1, 3, 5]);
+        command(&playback, Op::Undo);
+        assert_eq!(ids(&playback), vec![0, 1, 2, 3, 5]);
+        assert_eq!(playback.snapshot().undo_top.as_deref(), Some("drop 4"));
+    }
+
+    #[tokio::test]
+    async fn a_server_edit_whose_check_fails_changes_nothing() {
+        let playback = Playback::new();
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        let before = playback.snapshot();
+        assert!(!playback.edit_if(Op::Remove { at: 4 }, "drop 4".into(), before.queue_version, |now| now.index == 1));
+        assert_eq!((playback.snapshot().queue, playback.snapshot().undo_len), (before.queue.clone(), 0));
+        assert!(playback.edit_if(Op::Remove { at: 4 }, "drop 4".into(), before.queue_version, |now| now.index == 0));
+        assert_eq!(playback.snapshot().queue.len(), 5);
+    }
+
+    #[tokio::test]
+    async fn a_stale_server_edit_changes_nothing() {
+        let playback = Playback::new();
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        let stale = playback.snapshot().queue_version;
+        command(&playback, Op::Remove { at: 5 });
+        let before = playback.snapshot();
+        assert!(!playback.edit(Op::Remove { at: 2 }, "Auto replaced 2".into(), stale));
+        let same = |playback: &Playback| {
+            let now = playback.snapshot();
+            (now.queue_version, now.queue, now.undo_len)
+        };
+        let kept = (before.queue_version, before.queue.clone(), before.undo_len);
+        assert_eq!(same(&playback), kept);
+        // An edit that would change nothing is not applied either.
+        assert!(!playback.edit(Op::Remove { at: 0 }, "drop 0".into(), before.queue_version));
+        assert_eq!(same(&playback), kept);
+    }
+
+    #[tokio::test]
     async fn the_session_tells_each_listen_as_it_ends() {
         let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
         let sessions = Sessions::recording(listens);
@@ -505,6 +637,30 @@ mod tests {
             assert_eq!(published.update(1, sent, false), old);
             sent = Some(published.queue_version());
         }
+    }
+
+    #[tokio::test]
+    async fn the_devices_hear_what_an_undo_would_undo_not_how() {
+        use stelly_core::session::Undo;
+        let playback = Playback::new();
+        let (mut receiver, _listening) = playback.connect(&device(1));
+        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let back = vec![Op::Place { track: tracks(3..4).remove(0), at: 3, replace: false }];
+        let undo = Undo { label: "drop three".into(), ops: back, expect: vec![(3, 4)] };
+        command(&playback, Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo });
+        let published = receiver.borrow_and_update().clone();
+        let json: serde_json::Value = serde_json::from_str(&published.update(1, None, true)).unwrap();
+        let session = &json["session"];
+        assert!(session.get("undo").is_none(), "the entries stay on the server");
+        assert_eq!((session["undo_top"].as_str(), session["undo_len"].as_u64()), (Some("drop three"), Some(1)));
+        // Asked whole, the same.
+        let whole = serde_json::to_value(playback.snapshot()).unwrap();
+        assert!(whole.get("undo").is_none() && whole["undo_top"] == "drop three");
+        // The server undoes it from the entries it kept.
+        command(&playback, Op::Undo);
+        let snapshot = playback.snapshot();
+        assert_eq!(snapshot.queue.len(), 5);
+        assert_eq!((snapshot.undo_top, snapshot.undo_len), (None, 0));
     }
 
     #[tokio::test]

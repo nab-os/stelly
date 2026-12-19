@@ -16,6 +16,11 @@
 //! something else cannot be joined onto, its last track having played by
 //! the time the queue reaches the end, so a new mix starts after the queue's
 //! last track instead, planned on from it.
+//!
+//! While a started set's curve leads, see `Session::curve_energy`, a list
+//! generated to carry the queue on, a mix's when it cannot be planned on
+//! among them, holds the energy the curve asks for where the new tracks
+//! will play; a lit steer leads instead. A mix still goes on mixing first.
 
 use crate::playback::Playback;
 use crate::routes::{generate_for, on_space, plan_set, render_plan};
@@ -26,7 +31,7 @@ use std::future::Future;
 use stelly_core::api::{GenerateRequest, MixPlan, MixRender, MixSetRequest, Recipe};
 use stelly_core::catalogue::RemoteTrack;
 use stelly_core::mix_edit::{extended, first_change, started_after};
-use stelly_core::session::{Carry, GroupKind, MixSegment, Onward, Session};
+use stelly_core::session::{Carry, GroupKind, MixSegment, Onward, Session, Steer};
 
 /// How many tracks each new segment holds, as many as the app asks for by
 /// default.
@@ -54,6 +59,10 @@ pub(crate) trait Hands: Sync {
     fn render(&self, plan: MixPlan, at: Option<f64>) -> impl Future<Output = Result<MixRender, String>> + Send;
     /// Rows for the tracks the space holds of these.
     fn rows(&self, ids: Vec<i64>) -> impl Future<Output = Vec<RemoteTrack>> + Send;
+    /// Unix seconds now, the clock a set's curve is read by.
+    fn now(&self) -> i64 {
+        crate::likes::now()
+    }
 }
 
 /// The server's own hands, for one listener.
@@ -152,9 +161,17 @@ async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, on
         Some(Err(why)) => eprintln!("endless: carrying a mix on from track {} failed, radio instead: {why}", onward.from),
         None => {}
     }
-    let recipe = match onward.carry {
-        Carry::Generate(recipe) => recipe,
-        _ => Recipe::Radio { seed: onward.from },
+    // The set's curve where the queue now ends, which is where the new
+    // tracks start.
+    let ends_in = session.row_starts(session.position).last().copied().unwrap_or(0.0);
+    let curve = session.curve_energy(hands.now(), ends_in);
+    let recipe = match (session.steer, curve, onward.carry) {
+        // Steered, what is generated goes on the same way, from the last track.
+        (Some(steer), _, _) => Recipe::Steer { seed: onward.from, steer, from_energy: None },
+        // A set's curve, held at the energy it asks for.
+        (None, Some(energy), _) => Recipe::Steer { seed: onward.from, steer: Steer::Hold, from_energy: Some(energy) },
+        (None, None, Carry::Generate(recipe)) => recipe,
+        (None, None, _) => Recipe::Radio { seed: onward.from },
     };
     let tracks = hands
         .generate(GenerateRequest {
@@ -253,7 +270,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
     use stelly_core::api::{MixCue, MixWay};
-    use stelly_core::session::{Command, Op};
+    use stelly_core::session::{Command, Op, Steer};
 
     fn track(id: i64) -> RemoteTrack {
         RemoteTrack { id, title: format!("t{id}"), artist: "a".into(), ..Default::default() }
@@ -333,6 +350,8 @@ mod tests {
     /// out by `rendered`.
     #[derive(Default)]
     struct Fake {
+        /// The clock, when the test sets it.
+        now: Option<i64>,
         empty: bool,
         sets: HashMap<i64, Vec<i64>>,
         generated: Mutex<Vec<GenerateRequest>>,
@@ -366,6 +385,10 @@ mod tests {
         async fn rows(&self, ids: Vec<i64>) -> Vec<RemoteTrack> {
             ids.into_iter().map(track).collect()
         }
+
+        fn now(&self) -> i64 {
+            self.now.unwrap_or_else(crate::likes::now)
+        }
     }
 
     /// Turn the queue endless and keep it with `fake`, for long enough to
@@ -398,6 +421,31 @@ mod tests {
             group: Some(GroupKind::Generated { recipe: Recipe::Radio { seed: 1 } }),
         });
         playback
+    }
+
+    #[tokio::test]
+    async fn an_endless_queue_on_steer_asks_for_a_steered_list() {
+        let playback = queued(4);
+        send(&playback, Op::Steer { steer: Some(Steer::More) });
+        let fake = Arc::new(Fake::default());
+        let keeper = kept(&playback, &fake).await;
+        let asked = fake.generated.lock().unwrap().clone();
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].recipe, Recipe::Steer { seed: 4, steer: Steer::More, from_energy: None });
+        assert_eq!(playback.snapshot().queue.len(), 9);
+        stop(&playback, keeper).await;
+    }
+
+    #[tokio::test]
+    async fn without_steer_it_carries_on_as_before() {
+        let playback = queued(4);
+        send(&playback, Op::Steer { steer: Some(Steer::More) });
+        send(&playback, Op::Steer { steer: None });
+        let fake = Arc::new(Fake::default());
+        let keeper = kept(&playback, &fake).await;
+        let asked = fake.generated.lock().unwrap().clone();
+        assert_eq!(asked[0].recipe, Recipe::Radio { seed: 4 });
+        stop(&playback, keeper).await;
     }
 
     #[tokio::test]
@@ -524,6 +572,77 @@ mod tests {
         assert_eq!(fake.planned.lock().unwrap().len(), 1);
         assert_eq!(fake.generated.lock().unwrap()[0].recipe, Recipe::Radio { seed: 12 });
         assert_eq!(playback.snapshot().queue.len(), 8);
+        stop(&playback, keeper).await;
+    }
+
+    /// 23:00 on 2026-12-14, UTC: the start of the slot `started` plays in.
+    const SLOT_START: i64 = 20_801 * 86_400 + 23 * 3600;
+
+    /// A set of tracks 1 and 2, five minutes each, then a mix of 11 into 12,
+    /// started 23:00 to 02:00 on a curve that builds all night, and paused
+    /// at its first track; `slot` false for one with no slot.
+    fn started(slot: bool) -> Arc<Playback> {
+        use stelly_core::session::{Playing, SetPiece};
+        use stelly_core::sets::{Curve, Shape, Slot};
+        let timed = |id: i64| RemoteTrack { duration: Some(300), ..track(id) };
+        let playback = Playback::new();
+        let playing = Playing {
+            id: 3,
+            name: "Friday".into(),
+            slot: slot.then(|| Slot { date: Some("2026-12-14".into()), start: 23 * 60, end: 2 * 60, utc_offset: 0 }),
+            curve: Some(Curve::preset(Shape::BuildAllNight)),
+            ..Playing::default()
+        };
+        let pieces = vec![
+            SetPiece { tracks: vec![timed(1)], kind: None },
+            SetPiece { tracks: vec![timed(2)], kind: None },
+            SetPiece { tracks: vec![timed(11), timed(12)], kind: Some(GroupKind::Mix(mix_of(&[11, 12]))) },
+        ];
+        send(&playback, Op::StartSet { playing, pieces, at: 0, locked: vec![1, 2, 11, 12] });
+        send(&playback, Op::Pause);
+        playback
+    }
+
+    #[tokio::test]
+    async fn endless_follows_the_sets_curve_unless_a_steer_is_lit() {
+        use stelly_core::sets::{Curve, Shape};
+        let curve = Curve::preset(Shape::BuildAllNight);
+        // The queue ends 300 + 300 + 400 seconds on: 1000 seconds before
+        // 00:30, half way through the slot.
+        let now = SLOT_START + 5400 - 1000;
+        // The set ends in a mix: it goes on mixing, joined onto.
+        let playback = started(true);
+        let fake = Arc::new(Fake { now: Some(now), sets: [(12, vec![12, 13, 14])].into(), ..Fake::default() });
+        let keeper = kept(&playback, &fake).await;
+        assert_eq!(fake.planned.lock().unwrap()[0].first, Some(12));
+        let session = playback.snapshot();
+        assert!(matches!(session.group_of(13).unwrap().kind, GroupKind::Mix(_)), "a mix, not a plain list");
+        assert_eq!(session.group_of(13).unwrap().id, session.group_of(11).unwrap().id);
+        stop(&playback, keeper).await;
+
+        // A mix that cannot be planned on goes on as a list held on the
+        // curve.
+        let playback = started(true);
+        let fake = Arc::new(Fake { now: Some(now), ..Fake::default() });
+        let keeper = kept(&playback, &fake).await;
+        let asked = fake.generated.lock().unwrap().clone();
+        assert_eq!(asked[0].recipe, Recipe::Steer { seed: 12, steer: Steer::Hold, from_energy: Some(curve.at(0.5)) });
+        stop(&playback, keeper).await;
+
+        // A lit steer leads instead.
+        let playback = started(true);
+        send(&playback, Op::Steer { steer: Some(Steer::More) });
+        let fake = Arc::new(Fake { now: Some(now), ..Fake::default() });
+        let keeper = kept(&playback, &fake).await;
+        assert_eq!(fake.generated.lock().unwrap()[0].recipe, Recipe::Steer { seed: 12, steer: Steer::More, from_energy: None });
+        stop(&playback, keeper).await;
+
+        // A set with no slot has no curve to follow: the mix carries on.
+        let playback = started(false);
+        let fake = Arc::new(Fake { now: Some(now), sets: [(12, vec![12, 13, 14])].into(), ..Fake::default() });
+        let keeper = kept(&playback, &fake).await;
+        assert_eq!(fake.planned.lock().unwrap()[0].first, Some(12));
+        assert!(fake.generated.lock().unwrap().iter().all(|asked| !matches!(asked.recipe, Recipe::Steer { .. })));
         stop(&playback, keeper).await;
     }
 

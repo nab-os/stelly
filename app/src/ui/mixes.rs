@@ -13,7 +13,8 @@
 use super::dj_export::{DjExport, DjExports};
 use super::generate::{failure, is_stale_plan, Generator};
 use super::library::{Library, Scope, View};
-use super::mix_next::{detail, drops_note, score_class};
+use stelly_core::mixing::level_of_score;
+use super::mix_next::{detail, drops_note, level_class, level_words};
 use super::player::Player;
 use super::{Cover, Provider, Selection};
 use crate::api::{MixBrief, MixPlan, SaveMix, SavedMix, TrackMeta};
@@ -126,7 +127,7 @@ fn default_name(from: &str) -> String {
 }
 
 /// A mix's length, "54 min", or "1 h 12 min" past the hour.
-fn length(seconds: f64) -> String {
+pub(super) fn length(seconds: f64) -> String {
     let minutes = if seconds.is_finite() { (seconds.max(0.0) / 60.0).round() as u64 } else { 0 };
     match minutes {
         0..=59 => format!("{minutes} min"),
@@ -223,9 +224,9 @@ pub fn SaveMixAction(group: u64) -> Element {
 }
 
 /// The chips that go from one part of Library to another, the saved mixes
-/// lit: the same row as the favourites' and playlists'.
+/// or the sets lit: the same row as the favourites' and playlists'.
 #[component]
-fn LibraryChips() -> Element {
+pub(super) fn LibraryChips(#[props(default)] sets: bool) -> Element {
     let library = use_context::<Library>();
     rsx! {
         div { class: "toolbar",
@@ -234,7 +235,8 @@ fn LibraryChips() -> Element {
                     button { class: "chip", onclick: move |_| library.filter(chip), "{label}" }
                 }
                 button { class: "chip", onclick: move |_| library.go(View::Playlists), "playlists" }
-                button { class: "chip active", onclick: move |_| library.go(View::Mixes), "mixes" }
+                button { class: if sets { "chip" } else { "chip active" }, onclick: move |_| library.go(View::Mixes), "mixes" }
+                button { class: if sets { "chip active" } else { "chip" }, onclick: move |_| library.go(View::Sets), "Sets" }
             }
         }
     }
@@ -611,9 +613,9 @@ fn SavedMixRow(index: usize, track_id: i64, track: Option<TrackMeta>, way: Optio
             }
             if let Some(Transition { score, .. }) = way {
                 span {
-                    class: "mix-next-score {score_class(score)}",
-                    title: "how well it mixes in from the one before, from 0 to 1",
-                    "{score:.2}"
+                    class: "mix-next-score {level_class(level_of_score(score))}",
+                    title: "how well it mixes in from the one before",
+                    "{level_words(level_of_score(score))}"
                 }
             }
         }

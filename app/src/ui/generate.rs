@@ -33,7 +33,7 @@ use super::player::{drop_group, queue_section, Player};
 pub use crate::api::Recipe;
 use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
 use crate::catalogue::RemoteTrack;
-use crate::session::{Carry, GroupKind, MixSegment, Session};
+use crate::session::{Carry, GroupKind, MixSegment};
 use std::collections::{HashMap, HashSet};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -133,6 +133,21 @@ pub struct Pending {
     pub doing: String,
     /// The cover of the track it starts from, which its card will show.
     pub image: Option<String>,
+    /// It could not be made: `doing` says why, and the card stays until it
+    /// is dismissed or something else is made, rather than vanishing.
+    pub failed: bool,
+}
+
+impl Pending {
+    /// The card of what could not be made, headed as it was and saying why.
+    pub fn failed_with(self, why: String) -> Self {
+        Pending { doing: why, failed: true, ..self }
+    }
+
+    /// Whether the card stays once the making is over: only a failed one.
+    pub fn stays(pending: Option<&Pending>) -> bool {
+        pending.is_some_and(|pending| pending.failed)
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -293,6 +308,7 @@ impl Generator {
                 what: describe(recipe, super::side::label_for),
                 doing: "finding its tracks…".into(),
                 image: selected.or(from).and_then(super::side::cover_for),
+                failed: false,
             }));
             let mut player = self.player;
             player.queue_open.set(true);
@@ -413,12 +429,7 @@ impl Generator {
     pub fn extend(self, group: u64) {
         let mut generator = self;
         let player = self.player;
-        let session = Session {
-            queue: player.queue.peek().clone(),
-            groups: player.groups.peek().clone(),
-            index: *player.index.peek(),
-            ..Session::default()
-        };
+        let session = player.peek_session();
         let Some(members) = session.groups.iter().find(|g| g.id == group).map(|g| g.tracks.clone()) else {
             return;
         };
@@ -558,9 +569,13 @@ impl Generator {
             what,
             doing: "planning the set…".into(),
             image: super::side::cover_for(seed),
+            failed: false,
         };
+        let card = pending.clone();
         self.land_mix(pending, make_mix(seed, like, count, generator), move |done| {
             if let Err(message) = done {
+                let mut generator = generator;
+                generator.pending.set(Some(card.failed_with(message.clone())));
                 generator.status.set(Some(message));
                 generator.failed.set(true);
             }
@@ -578,6 +593,7 @@ impl Generator {
             what: name,
             doing: "starting the render…".into(),
             image: plan.tracks.first().copied().and_then(super::side::cover_for),
+            failed: false,
         };
         self.land_mix(pending, render_mix(plan, like, self), move |done| then(done.err()));
     }
@@ -607,7 +623,9 @@ impl Generator {
                 Err(err) => done(Err(err)),
             }
             generator.busy.set(false);
-            generator.pending.set(None);
+            if !Pending::stays(generator.pending.peek().as_ref()) {
+                generator.pending.set(None);
+            }
         });
     }
 
@@ -655,7 +673,7 @@ impl Generator {
                 generator.produce(*seed, replace);
             }
             // Made by a newer Stelly, in a mode this one cannot make again.
-            Recipe::Other => {
+            Recipe::Other | Recipe::Steer { .. } => {
                 generator.status.set(Some("made by a newer version of Stelly: update to make it again".into()));
                 generator.failed.set(true);
             }
@@ -853,6 +871,7 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
         Recipe::Artist { name, seed: Some(seed), .. } => format!("{} radio from {}", artist_name(name), label(Some(*seed))),
         Recipe::Artist { name, seed: None, .. } => format!("{} radio", artist_name(name)),
         Recipe::Other => "A list made by a newer version of Stelly".into(),
+        Recipe::Steer { seed, .. } => format!("Steered from {}", label(Some(*seed))),
         Recipe::Path { a, b, even } => format!(
             "Path {} → {}{}",
             label(Some(*a)),
@@ -896,7 +915,22 @@ pub(crate) fn as_remote(meta: &TrackMeta) -> RemoteTrack {
 
 #[cfg(test)]
 mod tests {
-    use super::dedup_by_recording;
+    use super::{dedup_by_recording, Mode, Pending};
+
+    fn making() -> Pending {
+        Pending { mode: Mode::Mix, what: "Mix from Spitfire".into(), doing: "planning the set…".into(), image: None, failed: false }
+    }
+
+    #[test]
+    fn a_failed_mix_keeps_its_card_saying_why() {
+        let failed = making().failed_with("nothing mixes well enough from Spitfire".into());
+        assert!(failed.failed);
+        assert_eq!(failed.what, "Mix from Spitfire", "still headed as it was");
+        assert_eq!(failed.doing, "nothing mixes well enough from Spitfire");
+        assert!(Pending::stays(Some(&failed)), "a failed card stays until dismissed or replaced");
+        assert!(!Pending::stays(Some(&making())), "one that landed goes");
+        assert!(!Pending::stays(None));
+    }
     use crate::api::{Step, TrackMeta};
 
     fn step(track_id: i64, isrc: Option<&str>) -> Step {

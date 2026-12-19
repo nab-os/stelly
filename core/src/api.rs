@@ -451,6 +451,15 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// Energy steered from `seed`: each track a step calmer or higher than
+    /// the last, or level, see `Steer`. `from_energy` is the energy to steer
+    /// from, the seed's own when `None`.
+    Steer {
+        seed: i64,
+        steer: crate::session::Steer,
+        #[serde(default)]
+        from_energy: Option<f32>,
+    },
     /// Radio kept to the listener's favourites, the tracks they like and
     /// every track of an album they like, for when they want what they know.
     /// From `seed`, which need not be one of them, or else from one of their
@@ -629,6 +638,21 @@ pub struct MixSelect {
     pub selection: String,
 }
 
+/// How a transition's two tracks are blended, the words stelly-mix has for
+/// them: the bass handed over at once under a fade, a plain crossfade, or a
+/// cut on the beat.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Blend {
+    BassSwap,
+    Crossfade,
+    Cut,
+    /// A blend this build does not know, from a newer one: the render's own
+    /// choice is used instead.
+    #[serde(other)]
+    Unknown,
+}
+
 /// One way from a mix-analysed track into another, as `/api/mix/next` ranks
 /// them: stelly-mix's `api::Way`, read field for field. Every field has a
 /// default, so a server that adds one or drops one is still read.
@@ -659,6 +683,10 @@ pub struct MixWay {
     pub drop_lands: Option<f64>,
     /// A drop of either track falls inside the mix, where it is lost.
     pub cuts_drop: bool,
+    /// How the two are blended, when the listener chose it; absent for the
+    /// renderer's own choice.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub blend: Option<Blend>,
 }
 
 /// A track that goes between two of a mix's, as `/api/mix/between` ranks
@@ -699,6 +727,27 @@ pub struct MixFitsRequest {
     pub stretch: Option<f64>,
 }
 
+/// What `/api/mix/onward` is asked: how many good ways lead out of each of a
+/// few tracks, at a tempo. At most `MIX_ONWARD_TRACKS` tracks.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixOnwardRequest {
+    pub tracks: Vec<i64>,
+    /// The tempo the ways are judged at, each track's own when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tempo: Option<f64>,
+}
+
+/// The most tracks `/api/mix/onward` is asked about at once.
+pub const MIX_ONWARD_TRACKS: usize = 50;
+
+/// How many tracks a track mixes into well: `None` when it has no mix
+/// analysis.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MixOnward {
+    pub track_id: i64,
+    pub ways: Option<u32>,
+}
+
 /// A spot between two tracks, either side absent at an end.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub struct MixSpot {
@@ -706,12 +755,32 @@ pub struct MixSpot {
     pub to: Option<i64>,
 }
 
-/// A track's tempo and key, for a list of tracks.
+/// A track's tempo, key and energy, for a list of tracks.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct MixBrief {
     pub track_id: i64,
     pub bpm: Option<f64>,
     pub camelot: Option<String>,
+    /// Where its energy sits among the space's tracks, 0 to 1, as a wave
+    /// reads it; none when the space is not built or does not hold it.
+    #[serde(default)]
+    pub energy: Option<f32>,
+}
+
+/// A run of tracks from one to another to plan, as `/api/mix/fill` takes it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct MixFillRequest {
+    pub from: i64,
+    pub to: i64,
+    /// How many tracks go between the two.
+    pub between: usize,
+    /// What the run should sound like.
+    pub like: Option<String>,
+    /// Tracks the run may not use.
+    #[serde(default)]
+    pub avoid: Vec<i64>,
+    /// Largest tempo change from the first track's, percent.
+    pub stretch: f64,
 }
 
 /// What a set is to be, as `/api/mix/set` takes it: stelly-mix's
@@ -729,12 +798,144 @@ pub struct MixSetRequest {
     pub min_transition: f64,
 }
 
+/// How far a set, or a run planned from one track to another, may move the
+/// tempo from its first track's, in percent.
+pub const SET_STRETCH: f64 = 6.0;
+
 impl MixSetRequest {
     /// A set from `first`, sounding like `like` if anything, of about
     /// `minutes`, with stelly-mix's own defaults for the rest.
     pub fn from(first: i64, like: Option<String>, minutes: f64) -> Self {
-        Self { first: Some(first), like, minutes, stretch: 6.0, beam: 8, min_transition: 0.35 }
+        Self { first: Some(first), like, minutes, stretch: SET_STRETCH, beam: 8, min_transition: 0.35 }
     }
+}
+
+/// A saved set as listed under Library, Sets: a line, not the document.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetSummary {
+    pub id: i64,
+    pub name: String,
+    pub slot: Option<crate::sets::Slot>,
+    pub tracks: usize,
+    /// The set's length in seconds, as far as the server knows it.
+    pub seconds: f64,
+    /// Transitions that are risky, a cut among them, leaving out those the
+    /// person marked fine as is.
+    pub risky: usize,
+    /// Risky transitions the person marked fine as is.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub accepted: usize,
+    /// How much of the set is ready to play, 0..1, from its start: what is
+    /// rendered and what plays as plain rows, of the set as it is now: 0
+    /// while it waits for its turn; none for a set with no tracks, or one
+    /// not rendered ahead.
+    pub render: Option<f32>,
+    /// Why a piece of it can't be rendered, when one can't: in a few words
+    /// when it is a track that can't be fetched, said too as `unplayable`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render_failed: Option<String>,
+    /// The set's track that can't be fetched to render, and why, when that
+    /// is why: for the app to name it and offer to swap it. Kept as the
+    /// first of `unplayables` for old apps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unplayable: Option<Unplayable>,
+    /// Every track of the set that can't be fetched to render, and why,
+    /// from every failed run.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unplayables: Vec<Unplayable>,
+    /// Minutes the set falls short of its slot, when it does, as
+    /// `sets::fit` works it out.
+    pub short_by: Option<u32>,
+    /// Minutes the set runs over its slot, when it does, as `sets::fit`
+    /// works it out.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub over_by: Option<u32>,
+    /// How many of the person's tracks are set at a time the slot no longer
+    /// holds, as `sets::outside_the_slot` finds them.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub outside: usize,
+    /// How many of the set's notes are still open, as `sets::open_notes`
+    /// finds them: left to check, so the set is not ready while any is.
+    /// Missing from servers older than it, as none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub open_notes: usize,
+    /// Unix seconds.
+    pub created_at: i64,
+}
+
+fn is_zero(value: &usize) -> bool {
+    *value == 0
+}
+
+/// A track of a set that can't be fetched to render it, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unplayable {
+    pub track: i64,
+    pub why: Unavailable,
+}
+
+/// Why a track can't be fetched.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Unavailable {
+    /// Its provider no longer streams it: delisted, or gone.
+    Gone,
+    /// No music provider that answers has it, which may be for now only:
+    /// one that has it may be down.
+    NoProvider,
+    /// Fetching it failed otherwise, or for a reason this build does not
+    /// know.
+    #[serde(other)]
+    Unknown,
+}
+
+impl Unavailable {
+    /// The reason, said of the track: "«Title» is no longer available".
+    pub fn words(self) -> &'static str {
+        match self {
+            Unavailable::Gone => "is no longer available",
+            Unavailable::NoProvider => "isn't on any music provider right now",
+            Unavailable::Unknown => "can't be fetched",
+        }
+    }
+}
+
+/// How a render's failure to fetch a track starts, before the track's id.
+pub const FETCHING: &str = "fetching track ";
+
+/// The track a render's failure `failed` (as `{:#}` words it) could not
+/// fetch, and why, from what the provider said: none when it failed
+/// otherwise.
+pub fn unplayable(failed: &str) -> Option<Unplayable> {
+    let after = &failed[failed.find(FETCHING)? + FETCHING.len()..];
+    let digits = after.find(|c: char| !c.is_ascii_digit()).unwrap_or(after.len());
+    let track = after[..digits].parse().ok()?;
+    let said = &after[digits..];
+    let why = if said.contains("no music provider that is answering has") {
+        Unavailable::NoProvider
+    } else if ["not streamable", "delisted", "HTTP 404", "provider 404"].iter().any(|words| said.contains(words)) {
+        Unavailable::Gone
+    } else {
+        Unavailable::Unknown
+    };
+    Some(Unplayable { track, why })
+}
+
+/// A new set: its name, and optionally the slot and the shape of its curve.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct NewSet {
+    pub name: String,
+    pub slot: Option<crate::sets::Slot>,
+    pub shape: crate::sets::Shape,
+}
+
+/// One edit asked of a set, made against the revision the asker last saw.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetEditRequest {
+    pub revision: u64,
+    pub edit: crate::sets::SetEdit,
 }
 
 /// A set planned by `/api/mix/set`: its tracks in order, and the way from
@@ -804,6 +1005,34 @@ pub struct MixRender {
     /// plays.
     pub failed: Option<String>,
     pub tracks: Vec<MixCue>,
+}
+
+/// One run of a set as the server renders it, by the set's clock.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetRun {
+    pub tracks: Vec<i64>,
+    /// Each of its tracks' start, set seconds, as `sets::starts`.
+    pub starts: Vec<f64>,
+    pub from: f64,
+    pub to: f64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub key: Option<String>,
+    /// Its render on the server, stream and cues, when there is one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub render: Option<MixRender>,
+    /// Why the keeper can't render it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub failed: Option<String>,
+}
+
+/// A set's runs, as `/api/sets/{id}/renders` answers for the set's
+/// revision.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetRenders {
+    pub revision: u64,
+    pub runs: Vec<SetRun>,
 }
 
 /// A mix someone kept, as `/api/mixes` lists them. What is kept is the plan,
@@ -1004,11 +1233,77 @@ pub struct PairingGrant {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct ApiError {
     pub message: String,
+    /// Which refusal it is, for the few a client tells apart from the rest
+    /// of a status's: `NO_WAY`. Absent from the others, and from servers
+    /// older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<String>,
+}
+
+/// The code of `/api/mix/fill`'s refusal when there is no run from the one
+/// track to the other, see `ApiError::code`.
+pub const NO_WAY: &str = "no-way";
+
+/// What a draft or the vibe endpoint says when the server can't hear a vibe.
+pub const VIBE_UNAVAILABLE: &str = "vibe not available on this server";
+
+/// How close tracks sound to a set's vibe, 0 to 1, by track id; a track
+/// with no CLAP vector is left out. `said` is why there is none, if so.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct SetVibe {
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    pub closeness: HashMap<i64, f32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub said: Option<String>,
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sets_vibe_reads_by_track_and_says_when_it_cant() {
+        let vibe: SetVibe = serde_json::from_str(r#"{"closeness":{"7":0.8,"9":0.1}}"#).unwrap();
+        assert_eq!((vibe.closeness.get(&7), vibe.said), (Some(&0.8), None));
+        let json = serde_json::to_value(SetVibe { said: Some(VIBE_UNAVAILABLE.into()), ..SetVibe::default() }).unwrap();
+        assert_eq!(json, serde_json::json!({"said": "vibe not available on this server"}));
+    }
+
+    /// A set's track that can't be fetched is said apart from the render's
+    /// failure, which old apps read as they did; a reason this build does
+    /// not know reads as unknown.
+    #[test]
+    fn an_unplayable_track_is_a_field_of_its_own() {
+        let summary = SetSummary {
+            render_failed: Some("track 7 is no longer available".into()),
+            unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }),
+            ..SetSummary::default()
+        };
+        let json = serde_json::to_value(&summary).unwrap();
+        assert_eq!(json["render_failed"], "track 7 is no longer available");
+        assert_eq!(json["unplayable"], serde_json::json!({ "track": 7, "why": "gone" }));
+        assert_eq!(serde_json::from_value::<SetSummary>(json).unwrap(), summary);
+        let old: SetSummary = serde_json::from_str(r#"{"id":1,"render_failed":"no"}"#).unwrap();
+        assert_eq!(old.unplayable, None);
+        let unknown: Unplayable = serde_json::from_str(r#"{"track":7,"why":"melted"}"#).unwrap();
+        assert_eq!(unknown.why, Unavailable::Unknown);
+        assert_eq!(Unavailable::Gone.words(), "is no longer available");
+        assert_eq!(Unavailable::NoProvider.words(), "isn't on any music provider right now");
+        assert_eq!(Unavailable::Unknown.words(), "can't be fetched");
+        assert!(serde_json::to_value(SetSummary::default()).unwrap().get("unplayable").is_none());
+    }
+
+    /// A summary from a server that predates the checklist reads with none
+    /// of its new fields, and a summary with nothing new to say writes none.
+    #[test]
+    fn a_summary_from_an_old_server_reads_with_nothing_new() {
+        let old: SetSummary = serde_json::from_str(r#"{"id":1,"risky":2,"unplayable":{"track":7,"why":"gone"}}"#).unwrap();
+        assert_eq!((old.over_by, old.unplayables.clone(), old.accepted), (None, vec![], 0));
+        let json = serde_json::to_value(SetSummary::default()).unwrap();
+        assert!(json.get("over_by").is_none() && json.get("unplayables").is_none());
+        assert!(json.get("accepted").is_none());
+    }
 
     #[test]
     fn a_plan_is_cut_with_its_ways() {

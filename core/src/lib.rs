@@ -4,13 +4,16 @@
 
 pub mod api;
 pub mod catalogue;
+pub mod checklist;
 pub mod export;
+pub mod listen;
 pub mod logbuffer;
 pub mod mix_edit;
 pub mod mixing;
 pub mod recording;
 pub mod phrases;
 pub mod session;
+pub mod sets;
 pub mod vectors;
 
 #[cfg(feature = "engine")]

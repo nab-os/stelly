@@ -12,13 +12,13 @@
 //! since gone.
 
 use super::generate::{Generator, Mode, PathEnd};
-use super::mix_edit::{add_to_mix, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
+use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list,
-    Player,
+    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, to_crate, toggle_pin,
+    uncrate, Player,
 };
-use crate::session::GroupKind;
+use crate::session::{GroupKind, Session};
 use super::{glimpse, open_remote_track, space_track, Blocklist, LocalIds, MapView, Selection};
 use crate::api::Target;
 use crate::backend::backend;
@@ -251,6 +251,10 @@ fn ShelfTrackItems(index: usize) -> Element {
                 menu.set(None);
             },
             "Add to queue"
+        }
+        CrateItem { track: track.clone() }
+        if in_space {
+            super::sets::AddToSet { track_id: track.id }
         }
         // A click on the row plays it, so the page is reached from here.
         button {
@@ -495,7 +499,11 @@ fn QueueItems(index: usize) -> Element {
     let segment = player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).map_or(0, |group| group.id);
     let can_add = mix.is_none() && index > current && has_mix(player);
     let replaceable = mix.and_then(|_| replaceable(player, index));
+    // A pinned row is neither dropped nor replaced, see `Session::pins`.
+    let pinned = player.pins.read().contains(&track.id);
     let insertable = mix.and_then(|_| insertable(player, index));
+    // From a pinned row, or the track playing, to the next pin.
+    let fill_to = fillable(player, index);
 
     rsx! {
         div { class: "menu-head",
@@ -543,6 +551,20 @@ fn QueueItems(index: usize) -> Element {
             },
             "Move down"
         }
+        if index > current || pinned {
+            button {
+                class: "menu-item",
+                title: if pinned { "let edits drop or replace it again" } else { "keep it where it is: an edit never drops or replaces it, and a replan before it arrives at it" },
+                onclick: {
+                    let track = track.clone();
+                    move |_| {
+                        toggle_pin(player, &track);
+                        menu.set(None);
+                    }
+                },
+                if pinned { "Unpin" } else { "Pin" }
+            }
+        }
 
         if let Some(group) = mix.filter(|_| index >= current) {
             div { class: "menu-rule" }
@@ -580,13 +602,28 @@ fn QueueItems(index: usize) -> Element {
                 },
                 "Replan the rest from here"
             }
+            if let Some(to) = fill_to {
+                button {
+                    class: "menu-item",
+                    title: "plan the tracks between this one and the next pin anew, to arrive at the pin",
+                    onclick: move |_| {
+                        menu.set(None);
+                        spawn(async move {
+                            if let Err(message) = fill_between(player, index, to).await {
+                                super::dj_ways::tell(Some(generator), group, message);
+                            }
+                        });
+                    },
+                    "Fill from here to the next pin"
+                }
+            }
         }
         // Outside a mix, a track picked for this row's place or the gap
         // below it, see `mix_pick`: what hovering the row offers with a
         // pointer.
         if mix.is_none() && index >= current {
             div { class: "menu-rule" }
-            if index > current {
+            if index > current && !pinned {
                 button {
                     class: "menu-item",
                     title: "pick a track to put here in its place, the best to mix there first",
@@ -629,15 +666,20 @@ fn QueueItems(index: usize) -> Element {
             }
         }
 
+        // A played row that does not come again, to play again later.
+        CrateItem { track: track.clone() }
+
         div { class: "menu-rule" }
-        button {
-            class: "menu-item danger",
-            onclick: move |_| {
-                // Out of its mix, mixed across, when it is one's.
-                remove_row(player, generator, index);
-                menu.set(None);
-            },
-            if mix.is_some() && index > current { "Drop from the mix" } else { "Remove from queue" }
+        if !pinned {
+            button {
+                class: "menu-item danger",
+                onclick: move |_| {
+                    // Out of its mix, mixed across, when it is one's.
+                    remove_row(player, generator, index);
+                    menu.set(None);
+                },
+                if mix.is_some() && index > current { "Drop from the mix" } else { "Remove from queue" }
+            }
         }
         button {
             class: "menu-item danger",
@@ -646,6 +688,46 @@ fn QueueItems(index: usize) -> Element {
                 menu.set(None);
             },
             "Clear the queue"
+        }
+    }
+}
+
+/// What the crate item offers for track `id` in `session`: `Some(true)` to
+/// take it out when it is kept, `Some(false)` to put it in, `None` when the
+/// queue holds it, played, playing or to come, which the crate refuses, see
+/// `Session::crate_tracks`.
+fn crate_offer(session: &Session, id: i64) -> Option<bool> {
+    if session.crate_tracks.iter().any(|kept| kept.id == id) {
+        return Some(true);
+    }
+    (!session.holds(id)).then_some(false)
+}
+
+/// Put a track in the crate, to play at some point, or take it out when it
+/// is in it, see `Session::crate_tracks`. Nothing for a track the queue
+/// holds.
+#[component]
+fn CrateItem(track: RemoteTrack) -> Element {
+    let player = use_context::<Player>();
+    let mut menu = use_context::<ContextMenu>().0;
+    let id = track.id;
+    let session = Session { queue: player.queue.read().clone(), crate_tracks: player.crate_tracks.read().clone(), ..Session::default() };
+    let Some(kept) = crate_offer(&session, id) else {
+        return rsx! {};
+    };
+    rsx! {
+        button {
+            class: "menu-item",
+            title: if kept { "take it out of the DJ view's crate" } else { "keep it in the DJ view's crate, to play at some point" },
+            onclick: move |_| {
+                if kept {
+                    uncrate(player, id);
+                } else {
+                    to_crate(player, track.clone());
+                }
+                menu.set(None);
+            },
+            if kept { "Out of the crate" } else { "To the crate" }
         }
     }
 }
@@ -849,6 +931,8 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             },
             "Add to queue"
         }
+        CrateItem { track: track.clone() }
+        super::sets::AddToSet { track_id }
 
         // The navigation verbs. These used to fire on their own the moment
         // anything was selected, which is why they are spelled out here:
@@ -860,7 +944,24 @@ fn SpaceTrackItems(track_id: i64) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::MenuTarget;
+    use super::{crate_offer, MenuTarget};
+    use crate::catalogue::RemoteTrack;
+    use crate::session::Session;
+
+    #[test]
+    fn the_crate_is_offered_for_a_track_the_queue_does_not_hold() {
+        let track = |id| RemoteTrack { id, ..RemoteTrack::default() };
+        let session = Session { queue: vec![track(1), track(2), track(3)], index: 1, crate_tracks: vec![track(5)], ..Session::default() };
+        // Played, playing or to come: nothing, as the queue holds each track
+        // once and a crated one could never be placed.
+        for id in [1, 2, 3] {
+            assert_eq!(crate_offer(&session, id), None, "{id}");
+        }
+        // Kept already: out of it.
+        assert_eq!(crate_offer(&session, 5), Some(true));
+        // Not in the queue at all: to the crate.
+        assert_eq!(crate_offer(&session, 9), Some(false));
+    }
 
     /// Every variant, because the pair is only useful if it is total: a
     /// variant that fails to parse is a row whose long press does nothing,

@@ -21,11 +21,14 @@
 //! are credentials in flight, so anything further belongs behind a VPN or TLS.
 
 mod auth;
+mod auto;
 mod bridges;
 mod cache;
 mod cli;
 mod crawl;
 mod dedupe;
+mod draft;
+mod drafts;
 mod db;
 mod endless;
 mod export;
@@ -43,10 +46,12 @@ mod playback;
 mod provider;
 mod refs;
 mod render;
+mod set_renders;
 mod routes;
 mod space;
 use stelly_core::schema;
 mod stages;
+mod steer;
 mod text;
 mod tuning;
 
@@ -80,6 +85,8 @@ pub struct AppState {
     pub auth: Arc<AuthStore>,
     /// A queue and an output per user, which their devices share.
     pub playback: Arc<playback::Sessions>,
+    /// The sets being drafted, per account.
+    pub drafts: Arc<drafts::Drafts>,
 }
 
 // ------------------------------------------------------------------ errors
@@ -88,6 +95,7 @@ pub struct AppState {
 pub struct Failure {
     status: StatusCode,
     message: String,
+    code: Option<&'static str>,
 }
 
 impl Failure {
@@ -100,6 +108,7 @@ impl Failure {
         Self {
             status: StatusCode::UNAUTHORIZED,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -107,6 +116,7 @@ impl Failure {
         Self {
             status: StatusCode::FORBIDDEN,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -114,6 +124,15 @@ impl Failure {
         Self {
             status: StatusCode::NOT_FOUND,
             message: message.into(),
+            code: None,
+        }
+    }
+
+    pub fn bad_request(message: impl Into<String>) -> Self {
+        Self {
+            status: StatusCode::BAD_REQUEST,
+            message: message.into(),
+            code: None,
         }
     }
 
@@ -121,6 +140,7 @@ impl Failure {
         Self {
             status: StatusCode::CONFLICT,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -128,6 +148,7 @@ impl Failure {
         Self {
             status: StatusCode::UNPROCESSABLE_ENTITY,
             message: message.into(),
+            code: None,
         }
     }
 
@@ -135,7 +156,14 @@ impl Failure {
         Self {
             status: StatusCode::SERVICE_UNAVAILABLE,
             message: message.into(),
+            code: None,
         }
+    }
+
+    /// The same failure, told apart from others of its status by `code`, see
+    /// `ApiError::code`.
+    pub fn with_code(self, code: &'static str) -> Self {
+        Self { code: Some(code), ..self }
     }
 }
 
@@ -147,6 +175,7 @@ impl From<anyhow::Error> for Failure {
         Self {
             status: StatusCode::INTERNAL_SERVER_ERROR,
             message: format!("{err:#}"),
+            code: None,
         }
     }
 }
@@ -157,6 +186,7 @@ impl IntoResponse for Failure {
             self.status,
             axum::Json(stelly_core::api::ApiError {
                 message: self.message,
+                code: self.code.map(str::to_string),
             }),
         )
             .into_response()
@@ -465,6 +495,7 @@ fn serve(args: Serve, paths: Paths, store: AuthStore) -> Result<()> {
         hub,
         auth: Arc::new(store),
         playback: Arc::new(playback::Sessions::recording(listens)),
+        drafts: Arc::default(),
     };
 
     let runtime = tokio::runtime::Runtime::new()?;
@@ -487,6 +518,7 @@ fn serve(args: Serve, paths: Paths, store: AuthStore) -> Result<()> {
         }
         state.hub.show_mix_finds();
         state.hub.mix().queue_likes();
+        set_renders::start(state.clone());
 
         if !no_lyrics {
             tokio::spawn(state.hub.clone().watch_lyrics());

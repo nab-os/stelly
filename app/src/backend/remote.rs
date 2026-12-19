@@ -5,11 +5,12 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFitsRequest, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixOnward, MixOnwardRequest, MixPlan, MixQueue, MixRender,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetSummary, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
+use stelly_core::sets::SetDoc;
 use crate::catalogue::{Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack, SearchResults};
 use crate::logbuffer::LogBuffer;
 use anyhow::{Context, Result};
@@ -34,6 +35,42 @@ pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
 
+/// A 422: the request was understood and asked for something that cannot be
+/// done, or axum could not read it. Reads as any other refusal, and is kept
+/// apart, with the handler's code for it if it gave one, so that a caller
+/// can tell which it is.
+#[derive(Debug)]
+struct Unprocessable {
+    message: String,
+    code: Option<String>,
+}
+
+impl std::fmt::Display for Unprocessable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message)
+    }
+}
+
+/// Whether `err` is the fill route's own answer that there is no way there
+/// from here, by its code: not any 422, axum's own refusal of a body it
+/// cannot read included.
+fn no_way(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Unprocessable>().is_some_and(|refused| refused.code.as_deref() == Some(crate::api::NO_WAY))
+}
+
+impl std::error::Error for Unprocessable {}
+
+/// What `mix_fill` came back with.
+#[derive(Debug, PartialEq)]
+pub enum Fill {
+    Plan(MixPlan),
+    /// The server found no run from one track to the other within the tempo
+    /// stretch allowed.
+    NoWay,
+    /// Either end has no mix analysis.
+    Unknown,
+}
+
 /// A handler's own 404: the route is there, what it was asked about is not.
 /// It reads as any other refusal, and is kept apart so that a caller can
 /// tell it from one.
@@ -47,6 +84,20 @@ impl std::fmt::Display for NotFound {
 }
 
 impl std::error::Error for NotFound {}
+
+/// An empty 404: no route at all, a server older than this app. Kept apart
+/// from `NotFound` (a handler's own 404, with a body) so that a caller can
+/// tell an old server from a missing thing.
+#[derive(Debug)]
+pub(super) struct NoRoute(String);
+
+impl std::fmt::Display for NoRoute {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoRoute {}
 
 /// How the server took a session command.
 pub enum Sent {
@@ -66,10 +117,10 @@ struct Following {
 }
 
 pub struct Remote {
-    http: reqwest::Client,
+    pub(super) http: reqwest::Client,
     /// No trailing slash.
     base: String,
-    token: String,
+    pub(super) token: String,
     log: Arc<LogBuffer>,
     /// The SSE task and how many views show the log. Open only while one
     /// does: every client holding a socket for its whole life adds up.
@@ -110,21 +161,21 @@ impl Remote {
         &self.token
     }
 
-    fn url(&self, path: &str) -> String {
+    pub(super) fn url(&self, path: &str) -> String {
         format!("{}{}", self.base, path)
     }
 
     /// Turn a non-2xx into the message the server would have logged.
     /// Deliberately not sanitised, a family's server on a private network.
-    async fn check(response: reqwest::Response) -> Result<reqwest::Response> {
+    pub(super) async fn check(response: reqwest::Response) -> Result<reqwest::Response> {
         if response.status().is_success() {
             return Ok(response);
         }
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let message = serde_json::from_str::<ApiError>(&body)
-            .map(|e| e.message)
-            .unwrap_or(body);
+        let (message, code) = serde_json::from_str::<ApiError>(&body)
+            .map(|e| (e.message, e.code))
+            .unwrap_or((body, None));
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorised(format!(
@@ -140,18 +191,23 @@ impl Remote {
         // endpoint this client is asking for existed. Worth saying so, since
         // the client and the server are deployed separately and drift.
         if status == reqwest::StatusCode::NOT_FOUND && message.trim().is_empty() {
-            anyhow::bail!(
+            return Err(NoRoute(
                 "the server does not have this feature yet (404), it is older than this \
                  app; update it to use this"
-            );
+                    .into(),
+            )
+            .into());
         }
         if status == reqwest::StatusCode::NOT_FOUND {
             return Err(NotFound(format!("server returned {status}: {message}")).into());
         }
+        if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
+            return Err(Unprocessable { message: format!("server returned {status}: {message}"), code }.into());
+        }
         anyhow::bail!("server returned {status}: {message}")
     }
 
-    async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
+    pub(super) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {
         self.get_within(path, REQUEST_TIMEOUT).await
     }
 
@@ -162,7 +218,7 @@ impl Remote {
         Ok(serde_json::from_slice(body.as_ref())?)
     }
 
-    async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+    pub(super) async fn post<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
         self.post_within(path, body, REQUEST_TIMEOUT).await
     }
 
@@ -181,7 +237,7 @@ impl Remote {
     /// Send a request and read all of the answer, or say what the server
     /// refused it with. Everything but the session command and the two
     /// streams comes through here, which is where `timings` sees it.
-    async fn exchange(
+    pub(super) async fn exchange(
         &self,
         method: &str,
         path: &str,
@@ -717,11 +773,13 @@ impl Remote {
     /// The tracks that go between `from` and `to` in a mix, the best `limit`
     /// first, leaving out `except`; or, given `only`, how well each of those
     /// goes there, a track with no mix analysis left out. A side may be
-    /// none, for the start or the end of a mix, but not both.
+    /// none, for the start or the end of a mix, but not both. With `tempo`,
+    /// both ways are weighed at it, the tempo of the run they are in.
     pub async fn mix_between(
         &self,
         from: Option<i64>,
         to: Option<i64>,
+        tempo: Option<f64>,
         limit: usize,
         except: &[i64],
         only: Option<&[i64]>,
@@ -737,7 +795,49 @@ impl Remote {
         if let Some(only) = only {
             path.push_str(&format!("&only={}", list(only)));
         }
+        if let Some(tempo) = tempo {
+            path.push_str(&format!("&tempo={tempo}"));
+        }
         self.get(&path).await
+    }
+
+    /// Every way from `from` into `to`, best first, at most `count`: judged
+    /// against `tempo` (the first track's own when none), leaving `from`
+    /// after `after` seconds of it. With `soonest`, the best way out of each
+    /// phrase of `from` instead, the one leaving soonest first. `None` when
+    /// either has no mix analysis.
+    pub async fn mix_ways(&self, from: i64, to: i64, tempo: Option<f64>, after: Option<f64>, soonest: bool, count: usize) -> Result<Option<Vec<MixWay>>> {
+        let mut path = format!("/api/mix/ways?from={from}&to={to}&count={count}");
+        if soonest {
+            path.push_str("&soonest=true");
+        }
+        if let Some(tempo) = tempo {
+            path.push_str(&format!("&tempo={tempo}"));
+        }
+        if let Some(after) = after {
+            path.push_str(&format!("&after={after}"));
+        }
+        match self.get(&path).await {
+            Ok(ways) => Ok(Some(ways)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// A run from `from` to `to` through `between` tracks the server
+    /// chooses, sounding like `like` if anything, leaving out `avoid`, a
+    /// tempo moving at most `stretch` percent. `Unknown` when either end has
+    /// no mix analysis, `NoWay` when there is no way there from here (the
+    /// fill route's 422 with that code). An ask the server finds badly made
+    /// (400), or cannot read at all, is an error with its message.
+    pub async fn mix_fill(&self, from: i64, to: i64, between: usize, like: Option<String>, avoid: Vec<i64>, stretch: f64) -> Result<Fill> {
+        let request = MixFillRequest { from, to, between, like, avoid, stretch };
+        match self.post("/api/mix/fill", &request).await {
+            Ok(plan) => Ok(Fill::Plan(plan)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(Fill::Unknown),
+            Err(err) if no_way(&err) => Ok(Fill::NoWay),
+            Err(err) => Err(err),
+        }
     }
 
     /// How `track_id` would go in at each of `spots`, in their order: its way
@@ -750,6 +850,12 @@ impl Remote {
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
             Err(err) => Err(err),
         }
+    }
+
+    /// How many tracks each of `tracks` mixes into well, at `tempo` or its
+    /// own; `None` for one with no mix analysis.
+    pub async fn mix_onward(&self, tracks: Vec<i64>, tempo: Option<f64>) -> Result<Vec<MixOnward>> {
+        self.post("/api/mix/onward", &MixOnwardRequest { tracks, tempo }).await
     }
 
     /// The mix queue: what waits and why, and the selection last asked for.
@@ -837,6 +943,34 @@ impl Remote {
 
     pub async fn delete_mix(&self, id: i64) -> Result<()> {
         let path = format!("/api/mixes/{id}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// Every set of this account's, old saved mixes among them, the next one
+    /// to be played first.
+    pub async fn sets(&self) -> Result<Vec<SetSummary>> {
+        self.get("/api/sets").await
+    }
+
+    /// One set, its whole document.
+    pub async fn set(&self, id: i64) -> Result<SetDoc> {
+        self.get(&format!("/api/sets/{id}")).await
+    }
+
+    /// A new set, drafted from nothing yet: its slot, and its curve from the
+    /// shape.
+    pub async fn new_set(&self, set: &NewSet) -> Result<SetDoc> {
+        self.post("/api/sets", set).await
+    }
+
+    /// A copy of a set under a name of its own.
+    pub async fn duplicate_set(&self, id: i64) -> Result<SetDoc> {
+        self.post(&format!("/api/sets/{id}/duplicate"), &serde_json::json!({})).await
+    }
+
+    pub async fn delete_set(&self, id: i64) -> Result<()> {
+        let path = format!("/api/sets/{id}");
         self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
         Ok(())
     }
@@ -1064,7 +1198,7 @@ const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(6);
 /// then waits on the OS to give up, minutes, with a button stuck on
 /// "working…" all along. Generous, since a long favourites list is paged
 /// through Qobuz behind one request.
-const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
+pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(60);
 
 /// A session command is small and the server applies it at once, so this
 /// long means the connection is gone, not that the server is busy.
@@ -1197,6 +1331,17 @@ mod tests {
         .await
         .expect_err("nothing there to answer");
         (tries.into_inner(), err)
+    }
+
+    #[test]
+    fn only_the_fill_routes_own_no_way_reads_as_no_way() {
+        let refused = |code: Option<&str>| anyhow::Error::from(Unprocessable { message: "server returned 422".into(), code: code.map(str::to_string) });
+        assert!(no_way(&refused(Some(crate::api::NO_WAY))));
+        assert!(!no_way(&refused(None)), "axum's own, a body it could not read");
+        assert!(!no_way(&refused(Some("other"))));
+        assert!(!no_way(&anyhow::anyhow!("server returned 500")));
+        let said: ApiError = serde_json::from_str(r#"{"message":"no way there from here","code":"no-way"}"#).unwrap();
+        assert_eq!(said.code.as_deref(), Some(crate::api::NO_WAY));
     }
 
     #[tokio::test]

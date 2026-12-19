@@ -18,9 +18,11 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    ExportJob, ExportRequest, ExportTarget, Lyrics, SaveMix, SavedMix, Target, TrackMeta, TracksRequest, User, Word,
+    ExportJob, ExportRequest, ExportTarget, Lyrics, NewSet, SaveMix, SavedMix, SetEditRequest, SetRenders, SetSummary, SetVibe, Target, TrackMeta, TracksRequest, User, Word,
+    VIBE_UNAVAILABLE,
 };
 use stelly_core::session::{Command, Session};
+use stelly_core::sets::{SetDoc, SetEdit};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
 use serde::Deserialize;
 use std::collections::HashMap;
@@ -107,7 +109,10 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/select", post(mix_select))
         .route("/api/mix/next/{id}", get(mix_next))
         .route("/api/mix/between", get(mix_between))
+        .route("/api/mix/ways", get(mix_ways))
+        .route("/api/mix/fill", post(mix_fill))
         .route("/api/mix/fits", post(mix_fits))
+        .route("/api/mix/onward", post(mix_onward))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
         .route("/api/mix/render", post(mix_render))
@@ -117,6 +122,15 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mixes", get(saved_mixes).post(save_mix))
         .route("/api/mixes/{id}", get(saved_mix).put(rename_mix).delete(delete_mix))
         .route("/api/mixes/{id}/export", post(export_mix))
+        .route("/api/sets", get(sets).post(new_set))
+        .route("/api/sets/{id}", get(get_set).delete(delete_set))
+        .route("/api/sets/{id}/summary", get(get_set_summary))
+        .route("/api/sets/{id}/edit", post(edit_set))
+        .route("/api/sets/{id}/vibe", get(get_set_vibe))
+        .route("/api/sets/{id}/renders", get(get_set_renders))
+        .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
+        .route("/api/sets/{id}/duplicate", post(duplicate_set))
+        .route("/api/sets/{id}/opened", post(set_opened))
         .route("/api/mix/exports/targets", get(export_targets))
         .route("/api/mix/exports/{job}", get(export_status).delete(export_forget))
         // ---------------------------------------------------------- devices
@@ -372,16 +386,32 @@ async fn session(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> R
     Ok(Json(state.playback.of(device.user_id).snapshot()))
 }
 
+/// What a device's command does: an edit sent with its undo is the edit,
+/// and is checked as one.
+fn sent(op: &stelly_core::session::Op) -> &stelly_core::session::Op {
+    match op {
+        stelly_core::session::Op::Edit { edit, .. } => edit,
+        op => op,
+    }
+}
+
 async fn session_command(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
     Json(command): Json<Command>,
 ) -> Reply<serde_json::Value> {
     use stelly_core::session::Op;
-    let endless = matches!(command.op, Op::Endless { on: true });
-    let mixed = matches!(command.op, Op::Mixed { on: true });
+    let op = sent(&command.op);
+    // Auto makes the queue endless too.
+    let endless = matches!(op, Op::Endless { on: true } | Op::Auto { on: true });
+    let mixed = matches!(op, Op::Mixed { on: true });
+    let auto = matches!(op, Op::Auto { on: true });
+    let steer = matches!(op, Op::Steer { steer: Some(_) });
     // The server's own, which no device sends.
-    if matches!(command.op, Op::Mixing { .. }) {
+    if matches!(op, Op::Steered { .. }) {
+        return Err(Failure::unprocessable("how far steering has got is the server's to say"));
+    }
+    if matches!(op, Op::Mixing { .. }) {
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
     state
@@ -394,6 +424,12 @@ async fn session_command(
     }
     if mixed {
         crate::mixer::keep(state.clone(), device.user_id);
+    }
+    if auto {
+        crate::auto::keep(state.clone(), device.user_id);
+    }
+    if steer {
+        crate::steer::keep(state.clone(), device.user_id);
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -901,7 +937,7 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
     // trip and 512 floats each way.
     let embedding = match &body.recipe {
         Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
-        Recipe::Wave { .. } => energy_axes(state).await.map(std::sync::Arc::new),
+        Recipe::Wave { .. } | Recipe::Steer { .. } => energy_axes(state).await.map(std::sync::Arc::new),
         _ => None,
     };
     let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
@@ -918,6 +954,7 @@ fn wants_history(recipe: &Recipe) -> bool {
         Recipe::Radio { .. }
             | Recipe::Excursion { .. }
             | Recipe::Wave { .. }
+            | Recipe::Steer { .. }
             | Recipe::Favourites { .. }
             | Recipe::Artist { .. }
     )
@@ -1142,7 +1179,17 @@ async fn mix_briefs(
     _: PlayAuth,
     Json(body): Json<stelly_core::api::TracksRequest>,
 ) -> Reply<Vec<stelly_core::api::MixBrief>> {
-    Ok(Json(state.hub.mix().briefs(&body.ids).await?))
+    // As a wave reads it; without a built space there is none to say. The
+    // axes are embedded only the first time, while the energy is worked out.
+    let ids = body.ids.clone();
+    let handle = tokio::runtime::Handle::current();
+    let axes_state = state.clone();
+    let energies = on_space(&state, move |space| {
+        space.energies(&ids, || handle.block_on(energy_axes(&axes_state)))
+    })
+    .await
+    .unwrap_or_default();
+    Ok(Json(state.hub.mix().briefs(&body.ids, &energies).await?))
 }
 
 /// A track's mix analysis, made now if it has none: ahead of everything
@@ -1195,6 +1242,9 @@ struct BetweenQuery {
     to: Option<i64>,
     #[serde(default = "default_stretch")]
     stretch: f64,
+    /// The tempo both ways are weighed at, a run's held at its first
+    /// track's; each at its own playing track's without.
+    tempo: Option<f64>,
     #[serde(default = "default_ways")]
     limit: usize,
     /// Tracks not to suggest, by id, separated by commas: the mix's own and
@@ -1225,6 +1275,7 @@ async fn mix_between(
         from: query.from,
         to: query.to,
         stretch: query.stretch,
+        tempo: query.tempo.filter(|tempo| tempo.is_finite() && *tempo > 0.0),
         limit: query.limit.min(200),
         except: ids(&query.except).into_iter().collect(),
         only: query.only.as_deref().map(ids),
@@ -1237,9 +1288,82 @@ async fn mix_between(
     .map_err(anyhow::Error::from)?;
     match found {
         Ok(found) => Ok(Json(found)),
-        Err(crate::bridges::Refused::Nowhere) => Err(Failure::unprocessable("ask for a track before or after, or both")),
-        Err(crate::bridges::Refused::Unknown(id)) => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+        Err(refused) => Err(refusal(refused)),
     }
+}
+
+/// What a refused ask says.
+fn refusal(refused: crate::bridges::Refused) -> Failure {
+    use crate::bridges::Refused;
+    match refused {
+        Refused::Nowhere => Failure::unprocessable("ask for a track before or after, or both"),
+        Refused::Unknown(id) => Failure::not_found(format!("track {id} has no mix analysis")),
+        Refused::NoWay => Failure::unprocessable("no way there from here").with_code(stelly_core::api::NO_WAY),
+    }
+}
+
+/// The most ways `/api/mix/ways` answers with, and how many it does unless
+/// asked for more or fewer.
+const WAYS_MOST: usize = 20;
+const WAYS_SHOWN: usize = 5;
+
+#[derive(Deserialize)]
+struct WaysQuery {
+    from: i64,
+    to: i64,
+    tempo: Option<f64>,
+    after: Option<f64>,
+    /// The best way out of each phrase, soonest first, rather than the best
+    /// ways by score; see `bridges::ways`.
+    #[serde(default)]
+    soonest: bool,
+    count: Option<usize>,
+}
+
+/// Every way from one track into another, best first, one per phrase pair
+/// that mixes: what the DJ view offers for a transition; see `bridges::ways`.
+async fn mix_ways(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Query(query): Query<WaysQuery>,
+) -> Reply<Vec<stelly_core::api::MixWay>> {
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let count = query.count.unwrap_or(WAYS_SHOWN).min(WAYS_MOST);
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::ways(&mix, scale, query.from, query.to, query.tempo, query.after, query.soonest, count)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    found.map(Json).map_err(refusal)
+}
+
+/// A run of tracks from one to another, planned: the tracks between are the
+/// planner's to choose; see `bridges::fill`.
+async fn mix_fill(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<stelly_core::api::MixFillRequest>,
+) -> Reply<stelly_core::api::MixPlan> {
+    crate::bridges::check_fill(&request).map_err(Failure::bad_request)?;
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
+        Some(description) => {
+            let query = state.hub.embed(description).await?;
+            Some((query, state.hub.embed(stelly_mix::text::BASELINE).await?))
+        }
+        None => None,
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        // Scored against every phrase, as `/api/mix/set` scores it.
+        let like = embedded.map(|(query, baseline)| mix.likeness(&query, &baseline));
+        crate::bridges::fill(&mix, &request, like)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    found.map(Json).map_err(refusal)
 }
 
 /// The most spots `/api/mix/fits` weighs at once: more than a queue shows.
@@ -1269,6 +1393,25 @@ async fn mix_fits(
         Some(found) => Ok(Json(found)),
         None => Err(Failure::not_found(format!("track {} has no mix analysis", request.track_id))),
     }
+}
+
+/// How many good ways lead out of each of a few tracks, what the timeline
+/// shows over the gaps ahead; see `bridges::onward`.
+async fn mix_onward(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<stelly_core::api::MixOnwardRequest>,
+) -> Reply<Vec<stelly_core::api::MixOnward>> {
+    crate::bridges::check_onward(&request).map_err(Failure::bad_request)?;
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::onward(&mix, scale, &request.tracks, request.tempo)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(found))
 }
 
 /// A set, its description, if any, embedded by the server's own text tower.
@@ -1356,6 +1499,22 @@ pub(crate) async fn render_plan(
     Ok(started)
 }
 
+/// Start a set's render ahead of time, rendered to the end with nobody
+/// listening, see `RenderService::start_whole`, or find it going or done.
+pub(crate) async fn render_ahead(
+    state: &AppState,
+    request: crate::render::RenderRequest,
+) -> Result<stelly_core::api::MixRender, Failure> {
+    let mix = state.hub.mix().mix().await?;
+    let render = state.hub.render().clone();
+    tokio::task::spawn_blocking(move || {
+        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        render.start_whole(plan).map_err(Failure::from)
+    })
+    .await
+    .map_err(anyhow::Error::from)?
+}
+
 #[derive(Deserialize)]
 struct RenderQuery {
     /// The stream's second the listener is at, which the render keeps ahead
@@ -1406,6 +1565,258 @@ async fn rename_mix(
 async fn delete_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
     if !state.hub.delete_mix(device.user_id, id).await? {
         return Err(Failure::not_found(format!("you have no saved mix {id}")));
+    }
+    // It may be a set, with a draft running.
+    on_set_edited(&state, device.user_id, id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// -------------------------------------------------------------------- sets
+
+/// The asking user's sets and saved mixes, the soonest first.
+async fn sets(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Vec<SetSummary>> {
+    Ok(Json(state.hub.sets(device.user_id).await?))
+}
+
+/// One set, a saved mix as one without a slot.
+async fn get_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetDoc> {
+    let found = state.hub.set(device.user_id, id).await?;
+    found.map(Json).ok_or_else(|| no_set(id))
+}
+
+/// One set's summary, as the set list has it: what its checklist is read
+/// from.
+async fn get_set_summary(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetSummary> {
+    let found = state.hub.set_summary(device.user_id, id).await?;
+    found.map(Json).ok_or_else(|| no_set(id))
+}
+
+fn no_set(id: i64) -> Failure {
+    Failure::not_found(format!("you have no set {id}"))
+}
+
+/// Start a set: a name, and optionally its slot and the shape of its curve.
+async fn new_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(new): Json<NewSet>) -> Reply<SetDoc> {
+    if new.name.trim().is_empty() {
+        return Err(Failure::unprocessable("a set wants a name"));
+    }
+    let mut check = SetDoc::default();
+    check.apply(SetEdit::Slot { slot: new.slot.clone() }).map_err(Failure::unprocessable)?;
+    Ok(Json(state.hub.new_set(device.user_id, new).await?))
+}
+
+/// Forget a set, and with it whatever is being drafted for it.
+async fn delete_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    if !state.hub.delete_mix(device.user_id, id).await? {
+        return Err(no_set(id));
+    }
+    on_set_edited(&state, device.user_id, id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// Called after a set has been edited or deleted: a draft running for it is
+/// working from a document that no longer holds, so it is cancelled.
+pub fn on_set_edited(state: &AppState, user_id: i64, set_id: i64) {
+    state.drafts.cancel(user_id, set_id);
+}
+
+#[derive(Deserialize)]
+struct DraftRequest {
+    revision: u64,
+}
+
+/// Have the server draft a set as it is at `revision`, as a job: 202 with its
+/// number, and `GET` says how far it is. A draft already running for the set
+/// stops. 409 with the set as it is when `revision` is older; 422 for a set
+/// with nothing to draft towards.
+async fn start_draft(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<DraftRequest>,
+) -> Result<Response, Failure> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    if doc.revision != request.revision {
+        return Ok((StatusCode::CONFLICT, Json(doc)).into_response());
+    }
+    if doc.slot.is_none() || doc.curve.is_none() {
+        return Err(Failure::unprocessable("give the set a slot to draft"));
+    }
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    // The energy of what the draft may pick from, as a wave reads it: the
+    // space's tracks, the account's blocked artists already out, and the
+    // set's own.
+    let mut asked: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
+    // The vibe as one direction, if the server can hear it: without the
+    // text tower the draft goes on as if there were none, and says so.
+    // Not heard at all when it doesn't count, from My tracks only say.
+    let direction = match doc.vibe.as_ref().filter(|_| doc.vibe_counts()) {
+        Some(vibe) => state.hub.vibe_direction(&vibe.words).await,
+        None => None,
+    };
+    let handle = tokio::runtime::Handle::current();
+    let axes_state = state.clone();
+    let (space, energies, closeness) = on_space(&state, move |space| {
+        let space_ids = space.derived()?.index.ids.clone();
+        asked.extend(space_ids.iter().copied());
+        let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
+        let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
+        Some((space_ids, energies, closeness))
+    })
+    .await?;
+    let said = crate::draft::vibe_said(&doc, closeness.as_ref()).map(str::to_string);
+    let (user, revision, hub) = (device.user_id, request.revision, state.hub.clone());
+    let planner = planning(&state, false).await;
+    let job = state.drafts.start(
+        user,
+        id,
+        said,
+        move |cancel, progress| {
+            let energy = |track: i64| energies.get(&track).copied();
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), cancel, progress)
+        },
+        move |drafted| async move { hub.save_set(user, drafted, revision, planner).await },
+    );
+    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
+}
+
+/// The most tracks one ask of a set's vibe may name.
+const VIBE_ASKED_MOST: usize = 200;
+
+#[derive(Deserialize)]
+struct VibeQuery {
+    /// Track ids, comma-separated; the set's rows when none.
+    tracks: Option<String>,
+}
+
+/// The tracks a set's vibe is asked of: those named, or else the set's rows.
+fn vibe_tracks(asked: Option<&str>, doc: &SetDoc) -> Result<Vec<i64>, &'static str> {
+    let Some(asked) = asked.map(str::trim).filter(|asked| !asked.is_empty()) else {
+        return Ok(doc.tracks.iter().map(|row| row.id).collect());
+    };
+    let ids = asked
+        .split(',')
+        .map(|id| id.trim().parse::<i64>())
+        .collect::<Result<Vec<i64>, _>>()
+        .map_err(|_| "tracks are ids, comma-separated")?;
+    if ids.len() > VIBE_ASKED_MOST {
+        return Err("at most 200 tracks at once");
+    }
+    Ok(ids)
+}
+
+/// How close the set's tracks, or those asked of, sound to its vibe, worked
+/// out now. Nothing when the set has no vibe that counts (`vibe_counts`);
+/// "vibe not available on this server" when the server can't hear it, its
+/// text tower or the space's CLAP vectors missing. A track asked of with no
+/// CLAP vector is left out.
+async fn get_set_vibe(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Query(query): Query<VibeQuery>,
+) -> Reply<SetVibe> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    let ids = vibe_tracks(query.tracks.as_deref(), &doc).map_err(Failure::bad_request)?;
+    let Some(vibe) = doc.vibe.as_ref().filter(|_| doc.vibe_counts()) else {
+        return Ok(Json(SetVibe::default()));
+    };
+    let unavailable = || Json(SetVibe { said: Some(VIBE_UNAVAILABLE.into()), ..SetVibe::default() });
+    let Some(direction) = state.hub.vibe_direction(&vibe.words).await else {
+        return Ok(unavailable());
+    };
+    Ok(match on_space(&state, move |space| space.closeness(&ids, &direction)).await {
+        Ok(closeness) => Json(SetVibe { closeness, said: None }),
+        Err(_) => unavailable(),
+    })
+}
+
+/// A set's runs, where each plays in the set, and the render of each as the
+/// keeper and the renderer know it. It renders nothing and builds no plan,
+/// but asking after a render keeps it from being evicted.
+async fn get_set_renders(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetRenders> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    let render = state.hub.render().clone();
+    let revision = doc.revision;
+    let runs = tokio::task::spawn_blocking(move || {
+        let seen = crate::set_renders::seen_runs(&doc);
+        crate::set_renders::runs_of(&doc, &seen, |key| render.status(key, None))
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    Ok(Json(SetRenders { revision, runs }))
+}
+
+/// How the set's draft is getting on; 404 if none was started since the
+/// server did.
+async fn draft_status(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<crate::drafts::Status> {
+    state.drafts.status(device.user_id, id).map(Json).ok_or_else(|| Failure::not_found(format!("set {id} has no draft")))
+}
+
+/// Stop the set's draft, if one runs.
+async fn stop_draft(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    state.drafts.cancel(device.user_id, id);
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// What the server plans into a set it keeps, see `draft::Planning`; none
+/// while the library can't be read.
+async fn planning(state: &AppState, fills: bool) -> Box<dyn crate::mixes::Planner + Send> {
+    let service = state.hub.mix().clone();
+    let Ok(mix) = service.mix().await else { return Box::new(crate::mixes::NoPlanning) };
+    let scale = {
+        let mix = mix.clone();
+        tokio::task::spawn_blocking(move || service.scale(&mix)).await
+    };
+    match scale {
+        Ok(scale) => Box::new(crate::draft::Planning { mix, scale, fills }),
+        Err(_) => Box::new(crate::mixes::NoPlanning),
+    }
+}
+
+/// Make one edit to a set against the revision the asker last saw: 200 with
+/// the set as it now is, or 409 with the set as it is when the asker's is
+/// older, for the app to reload; nothing is merged.
+async fn edit_set(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<SetEditRequest>,
+) -> Result<Response, Failure> {
+    // A track put in or taken out leaves its neighbours without ways, which
+    // the edit plans again itself, and the plan old apps read has its cuts
+    // made ways, when the library is there to plan from.
+    let fills = matches!(request.edit, SetEdit::Place { .. } | SetEdit::Remove { .. });
+    let planner = planning(&state, fills).await;
+    let saved = state
+        .hub
+        .edit_set(device.user_id, id, request.revision, request.edit, planner)
+        .await
+        .map_err(|err| match err.downcast_ref::<crate::mixes::SetError>() {
+            Some(crate::mixes::SetError::NoSuchSet) => no_set(id),
+            Some(crate::mixes::SetError::Refused(why)) => Failure::unprocessable(*why),
+            None => Failure::from(err),
+        })?;
+    Ok(match saved {
+        crate::mixes::Saved::Done(doc) => {
+            on_set_edited(&state, device.user_id, id);
+            Json(doc).into_response()
+        }
+        crate::mixes::Saved::Stale(doc) => (StatusCode::CONFLICT, Json(doc)).into_response(),
+    })
+}
+
+/// Copy a set under a new name.
+async fn duplicate_set(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetDoc> {
+    let copy = state.hub.duplicate_set(device.user_id, id).await?;
+    copy.map(Json).ok_or_else(|| no_set(id))
+}
+
+/// Note that the set was opened, so renders of sets nobody opens go first.
+async fn set_opened(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    if !state.hub.set_opened(device.user_id, id).await? {
+        return Err(no_set(id));
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -1559,10 +1970,142 @@ async fn mix_stop(State(state): State<AppState>, _: AdminAuth) -> Reply<stelly_m
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_sets_vibe_is_asked_of_its_rows_or_of_the_tracks_named() {
+        use stelly_core::sets::SetTrack;
+        let doc = SetDoc { tracks: [3, 4].map(|id| SetTrack { id, ..SetTrack::default() }).to_vec(), ..SetDoc::default() };
+        assert_eq!(vibe_tracks(None, &doc), Ok(vec![3, 4]));
+        assert_eq!(vibe_tracks(Some(""), &doc), Ok(vec![3, 4]));
+        assert_eq!(vibe_tracks(Some("7, 8,9"), &doc), Ok(vec![7, 8, 9]));
+        assert_eq!(vibe_tracks(Some("7,x"), &doc), Err("tracks are ids, comma-separated"));
+        let many = (0..=200).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(vibe_tracks(Some(&many), &doc), Err("at most 200 tracks at once"));
+    }
+
+    /// Over HTTP, on a server with a set but no text tower: a set with no
+    /// vibe that counts is told nothing, one with a vibe is told the server
+    /// can't hear it, and too many tracks at once are refused.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sets_vibe_over_http() {
+        use std::sync::Arc;
+        use stelly_core::sets::{SetEdit, Vibe};
+        let root = std::env::temp_dir().join(format!("stelly-routes-vibe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::pipeline::Paths { model_dir: root.join("no-models"), ..crate::pipeline::Paths::under(&root) };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let auth = crate::auth::AuthStore::new(&paths.db_path).unwrap();
+        let user = auth.user_for_pairing(None).unwrap();
+        let grant = auth.issue("phone", stelly_core::api::Scope::Play, &user).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(paths));
+        assert!(!hub.can_steer(), "no text tower in a scratch model directory");
+        let shape = stelly_core::sets::Shape::Steady;
+        let doc = hub.new_set(user.id, stelly_core::api::NewSet { name: "Friday".into(), slot: None, shape }).await.unwrap();
+        let (listens, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState { hub: hub.clone(), auth: Arc::new(auth), playback: Arc::new(crate::playback::Sessions::recording(listens)), drafts: Arc::default() };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+
+        let client = reqwest::Client::new();
+        let ask = |query: &str| {
+            let request = client.get(format!("http://{address}/api/sets/{}/vibe{query}", doc.id)).bearer_auth(&grant.token);
+            async move { request.send().await.unwrap() }
+        };
+        let vibe = |response: reqwest::Response| async move {
+            assert_eq!(response.status(), reqwest::StatusCode::OK);
+            response.json::<SetVibe>().await.unwrap()
+        };
+        assert_eq!(vibe(ask("").await).await, SetVibe::default(), "no vibe: nothing to say");
+
+        let edit = SetEdit::Vibe { vibe: Some(Vibe { words: vec!["deep".into()], strength: 0.5 }) };
+        let saved = hub.edit_set(user.id, doc.id, doc.revision, edit, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        let crate::mixes::Saved::Done(vibed) = saved else { panic!("not saved") };
+        let said = vibe(ask("?tracks=1,2").await).await;
+        assert_eq!((said.closeness.len(), said.said.as_deref()), (0, Some(VIBE_UNAVAILABLE)), "no text tower");
+
+        let only_mine = SetEdit::CrateOnly { on: true };
+        hub.edit_set(user.id, doc.id, vibed.revision, only_mine, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        assert_eq!(vibe(ask("").await).await, SetVibe::default(), "a vibe on My tracks only does not count");
+
+        let many = (0..=200).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
+        assert_eq!(ask(&format!("?tracks={many}")).await.status(), reqwest::StatusCode::BAD_REQUEST);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// `/api/sets/{id}/renders`: 404 for no set and for another user's, a
+    /// set the keeper has not seen says its runs with no key, and one with
+    /// no tracks has no runs.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_sets_renders_over_http() {
+        use std::sync::Arc;
+        use stelly_core::sets::{SetEdit, SetTrack};
+        let root = std::env::temp_dir().join(format!("stelly-routes-renders-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::pipeline::Paths { model_dir: root.join("no-models"), ..crate::pipeline::Paths::under(&root) };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let auth = crate::auth::AuthStore::new(&paths.db_path).unwrap();
+        let user = auth.user_for_pairing(None).unwrap();
+        let other = auth.add_user("guest").unwrap();
+        let grant = auth.issue("phone", stelly_core::api::Scope::Play, &user).unwrap();
+        let hub = Arc::new(crate::hub::Hub::new(paths));
+        let shape = stelly_core::sets::Shape::Steady;
+        let empty = hub.new_set(user.id, stelly_core::api::NewSet { name: "Empty".into(), slot: None, shape }).await.unwrap();
+        let mut full = hub.new_set(user.id, stelly_core::api::NewSet { name: "Friday".into(), slot: None, shape }).await.unwrap();
+        let theirs = hub.new_set(other.id, stelly_core::api::NewSet { name: "Theirs".into(), slot: None, shape }).await.unwrap();
+        let mut with_tracks = full.clone();
+        with_tracks.tracks = [20, 21].iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect();
+        with_tracks.lengths = vec![Some(240.0); 2];
+        let edit = SetEdit::Replace { doc: Box::new(with_tracks), whole: true };
+        let saved = hub.edit_set(user.id, full.id, full.revision, edit, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        let crate::mixes::Saved::Done(done) = saved else { panic!("not saved") };
+        full = done;
+        let (listens, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState { hub: hub.clone(), auth: Arc::new(auth), playback: Arc::new(crate::playback::Sessions::recording(listens)), drafts: Arc::default() };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+
+        let client = reqwest::Client::new();
+        let ask = |id: i64| {
+            let request = client.get(format!("http://{address}/api/sets/{id}/renders")).bearer_auth(&grant.token);
+            async move { request.send().await.unwrap() }
+        };
+        assert_eq!(ask(999_999).await.status(), reqwest::StatusCode::NOT_FOUND, "no such set");
+        assert_eq!(ask(theirs.id).await.status(), reqwest::StatusCode::NOT_FOUND, "another user's set");
+
+        let response = ask(full.id).await;
+        assert_eq!(response.status(), reqwest::StatusCode::OK);
+        let body: serde_json::Value = response.json().await.unwrap();
+        assert_eq!(body["revision"], full.revision);
+        let runs = body["runs"].as_array().unwrap();
+        assert!(!runs.is_empty(), "a set with tracks has runs");
+        assert_eq!(runs.iter().map(|run| run["tracks"].clone()).collect::<Vec<_>>(), vec![serde_json::json!([20]), serde_json::json!([21])], "no way between them: a run each");
+        assert_eq!(runs[0]["from"], 0.0);
+        assert!(runs.iter().all(|run| run.get("key").is_none() && run.get("render").is_none()), "the keeper has not seen it");
+
+        let nothing = ask(empty.id).await.json::<SetRenders>().await.unwrap();
+        assert_eq!((nothing.revision, nothing.runs.len()), (empty.revision, 0));
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     fn with(name: header::HeaderName, value: &str) -> HeaderMap {
         let mut headers = HeaderMap::new();
         headers.insert(name, value.parse().unwrap());
         headers
+    }
+
+    #[tokio::test]
+    async fn no_way_there_is_told_apart_from_other_refusals() {
+        use crate::bridges::Refused;
+        let body = |failure: Failure| async move {
+            let response = failure.into_response();
+            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
+            let bytes = axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap();
+            serde_json::from_slice::<stelly_core::api::ApiError>(&bytes).unwrap()
+        };
+        let no_way = body(refusal(Refused::NoWay)).await;
+        assert_eq!((no_way.message.as_str(), no_way.code.as_deref()), ("no way there from here", Some(stelly_core::api::NO_WAY)));
+        assert_eq!(body(refusal(Refused::Nowhere)).await.code, None);
     }
 
     #[test]
@@ -1583,6 +2126,16 @@ mod tests {
         assert!(wants_history(&Recipe::Radio { seed: 1 }));
         assert!(wants_history(&Recipe::Artist { artist: 1, name: String::new(), seed: None, skip: 0 }));
         assert!(!wants_history(&Recipe::Neighbours { seed: 1 }));
+    }
+
+    #[test]
+    fn an_edit_with_its_undo_is_checked_as_the_edit() {
+        use stelly_core::session::{Op, Undo};
+        let mixing = Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] };
+        let undo = Undo { label: "mixed".into(), ops: vec![], expect: vec![] };
+        let edit = Op::Edit { edit: Box::new(mixing.clone()), undo };
+        assert_eq!(sent(&edit), &mixing);
+        assert_eq!(sent(&Op::Play), &Op::Play);
     }
 
     #[test]

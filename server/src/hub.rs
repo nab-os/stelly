@@ -635,6 +635,64 @@ impl Hub {
         self.db.write(move |conn| crate::mixes::delete(conn, user_id, id)).await
     }
 
+    // ------------------------------------------------------------------ sets
+
+    /// A person's sets and saved mixes, see `mixes::sets`.
+    pub async fn sets(&self, user_id: i64) -> Result<Vec<stelly_core::api::SetSummary>> {
+        self.db.read(move |conn| crate::mixes::sets(conn, user_id, likes::now())).await
+    }
+
+    /// One of a person's sets, `None` when they have no such one.
+    pub async fn set(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::sets::SetDoc>> {
+        self.db.read(move |conn| crate::mixes::set(conn, user_id, id)).await
+    }
+
+    /// The summary of one of a person's sets, `None` when they have no
+    /// such one.
+    pub async fn set_summary(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::api::SetSummary>> {
+        self.db.read(move |conn| crate::mixes::set_summary(conn, user_id, id)).await
+    }
+
+    /// Start a set.
+    pub async fn new_set(&self, user_id: i64, new: stelly_core::api::NewSet) -> Result<stelly_core::sets::SetDoc> {
+        self.db
+            .write(move |conn| crate::mixes::new_set(conn, user_id, &new.name, new.slot, new.shape, likes::now()))
+            .await
+    }
+
+    /// Edit a set against the revision the asker saw, see `mixes::edit_set`.
+    pub async fn edit_set(
+        &self,
+        user_id: i64,
+        id: i64,
+        revision: u64,
+        edit: stelly_core::sets::SetEdit,
+        planner: Box<dyn crate::mixes::Planner + Send>,
+    ) -> Result<crate::mixes::Saved> {
+        self.db.write(move |conn| crate::mixes::edit_set(conn, user_id, id, revision, edit, planner.as_ref())).await
+    }
+
+    /// Keep a drafted set if it is still at `revision`, see `mixes::save_set`.
+    pub async fn save_set(
+        &self,
+        user_id: i64,
+        doc: stelly_core::sets::SetDoc,
+        revision: u64,
+        planner: Box<dyn crate::mixes::Planner + Send>,
+    ) -> Result<crate::mixes::Saved> {
+        self.db.write(move |conn| crate::mixes::save_set(conn, user_id, &doc, revision, planner.as_ref())).await
+    }
+
+    /// Copy a set under a new name, `None` when they have no such one.
+    pub async fn duplicate_set(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::sets::SetDoc>> {
+        self.db.write(move |conn| crate::mixes::duplicate(conn, user_id, id, likes::now())).await
+    }
+
+    /// Note that a set was opened now. Whether they had it.
+    pub async fn set_opened(&self, user_id: i64, id: i64) -> Result<bool> {
+        self.db.write(move |conn| crate::mixes::opened(conn, user_id, id, likes::now())).await
+    }
+
     // --------------------------------------------------------- text steering
 
     /// Load the tower in the background, so the first request that steers
@@ -703,6 +761,21 @@ impl Hub {
         tokio::task::spawn_blocking(move || encoder.lock().unwrap_or_else(|e| e.into_inner()).embed(&phrase))
             .await
             .context("the worker thread panicked")?
+    }
+
+    /// The one direction a set's vibe words make together; None when the
+    /// server has no text tower or any word fails to embed, for the vibe to
+    /// be ignored rather than fail what asked.
+    pub async fn vibe_direction(&self, words: &[String]) -> Option<Vec<f32>> {
+        if !self.can_steer() {
+            return None;
+        }
+        let mut embedded = Vec::with_capacity(words.len());
+        for word in words {
+            embedded.push(self.embed(word).await.ok()?);
+        }
+        let vectors: Vec<&[f32]> = embedded.iter().map(|vector| vector.as_slice()).collect();
+        stelly_core::paths::mean_direction(&vectors)
     }
 
     /// Every word a track can be described with, embedded. Done in the

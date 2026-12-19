@@ -60,9 +60,10 @@ use axum::http::{header, StatusCode};
 use axum::response::{IntoResponse, Response};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 use stelly_core::api::{MixCue, MixRender};
@@ -159,8 +160,14 @@ const WARM_FRAMES: u64 = 16;
 const SETTLE: f64 = 1.0;
 pub(crate) const MAX_TRACKS: usize = 200;
 /// What the mixes kept on disk come to at most, unless
-/// `STELLY_MIX_CACHE_GB` says: about 45 hours of mix.
-const CACHE_GB: f64 = 4.0;
+/// `STELLY_MIX_CACHE_GB` says: about 55 hours of mix.
+const CACHE_GB: f64 = 5.0;
+/// Bytes the renders kept may come to: `said` gigabytes, when
+/// `STELLY_MIX_CACHE_GB` says so in numbers, else `CACHE_GB`.
+fn cache_bytes(said: Option<&str>) -> u64 {
+    let gb = said.and_then(|v| v.parse::<f64>().ok()).unwrap_or(CACHE_GB);
+    (gb * 1e9) as u64
+}
 /// Bytes a stream response sends at a time.
 const CHUNK: u64 = 64 * 1024;
 /// Part of every key, raised when the same plan would render differently:
@@ -228,6 +235,11 @@ pub struct Plan {
 }
 
 impl Plan {
+    /// What the render of this plan is called, the same for the same plan.
+    pub fn key(&self) -> &str {
+        &self.key
+    }
+
     pub fn of(mix: &Mix, request: &RenderRequest) -> Result<Self> {
         let RenderRequest { tracks: ids, ways } = request;
         ensure!(!ids.is_empty(), "a mix wants a track at least");
@@ -297,6 +309,12 @@ fn laid_out(ids: &[i64], tracks: &[&Track], ways: &[Way]) -> Result<(Vec<Transit
     Ok((transitions, timeline))
 }
 
+/// How a way is blended, as its key and marks have it: nothing when the
+/// renderer chooses, so a plan that never chose keeps the key it had.
+fn blended(way: &Way) -> String {
+    way.blend.map_or_else(String::new, |blend| format!(" {blend:?}"))
+}
+
 /// What a render depends on, hashed: the tracks, their tempos and lengths,
 /// and where each way goes out and in.
 fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
@@ -306,7 +324,7 @@ fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
         hasher.update(format!("|{id} {:?} {}", track.bpm(), track.analysis.seconds));
     }
     for way in ways {
-        hasher.update(format!("|{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at));
+        hasher.update(format!("|{} {} {:?} {:?}{}", way.out, way.into, way.out_at, way.into_at, blended(way)));
     }
     hex(&hasher.finalize()[..16])
 }
@@ -319,7 +337,7 @@ fn marks_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> Vec<String> {
         .enumerate()
         .map(|(k, (id, track))| {
             let into = match k.checked_sub(1).and_then(|k| ways.get(k)) {
-                Some(way) => format!("{} {} {:?} {:?}", way.out, way.into, way.out_at, way.into_at),
+                Some(way) => format!("{} {} {:?} {:?}{}", way.out, way.into, way.out_at, way.into_at, blended(way)),
                 None => format!("v{RENDER_VERSION} {RATE} {LEVEL}"),
             };
             format!("{id} {:?} {}|{into}", track.bpm(), track.analysis.seconds)
@@ -531,6 +549,7 @@ fn render_track(plan: &Plan, k: usize, origin: u64, load: impl FnOnce() -> Resul
             energy: None,
             drop_lands: None,
             cuts_drop: false,
+            blend: None,
         };
         (anchor, 0.0, std::borrow::Cow::Owned(playing), handover)
     } else {
@@ -861,13 +880,21 @@ impl Source for ProviderSource {
     }
 }
 
+/// What a render that failed fetching track `id` says, `err` the
+/// provider's own words: read back by `unplayable`.
+fn unfetched(err: anyhow::Error, id: i64) -> anyhow::Error {
+    err.context(format!("{FETCHING}{id}"))
+}
+
+pub use stelly_core::api::{unplayable, FETCHING};
+
 /// `source`'s track, tried again after a moment when the provider fails.
 fn fetch(source: &dyn Source, id: i64) -> Result<Stereo> {
     let mut tries = 1;
     loop {
         match source.stereo(id) {
             Ok(audio) => return Ok(audio),
-            Err(err) if tries >= FETCH_TRIES => return Err(err.context(format!("fetching track {id}"))),
+            Err(err) if tries >= FETCH_TRIES => return Err(unfetched(err, id)),
             Err(_) => {
                 std::thread::sleep(Duration::from_secs(2 * tries as u64));
                 tries += 1;
@@ -958,16 +985,24 @@ struct Listening {
 struct Live {
     key: String,
     meta: Meta,
+    /// Rendered to the end, ahead of time, rather than kept `AHEAD` of a
+    /// listener: a set's, for the keeper of set renders.
+    whole: AtomicBool,
+    /// Asked for by a listener, as `start` is: it goes before renders
+    /// ahead for a track's turn, and counts against `LIVE`.
+    listened: AtomicBool,
     progress: watch::Sender<Progress>,
     listening: Mutex<Listening>,
     heard: Condvar,
 }
 
 impl Live {
-    fn new(key: String, meta: Meta) -> Self {
+    fn new(key: String, meta: Meta, mode: Mode) -> Self {
         Self {
             key,
             meta,
+            whole: AtomicBool::new(mode == Mode::Whole),
+            listened: AtomicBool::new(mode == Mode::Listened),
             progress: watch::channel(Progress::default()).0,
             listening: Mutex::new(Listening { at: 0, wanted: None, touched: Instant::now(), abandoned: false }),
             heard: Condvar::new(),
@@ -997,6 +1032,26 @@ impl Live {
 
     fn touch(&self) {
         lock(&self.listening).touched = Instant::now();
+    }
+
+    /// Asked for again, as `mode` asks.
+    fn asked(&self, mode: Mode) {
+        match mode {
+            Mode::Listened => self.listened.store(true, Ordering::Relaxed),
+            Mode::Whole => {
+                self.whole.store(true, Ordering::Relaxed);
+                self.heard.notify_all();
+            }
+        }
+        self.touch();
+    }
+
+    fn is_whole(&self) -> bool {
+        self.whole.load(Ordering::Relaxed)
+    }
+
+    fn is_listened(&self) -> bool {
+        self.listened.load(Ordering::Relaxed)
     }
 
     fn abandon(&self) {
@@ -1060,9 +1115,11 @@ fn status(key: &str, meta: &Meta, progress: &Progress, at: Option<u64>) -> MixRe
     }
 }
 
-/// So many renders at once, across every mix.
+/// So many renders at once, across every mix: a track's turn, which a
+/// render a listener waits on takes before one rendered ahead.
 struct Slots {
-    taken: Mutex<usize>,
+    /// Turns taken, and listened renders waiting for one.
+    taken: Mutex<(usize, usize)>,
     freed: Condvar,
     /// How many at once.
     limit: usize,
@@ -1071,20 +1128,30 @@ struct Slots {
 struct Slot<'a>(&'a Slots);
 
 impl Slots {
-    fn take(&self) -> Slot<'_> {
+    /// A turn, `listened` for a render a listener asked for: one rendered
+    /// ahead waits while any of those does.
+    fn take(&self, listened: bool) -> Slot<'_> {
         let mut taken = lock(&self.taken);
-        while *taken >= self.limit {
-            taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+        if listened {
+            taken.1 += 1;
+            while taken.0 >= self.limit {
+                taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+            }
+            taken.1 -= 1;
+        } else {
+            while taken.0 >= self.limit || taken.1 > 0 {
+                taken = self.freed.wait(taken).unwrap_or_else(|e| e.into_inner());
+            }
         }
-        *taken += 1;
+        taken.0 += 1;
         Slot(self)
     }
 }
 
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
-        *lock(&self.0.taken) -= 1;
-        self.0.freed.notify_one();
+        lock(&self.0.taken).0 -= 1;
+        self.0.freed.notify_all();
     }
 }
 
@@ -1122,7 +1189,7 @@ impl<'a> Stretch<'a> {
             return Ok(());
         }
         let from = self.renderer.base;
-        let slot = slots.take();
+        let slot = slots.take(live.is_listened());
         let part = self.renderer.render_next(|k| fetch(source, plan.ids[k]))?;
         drop(slot);
         let Some((left, right)) = part else { return Ok(()) };
@@ -1163,8 +1230,10 @@ enum Step {
 /// is within `RESUME`; else a gap a stretch left behind it, which there is
 /// time for. A listener that has only just started waiting somewhere a new
 /// stretch would start is waited for, `settling`, rather than the render
-/// going on elsewhere for a whole track.
-fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u64, wanted: Option<u64>, settling: bool, resting: bool) -> Step {
+/// going on elsewhere for a whole track. A render `whole` goes on to the
+/// end, however far ahead of the listener.
+#[allow(clippy::too_many_arguments)]
+fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u64, wanted: Option<u64>, settling: bool, resting: bool, whole: bool) -> Step {
     // The stretch at a byte: the last starting at or before it.
     let reaching = |byte: u64| stretches.iter().rposition(|&(from, _, _)| from <= byte).unwrap_or(0);
     // A new stretch for what is wanted at `byte`, when the one there would
@@ -1185,7 +1254,7 @@ fn step(plan: &Plan, stretches: &[(u64, u64, usize)], progress: &Progress, at: u
     }
     let k = reaching(at);
     let lead = seconds_of(stretches[k].1) - seconds_of(at);
-    if lead < if resting { RESUME } else { AHEAD } {
+    if whole || lead < if resting { RESUME } else { AHEAD } {
         return Step::Go(k);
     }
     match (0..stretches.len()).find(|&other| other != k) {
@@ -1213,7 +1282,7 @@ fn render_all(plan: &Plan, live: &Live, file: &std::fs::File, source: &dyn Sourc
         let Some((at, wanted, settling)) = live.listener() else { return Ok(false) };
         let progress = live.progress.borrow().clone();
         let laid: Vec<(u64, u64, usize)> = stretches.iter().map(|s| (s.from, s.output.at, s.renderer.next)).collect();
-        let step = step(plan, &laid, &progress, at, wanted, settling, resting);
+        let step = step(plan, &laid, &progress, at, wanted, settling, resting, live.is_whole());
         match step {
             Step::Go(k) | Step::Fill(k) => {
                 resting = matches!(step, Step::Fill(_));
@@ -1263,6 +1332,7 @@ pub struct RenderService {
     source: Arc<dyn Source>,
     live: Arc<Mutex<HashMap<String, Arc<Live>>>>,
     slots: Arc<Slots>,
+    ranks: Mutex<(HashSet<String>, HashSet<String>)>,
 }
 
 /// A stream found for a request, and what is there of it.
@@ -1274,9 +1344,16 @@ pub struct Opened {
 
 impl RenderService {
     pub fn from_paths(paths: &crate::pipeline::Paths) -> Self {
-        let gb = std::env::var("STELLY_MIX_CACHE_GB").ok().and_then(|v| v.parse::<f64>().ok()).unwrap_or(CACHE_GB);
         let source = ProviderSource { env_dir: paths.env_dir.clone(), db_path: paths.db_path.clone() };
-        Self::new(paths.mix_dir.clone(), (gb * 1e9) as u64, Arc::new(source))
+        let said = std::env::var("STELLY_MIX_CACHE_GB").ok();
+        Self::new(paths.mix_dir.clone(), cache_bytes(said.as_deref()), Arc::new(source))
+    }
+
+    /// The renders of sets nobody will play soon, which go first when the
+    /// cache is over its size, and those of sets still to be played, which
+    /// go last; the keeper of set renders says which.
+    pub fn set_ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+        *lock(&self.ranks) = (stale, upcoming);
     }
 
     /// Renders cut short by the last run, which cannot be carried on, are
@@ -1288,8 +1365,9 @@ impl RenderService {
             max_bytes,
             source,
             live: Default::default(),
+            ranks: Default::default(),
             slots: Arc::new(Slots {
-                taken: Mutex::new(0),
+                taken: Mutex::new((0, 0)),
                 freed: Condvar::new(),
                 limit: std::env::var("STELLY_MIX_RENDERING")
                     .ok()
@@ -1344,21 +1422,41 @@ impl RenderService {
         going.chain(kept).max_by_key(|(_, splice)| splice.frame)
     }
 
-    /// The render of `plan`: the one going on, the one on disk, or a new one,
-    /// which takes what it can from another's stream, see `Splice`.
-    /// Blocking: it reads and writes the directory.
+    /// The render of `plan` for a listener: the one going on, the one on
+    /// disk, or a new one, which takes what it can from another's stream,
+    /// see `Splice`, and keeps `AHEAD` of the listener. Blocking: it reads
+    /// and writes the directory.
     pub fn start(&self, plan: Plan) -> Result<MixRender> {
+        self.begin(plan, Mode::Listened)
+    }
+
+    /// The render of `plan` ahead of time, as `start`, but rendered to the
+    /// end with nobody listening, a track at a time when no listener waits
+    /// for one, and not counted against `LIVE`: a set's, for the keeper of
+    /// set renders.
+    pub fn start_whole(&self, plan: Plan) -> Result<MixRender> {
+        self.begin(plan, Mode::Whole)
+    }
+
+    fn begin(&self, plan: Plan, mode: Mode) -> Result<MixRender> {
         let key = plan.key.clone();
         let mut live = lock(&self.live);
         if let Some(job) = live.get(&key) {
             if job.progress.borrow().failed.is_none() {
-                job.touch();
+                job.asked(mode);
                 return Ok(job.status(None));
             }
-            // Failed: rendered again, from the top. Whoever still reads the
-            // old one keeps the file they opened.
+            // Failed: rendered again, from the top, the next time it is
+            // asked for. Whoever still reads the old one keeps the file they
+            // opened. Asked for ahead, the failure is said first, so the
+            // keeper of set renders holds off and goes on to another set
+            // rather than starting it over and over, never told.
+            let failed = job.status(None);
             remove(&self.dir, &key, &job.meta.secret);
             live.remove(&key);
+            if mode == Mode::Whole {
+                return Ok(failed);
+            }
         }
         if let Some((_, meta)) = self.finished(&key) {
             return Ok(status(&key, &meta, &Progress { written: vec![(0, meta.audio_bytes)], done: true, failed: None }, None));
@@ -1380,7 +1478,7 @@ impl RenderService {
         let file = std::fs::File::create(&path).with_context(|| format!("creating {}", path.display()))?;
         prepare(&file, meta.audio_bytes)?;
         write_meta(&self.meta_path(&key), &meta)?;
-        let job = Arc::new(Live::new(key.clone(), meta));
+        let job = Arc::new(Live::new(key.clone(), meta, mode));
         live.insert(key.clone(), job.clone());
         make_room(&mut live, &key);
         drop(live);
@@ -1421,7 +1519,12 @@ impl RenderService {
             remove(&self.dir, &key, &job.meta.secret);
             return Err(err).context("starting the render");
         }
-        self.evict();
+        let (stale, upcoming) = lock(&self.ranks).clone();
+        self.evict(|key| match (stale.contains(key), upcoming.contains(key)) {
+            (true, _) => 0,
+            (_, true) => 2,
+            _ => 1,
+        });
         Ok(started)
     }
 
@@ -1460,8 +1563,9 @@ impl RenderService {
     }
 
     /// The oldest finished renders deleted until all of them, with those
-    /// going on, fit in `max_bytes`.
-    fn evict(&self) {
+    /// going on, fit in `max_bytes`: those `priority` ranks lowest first,
+    /// the oldest of each rank first.
+    fn evict(&self, priority: impl Fn(&str) -> u8) {
         let live: Vec<String> = lock(&self.live).keys().cloned().collect();
         let Ok(entries) = std::fs::read_dir(&self.dir) else { return };
         let mut total = 0;
@@ -1481,10 +1585,10 @@ impl RenderService {
             let Some(meta) = read_meta(&path).filter(|m| m.complete) else { continue };
             let audio = audio_path(&self.dir, key, &meta.secret);
             let Ok(info) = std::fs::metadata(&audio) else { continue };
-            finished.push((info.modified().unwrap_or(SystemTime::UNIX_EPOCH), info.len(), key.to_string(), meta.secret));
+            finished.push((priority(key), info.modified().unwrap_or(SystemTime::UNIX_EPOCH), info.len(), key.to_string(), meta.secret));
         }
-        finished.sort_by_key(|f| f.0);
-        for (_, size, key, secret) in finished {
+        finished.sort_by_key(|f| (f.0, f.1));
+        for (_, _, size, key, secret) in finished {
             if total <= self.max_bytes {
                 break;
             }
@@ -1494,20 +1598,32 @@ impl RenderService {
     }
 }
 
-/// Past `LIVE` renders going on, the one listened to longest ago, other than
-/// `keep`, is set aside.
+/// Past `LIVE` renders a listener asked for going on, the one listened to
+/// longest ago, other than `keep`, is set aside; and past one rendered
+/// ahead and nobody listens to, the one asked about longest ago, as the
+/// keeper renders one at a time.
 fn make_room(live: &mut HashMap<String, Arc<Live>>, keep: &str) {
-    while live.len() > LIVE {
-        let oldest = live
-            .values()
-            .filter(|job| job.key != keep)
-            .min_by_key(|job| lock(&job.listening).touched)
-            .map(|job| job.key.clone());
-        let Some(key) = oldest else { break };
-        if let Some(job) = live.remove(&key) {
-            job.abandon();
+    for listened in [true, false] {
+        let most = if listened { LIVE } else { 1 };
+        while live.values().filter(|job| job.is_listened() == listened).count() > most {
+            let oldest = live
+                .values()
+                .filter(|job| job.key != keep && job.is_listened() == listened)
+                .min_by_key(|job| lock(&job.listening).touched)
+                .map(|job| job.key.clone());
+            let Some(key) = oldest else { break };
+            if let Some(job) = live.remove(&key) {
+                job.abandon();
+            }
         }
     }
+}
+
+/// How a render is asked for, see `RenderService::start` and `start_whole`.
+#[derive(Clone, Copy, PartialEq)]
+enum Mode {
+    Listened,
+    Whole,
 }
 
 /// `job` out of the renders going on, unless another of the same plan has
@@ -1732,9 +1848,26 @@ impl Reading {
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use stelly_core::api::{Unavailable, Unplayable};
     use super::*;
 
     const SOURCE_RATE: u32 = 44_100;
+
+    /// A render that failed fetching a track names it, and why in short,
+    /// from what the provider said, as the render job words its failure.
+    #[test]
+    fn a_track_that_cant_be_fetched_is_named_with_why() {
+        let said = |id: i64, provider: &str| format!("{:#}", unfetched(anyhow!("{provider}"), id));
+        let delisted = said(2369922, "HTTP 404: track 2369922 is not streamable, likely delisted: no url in the answer: {\"a\": 1} (provider 404)");
+        assert!(delisted.starts_with("fetching track 2369922: HTTP 404"), "{delisted}");
+        assert_eq!(unplayable(&delisted), Some(Unplayable { track: 2369922, why: Unavailable::Gone }));
+        let nowhere = said(460256688, "no music provider that is answering has track 460256688");
+        assert_eq!(unplayable(&nowhere), Some(Unplayable { track: 460256688, why: Unavailable::NoProvider }));
+        let timeout = said(5, "error sending request: operation timed out");
+        assert_eq!(unplayable(&timeout), Some(Unplayable { track: 5, why: Unavailable::Unknown }));
+        assert_eq!(unplayable("track 7 has no mix analysis"), None, "not a fetch");
+        assert_eq!(unplayable("the render panicked"), None);
+    }
 
     /// The app speaks to the set planner and the render in its own types,
     /// which have to read as stelly-mix's on the way in and out.
@@ -1759,6 +1892,7 @@ pub(crate) mod tests {
             into_at: (8.0, 23.0),
             drop_lands: None,
             cuts_drop: false,
+            blend: None,
         };
         let planned = stelly_mix::api::SetPlan { tracks: vec![1, 2], ways: vec![way.clone()], seconds: 300.0, mean_score: 0.8 };
         let plan: stelly_core::api::MixPlan = serde_json::from_value(serde_json::to_value(&planned).unwrap()).unwrap();
@@ -1824,6 +1958,7 @@ pub(crate) mod tests {
             energy: None,
             drop_lands: None,
             cuts_drop: false,
+            blend: None,
         };
         Way::of(&transition, &tracks[k], &tracks[k + 1], ids[k + 1])
     }
@@ -1865,6 +2000,34 @@ pub(crate) mod tests {
         for whole in ["bytes=0-1,5-6", "bytes=a-", "items=0-1", "bytes=5-2", "bytes=-"] {
             assert_eq!(wanted(Some(whole), 1000), Wanted::Whole, "{whole}");
         }
+    }
+
+    #[test]
+    fn a_reblended_plan_has_another_key_and_marks() {
+        let (ids, tracks, ways, _) = three();
+        let plain = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        // The second way, into the third track, blended another way.
+        let mut cut = ways.clone();
+        cut[1].blend = Some(stelly_mix::transitions::Blend::Cut);
+        let other = Plan::new(ids.clone(), tracks.clone(), &cut).unwrap();
+        assert_ne!(other.key, plain.key);
+        assert_eq!(other.marks[..2], plain.marks[..2]);
+        assert_ne!(other.marks[2], plain.marks[2]);
+        // The first way's blend changes the marks from the second track on.
+        let mut swap = ways.clone();
+        swap[0].blend = Some(stelly_mix::transitions::Blend::BassSwap);
+        let first = Plan::new(ids, tracks, &swap).unwrap();
+        assert_ne!(first.key, plain.key);
+        assert_ne!(first.key, other.key);
+        assert_eq!(first.marks[0], plain.marks[0]);
+        assert_ne!(first.marks[1], plain.marks[1]);
+    }
+
+    #[test]
+    fn an_unblended_plan_keeps_its_old_key() {
+        let (ids, tracks, ways, _) = three();
+        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        assert_eq!(plan.key, "8df0cc5ec825d3060aad4699dc61fa29");
     }
 
     #[test]
@@ -2039,9 +2202,59 @@ pub(crate) mod tests {
         assert!(!dir.join("y-sy.mp3").exists());
         // Asked for, "a" is the newest now.
         assert!(service.status("a", None).is_some_and(|s| s.done));
-        service.evict();
+        service.evict(|_| 0);
         let left: Vec<bool> = ["a", "b", "c", "d"].iter().map(|key| service.status(key, None).is_some()).collect();
         assert_eq!(left, [true, false, false, true], "the two used longest ago went");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_cache_defaults_to_five_gb() {
+        assert_eq!(cache_bytes(None), 5_000_000_000);
+        assert_eq!(cache_bytes(Some("nonsense")), 5_000_000_000);
+        assert_eq!(cache_bytes(Some("2")), 2_000_000_000);
+    }
+
+    #[test]
+    fn an_upcoming_sets_render_outlives_an_older_ad_hoc_one() {
+        let dir = std::env::temp_dir().join(format!("stelly-evict-upcoming-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        for (i, key) in ["a", "b"].iter().enumerate() {
+            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true, plan: Vec::new() };
+            write_meta(&dir.join(format!("{key}.json")), &meta).unwrap();
+            let audio = audio_path(&dir, key, &meta.secret);
+            std::fs::write(&audio, vec![0u8; 1000]).unwrap();
+            let file = std::fs::File::options().append(true).open(&audio).unwrap();
+            file.set_modified(now - Duration::from_secs(100 - i as u64 * 10)).unwrap();
+        }
+        let service = RenderService::new(dir.clone(), 1500, Arc::new(Synthetic(HashMap::new())));
+        service.evict(|key| if key == "a" { 2 } else { 1 });
+        assert!(service.meta_path("a").exists() && !service.meta_path("b").exists());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn old_sets_are_evicted_first() {
+        let dir = std::env::temp_dir().join(format!("stelly-evict-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let now = SystemTime::now();
+        // "a" the oldest, "d" the newest; "c" and "d" belong to old sets.
+        for (i, key) in ["a", "b", "c", "d"].iter().enumerate() {
+            let meta = Meta { secret: format!("s{key}"), audio_bytes: 1000 - TRAILER_LEN, tracks: Vec::new(), complete: true, plan: Vec::new() };
+            write_meta(&dir.join(format!("{key}.json")), &meta).unwrap();
+            let audio = audio_path(&dir, key, &meta.secret);
+            std::fs::write(&audio, vec![0u8; 1000]).unwrap();
+            let file = std::fs::File::options().append(true).open(&audio).unwrap();
+            file.set_modified(now - Duration::from_secs(100 - i as u64 * 10)).unwrap();
+        }
+        let service = RenderService::new(dir.clone(), 2500, Arc::new(Synthetic(HashMap::new())));
+        let stale = ["c", "d"];
+        service.evict(|key| u8::from(!stale.contains(&key)));
+        let left: Vec<bool> = ["a", "b", "c", "d"].iter().map(|key| service.meta_path(key).exists()).collect();
+        assert_eq!(left, [true, true, false, false], "the old sets' went, the oldest of them first, before any other");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2289,22 +2502,24 @@ pub(crate) mod tests {
         let beyond = last.bytes() + 50 * FRAME_BYTES;
 
         // Waited for far ahead: a stretch from the track there.
-        assert_eq!(step(&plan, &top, &progress, beyond, Some(beyond), false, false), Step::Jump(0, last));
+        assert_eq!(step(&plan, &top, &progress, beyond, Some(beyond), false, false, false), Step::Jump(0, last));
         // Just started waiting there: waited for, rather than a track
         // rendered elsewhere first.
-        assert_eq!(step(&plan, &top, &progress, beyond, None, true, false), Step::Rest);
+        assert_eq!(step(&plan, &top, &progress, beyond, None, true, false, false), Step::Rest);
         // Waited for where the render from the top goes next: on with it.
         let near = Splice::entry(&plan, 1).unwrap().bytes();
-        assert_eq!(step(&plan, &top, &progress, near, Some(near), false, false), Step::Go(0));
+        assert_eq!(step(&plan, &top, &progress, near, Some(near), false, false, false), Step::Go(0));
         // Nothing waited for: ahead of the listener, then, far enough ahead,
         // a gap left behind, then rest.
-        assert_eq!(step(&plan, &top, &progress, 0, None, false, false), Step::Go(0));
+        assert_eq!(step(&plan, &top, &progress, 0, None, false, false, false), Step::Go(0));
         let mut far = progress.clone();
         let ahead = (AHEAD + 1.0) as u64 * RATE as u64 / FRAME_SAMPLES * FRAME_BYTES;
         far.add(last.bytes(), last.bytes() + ahead);
         let two = [(0, 100 * FRAME_BYTES, 1), (last.bytes(), last.bytes() + ahead, 6)];
-        assert_eq!(step(&plan, &two, &far, last.bytes(), None, false, false), Step::Fill(0));
-        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false), Step::Rest);
+        assert_eq!(step(&plan, &two, &far, last.bytes(), None, false, false, false), Step::Fill(0));
+        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false, false), Step::Rest);
+        // Rendered whole, it goes on rather than resting.
+        assert_eq!(step(&plan, &two[1..], &far, last.bytes(), None, false, false, true), Step::Go(0));
     }
 
     /// A source that says which tracks it was asked for, in order.
@@ -2385,6 +2600,167 @@ pub(crate) mod tests {
         assert!(worst < 0.05, "the stream strays {worst:.4} from a render from the top");
         let _ = std::fs::remove_dir_all(&dir);
         let _ = std::fs::remove_dir_all(&scratch_dir);
+    }
+
+    /// A plan longer than `AHEAD`: four tracks of 200 s, each mixed out
+    /// of its last whole phrase; with its audio.
+    fn long_set() -> (Vec<i64>, Vec<Track>, Vec<Way>, HashMap<i64, Stereo>) {
+        set_of(4, 200.0, 12)
+    }
+
+    /// A render ahead, nobody listening, goes on to the end rather than
+    /// resting `AHEAD` in, and is kept.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_render_ahead_goes_to_the_end_with_nobody_listening() {
+        let (ids, tracks, ways, audio) = long_set();
+        let (dir, service) = service("whole", audio);
+        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let key = plan.key.clone();
+        let started = service.start_whole(plan).unwrap();
+        assert!(started.seconds > AHEAD + 60.0, "{}s", started.seconds);
+        let deadline = Instant::now() + Duration::from_secs(600);
+        let status = loop {
+            // Asked about as the keeper asks, never saying where it is.
+            let status = service.status(&key, None).unwrap();
+            assert!(status.failed.is_none(), "{status:?}");
+            if status.done {
+                break status;
+            }
+            assert!(Instant::now() < deadline, "rendered whole in time: {}s of {}s", status.rendered, status.seconds);
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        };
+        assert_eq!(status.rendered, status.seconds);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keeper's renderer, the real one, planning from `1`'s tracks.
+    struct Real<'a>(&'a RenderService, &'a HashMap<i64, Track>);
+
+    impl Real<'_> {
+        fn plan(&self, request: &RenderRequest) -> Result<Plan, String> {
+            let tracks = request.tracks.iter().map(|id| self.1.get(id).cloned().ok_or("no such track".to_string())).collect::<Result<Vec<_>, _>>()?;
+            Plan::new(request.tracks.clone(), tracks, &request.ways).map_err(|err| format!("{err:#}"))
+        }
+    }
+
+    impl crate::set_renders::Renders for Real<'_> {
+        async fn key(&self, request: &RenderRequest) -> Result<String, String> {
+            Ok(self.plan(request)?.key)
+        }
+        async fn ask(&self, request: &RenderRequest) -> Result<crate::set_renders::Asked, String> {
+            let render = self.0.start_whole(self.plan(request)?).map_err(|err| format!("{err:#}"))?;
+            Ok(crate::set_renders::Asked { done: render.done, failed: render.failed, rendered: render.rendered, seconds: render.seconds })
+        }
+        fn ready(&self, key: &str) -> bool {
+            self.0.status(key, None).is_some_and(|render| render.done)
+        }
+        fn ranks(&self, stale: HashSet<String>, upcoming: HashSet<String>) {
+            self.0.set_ranks(stale, upcoming);
+        }
+    }
+
+    /// Set `id` of `ids` mixed by `ways`, played on `date`.
+    fn set_doc(id: i64, ids: &[i64], ways: &[Way], date: &str) -> stelly_core::sets::SetDoc {
+        use stelly_core::sets::{SetDoc, SetTrack, Slot};
+        SetDoc {
+            id,
+            tracks: ids.iter().map(|&id| SetTrack { id, mine: true, open: false, asked_at: None }).collect(),
+            plan: serde_json::from_value(serde_json::json!({ "tracks": ids, "ways": ways })).unwrap(),
+            slot: Some(Slot { date: Some(date.into()), start: 22 * 60, end: 2 * 60, utc_offset: 0 }),
+            opened_at: 5,
+            ..Default::default()
+        }
+    }
+
+    /// Two sets, a long one and a short one after it, ids from 21 and from
+    /// 121: their tracks, ways and audio.
+    #[allow(clippy::type_complexity)]
+    fn two_sets() -> ((Vec<i64>, Vec<Way>), (Vec<i64>, Vec<Way>), HashMap<i64, Track>, HashMap<i64, Stereo>) {
+        let (long_ids, long_tracks, long_ways, mut audio) = long_set();
+        let (short_ids, short_tracks, short_ways, short_audio) = {
+            let (ids, tracks, _, audio) = set_of(2, 80.0, 2);
+            let ids: Vec<i64> = ids.iter().map(|id| id + 100).collect();
+            let ways: Vec<Way> = (0..1).map(|k| way(&tracks, &ids, k, 2, 0)).collect();
+            let audio: HashMap<i64, Stereo> = audio.into_iter().map(|(id, a)| (id + 100, a)).collect();
+            (ids, tracks, ways, audio)
+        };
+        audio.extend(short_audio);
+        let library = long_ids.iter().zip(&long_tracks).chain(short_ids.iter().zip(&short_tracks)).map(|(&id, t)| (id, t.clone())).collect();
+        ((long_ids, long_ways), (short_ids, short_ways), library, audio)
+    }
+
+    /// The keeper of set renders over the real renderer: a set longer than
+    /// `AHEAD` is rendered whole, and the next set after it.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keeper_renders_a_long_set_whole_and_goes_on_to_the_next() {
+        use crate::set_renders::Keeper;
+
+        let ((long_ids, long_ways), (short_ids, short_ways), library, audio) = two_sets();
+        let (dir, service) = service("keeper", audio);
+        let sets = vec![set_doc(1, &long_ids, &long_ways, "2027-01-16"), set_doc(2, &short_ids, &short_ways, "2027-01-17")];
+        let now = 1_800_000_000;
+        let renders = Real(&service, &library);
+        let mut keeper = Keeper::default();
+        let deadline = Instant::now() + Duration::from_secs(600);
+        while keeper.progress(2) != Some(1.0) {
+            keeper.tick(&renders, &sets, now).await;
+            assert!(Instant::now() < deadline, "the long set {:?}, the next {:?}", keeper.progress(1), keeper.progress(2));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(keeper.progress(1), Some(1.0), "the long set is rendered whole");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A render ahead that failed says so to whoever asks for it next,
+    /// rather than starting over from the top as if nothing had happened;
+    /// asked again after that, it is rendered again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_failed_render_ahead_says_so_before_it_is_rendered_again() {
+        let (ids, tracks, ways, mut audio) = set_of(3, 60.0, 2);
+        // A track the provider no longer has, as one delisted.
+        audio.remove(&ids[2]);
+        let (dir, service) = service("failed-ahead", audio);
+        let plan = || Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let key = plan().key.clone();
+        let first = service.start_whole(plan()).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while service.status(&key, None).unwrap().failed.is_none() {
+            assert!(Instant::now() < deadline, "failed in time");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        let said = service.start_whole(plan()).unwrap();
+        assert!(said.failed.as_deref().is_some_and(|why| why.contains(&ids[2].to_string())), "{said:?}");
+        assert_eq!(said.stream, first.stream, "the failed render's own status");
+        let again = service.start_whole(plan()).unwrap();
+        assert!(again.failed.is_none(), "{again:?}");
+        assert_ne!(again.stream, first.stream, "rendered again");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The keeper over the real renderer, a track of the first set gone
+    /// from the provider: the set's render fails, the keeper says why and
+    /// goes on to the next set, rather than rendering the first again and
+    /// again from the top.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn the_keeper_goes_on_past_a_set_whose_render_fails() {
+        use crate::set_renders::Keeper;
+
+        let ((long_ids, long_ways), (short_ids, short_ways), library, mut audio) = two_sets();
+        audio.remove(&long_ids[2]);
+        let (dir, service) = service("keeper-failed", audio);
+        let sets = vec![set_doc(1, &long_ids, &long_ways, "2027-01-16"), set_doc(2, &short_ids, &short_ways, "2027-01-17")];
+        let now = 1_800_000_000;
+        let renders = Real(&service, &library);
+        let mut keeper = Keeper::default();
+        let deadline = Instant::now() + Duration::from_secs(180);
+        while keeper.progress(2) != Some(1.0) {
+            keeper.tick(&renders, &sets, now).await;
+            assert!(Instant::now() < deadline, "the failing set {:?} ({:?}), the next {:?}", keeper.progress(1), keeper.failure(1), keeper.progress(2));
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert!(keeper.failure(1).is_some_and(|why| why.contains(&long_ids[2].to_string())), "{:?}", keeper.failure(1));
+        assert!(keeper.progress(1).is_some_and(|done| done < 1.0));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     /// What taking over saves, and what encoding without the bit reservoir

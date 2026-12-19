@@ -434,6 +434,10 @@ impl SpaceService {
             }
             // `embedding` holds CLAP's energy and danceability directions,
             // one after the other, when the text tower gave them.
+            (Recipe::Steer { seed, steer, from_energy }, axes) => {
+                let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
+                navigator.steered(*seed, *steer, *from_energy, count, request.penalty, history, &energy, &constraints)
+            }
             (Recipe::Wave { seed, shape, reach, skip }, axes) => {
                 let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)
@@ -446,6 +450,15 @@ impl SpaceService {
             steps.retain(|step| !exclude.contains(&step.track.track_id));
         }
         Some(steps)
+    }
+
+    /// The energy of those of `ids` the space holds, 0 to 1, as a wave reads
+    /// it; `axes` as `generate` takes them for a wave, asked for only when
+    /// the energy is not worked out yet. None while no space is built.
+    pub fn energies(&self, ids: &[i64], axes: impl FnOnce() -> Option<Vec<f32>>) -> Option<HashMap<i64, f32>> {
+        let loaded = self.loaded()?;
+        let energy = loaded.engine.energy_with(axes);
+        Some(energies_of(&loaded.engine.space.index_of, &energy, ids))
     }
 
     /// The words a track sounds like more than the rest of the space does,
@@ -468,6 +481,18 @@ impl SpaceService {
         words.sort_by(|a, b| b.score.total_cmp(&a.score));
         words.truncate(count);
         Some(words)
+    }
+
+    /// How close those of `ids` with a CLAP vector sound to `direction`, 0
+    /// to 1, against the whole space. None while no space is built, or when
+    /// it has no CLAP vectors of `direction`'s length to hear it by.
+    pub fn closeness(&self, ids: &[i64], direction: &[f32]) -> Option<HashMap<i64, f32>> {
+        let loaded = self.loaded()?;
+        let catalog = loaded.engine.catalog();
+        if catalog.clap.as_ref().is_none_or(|clap| clap.is_empty()) || catalog.clap_dims != direction.len() {
+            return None;
+        }
+        Some(loaded.engine.navigator(&HashMap::new()).closeness(ids, direction))
     }
 
     pub fn order(&self, request: &OrderRequest) -> Option<Vec<i64>> {
@@ -742,9 +767,27 @@ fn groups(haystacks: &[Haystack], catalog: &Catalog, terms: &[String]) -> (Vec<S
     )
 }
 
+/// Each of `ids` the space holds, with its row of `energy`; a track whose
+/// energy could not be worked out has none.
+fn energies_of(index_of: &HashMap<i64, usize>, energy: &[f32], ids: &[i64]) -> HashMap<i64, f32> {
+    ids.iter()
+        .filter_map(|&id| Some((id, *energy.get(*index_of.get(&id)?)?)))
+        .filter(|(_, energy)| energy.is_finite())
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
-    use super::Haystack;
+    use super::{energies_of, Haystack};
+    use std::collections::HashMap;
+
+    #[test]
+    fn a_brief_carries_energy_when_the_space_has_it() {
+        let index_of: HashMap<i64, usize> = [(10, 0), (20, 1), (30, 2)].into();
+        let energy = [0.25, f32::NAN, 0.9];
+        let found = energies_of(&index_of, &energy, &[30, 20, 10, 99]);
+        assert_eq!(found, HashMap::from([(30, 0.9), (10, 0.25)]), "the unknown and the unmeasured are left out");
+    }
 
     /// A phrase that sounds exactly like its track's excerpt is the track's
     /// own semantic block: the phrases go through what `build-space` did.

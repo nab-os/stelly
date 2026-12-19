@@ -14,16 +14,37 @@
 // since, or the sound sent to another device, is left as it is. Pressing
 // play on the session while a preview plays ends the preview instead.
 //
+// With `more`, a rehearsal has another transition to play after this one:
+// played out or failed, the preview keeps the session held for it, in
+// `window.stellyHeld`, rather than playing it again between the two. The
+// next preview takes the hold over; `window.stellyHeld.resume()` lets it go
+// when the rehearsal ends otherwise. Play pressed on the session meanwhile
+// ends the rehearsal: the next preview says it was taken and plays nothing.
+//
 // It tells Rust "started" when the sound starts, "at" with how far through
-// the stretch it is, and "over" once, with a message if it failed, then
-// lets its channel go.
-(async (url, start, end, id) => {
+// the stretch it is, and "over" once, with why (ended, failed, taken,
+// replaced, stopped or left) and a message if it failed, then lets its
+// channel go.
+(async (url, start, end, id, more) => {
   const session = document.getElementById("player");
 
   // The one playing stops first, and hands over what it held, so the session
-  // is not played again between the two.
+  // is not played again between the two; so do a rehearsal's last one and a
+  // set being listened to, see `set-player.js`, which pauses where it was.
   let held = null;
-  if (window.stellyPreview) held = window.stellyPreview.stop("replaced");
+  const kept = window.stellyHeld;
+  window.stellyHeld = null;
+  if (kept) {
+    kept.let();
+    if (kept.taken) {
+      dioxus.send({ type: "over", reason: "taken", message: null });
+      await new Promise((resolve) => setTimeout(resolve, 100));
+      return;
+    }
+    held = kept.src;
+  }
+  if (window.stellySetPlayer) held = window.stellySetPlayer.stop("replaced") || held;
+  if (window.stellyPreview) held = window.stellyPreview.stop("replaced") || held;
   if (!held && session && !session.paused) {
     held = session.currentSrc || session.src;
     session.pause();
@@ -46,14 +67,34 @@
     audio.load();
     if (session) session.removeEventListener("play", taken);
     if (window.stellyPreview === preview) window.stellyPreview = null;
-    dioxus.send({ type: "over", message: message || null });
+    dioxus.send({ type: "over", reason, message: message || null });
     // A little later, so the message is on its way before the channel goes.
     setTimeout(release, 100);
     if (reason === "replaced") return held;
+    if (more && held && session && (reason === "ended" || reason === "failed")) {
+      keep(held);
+      return null;
+    }
+    resume(held);
+    return null;
+  };
+  const resume = (held) => {
     if (held && session && session.paused && (session.currentSrc || session.src) === held) {
       session.play().catch(() => {});
     }
-    return null;
+  };
+  // The session held on for the rehearsal's next preview, see above.
+  const keep = (src) => {
+    const hold = { src, taken: false };
+    const mark = () => (hold.taken = true);
+    hold.let = () => session.removeEventListener("play", mark);
+    hold.resume = () => {
+      hold.let();
+      if (window.stellyHeld === hold) window.stellyHeld = null;
+      if (!hold.taken) resume(src);
+    };
+    session.addEventListener("play", mark);
+    window.stellyHeld = hold;
   };
   const preview = { id, stop };
   window.stellyPreview = preview;

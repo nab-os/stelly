@@ -116,25 +116,30 @@ impl Engine {
     /// and kept: the tempos in it are the mix analyses' as they stood then,
     /// one analysed since counts from the next load of the space.
     pub fn energy(&self, axes: Option<(&[f32], &[f32])>) -> Arc<Vec<f32>> {
-        self.energy
-            .get_or_init(|| {
-                let started = std::time::Instant::now();
-                let ids = &self.space.manifest.track_ids;
-                let tempo = crate::db::mix_tempo(&self.db_path, ids);
-                let loudness = crate::db::loudness(&self.db_path, ids);
-                let catalog = self.catalog();
-                let sources = crate::energy::Sources { tempo: &tempo, loudness: &loudness, axes };
-                let energy = crate::energy::energy(&self.space, &catalog, &sources);
-                let known = tempo.iter().filter(|t| t.is_finite()).count();
-                eprintln!(
-                    "energy: {} tracks, {known} with a tempo from their mix analysis, CLAP axes {}, in {:.1?}",
-                    tempo.len(),
-                    if axes.is_some() && catalog.clap.is_some() { "from the text tower" } else { "from the space" },
-                    started.elapsed()
-                );
-                Arc::new(energy)
-            })
-            .clone()
+        self.energy_with(|| axes.map(|(one, other)| [one, other].concat()))
+    }
+
+    /// `energy`, asking for the axes (the energy axis then the danceability
+    /// one, joined) only when the energy is not worked out yet: once it is,
+    /// they are not wanted and `axes` is not called.
+    pub fn energy_with(&self, axes: impl FnOnce() -> Option<Vec<f32>>) -> Arc<Vec<f32>> {
+        known_or_measured(&self.energy, axes, |axes| {
+            let started = std::time::Instant::now();
+            let ids = &self.space.manifest.track_ids;
+            let tempo = crate::db::mix_tempo(&self.db_path, ids);
+            let loudness = crate::db::loudness(&self.db_path, ids);
+            let catalog = self.catalog();
+            let sources = crate::energy::Sources { tempo: &tempo, loudness: &loudness, axes };
+            let energy = crate::energy::energy(&self.space, &catalog, &sources);
+            let known = tempo.iter().filter(|t| t.is_finite()).count();
+            eprintln!(
+                "energy: {} tracks, {known} with a tempo from their mix analysis, CLAP axes {}, in {:.1?}",
+                tempo.len(),
+                if axes.is_some() && catalog.clap.is_some() { "from the text tower" } else { "from the space" },
+                started.elapsed()
+            );
+            energy
+        })
     }
 
     /// The catalogue as it stands.
@@ -235,6 +240,20 @@ fn key(space: &Space, weights: &HashMap<String, f32>) -> Key {
         .collect()
 }
 
+/// What `cell` holds, or what `measure` makes of the axes `axes` gives, kept
+/// in it; `axes` is not called when it is held already.
+fn known_or_measured(
+    cell: &OnceLock<Arc<Vec<f32>>>,
+    axes: impl FnOnce() -> Option<Vec<f32>>,
+    measure: impl FnOnce(Option<(&[f32], &[f32])>) -> Vec<f32>,
+) -> Arc<Vec<f32>> {
+    cell.get_or_init(|| {
+        let axes = axes();
+        Arc::new(measure(axes.as_deref().map(|axes| axes.split_at(axes.len() / 2))))
+    })
+    .clone()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -296,5 +315,24 @@ mod tests {
         assert_eq!(builds.load(Ordering::SeqCst), 3, "1 was asked after 2");
         get(2);
         assert_eq!(builds.load(Ordering::SeqCst), 4, "2 made way for 3");
+    }
+
+    /// Once the energy is known the axes are not asked for again.
+    #[test]
+    fn known_energy_does_not_ask_for_the_axes() {
+        let cell = OnceLock::new();
+        let asked = AtomicUsize::new(0);
+        let axes = || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Some(vec![1.0, 2.0])
+        };
+        let first = known_or_measured(&cell, axes, |axes| {
+            assert_eq!(axes, Some((&[1.0][..], &[2.0][..])));
+            vec![0.5]
+        });
+        assert_eq!(asked.load(Ordering::SeqCst), 1);
+        let again = known_or_measured(&cell, axes, |_| unreachable!("measured twice"));
+        assert_eq!(asked.load(Ordering::SeqCst), 1, "a warm call asks for no axes");
+        assert!(Arc::ptr_eq(&first, &again));
     }
 }

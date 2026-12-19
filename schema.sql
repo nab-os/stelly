@@ -220,7 +220,19 @@ CREATE TABLE IF NOT EXISTS mixes (
     -- The stream's length when it was saved.
     seconds     REAL NOT NULL,
     -- Unix seconds.
-    created_at  INTEGER NOT NULL
+    created_at  INTEGER NOT NULL,
+    -- A set: the whole `stelly_core::sets::SetDoc` as JSON, which `plan_json`,
+    -- `first_track`, `track_count` and `seconds` are kept in step with so old
+    -- apps still see a saved mix. Null for a mix saved as a plain mix, which
+    -- reads as a set with no slot and no curve. See server/src/mixes.rs.
+    set_json    TEXT,
+    -- How many edits the set has had; an edit against an older one is refused.
+    revision    INTEGER,
+    -- Unix seconds it was last opened in Prep or Live; renders of sets not
+    -- opened for a while go first.
+    opened_at   INTEGER,
+    -- The slot's day, `YYYY-MM-DD`, for ordering the list; null when undated.
+    set_date    TEXT
 );
 
 CREATE INDEX IF NOT EXISTS idx_mixes_user ON mixes(user_id, created_at);

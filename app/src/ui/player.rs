@@ -10,14 +10,17 @@
 use super::screens::toggle_like;
 use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, Selection};
 use crate::backend::{backend, Sent, SessionFeed};
-use crate::api::MixRender;
+use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Session, Update};
+use crate::session::{
+    length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Steer, Update,
+};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
 use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use stelly_core::mixing::CutWhy;
 
 #[derive(Clone, Copy)]
 pub struct Player {
@@ -31,10 +34,40 @@ pub struct Player {
     /// `Session::mixed`.
     pub mixed: Signal<bool>,
     pub cut: Signal<Cut>,
+    /// Stelly may change what is not locked, and which way it steers the
+    /// energy, see `Session::auto` and `Session::steer`.
+    pub auto: Signal<bool>,
+    pub steer: Signal<Option<Steer>>,
+    /// The saved set started in Live, see `Session::set`.
+    pub set: Signal<Option<Playing>>,
     /// The runs the server mixed and the tracks it cuts out of, see
     /// `Session::mixing`.
     pub mixing: Signal<Vec<MixRun>>,
     pub cuts: Signal<Vec<i64>>,
+    /// The ways the listener picked between two tracks of the mixed queue,
+    /// see `Session::picks`.
+    pub picks: Signal<Vec<Pick>>,
+    /// The tracks the listener pinned where they are, see `Session::pins`.
+    pub pins: Signal<Vec<i64>>,
+    /// The tracks kept to play at some point, see `Session::crate_tracks`.
+    pub crate_tracks: Signal<Vec<RemoteTrack>>,
+    /// The track the server is to render the mixed queue as far as, see
+    /// `Session::plan_until`.
+    pub plan_until: Signal<Option<i64>>,
+    /// Why the server cuts each track of `cuts`, and which picks it set
+    /// aside, see `Session::cut_why` and `Session::unfit`.
+    pub cut_why: Signal<Vec<(i64, CutWhy)>>,
+    pub unfit: Signal<Vec<i64>>,
+    /// The queue's version, and the one the mixer laid `mixing` and `cuts`
+    /// out for, see `Session::laid_for`: a gap laid out for an older queue
+    /// is not taken at its word, see `Session::gap`.
+    pub laid: Signal<(u64, u64)>,
+    /// The label of the edit an undo would undo, the top of the session's
+    /// undo stack, see `Session::undo_top`.
+    pub undo: Signal<Option<String>>,
+    /// What the last undo came to, see `Session::undone`, with when it was
+    /// asked for, `Session::undone_at`.
+    pub undone: Signal<Option<(u64, String)>>,
     pub index: Signal<usize>,
     pub playing: Signal<bool>,
     /// (position, duration) in seconds. From the audio element on the output,
@@ -74,12 +107,71 @@ pub struct RenderSeen {
     pub behind: bool,
     /// Why the render stopped, if it did.
     pub failed: Option<String>,
+    /// Seconds of the stream rendered and ready to play.
+    pub rendered: f64,
 }
 
 impl Player {
     /// Move the session to `position` seconds into the track playing.
     pub fn seek(self, position: f64) {
         seek(self, position);
+    }
+
+    /// The session the app's edits and the DJ view reason about, as this
+    /// device has it: the queue, its groups, the mixed queue's runs, cuts
+    /// and why, the picks set aside, the picks, pins and crate, whether it is
+    /// mixed, the row playing, and its position, with the queue's version and
+    /// the one its layout was laid out for. Read, so a component that
+    /// asks for it is drawn again when any of it changes, but the position,
+    /// peeked: it need not redraw as the track plays.
+    pub fn session(&self) -> Session {
+        Session {
+            queue: self.queue.read().clone(),
+            groups: self.groups.read().clone(),
+            mixing: self.mixing.read().clone(),
+            cuts: self.cuts.read().clone(),
+            cut_why: self.cut_why.read().clone(),
+            unfit: self.unfit.read().clone(),
+            picks: self.picks.read().clone(),
+            pins: self.pins.read().clone(),
+            crate_tracks: self.crate_tracks.read().clone(),
+            plan_until: *self.plan_until.read(),
+            mixed: *self.mixed.read(),
+            auto: *self.auto.read(),
+            steer: *self.steer.read(),
+            set: self.set.read().clone(),
+            index: *self.index.read(),
+            position: self.position.peek().0,
+            queue_version: self.laid.read().0,
+            laid_for: self.laid.read().1,
+            ..Session::default()
+        }
+    }
+
+    /// `session`, every part of it peeked: for an edit worked out once, or
+    /// a list drawn again only when its own props change.
+    pub fn peek_session(&self) -> Session {
+        Session {
+            queue: self.queue.peek().clone(),
+            groups: self.groups.peek().clone(),
+            mixing: self.mixing.peek().clone(),
+            cuts: self.cuts.peek().clone(),
+            cut_why: self.cut_why.peek().clone(),
+            unfit: self.unfit.peek().clone(),
+            picks: self.picks.peek().clone(),
+            pins: self.pins.peek().clone(),
+            crate_tracks: self.crate_tracks.peek().clone(),
+            plan_until: *self.plan_until.peek(),
+            mixed: *self.mixed.peek(),
+            auto: *self.auto.peek(),
+            steer: *self.steer.peek(),
+            set: self.set.peek().clone(),
+            index: *self.index.peek(),
+            position: self.position.peek().0,
+            queue_version: self.laid.peek().0,
+            laid_for: self.laid.peek().1,
+            ..Session::default()
+        }
     }
 
     /// What is playing, peeked: a list reading it is not drawn again on
@@ -161,6 +253,9 @@ struct Mirror {
     /// The server could not read a volume op, being older than it, so there
     /// is no sending another.
     volume_refused: bool,
+    /// The server could not read an edit sent with its undo, being older
+    /// than undo, so edits go to it bare from then on.
+    edit_refused: bool,
     /// The volume slider is held. This device's level follows it, but is
     /// only told to the others, or overruled by them, once it is let go.
     turning: bool,
@@ -190,6 +285,7 @@ impl Default for Mirror {
             reported: None,
             local: None,
             volume_refused: false,
+            edit_refused: false,
             turning: false,
         }
     }
@@ -261,7 +357,14 @@ static MIRROR: LazyLock<Mutex<Mirror>> = LazyLock::new(Default::default);
 
 /// Where commands wait to be sent, one at a time, so they reach the server in
 /// the order they were made.
-static OUTBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Command>>> = Mutex::new(None);
+static OUTBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Sending>>> = Mutex::new(None);
+
+/// A command on its way to the server, and where to say what came of it,
+/// for an edit that waits on that: taken, or why not.
+type Sending = (Command, Option<tokio::sync::oneshot::Sender<Result<(), String>>>);
+
+/// What a refused edit says when the queue it named rows of has changed.
+const QUEUE_CHANGED: &str = "the queue changed while asking, try again";
 
 fn mirror() -> MutexGuard<'static, Mirror> {
     MIRROR.lock().unwrap_or_else(|e| e.into_inner())
@@ -284,17 +387,91 @@ fn commit(player: Player, op: Op) {
     };
 
     if let Some(command) = command {
-        let sent = OUTBOX
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .as_ref()
-            .is_some_and(|outbox| outbox.send(command).is_ok());
-        if !sent {
-            let mut mirror = mirror();
-            mirror.pending = mirror.pending.saturating_sub(1);
-        }
+        send((command, None));
     }
     show(player);
+}
+
+/// Hand a command to the outbox, `pending` counted back down when there is
+/// none to take it. Whether it was taken.
+fn send(sending: Sending) -> bool {
+    let sent = OUTBOX
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .as_ref()
+        .is_some_and(|outbox| outbox.send(sending).is_ok());
+    if !sent {
+        let mut mirror = mirror();
+        mirror.pending = mirror.pending.saturating_sub(1);
+    }
+    sent
+}
+
+/// Commit `command`, an edit the listener can undo, called `label`, against
+/// the queue at its own `queue_version` rather than this copy's: refused,
+/// and nothing changed, when the queue has moved on since, here or on the
+/// server, and that said. Waits for the server's answer.
+async fn commit_undoable_at(player: Player, command: Command, label: String) -> Result<(), String> {
+    let Command { queue_version, op } = command;
+    let (sending, answer) = {
+        let mut mirror = mirror();
+        let before = mirror.session().clone();
+        if before.queue_version != queue_version {
+            return Err(QUEUE_CHANGED.into());
+        }
+        let op = match super::mix_edit::undo_of(&before, &op, label).filter(|_| !mirror.edit_refused) {
+            Some(undo) => Op::Edit { edit: Box::new(op), undo },
+            None => op,
+        };
+        let me = mirror.me;
+        mirror.clocked.apply(op.clone(), queue_version, me).map_err(|_| QUEUE_CHANGED.to_string())?;
+        if mirror.shared {
+            mirror.pending += 1;
+            let (reply, answer) = tokio::sync::oneshot::channel();
+            (Some((Command { queue_version, op }, Some(reply))), Some(answer))
+        } else {
+            (None, None)
+        }
+    };
+    let sent = sending.is_none_or(send);
+    show(player);
+    if !sent {
+        return Err("not connected to the server".into());
+    }
+    match answer {
+        Some(answer) => answer.await.unwrap_or(Ok(())),
+        None => Ok(()),
+    }
+}
+
+/// Commit `op` as an edit the listener can undo, called `label` on the undo
+/// button: how to undo it is worked out from the session as it is just
+/// before, see `mix_edit::undo_of`, and sent with it as one `Op::Edit`, so
+/// that it is kept only where the edit is made.
+fn commit_undoable(player: Player, op: Op, label: String) {
+    let (before, refused) = {
+        let mirror = mirror();
+        (mirror.session().clone(), mirror.edit_refused)
+    };
+    match super::mix_edit::undo_of(&before, &op, label).filter(|_| !refused) {
+        Some(undo) => commit(player, Op::Edit { edit: Box::new(op), undo }),
+        None => commit(player, op),
+    }
+}
+
+/// The edit of `command` sent bare, when it went with its undo and the
+/// server could not read it, being older than undo: the edit still made,
+/// only not undoable. `None` for any other command or answer.
+fn bare_edit(command: &Command, sent: &anyhow::Result<Sent>) -> Option<Command> {
+    match (&command.op, sent) {
+        (Op::Edit { edit, .. }, Ok(Sent::Unknown)) => Some(Command { queue_version: command.queue_version, op: (**edit).clone() }),
+        _ => None,
+    }
+}
+
+/// Undo the last edit, see `Op::Undo`.
+pub fn undo_edit(player: Player) {
+    commit(player, Op::Undo);
 }
 
 /// Take what the server pushed.
@@ -433,8 +610,20 @@ fn show(mut player: Player) {
     set_if_changed(player.endless, session.endless);
     set_if_changed(player.mixed, session.mixed);
     set_if_changed(player.cut, session.cut);
+    set_if_changed(player.auto, session.auto);
+    set_if_changed(player.steer, session.steer);
+    set_if_changed(player.set, session.set.clone());
     set_if_changed(player.mixing, session.mixing.clone());
     set_if_changed(player.cuts, session.cuts.clone());
+    set_if_changed(player.picks, session.picks.clone());
+    set_if_changed(player.pins, session.pins.clone());
+    set_if_changed(player.crate_tracks, session.crate_tracks.clone());
+    set_if_changed(player.plan_until, session.plan_until);
+    set_if_changed(player.cut_why, session.cut_why.clone());
+    set_if_changed(player.unfit, session.unfit.clone());
+    set_if_changed(player.laid, (session.queue_version, session.laid_for));
+    set_if_changed(player.undo, session.undo_top.clone());
+    set_if_changed(player.undone, session.undone.clone().map(|said| (session.undone_at, said)));
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);
     set_if_changed(player.output, session.output);
@@ -1385,6 +1574,32 @@ pub fn queue_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, 
     commit(player, Op::Section { tracks, kind, replace });
 }
 
+/// Put `tracks` of mix `group` in place of its rows still to come, an edit
+/// of it the listener can undo as `label`.
+pub fn edit_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, group: u64, label: String) {
+    commit_undoable(player, Op::Section { tracks, kind, replace: Some(group) }, label);
+}
+
+/// Put `tracks`, one group of `kind`, in place of the rows strictly between
+/// rows `from` and `to`, whatever segments those were in, see `Op::Fill`.
+/// The listener can undo it as `label`, the old rows coming back ungrouped.
+pub fn fill_rows(player: Player, from: usize, to: usize, tracks: Vec<RemoteTrack>, kind: GroupKind, label: String) {
+    commit_undoable(player, Op::Fill { from, to, tracks, kind: Some(kind) }, label);
+}
+
+/// Pick the ways a fill across segments planned into and out of its tracks,
+/// see `mix_edit::fill_between`: part of that fill, not an edit of its own
+/// to undo. Undoing the fill takes its tracks out, and their picks with them.
+pub fn pick_with_fill(player: Player, picks: Vec<Pick>) {
+    commit(player, Op::Picks { picks });
+}
+
+/// Insert one track directly after whatever is playing, see `play_next`, an
+/// edit the listener can undo as `label`.
+pub fn put_next_undoable(player: Player, track: RemoteTrack, label: String) {
+    commit_undoable(player, Op::PlayNext { tracks: vec![track], group: None }, label);
+}
+
 /// Move a whole group to just before the row at `to`. What dragging a
 /// group's header reports; see `queue-drag.js`.
 pub fn move_group(player: Player, group: u64, to: usize) {
@@ -1406,6 +1621,13 @@ pub fn extend_group(player: Player, group: u64, tracks: Vec<RemoteTrack>) {
     commit(player, Op::Extend { group, tracks });
 }
 
+/// Give back a pin or a pick an edit took with the rows it moved, see
+/// `mix_edit::kept_through_split`: part of that edit, not one of its own to
+/// undo.
+pub fn give_back_kept(player: Player, op: Op) {
+    commit(player, op);
+}
+
 /// A new segment right after a group's last row, see `Op::After`.
 pub fn queue_after(player: Player, group: u64, tracks: Vec<RemoteTrack>, kind: GroupKind) {
     commit(player, Op::After { group, tracks, kind });
@@ -1419,6 +1641,79 @@ pub fn set_endless(player: Player, on: bool) {
 /// Mix every two neighbours of the queue, or stop, see `Session::mixed`.
 pub fn set_mixed(player: Player, on: bool) {
     commit(player, Op::Mixed { on });
+}
+
+/// Let Stelly change what is not locked, or stop, see `Session::auto`.
+/// Lit on a queue not mixed, mixing is turned on first, see
+/// `live::mixed_first`.
+pub fn set_auto(player: Player, on: bool) {
+    let session = mirror().session().clone();
+    for op in super::live::mixed_first(&session, Op::Auto { on }) {
+        commit(player, op);
+    }
+}
+
+/// Steer the energy of the queue calmer, level or higher, or stop, see
+/// `Session::steer`. Lit on a queue not mixed, mixing is turned on first,
+/// see `live::mixed_first`.
+pub fn set_steer(player: Player, steer: Option<Steer>) {
+    let session = mirror().session().clone();
+    for op in super::live::mixed_first(&session, Op::Steer { steer }) {
+        commit(player, op);
+    }
+}
+
+/// Start a saved set: `pieces` become the queue, played from row `at`,
+/// and `locked` its tracks not marked open, see `Op::StartSet`.
+pub fn start_set(player: Player, playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>) {
+    commit(player, Op::StartSet { playing, pieces, at, locked });
+}
+
+/// Stop the set playing, the queue playing on, see `Op::EndSet`.
+pub fn end_set(player: Player) {
+    commit(player, Op::EndSet);
+}
+
+/// Put `track` in where it mixes best among the gaps after the lock row
+/// that mix within `STEER_AHEAD`, as `/api/mix/fits` weighs them, or cut in
+/// after the lock row when it mixes well nowhere, see `live::request_spot`;
+/// put in by hand, it is locked there. Says where it went: "plays at 23:42,
+/// after Silence", `now` being the clock in seconds since midnight.
+pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Result<String, String> {
+    // The whole session, its queue version with it: the place is sent
+    // against the queue its gaps were weighed on.
+    let session = mirror().session().clone();
+    let position = player.position.peek().0;
+    let rows = super::live::request_rows(&session, position);
+    let spots: Vec<MixSpot> = rows
+        .iter()
+        .map(|&row| MixSpot { from: session.queue.get(row - 1).map(|before| before.id), to: session.queue.get(row).map(|after| after.id) })
+        .collect();
+    let fits = if spots.is_empty() {
+        None
+    } else {
+        backend().mix_fits(track.id, spots.clone()).await.map_err(|err| format!("{err:#}"))?
+    };
+    let scored: Vec<(usize, f64)> = fits
+        .unwrap_or_default()
+        .iter()
+        .zip(&spots)
+        .zip(&rows)
+        .map(|((fit, spot), &row)| (row, if fit.fits(spot.from.is_some(), spot.to.is_some()) { fit.score } else { 0.0 }))
+        .collect();
+    let label = format!("request {}", track.title);
+    let (command, mixes) = super::live::request_command(&session, position, track, &scored);
+    let Op::Place { at, .. } = command.op else { unreachable!("a request is a place") };
+    let words = super::live::request_words(&session, position, now, at, mixes);
+    // On a queue not mixed, mixing first, see `live::mixed_first`: it
+    // leaves the queue version as it was.
+    let mut ops = super::live::mixed_first(&session, command.op);
+    let op = ops.pop().expect("the place itself");
+    for first in ops {
+        commit(player, first);
+    }
+    commit_undoable_at(player, Command { op, ..command }, label).await?;
+    Ok(words)
 }
 
 /// How a mixed queue cuts its tracks into each other, see `Cut`.
@@ -1438,13 +1733,61 @@ pub fn clear_queue(player: Player) {
 
 /// Put a track picked by hand in at row `at`, in place of the row there
 /// when `replace`, else just before it; it joins the segment where it lands,
-/// see `Op::Place`.
-pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool) {
-    commit(player, Op::Place { track, at, replace });
+/// see `Op::Place`. The listener can undo it as `label`.
+pub fn place_at(player: Player, track: RemoteTrack, at: usize, replace: bool, label: String) {
+    commit_undoable(player, Op::Place { track, at, replace }, label);
 }
 
-pub fn remove_at(player: Player, at: usize) {
-    commit(player, Op::Remove { at });
+/// Mix two tracks of a mixed queue into each other by the way picked, or
+/// cut between them when it has none, see `Session::picks`. The listener
+/// can undo it as `label`.
+pub fn pick_way(player: Player, pick: Pick, label: String) {
+    commit_undoable(player, Op::Pick { pick }, label);
+}
+
+/// Give the way between two tracks of a mixed queue back to the mixer's
+/// own choice, see `Session::picks`. The listener can undo it as `label`.
+pub fn unpick_way(player: Player, from: i64, to: i64, label: String) {
+    commit_undoable(player, Op::Unpick { from, to }, label);
+}
+
+/// Pick the ways between several pairs of tracks of a mixed queue at once,
+/// see `Session::picks`, in one edit the listener can undo as `label`.
+pub fn pick_ways(player: Player, picks: Vec<Pick>, label: String) {
+    commit_undoable(player, Op::Picks { picks }, label);
+}
+
+/// Pin `track` where it is, or unpin it when it is pinned, see
+/// `Session::pins`. The listener can undo it as "pin" or "unpin" and its
+/// title.
+pub fn toggle_pin(player: Player, track: &RemoteTrack) {
+    let on = !player.pins.peek().contains(&track.id);
+    let label = format!("{} {}", if on { "pin" } else { "unpin" }, track.title);
+    commit_undoable(player, Op::Pin { track: track.id, on }, label);
+}
+
+/// Put `track` in the crate, see `Session::crate_tracks`: not an edit of
+/// the queue, so not one to undo.
+pub fn to_crate(player: Player, track: RemoteTrack) {
+    commit(player, Op::Crate { track });
+}
+
+/// Take track `track_id` out of the crate.
+pub fn uncrate(player: Player, track_id: i64) {
+    commit(player, Op::Uncrate { track_id });
+}
+
+/// Have the server render the mixed queue as far as track `track`, or only
+/// the usual ten minutes for `None`, see `Session::plan_until`: not an edit
+/// of the queue, so not one to undo.
+pub fn plan_until(player: Player, track: Option<i64>) {
+    commit(player, Op::PlanUntil { track });
+}
+
+/// Take the row at `at` out of the queue. The listener can undo it as
+/// `label`, when it was still to come.
+pub fn remove_at(player: Player, at: usize, label: String) {
+    commit_undoable(player, Op::Remove { at }, label);
 }
 
 /// Move one entry to another position. This is what a drag reports; see
@@ -1511,6 +1854,16 @@ fn timeline(position: f64, duration: f64, listed: f64, held: Option<f64>) -> (f6
     (position, total, progress)
 }
 
+/// Where the track is and, when it is known, how long it is: "5:07 / 7:00",
+/// or "5:07" alone while no length is.
+fn time_words(position: f64, total: f64) -> String {
+    if total > 0.0 {
+        format!("{} / {}", clock(position), clock(total))
+    } else {
+        clock(position)
+    }
+}
+
 /// The thin seek line along the top of the player bar. Its own component,
 /// with `Clock`, so the position updates, twice a second while playing,
 /// redraw these two and not the whole bar.
@@ -1538,7 +1891,7 @@ fn SeekLine(seeking: Signal<Option<f64>>, listed: f64) -> Element {
             value: "{progress}",
             style: "--filled: {filled}%",
             disabled: total <= 0.0,
-            title: "{clock(position)} / {clock(total)}",
+            title: "{time_words(position, total)}",
             oninput: move |event| {
                 if let Ok(value) = event.value().parse::<f64>() {
                     seeking.set(Some(value));
@@ -1561,7 +1914,7 @@ fn Clock(seeking: Signal<Option<f64>>, listed: f64) -> Element {
     let (position, total, _) = timeline(position, duration, listed, seeking());
 
     rsx! {
-        span { class: "time muted", "{clock(position)} / {clock(total)}" }
+        span { class: "time muted", "{time_words(position, total)}" }
     }
 }
 
@@ -2060,7 +2413,7 @@ pub fn use_session(player: Player) {
                 ..Mirror::default()
             };
         }
-        let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Command>();
+        let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
         *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()) = Some(outbox);
 
         // Last time's queue and track, so the bar is not empty until the
@@ -2088,8 +2441,12 @@ pub fn use_session(player: Player) {
 
         spawn(async move {
             let mut status = player.status;
-            while let Some(command) = commands.recv().await {
-                let sent = backend().session_command(&command).await;
+            while let Some((command, reply)) = commands.recv().await {
+                let mut sent = backend().session_command(&command).await;
+                if let Some(bare) = bare_edit(&command, &sent) {
+                    mirror().edit_refused = true;
+                    sent = backend().session_command(&bare).await;
+                }
                 let mut mirror = mirror();
                 mirror.pending = mirror.pending.saturating_sub(1);
                 let volume = matches!(command.op, Op::Volume { .. });
@@ -2099,6 +2456,12 @@ pub fn use_session(player: Player) {
                     mirror.volume_refused = true;
                 }
                 drop(mirror);
+                let came = match &sent {
+                    Ok(Sent::Applied) => Ok(()),
+                    Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
+                    Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
+                    Err(err) => Err(format!("{err:#}")),
+                };
                 match sent {
                     Ok(Sent::Applied) => {}
                     Ok(Sent::Stale) => catch_up(player).await,
@@ -2111,6 +2474,9 @@ pub fn use_session(player: Player) {
                         status.set(Some(format!("{err:#}")));
                         catch_up(player).await;
                     }
+                }
+                if let Some(reply) = reply {
+                    let _ = reply.send(came);
                 }
             }
         });
@@ -2336,7 +2702,7 @@ fn seen_render(mut player: Player, render: &MixRender, at: Option<(f64, bool)>) 
     let behind = at.is_some_and(|(at, _)| waits_for(render, at));
     set_if_changed(
         player.render,
-        Some(RenderSeen { key: render.key.clone(), behind, failed: render.failed.clone() }),
+        Some(RenderSeen { key: render.key.clone(), behind, failed: render.failed.clone(), rendered: render.rendered }),
     );
     let listening = at.is_some_and(|(_, listening)| listening);
     if behind && listening {
@@ -2372,6 +2738,13 @@ mod tests {
         assert_eq!(timeline(30.0, 120.0, 100.0, None), (30.0, 120.0, 250.0));
         assert_eq!(timeline(30.0, 0.0, 120.0, None), (30.0, 120.0, 250.0));
         assert_eq!(timeline(30.0, 0.0, 0.0, None), (30.0, 0.0, 0.0));
+    }
+
+    /// A length not known reads as no length, not as 0:00.
+    #[test]
+    fn the_clock_shows_a_length_only_when_it_is_known() {
+        assert_eq!(time_words(307.0, 420.0), "5:07 / 7:00");
+        assert_eq!(time_words(307.0, 0.0), "5:07");
     }
 
     #[test]
@@ -2489,6 +2862,18 @@ mod tests {
         assert!((stream_time(&mirror, 50.0) - 151.0).abs() < 1e-9);
         assert!((element_time(&mirror, 151.0) - 50.0).abs() < 1e-9);
         assert_eq!(element_time(&mirror, 0.0), 0.0, "not before the track's start");
+    }
+
+    #[test]
+    fn an_edit_an_older_server_cannot_read_goes_again_bare() {
+        let undo = crate::session::Undo { label: "drop 3".into(), ops: vec![], expect: vec![] };
+        let edit = Command { queue_version: 4, op: Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo } };
+        let bare = bare_edit(&edit, &Ok(Sent::Unknown)).expect("sent again");
+        assert_eq!((bare.queue_version, bare.op), (4, Op::Remove { at: 3 }));
+        // Read, or refused for another reason: nothing to send again.
+        assert!(bare_edit(&edit, &Ok(Sent::Applied)).is_none());
+        assert!(bare_edit(&edit, &Ok(Sent::Stale)).is_none());
+        assert!(bare_edit(&Command { queue_version: 4, op: Op::Volume { level: 0.5 } }, &Ok(Sent::Unknown)).is_none());
     }
 
     #[test]
