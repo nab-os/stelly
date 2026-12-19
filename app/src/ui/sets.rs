@@ -99,7 +99,8 @@ pub fn size_words(s: &SetSummary) -> String {
 /// Whether a row shows set `s`'s checklist as dots: not for a set with no
 /// slot, a former saved mix most often, which says "no slot" once instead.
 pub fn shows_dots(s: &SetSummary) -> bool {
-    s.slot.is_some()
+    // A set with no tracks has nothing to check yet: its words say so.
+    s.slot.is_some() && s.tracks > 0
 }
 
 /// What a row says after its dots: the words of the first check of set
@@ -428,7 +429,15 @@ pub fn SetsScreen() -> Element {
     rsx! {
         super::mixes::LibraryChips { sets: true }
         div { class: "actions",
-            button { class: if creating() { "chip active" } else { "chip" }, onclick: move |_| creating.toggle(), "New set" }
+            button { class: if creating() { "on" } else { "" }, onclick: move |_| creating.toggle(), "New set" }
+            // What the marks after each set say, in the night's own marks.
+            span { class: "sets-legend muted",
+                span { class: "check-dot done" } "fits the slot"
+                span { class: "check-dot todo check-risky" } "risky"
+                span { class: "check-dot todo check-cant-play" } "can't play"
+                span { class: "check-dot waiting" } "rendering"
+                span { class: "check-dot na" } "offline copy"
+            }
         }
         if creating() {
             NewSetForm { done: move |_| creating.set(false) }
@@ -626,10 +635,10 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 }
             }
             div { class: "actions",
-                button { class: "chip set-open-btn", onclick: move |_| open_in_prep(library, id), "Open" }
-                StartButton { id, name: set.name.clone(), primary: false, chip: true, refused: start_refusal(&set).map(String::from) }
+                button { class: "set-open-btn", onclick: move |_| open_in_prep(library, id), "Open" }
+                StartButton { id, name: set.name.clone(), primary: false, chip: false, refused: start_refusal(&set).map(String::from) }
                 button {
-                    class: "chip",
+                    class: "icon-btn",
                     title: "rename, duplicate, delete, export",
                     aria_expanded: more(),
                     onclick: move |_| more.set(!more()),
@@ -638,7 +647,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
             }
             if more() {
                 div { class: "actions set-more",
-                    button { class: "chip", onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "rename" }
+                    button { onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "Rename" }
                     button {
                         class: "chip",
                         onclick: move |_| {
@@ -650,9 +659,9 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                                 }
                             });
                         },
-                        "duplicate"
+                        "Duplicate"
                     }
-                    button { class: "chip danger", onclick: move |_| asking.set(Some(Asking::Delete)), "delete" }
+                    button { class: "danger", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
                     super::dj_export::DjExport { id }
                 }
             }
@@ -1226,6 +1235,7 @@ mod tests {
         // Rendering: said as where it is ready to, not "known once rendered".
         assert_eq!(left_words(&SetSummary { render: Some(1.0 / 18.0), ..ready.clone() }, None), "rendered to 23:10");
         assert_eq!(left_words(&SetSummary { render: None, ..ready.clone() }, None), "not rendered ahead");
+        assert!(!shows_dots(&SetSummary { tracks: 0, ..ready.clone() }), "an empty set has nothing to check");
         let mix = SetSummary { slot: None, risky: 2, render: None, ..ready };
         assert_eq!(left_words(&mix, None), "no slot");
         assert!(!shows_dots(&mix));

@@ -92,7 +92,7 @@ pub fn Dots(summary: SetSummary) -> Element {
     rsx! {
         span { class: "check-dots",
             for item in checklist(&summary) {
-                span { class: "check-dot {mark_class(item.mark)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
+                span { class: "check-dot {mark_class(item.mark)} {check_class(item.check)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
             }
         }
     }

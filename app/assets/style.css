@@ -2876,3 +2876,29 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .row .path-end:not(.set) { opacity: 0; transition: opacity 120ms ease; }
   .row:hover .path-end, .row .path-end:focus-visible { opacity: 1; }
 }
+
+/* ---------------------------------------------------------------- settings
+   Sections separated by a hairline, not boxed; inner groups a faint step;
+   every status one badge shape, each keeping its own colour. */
+.setting { border: none; border-top: 1px solid var(--row); border-radius: 0; background: transparent; padding: 16px 2px; }
+.settings > .setting:first-child { border-top: none; }
+.person, .server-card { background: rgba(232, 235, 242, 0.03); }
+.access, .pipeline-state, .server-state, .status-badge {
+  display: inline-flex; align-items: center; gap: 5px;
+  padding: 2px 8px; border: none; border-radius: 4px;
+  font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1.6;
+}
+.status-badge { color: var(--accent); background: rgba(169, 197, 255, 0.14); }
+.server-state.ok { color: var(--path-a); background: rgba(159, 212, 154, 0.12); }
+.server-state.down { color: var(--danger); background: rgba(255, 90, 78, 0.12); }
+
+/* ---------------------------------------------------------------- sets list
+   Each set a compact row: its marks by its name, the actions buttons, and
+   the legend of the marks above the list. */
+.set-item { max-width: 1040px; }
+.sets-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-left: 12px; font-size: 12px; }
+.sets-legend .check-dot { margin-left: 6px; }
+.check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
+.check-dot.todo.check-rendered { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
+.set-item .actions button { font-size: 13px; padding: 5px 12px; }
+.set-item .actions .icon-btn { width: 32px; height: 30px; border-radius: 6px; }

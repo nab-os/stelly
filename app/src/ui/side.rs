@@ -215,7 +215,7 @@ pub fn GenerateRow() -> Element {
                     onclick: move |_| { let open = expanded(); expanded.set(!open); },
                     span { "Tune the space" }
                     if weights_changed {
-                        span { class: "chip active", "changed" }
+                        span { class: "status-badge", "changed" }
                     }
                     span { class: "spacer" }
                     span { class: "muted", if expanded() { "▲" } else { "▼" } }
