@@ -2902,3 +2902,160 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .check-dot.todo.check-rendered { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 .set-item .actions button { font-size: 13px; padding: 5px 12px; }
 .set-item .actions .icon-btn { width: 32px; height: 30px; border-radius: 6px; }
+
+/* ------------------------------------------------- track and album pages
+   Cover, names and what to do with it in a column kept in view; what there
+   is to know scrolls beside it. One column on a phone. */
+.split {
+  display: grid;
+  grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
+  gap: 28px;
+  align-items: start;
+}
+.split-side {
+  position: sticky;
+  top: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding: 16px;
+  border-radius: 14px;
+  background: var(--panel);
+}
+.split .hero-art { width: 100%; height: auto; aspect-ratio: 1; }
+.split .hero-title { font-size: 24px; }
+.split-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.split-main > .shelf-head:first-child { margin-top: 0; }
+
+/* The numbers a DJ decides on, first thing on the right. */
+.track-chips { display: flex; flex-wrap: wrap; gap: 8px; }
+.track-chip {
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: var(--row);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.track-chip.off { background: transparent; color: var(--muted); box-shadow: inset 0 0 0 1px var(--row); }
+
+/* Credits and catalogue facts, folded at the foot. */
+.folded { border-top: 1px solid var(--row); padding-top: 8px; }
+.folded > summary { cursor: pointer; color: var(--muted); font-size: 13px; padding: 6px 0; }
+.folded > summary:hover { color: var(--text); }
+.folded .details { border-top: 0; padding-top: 8px; }
+
+/* An album's running order as a table: number, title, tempo, key, time,
+   lined up under heads that sort it. */
+.album-cols,
+.album-tracks .row {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) 14px 48px 44px 48px 104px 32px;
+  gap: 8px;
+  align-items: center;
+}
+ol.list.album-tracks .row::before { content: none; display: none; }
+.album-tracks .num, .album-tracks .bpm, .album-tracks .key, .album-tracks .time {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.album-tracks .num, .album-tracks .time { text-align: right; }
+.album-tracks .title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.album-tracks .row-actions { justify-content: flex-end; }
+.album-cols { padding: 0 7px 6px; border-bottom: 1px solid var(--row); }
+.album-cols .col {
+  padding: 4px 0;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  text-align: left;
+  min-height: 0;
+}
+.album-cols .col:hover { color: var(--text); }
+.album-cols .col.on { color: var(--accent); background: transparent; }
+.album-cols .col { justify-content: flex-start; }
+.album-cols .num { grid-column: 1; text-align: right; justify-content: flex-end; }
+.album-cols .title { grid-column: 2; }
+.album-cols .bpm { grid-column: 4; }
+.album-cols .key { grid-column: 5; }
+.album-cols .time { grid-column: 6; text-align: right; justify-content: flex-end; }
+
+/* An artist: theirs already in the space beside the wall of covers. */
+.artist-split {
+  display: grid;
+  grid-template-columns: minmax(260px, 1fr) minmax(0, 2fr);
+  gap: 28px;
+  align-items: start;
+}
+.artist-split.solo { grid-template-columns: minmax(0, 1fr); }
+.artist-wall { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.artist-wall > .shelf-head:first-child { margin-top: 0; }
+.theirs { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.theirs .shelf-head { margin-top: 0; }
+.theirs-note { font-size: 12px; margin: 0 0 4px; }
+.theirs-list .title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.theirs-bpm { font-size: 12px; font-variant-numeric: tabular-nums; flex: none; }
+.theirs-mark { flex: none; font-size: 11px; color: var(--amber); }
+.theirs-mark.liked { color: var(--accent); }
+.theirs-mark .icon { width: 14px; height: 14px; }
+
+/* Settings: the board on top, every card a way to its section. */
+.status-board {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+  gap: 12px;
+}
+.status-card {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 4px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--row);
+  color: var(--text);
+  text-align: left;
+  min-width: 0;
+}
+.status-card:hover:not(:disabled) { background: var(--row-hover); }
+.status-label {
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+}
+.status-value { font-size: 24px; font-weight: 700; line-height: 1.15; font-variant-numeric: tabular-nums; }
+.status-value.ok { color: var(--path-a); }
+.status-value.down { color: var(--danger); }
+.status-value.busy { color: var(--amber); }
+.status-line {
+  color: var(--muted);
+  font-size: 12px;
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.settings-pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 12px;
+  align-items: start;
+}
+.settings-anchor { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: 12px; }
+
+@media (max-width: 900px) {
+  .split, .artist-split, .settings-pair { grid-template-columns: minmax(0, 1fr); }
+  .split-side { position: static; }
+  .split .hero-art { width: min(240px, 70vw); align-self: center; }
+  .album-cols,
+  .album-tracks .row { grid-template-columns: 22px minmax(0, 1fr) 10px 36px 34px 40px 32px; }
+  .album-tracks .row-actions { display: none; }
+  .status-board { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .status-card { padding: 10px 12px; }
+  .status-value { font-size: 19px; }
+  .status-line { white-space: normal; }
+}

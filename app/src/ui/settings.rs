@@ -2,8 +2,9 @@
 //! to, the version it runs, how it plays, how generating comes out, the tour again, who uses it and from which
 //! devices, who is hidden, and the pipeline that builds the space, with its output last.
 
-use super::family::FamilyRow;
-use super::pipeline::{MixQueuePanel, PipelineControls, PipelineLog};
+use super::crawler::Crawler;
+use super::family::{Family, FamilyRow};
+use super::pipeline::{MixQueuePanel, Pipeline, PipelineControls, PipelineLog};
 use super::player::{quality_label, Player};
 use super::prefs;
 use super::release::ReleaseRow;
@@ -11,25 +12,132 @@ use super::side::GenerateRow;
 use super::tour::TourRow;
 use super::{icons, Blocklist, Me, Space};
 use crate::app::{normalise_address, pinned_by_env, Pairing};
+use crate::api::{Corpus, Stage};
 use crate::backend::{backend, is_bad_address, is_unauthorised, is_unreachable, Remote};
 use crate::catalogue::Quality;
 use crate::ServerConfig;
 use dioxus::prelude::*;
 
+/// The status board on top, so "is everything working?" needs no click; the
+/// two settings changed most, side by side; then the rest, each a card on
+/// the board scrolls to.
 #[component]
 pub fn SettingsScreen() -> Element {
     rsx! {
         div { class: "page settings",
-            ServerRow {}
+            StatusBoard {}
+            div { class: "settings-pair",
+                PlaybackRow {}
+                GenerateRow {}
+            }
+            div { id: "set-server", class: "settings-anchor", ServerRow {} }
             ReleaseRow {}
-            PlaybackRow {}
-            GenerateRow {}
-            TourRow {}
-            FamilyRow {}
+            div { id: "set-family", class: "settings-anchor", FamilyRow {} }
             HiddenArtists {}
-            PipelineControls {}
-            MixQueuePanel {}
-            PipelineLog {}
+            TourRow {}
+            div { id: "set-pipeline", class: "settings-anchor",
+                PipelineControls {}
+                MixQueuePanel {}
+                PipelineLog {}
+            }
+        }
+    }
+}
+
+/// 405073 as "405,073".
+fn grouped(n: i64) -> String {
+    let digits = n.unsigned_abs().to_string();
+    let mut out = String::new();
+    for (i, digit) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i) % 3 == 0 {
+            out.push(',');
+        }
+        out.push(digit);
+    }
+    if n < 0 { format!("-{out}") } else { out }
+}
+
+/// What the board says of the pipeline: running, work waiting, or done.
+fn pipeline_state(running: Option<Stage>, crawling: bool, corpus: &Corpus) -> (String, String, &'static str) {
+    if let Some(stage) = running {
+        return ("Running".into(), format!("{} now", stage.label()), "busy");
+    }
+    if crawling {
+        return ("Running".into(), "crawl now".into(), "busy");
+    }
+    if corpus.to_analyse > 0 {
+        return ("Work waiting".into(), format!("{} tracks to analyse", grouped(corpus.to_analyse)), "busy");
+    }
+    if corpus.buildable != corpus.in_space || corpus.in_space > corpus.on_map {
+        return ("Work waiting".into(), "the space needs a rebuild".into(), "busy");
+    }
+    ("Up to date".into(), "nothing to run".into(), "ok")
+}
+
+/// Server, catalogue, space, pipeline and devices at a glance; each card
+/// scrolls to the section that changes it.
+#[component]
+fn StatusBoard() -> Element {
+    let offline = use_context::<Space>().offline;
+    let me = use_context::<Me>().0;
+    let pipeline = use_context::<Pipeline>();
+    let crawler = use_context::<Crawler>();
+    let family = use_context::<Family>();
+
+    let reachable = offline.read().is_none();
+    let shown = backend()
+        .base()
+        .trim_start_matches("http://")
+        .trim_start_matches("https://")
+        .to_string();
+    let scope = me.read().as_ref().map(|device| device.scope.as_str().to_string());
+    let corpus = pipeline.corpus.read().clone();
+    let (work, work_line, work_class) = pipeline_state(pipeline.running(), crawler.running(), &corpus);
+    let devices = family.devices.read().len();
+    let people = family.people.read().len();
+
+    let go = |id: &'static str| {
+        move |_| {
+            document::eval(&format!(
+                "document.getElementById('{id}')?.scrollIntoView({{behavior: matchMedia('(prefers-reduced-motion: reduce)').matches ? 'auto' : 'smooth', block: 'start'}})"
+            ));
+        }
+    };
+
+    rsx! {
+        div { class: "status-board",
+            button { class: "status-card", onclick: go("set-server"),
+                span { class: "status-label", "Server" }
+                span { class: if reachable { "status-value ok" } else { "status-value down" },
+                    if reachable { "Connected" } else { "Unreachable" }
+                }
+                span { class: "status-line",
+                    "{shown}"
+                    if let Some(scope) = scope { " · {scope}" }
+                }
+            }
+            button { class: "status-card", onclick: go("set-pipeline"),
+                span { class: "status-label", "Catalogue" }
+                span { class: "status-value", {grouped(corpus.tracks)} }
+                span { class: "status-line", "tracks found by the crawl" }
+            }
+            button { class: "status-card", onclick: go("set-pipeline"),
+                span { class: "status-label", "Space" }
+                span { class: "status-value", {grouped(corpus.in_space)} }
+                span { class: "status-line", "tracks, {grouped(corpus.on_map)} on the map" }
+            }
+            button { class: "status-card", onclick: go("set-pipeline"),
+                span { class: "status-label", "Pipeline" }
+                span { class: "status-value {work_class}", "{work}" }
+                span { class: "status-line", "{work_line}" }
+            }
+            button { class: "status-card", onclick: go("set-family"),
+                span { class: "status-label", "Devices" }
+                span { class: "status-value", "{devices}" }
+                span { class: "status-line",
+                    if people == 1 { "1 person" } else { "{people} people" }
+                }
+            }
         }
     }
 }
@@ -340,5 +448,19 @@ fn HiddenArtists() -> Element {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::grouped;
+
+    #[test]
+    fn big_counts_are_grouped_by_thousands() {
+        assert_eq!(grouped(405073), "405,073");
+        assert_eq!(grouped(999), "999");
+        assert_eq!(grouped(1000), "1,000");
+        assert_eq!(grouped(0), "0");
+        assert_eq!(grouped(-12345), "-12,345");
     }
 }
