@@ -734,7 +734,7 @@ fn CrateItem(track: RemoteTrack) -> Element {
     rsx! {
         button {
             class: "menu-item",
-            title: if kept { "take it out of Live's crate" } else { "keep it in Live's crate, to play at some point" },
+            title: if kept { "Live no longer plays it later" } else { "Live plays it at some point, in a good spot" },
             onclick: move |_| {
                 if kept {
                     uncrate(player, id);
@@ -743,7 +743,7 @@ fn CrateItem(track: RemoteTrack) -> Element {
                 }
                 menu.set(None);
             },
-            if kept { "Out of the crate" } else { "To the crate" }
+            if kept { "Not for later" } else { "Keep for later" }
         }
     }
 }

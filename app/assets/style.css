@@ -1088,8 +1088,8 @@ button.adding:disabled {
 .row-actions { display: flex; align-items: center; gap: 4px; flex: none; }
 .row-actions .icon-btn .icon { width: 14px; height: 14px; }
 @media (hover: hover) and (pointer: fine) {
-  .album-tracks .row-actions { opacity: 0.5; }
-  .album-tracks .row:hover .row-actions { opacity: 1; }
+  .row .row-actions { opacity: 0.45; }
+  .row:hover .row-actions, .row .row-actions:focus-within { opacity: 1; }
 }
 
 /* ------------------------------------------------------------- generating

@@ -641,7 +641,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
 
             if locked {
                 span { class: "start-why muted",
-                    "{track.title} isn't in your space yet. Add it to start a radio, path or drift from here."
+                    "{track.title} isn't in your space yet. Add it to start something from here."
                 }
             } else if offline {
                 span { class: "start-why error", "The server is unreachable, generating needs it." }
@@ -1101,22 +1101,18 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                 {briefs.get(&track.id).and_then(|b| b.camelot.clone()).unwrap_or_default()}
                             }
                             span { class: "time muted", "{track.duration_label()}" }
-                            div { class: "row-actions",
-                                button {
-                                    class: "icon-btn",
-                                    title: "play from here",
-                                    disabled: !track.streamable,
-                                    onclick: {
-                                        let group = group.clone();
-                                        move |event: Event<MouseData>| {
-                                            event.stop_propagation();
-                                            let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                            play_album(player, queue, index, group.clone());
-                                        }
-                                    },
-                                    {icons::play()}
-                                }
-                                super::working::AddToWorking { track: track.id, title: track.title.clone(), enabled: local_ids.contains(&track.id) }
+                            super::working::RowActions {
+                                track: track.id,
+                                title: track.title.clone(),
+                                in_space: local_ids.contains(&track.id),
+                                playable: track.streamable,
+                                play: {
+                                    let group = group.clone();
+                                    move |_| {
+                                        let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                        play_album(player, queue, index, group.clone());
+                                    }
+                                },
                             }
                             {menu_button(menu, MenuTarget::ShelfTrack(index))}
                         }
@@ -1491,6 +1487,7 @@ const THEIRS_SHOWN: usize = 8;
 /// first: what a set can use today, beside the discography.
 #[component]
 fn TheirsInSpace(artist_id: i64) -> Element {
+    let player = use_context::<Player>();
     let library = use_context::<Library>();
     let selection = use_context::<Selection>().0;
     let found = use_resource(move || async move {
@@ -1540,11 +1537,19 @@ fn TheirsInSpace(artist_id: i64) -> Element {
                         span { class: "muted theirs-bpm",
                             {row.bpm.map(|bpm| format!("{bpm:.0} BPM")).unwrap_or_default()}
                         }
-                        super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
                         match yours {
                             Yours::Liked => rsx! { span { class: "theirs-mark liked", title: "you like it", {icons::heart(true)} } },
                             Yours::Played => rsx! { span { class: "theirs-mark", title: "you have played it", "played" } },
                             Yours::Neither => rsx! {},
+                        }
+                        super::working::RowActions {
+                            track: row.track_id,
+                            title: row.title.clone(),
+                            in_space: true,
+                            play: {
+                                let row = row.clone();
+                                move |_| super::player::play_list(player, vec![super::generate::as_remote(&row)], 0)
+                            },
                         }
                     }
                 }

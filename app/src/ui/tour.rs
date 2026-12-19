@@ -26,44 +26,36 @@ const STEPS: &[Step] = &[
         targets: &[],
     },
     Step {
-        title: "Home and search",
-        body: "Home is everything you have liked. The magnifier searches the whole \
-               catalogue, or only what is already in your space, and keeps your recent \
-               searches for when the box is empty.",
-        targets: &[".topbar"],
-    },
-    Step {
-        title: "Generate",
-        body: "Open a track from your space and start something from it: a radio that \
-               keeps going, its nearest neighbours, a path to it from another track, or a \
-               drift towards a phrase. Describe a mood in the search box. Whatever you \
-               start joins the queue as its own section, to reroll, save or stop.",
-        targets: &[".start-box", ".queue-btn"],
-    },
-    Step {
-        title: "The map",
-        body: "The whole space drawn as a night sky, coloured by genre. Zoom into a crowded \
-               patch to pull it apart, and pick a star to see which track it is.",
+        title: "Four places",
+        body: "Library is everything you have liked, Sets is where you prepare a night, \
+               Live is what plays now and next, and the Map is the whole space as a night \
+               sky. Search sits above them and searches the catalogue or your space.",
         targets: &[".side-nav", ".tab-bar"],
     },
     Step {
-        title: "Player and queue",
-        body: "What is playing, and what follows. Open the queue to drag tracks into a new \
-               order, or sort what is left by the shortest route through the space.",
-        targets: &[".player"],
+        title: "A set to work on",
+        body: "Pick a set with Work on this, and every + in the app puts a track in it, in \
+               one click, with an Undo. Its card says how full the night is.",
+        targets: &[".working-card", ".working-pill"],
     },
     Step {
-        title: "More on every row",
-        body: "Right-click a track, album or artist, or long-press it on a phone, to play it \
-               next, queue it, add it to the space, start a radio from it or find it on \
-               the map.",
+        title: "Start something",
+        body: "Open a track from your space: More like this for radios, Take me somewhere \
+               to drift towards words or somewhere new, Make a mix for one continuous \
+               stream. Whatever you start joins the queue in Live, to reroll, save or stop.",
+        targets: &[".start-box"],
+    },
+    Step {
+        title: "Every row",
+        body: "Each track row plays, adds to your set, and has a ⋯ for the rest. \
+               Right-click it, or long-press on a phone, for the same menu.",
         targets: &[],
     },
     Step {
         title: "Settings",
         body: "Your server, stream quality, family devices, hidden artists and the pipeline \
                that builds the space. The tour is in there too, for another look.",
-        targets: &[".topbar button[title=settings]"],
+        targets: &[".side-link.minor", ".topbar"],
     },
 ];
 

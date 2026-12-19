@@ -359,6 +359,29 @@ pub fn WorkingPill() -> Element {
     }
 }
 
+/// A track row's own actions, the same on every list: play it, and put it in
+/// the set being worked on. The row's ⋯ follows them, for everything else.
+/// Dimmed until the row is pointed at, as the album's were.
+#[component]
+pub fn RowActions(track: i64, title: String, in_space: bool, play: EventHandler<()>, #[props(default = true)] playable: bool) -> Element {
+    rsx! {
+        div { class: "row-actions",
+            button {
+                class: "icon-btn",
+                title: "play now",
+                "aria-label": "play {title} now",
+                disabled: !playable,
+                onclick: move |event: Event<MouseData>| {
+                    event.stop_propagation();
+                    play.call(());
+                },
+                {icons::play()}
+            }
+            AddToWorking { track, title: title.clone(), enabled: in_space }
+        }
+    }
+}
+
 /// What was just added, at the foot of the window, with Undo.
 #[component]
 pub fn AddedLine() -> Element {

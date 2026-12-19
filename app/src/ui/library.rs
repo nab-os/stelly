@@ -2275,8 +2275,15 @@ fn MixedRows() -> Element {
                             span { class: "in-space-dot", title: "analysed, on the map", "•" }
                         }
                         span { class: "muted", "{track.duration_label()}" }
-                        if local.0.read().contains(&track.id) {
-                            super::working::AddToWorking { track: track.id, title: track.title.clone() }
+                        super::working::RowActions {
+                            track: track.id,
+                            title: track.title.clone(),
+                            in_space: local.0.read().contains(&track.id),
+                            playable: track.streamable,
+                            play: move |_| {
+                                let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                super::player::play_list(player, queue, index);
+                            },
                         }
                     }
                     {menu_button(menu, MenuTarget::ShelfTrack(index))}
@@ -2369,7 +2376,19 @@ fn MixedRows() -> Element {
                     } else {
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                         span { class: "title", "{row.title}" }
-                        super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
+                        super::working::RowActions {
+                            track: row.track_id,
+                            title: row.title.clone(),
+                            in_space: true,
+                            play: {
+                                let id = row.track_id;
+                                move |_| {
+                                    if let Some(track) = super::space_track(id) {
+                                        super::player::play_list(player, vec![track], 0);
+                                    }
+                                }
+                            },
+                        }
                     }
                     {menu_button(menu, MenuTarget::SpaceTrack(row.track_id))}
                 }
@@ -2472,6 +2491,7 @@ fn catalogue_only(
 /// neighbour of the row you opened it on.
 #[component]
 fn SpaceRows() -> Element {
+    let player = use_context::<Player>();
     let library = use_context::<Library>();
     let matches = use_context::<SpaceMatches>().0;
     let selection = use_context::<Selection>().0;
@@ -2567,7 +2587,19 @@ fn SpaceRows() -> Element {
                     } else {
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                         span { class: "title", "{row.title}" }
-                        super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
+                        super::working::RowActions {
+                            track: row.track_id,
+                            title: row.title.clone(),
+                            in_space: true,
+                            play: {
+                                let id = row.track_id;
+                                move |_| {
+                                    if let Some(track) = super::space_track(id) {
+                                        super::player::play_list(player, vec![track], 0);
+                                    }
+                                }
+                            },
+                        }
                     }
                     {menu_button(menu, MenuTarget::SpaceTrack(row.track_id))}
                 }
@@ -2781,8 +2813,15 @@ fn TrackRows() -> Element {
                             span { class: "in-space-dot", title: "analysed, on the map", "•" }
                         }
                         span { class: "muted", "{track.duration_label()}" }
-                        if local.0.read().contains(&track.id) {
-                            super::working::AddToWorking { track: track.id, title: track.title.clone() }
+                        super::working::RowActions {
+                            track: track.id,
+                            title: track.title.clone(),
+                            in_space: local.0.read().contains(&track.id),
+                            playable: track.streamable,
+                            play: move |_| {
+                                let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                super::player::play_list(player, queue, index);
+                            },
                         }
                     }
                     {menu_button(menu, MenuTarget::ShelfTrack(index))}
