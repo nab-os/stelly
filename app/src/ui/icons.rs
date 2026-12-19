@@ -67,6 +67,20 @@ pub fn queue() -> Element {
     })
 }
 
+/// Lines with a plus beside them, what was added to the queue by hand.
+pub fn added() -> Element {
+    stroked(rsx! {
+        path { d: "M4 6h12M4 12h12M4 18h7M18 15v6M15 18h6" }
+    })
+}
+
+/// A chevron pointing down, at what opens below it.
+pub fn chevron() -> Element {
+    stroked(rsx! {
+        path { d: "M6 9l6 6 6-6" }
+    })
+}
+
 /// A speaker cabinet, where the sound comes out.
 pub fn speaker() -> Element {
     stroked(rsx! {
@@ -242,6 +256,18 @@ pub fn neighbours() -> Element {
     })
 }
 
+/// A mix: one track handed to the next, the outgoing one going down as
+/// the incoming one comes up, as a crossfader draws it.
+pub fn mix() -> Element {
+    stroked(rsx! {
+        path { d: "M3 7h5l8 10h5M3 17h5l8-10h5" }
+        g { fill: "currentColor", stroke: "none",
+            circle { cx: "3", cy: "7", r: "2" }
+            circle { cx: "21", cy: "17", r: "2" }
+        }
+    })
+}
+
 /// Hop to the nearest, then the nearest from there, with nowhere in
 /// particular to end.
 pub fn radio() -> Element {
@@ -254,6 +280,14 @@ pub fn radio() -> Element {
             circle { cx: "13.5", cy: "15", r: "1.6" }
             circle { cx: "15", cy: "8", r: "1.6" }
         }
+    })
+}
+
+/// A microphone: one artist's own tracks, an artist radio.
+pub fn artist() -> Element {
+    stroked(rsx! {
+        rect { x: "9", y: "3", width: "6", height: "11", rx: "3" }
+        path { d: "M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21" }
     })
 }
 

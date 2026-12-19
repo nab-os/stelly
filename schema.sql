@@ -140,6 +140,17 @@ CREATE INDEX IF NOT EXISTS idx_mix_current ON mix(version, drops);
 -- Every track's tempo, read from the index alone for the same reason.
 CREATE INDEX IF NOT EXISTS idx_mix_tempo ON mix(track_id, bpm);
 
+-- Each mix-analysed track's waveform, for the track page: per column of the
+-- whole track its loudest sample then its RMS, a byte each, ~2KB a track.
+-- Its own table rather than a column of `mix`, which is gigabytes: adding
+-- one rewrites nothing here, and nothing that walks `mix` reads these. See
+-- server/src/peaks.rs.
+CREATE TABLE IF NOT EXISTS mix_peaks (
+    track_id  INTEGER PRIMARY KEY,
+    peaks     BLOB NOT NULL,
+    made_at   TEXT NOT NULL
+);
+
 -- Tracks the mix analysis failed on, apart from `failures`, which stops
 -- `analyse` retrying: a track can fail one and not the other.
 CREATE TABLE IF NOT EXISTS mix_failures (
@@ -190,6 +201,29 @@ CREATE TABLE IF NOT EXISTS listens (
 
 CREATE INDEX IF NOT EXISTS idx_listens_user ON listens(user_id, started_at);
 CREATE INDEX IF NOT EXISTS idx_listens_track ON listens(track_id);
+
+-- The mixes each member of the family kept, by their plan: a render is thrown
+-- away once nobody listens, and the same plan is rendered again the same. Not
+-- `mix`, which is every track's analysis. See server/src/mixes.rs.
+CREATE TABLE IF NOT EXISTS mixes (
+    id          INTEGER PRIMARY KEY,
+    user_id     INTEGER NOT NULL,
+    name        TEXT NOT NULL,
+    -- What it was asked to sound like, if anything.
+    sounds_like TEXT,
+    -- The tracks in order and the ways between them, as `/api/mix/render`
+    -- takes them: `stelly_core::api::MixPlan`.
+    plan_json   TEXT NOT NULL,
+    -- The first track, and how many there are, without reading the plan.
+    first_track INTEGER NOT NULL,
+    track_count INTEGER NOT NULL,
+    -- The stream's length when it was saved.
+    seconds     REAL NOT NULL,
+    -- Unix seconds.
+    created_at  INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_mixes_user ON mixes(user_id, created_at);
 
 -- Which providers' items each of Stelly's own ids stands for: one row per
 -- provider item, several for one recording found on several providers.

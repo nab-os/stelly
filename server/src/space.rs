@@ -321,18 +321,10 @@ impl SpaceService {
         let index_of = &loaded.engine.space.index_of;
         let catalog = loaded.engine.catalog();
         let shown = |id: &i64| index_of.get(id).is_some_and(|&i| !catalog.is_blocked(i));
-        let albums: HashSet<&str> = history.liked_albums.iter().map(String::as_str).collect();
-        let mut liked: HashSet<i64> = history.liked_tracks.iter().copied().filter(|id| shown(id)).collect();
-        if !albums.is_empty() {
-            for i in catalog.visible() {
-                let track = catalog.get(i);
-                if !track.album_id.is_empty() && albums.contains(track.album_id.as_str()) {
-                    liked.insert(track.track_id);
-                }
-            }
-        }
+        // A favourites radio's favourites, which the weighting has no say in.
+        let favourites = loaded.engine.navigator(&HashMap::new()).favourites(history);
         Some(Mine {
-            liked: liked.into_iter().collect(),
+            liked: (0..favourites.len()).filter(|&i| favourites[i]).map(|i| catalog.get(i).track_id).collect(),
             heard: history.heard.keys().copied().filter(|id| shown(id)).collect(),
         })
     }
@@ -396,9 +388,10 @@ impl SpaceService {
         let loaded = self.loaded()?;
         let navigator = loaded.engine.navigator(&request.weights);
         let count = request.count;
-        let constraints = Constraints::default();
+        let exclude: std::collections::HashSet<i64> = request.exclude.iter().copied().collect();
+        let constraints = Constraints { exclude: exclude.clone(), ..Constraints::default() };
 
-        Some(match (&request.recipe, embedding) {
+        let mut steps = match (&request.recipe, embedding) {
             // Led by the seed itself, as radio and path are: the list then
             // plays as "this, and what sounds like it" rather than starting
             // somewhere other than the track that was asked about.
@@ -408,12 +401,26 @@ impl SpaceService {
                         track: navigator.catalog.get(i).clone(),
                         similarity: None,
                     }];
-                    steps.extend(navigator.neighbours(*seed, count.saturating_sub(1), false));
+                    // Neighbours take no constraints, so as many more are
+                    // asked for as could be left out below, and the list is
+                    // cut back to its length after: carried on from a
+                    // queue's last track, the nearest are mostly queued.
+                    steps.extend(navigator.neighbours(*seed, count.saturating_sub(1) + exclude.len(), false));
+                    steps.retain(|step| !exclude.contains(&step.track.track_id));
+                    steps.truncate(count);
                     steps
                 }
                 None => Vec::new(),
             },
             (Recipe::Radio { seed }, _) => navigator.radio_nearest(*seed, count, request.penalty, &constraints, history),
+            (Recipe::Favourites { seed, skip }, _) => {
+                navigator.favourites_radio(*seed, *skip, count, request.penalty, &constraints, history)
+            }
+            (Recipe::Artist { artist, seed, skip, .. }, _) => {
+                navigator.artist_radio(*artist, *seed, *skip, count, &constraints, history)
+            }
+            // A mode only a newer build knows: nothing to make here.
+            (Recipe::Other, _) => Vec::new(),
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
             (Recipe::Path { a, b, even: false }, _) => navigator.graph_path(*a, *b, 16, count, PATH_BUDGET),
             (Recipe::Drift { seed, .. }, Some(embedding)) => {
@@ -431,7 +438,14 @@ impl SpaceService {
                 let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)
             }
-        })
+        };
+        // The walks keep to the constraints, but each starts on its seed,
+        // which, carrying a segment on from its last track, is queued
+        // already; and neighbours take no constraints at all.
+        if !exclude.is_empty() {
+            steps.retain(|step| !exclude.contains(&step.track.track_id));
+        }
+        Some(steps)
     }
 
     /// The words a track sounds like more than the rest of the space does,

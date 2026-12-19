@@ -157,6 +157,10 @@ pub enum View {
     Favourites { scope: Scope },
     Playlists,
     Playlist { id: i64, name: String },
+    /// The mixes this account kept, see `super::mixes`.
+    Mixes,
+    /// One of them, by its id, with its name for the bar until it loads.
+    SavedMix { id: i64, name: String },
     /// The full object, not just its id and title, carried over from
     /// wherever this was reached, so the page can show the cover and
     /// details while the tracklist is still loading.
@@ -166,6 +170,8 @@ pub enum View {
     /// One track, everything known about it, laid out to be screenshotted.
     Track(RemoteTrack),
     Settings,
+    /// What is playing as a DJ sees it, see `super::dj`.
+    Dj,
     /// What the liked artists have released lately, newest first.
     Releases,
 }
@@ -185,12 +191,15 @@ impl View {
             View::Favourites { .. } => "favourites".into(),
             View::Playlists => "your playlists".into(),
             View::Playlist { name, .. } => name.clone(),
+            View::Mixes => "your mixes".into(),
+            View::SavedMix { name, .. } => name.clone(),
             // The page's own header names it; the bar says what kind of
             // page it is.
             View::Album(_) => "album".into(),
             View::Artist(_) => "artist".into(),
             View::Track(_) => "track".into(),
             View::Settings => "settings".into(),
+            View::Dj => "DJ".into(),
             View::Releases => "new releases".into(),
         }
     }
@@ -201,6 +210,11 @@ impl View {
     /// separate "library" tab.
     fn is_playlists(&self) -> bool {
         matches!(self, View::Playlists | View::Playlist { .. })
+    }
+
+    /// As `is_playlists`, for the saved mixes.
+    pub(crate) fn is_mixes(&self) -> bool {
+        matches!(self, View::Mixes | View::SavedMix { .. })
     }
 
     /// The narrowing the tracks/albums/artists chips light up for. Only the
@@ -226,7 +240,7 @@ impl View {
             View::Playlist { .. } => ViewKind::Playlist,
             View::Releases => ViewKind::Albums,
             View::Artist(_) => ViewKind::Artist,
-            View::Album(_) | View::Track(_) | View::Settings => return None,
+            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } => return None,
         })
     }
 }
@@ -808,7 +822,7 @@ impl Library {
     /// kind, or widens back to everything if it was already the one lit;
     /// replacing rather than pushing, the same as refining a query does.
     /// Anywhere else it goes home, narrowed to that kind.
-    fn filter(self, chip: Scope) {
+    pub(crate) fn filter(self, chip: Scope) {
         let current = self.view.peek().clone();
         let scope = if current.filter() == Some(chip) { Scope::Everything } else { chip };
         match current {
@@ -1157,10 +1171,13 @@ fn timing_name(view: &View) -> &'static str {
         View::Favourites { .. } => "favourites",
         View::Playlists => "playlists",
         View::Playlist { .. } => "playlist",
+        View::Mixes => "mixes",
+        View::SavedMix { .. } => "mix",
         View::Album(_) => "album",
         View::Artist(_) => "artist",
         View::Track(_) => "track",
         View::Settings => "settings",
+        View::Dj => "dj",
         View::Releases => "releases",
     }
 }
@@ -1420,7 +1437,7 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
         View::Album(album) => shelf.tracks = backend().album_tracks(&album.id).await?,
         View::Artist(artist) => shelf = artist_page(artist.id, LIST_CAP).await?,
         // Pages that carry what they show, or fetch it themselves.
-        View::Track(_) | View::Settings => {}
+        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } => {}
     }
 
     Ok(shelf)
@@ -1609,6 +1626,9 @@ pub fn MainScreen() -> Element {
                     View::Artist(artist) => rsx! { ArtistScreen { key: "{artist.id}", artist } },
                     View::Track(track) => rsx! { TrackScreen { key: "{track.id}", track } },
                     View::Settings => rsx! { SettingsScreen {} },
+                    View::Dj => rsx! { super::dj::DjScreen {} },
+                    View::Mixes => rsx! { super::mixes::MixesScreen {} },
+                    View::SavedMix { id, .. } => rsx! { super::mixes::SavedMixScreen { key: "{id}", id } },
                     _ => rsx! { BrowseScreen {} },
                 }
             }
@@ -1823,6 +1843,12 @@ fn BrowseScreen() -> Element {
                         onclick: move |_| library.go(View::Playlists),
                         "playlists"
                     }
+                    button {
+                        class: if view.is_mixes() { "chip active" } else { "chip" },
+                        title: "the mixes you saved",
+                        onclick: move |_| library.go(View::Mixes),
+                        "mixes"
+                    }
                 }
                 if searching {
                     button {
@@ -1880,7 +1906,8 @@ fn BrowseScreen() -> Element {
                         "queue"
                     }
                 }
-                // Home is what you know: the way out of it starts here.
+                // Home is what you know: the way out of it starts here, and
+                // so does staying inside it.
                 if home {
                     button {
                         class: "chip",
@@ -1892,11 +1919,11 @@ fn BrowseScreen() -> Element {
                     }
                     button {
                         class: "chip",
-                        title: "a wave from what you like and play: calm at the start, its energy rising and falling, at its highest at the end",
+                        title: "a radio that keeps to the tracks you like and those of the albums you like, from one of your newest likes",
                         disabled: *generator.busy.read(),
-                        onclick: move |_| generator.wave_home(),
-                        {icons::wave()}
-                        "slow to high"
+                        onclick: move |_| generator.favourites_radio(),
+                        {icons::heart(true)}
+                        "favourites radio"
                     }
                 }
             }

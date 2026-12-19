@@ -226,6 +226,17 @@ pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32)
     .bind::<BigInt, _>(into)
     .bind::<BigInt, _>(from)
     .execute(conn)?;
+    // Its waveform goes with its analysis: `into`'s when `into` has neither,
+    // and so before the analysis is moved.
+    text(
+        "INSERT OR IGNORE INTO mix_peaks (track_id, peaks, made_at)
+         SELECT ?, peaks, made_at FROM mix_peaks WHERE track_id = ?
+           AND NOT EXISTS (SELECT 1 FROM mix WHERE track_id = ?)",
+    )
+    .bind::<BigInt, _>(into)
+    .bind::<BigInt, _>(from)
+    .bind::<BigInt, _>(into)
+    .execute(conn)?;
     // The same recording, so its mix analysis is `into`'s when `into` has
     // none, renamed for it: the entry names the track it was made for.
     text(
@@ -236,7 +247,7 @@ pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32)
     .bind::<Text, _>(&into_s)
     .bind::<BigInt, _>(from)
     .execute(conn)?;
-    for table in ["features", "layout", "failures", "mix", "mix_failures", "mix_queue", "dedupe_seen"] {
+    for table in ["features", "layout", "failures", "mix", "mix_peaks", "mix_failures", "mix_queue", "dedupe_seen"] {
         text(&format!("DELETE FROM {table} WHERE track_id = ?")).bind::<BigInt, _>(from).execute(conn)?;
     }
     text("DELETE FROM tracks WHERE id = ?").bind::<BigInt, _>(from).execute(conn)?;
@@ -423,7 +434,8 @@ mod tests {
              INSERT INTO features (track_id, extractor_version) VALUES (1, 'v'), (2, 'v');
              INSERT INTO mix_queue (track_id, priority, reason, queued_at) VALUES (2, 1, 'liked', '');
              INSERT INTO mix (track_id, version, entry_json, analysed_at)
-               VALUES (2, 1, '{\"origin\":{\"source\":\"stelly\",\"item\":{\"id\":\"2\"}}}', 'then');",
+               VALUES (2, 1, '{\"origin\":{\"source\":\"stelly\",\"item\":{\"id\":\"2\"}}}', 'then');
+             INSERT INTO mix_peaks (track_id, peaks, made_at) VALUES (2, X'0102', 'then');",
         )
         .unwrap();
         merge(conn, 2, 1, 0.999).unwrap();
@@ -456,5 +468,8 @@ mod tests {
             .unwrap();
         assert_eq!(moved.id, "1");
         assert_eq!(diesel::sql_query("SELECT COUNT(*) AS n FROM mix").get_result::<Count>(conn).unwrap().n, 1);
+        // With its waveform.
+        assert_eq!(crate::peaks::stored(conn, 1).unwrap(), Some(vec![1, 2]));
+        assert_eq!(crate::peaks::stored(conn, 2).unwrap(), None);
     }
 }

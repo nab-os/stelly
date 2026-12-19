@@ -15,6 +15,11 @@ anyhow.workspace = true
 # Mixing: a whole track's beats, bars, phrases and phrase embeddings, and the
 # ways from one track into another.
 stelly-mix = { git = "https://github.com/nab-os/stelly-mix", tag = "v0.7.0" }
+# A rendered mix's stream: LAME, built from its source by `cc`, so nothing new
+# in the image. See `render.rs` for why MP3 rather than Opus.
+mp3lame-encoder = "0.3"
+# A track's loudness, measured as stelly-mix's render measures it.
+ebur128 = "0.1.10"
 # The music provider, through the protocol every provider answers.
 stelly-provider = { workspace = true, features = ["async"] }
 argh = "0.1.19"

@@ -56,6 +56,14 @@ pub const CROWDING_PULL: f32 = 0.35;
 /// times 0.061, about what separates a nearest track from its tenth.
 pub const HEARD_PULL: f32 = 0.02;
 
+/// The fewest favourites a favourites radio plays from: fewer and it would
+/// be the same handful every time, not a radio.
+pub const FAVOURITES_MIN: usize = 8;
+
+/// The fewest tracks an artist radio plays from: one or two is a track and
+/// its neighbour, not a radio.
+pub const ARTIST_MIN: usize = 3;
+
 /// A region an excursion may be aimed at holds at least this many tracks:
 /// fewer and it is a few strays, not somewhere to look around.
 const REGION_MIN: usize = 20;
@@ -96,7 +104,10 @@ const WAVE_OPENERS: usize = 64;
 pub struct History {
     /// Times each track has played for them, by track id.
     pub heard: HashMap<i64, u32>,
+    /// Newest like first, as the server reads them, which is what a
+    /// favourites radio without a seed opens on.
     pub liked_tracks: Vec<i64>,
+    /// Newest like first, as `liked_tracks`.
     pub liked_albums: Vec<String>,
     pub liked_artists: Vec<i64>,
 }
@@ -209,6 +220,221 @@ impl Navigator {
         let mut walk = Walk::new(self, &[start]);
         self.walk_on(&mut walk, steps, artist_penalty, &self.pulls(history), None, None, c);
         walk.steps(self)
+    }
+
+    /// A favourites radio: radio's walk, from `seed` or one of the listener's
+    /// likes, that only steps onto their favourites, see `favourites`. A seed
+    /// that is not one still opens the list, and the walk goes into them
+    /// from there. Without a seed it opens on one of their likes, see
+    /// `favourite_openers`, `skip` passing over that many.
+    ///
+    /// The pulls are radio's: they say nothing about which favourites are
+    /// welcome, only steer away from the most played and most crowded, which
+    /// spreads a session over more of them. The queue, in `c.exclude`, keeps
+    /// one session from coming back to the same ones. Where radio's
+    /// constraints leave nothing but favourites remain, a few liked albums by
+    /// one artist say, it goes on without the artist cooldown and the album
+    /// rule rather than stop, the artist penalty still spreading it; when the
+    /// favourites themselves run out the list ends there, shorter.
+    ///
+    /// Empty with fewer than `FAVOURITES_MIN` favourites, which is no radio.
+    pub fn favourites_radio(
+        &self,
+        seed: Option<i64>,
+        skip: u32,
+        steps: usize,
+        artist_penalty: f32,
+        c: &Constraints,
+        history: &History,
+    ) -> Vec<Step> {
+        let _request = Request::start();
+        let within = self.favourites(history);
+        if within.iter().filter(|&&inside| inside).count() < FAVOURITES_MIN || steps == 0 {
+            return Vec::new();
+        }
+        let start = match seed {
+            Some(id) => match self.index_of.get(&id) {
+                Some(&i) if !self.catalog.is_blocked(i) => i,
+                _ => return Vec::new(),
+            },
+            None => {
+                let openers = self.favourite_openers(history, c);
+                match openers.get(skip as usize % openers.len().max(1)) {
+                    Some(&i) => i,
+                    None => return Vec::new(),
+                }
+            }
+        };
+
+        let mut walk = Walk::new(self, &[start]);
+        let pulls = self.pulls(history);
+        self.walk_on(&mut walk, steps, artist_penalty, &pulls, Some(&within), None, c);
+        if walk.chosen.len() < steps {
+            let relaxed = Constraints {
+                artist_cooldown: 0,
+                allow_same_album_consecutive: true,
+                ..c.clone()
+            };
+            self.walk_on(&mut walk, steps, artist_penalty, &pulls, Some(&within), None, &relaxed);
+        }
+        walk.steps(self)
+    }
+
+    /// Per row, whether it is one of the listener's favourites: a track they
+    /// like, or any track of an album they like. Not every track of an artist
+    /// they like, which is their whole catalogue and mostly unheard. Hidden
+    /// ones left out.
+    pub fn favourites(&self, history: &History) -> Vec<bool> {
+        let mut within = vec![false; self.space.n_tracks];
+        for id in &history.liked_tracks {
+            if let Some(&i) = self.index_of.get(id) {
+                within[i] = true;
+            }
+        }
+        if !history.liked_albums.is_empty() {
+            let albums: HashSet<&str> = history.liked_albums.iter().map(String::as_str).collect();
+            for i in 0..self.catalog.len().min(within.len()) {
+                let album = &self.catalog.get(i).album_id;
+                if !album.is_empty() && albums.contains(album.as_str()) {
+                    within[i] = true;
+                }
+            }
+        }
+        for (inside, &blocked) in within.iter_mut().zip(self.catalog.blocked_rows()) {
+            *inside &= !blocked;
+        }
+        within
+    }
+
+    /// Where a favourites radio without a seed may open, in the order a
+    /// reroll goes through them: the tracks liked, newest like first, then
+    /// those of the albums liked, newest first, each album in its own order;
+    /// one per artist, the first of theirs, so asking again starts somewhere
+    /// else rather than on the next track liked off the same record. What
+    /// the queue holds already is passed over.
+    fn favourite_openers(&self, history: &History, c: &Constraints) -> Vec<usize> {
+        let mut rows: Vec<usize> = history.liked_tracks.iter().filter_map(|id| self.index_of.get(id).copied()).collect();
+        if !history.liked_albums.is_empty() {
+            let mut by_album: HashMap<&str, Vec<usize>> =
+                history.liked_albums.iter().map(|album| (album.as_str(), Vec::new())).collect();
+            for i in 0..self.catalog.len() {
+                if let Some(rows) = by_album.get_mut(self.catalog.get(i).album_id.as_str()) {
+                    rows.push(i);
+                }
+            }
+            for album in &history.liked_albums {
+                rows.extend(by_album.get(album.as_str()).into_iter().flatten());
+            }
+        }
+        let mut artists = HashSet::new();
+        let mut taken = HashSet::new();
+        rows.retain(|&i| {
+            let artist = self.catalog.artist(i);
+            self.allowed(i, &[], c) && taken.insert(i) && artist.is_none_or(|artist| artists.insert(artist))
+        });
+        rows
+    }
+
+    /// An artist radio: radio's walk, from `seed` or one of the artist's
+    /// tracks, that only steps onto that artist's tracks in the space, the
+    /// hidden ones left out. A seed that is not theirs still opens the list,
+    /// and the walk goes into their catalogue from there. Without a seed it
+    /// opens on one of theirs near the middle of their catalogue, see
+    /// `artist_openers`, `skip` going to that many other albums.
+    ///
+    /// Every track is theirs, so the artist penalty and the artist cooldown
+    /// would only stall it and are left out. The album rule stays, so it
+    /// moves between their records rather than going down one, but where it
+    /// leaves nothing, one record remaining say, it takes a single step
+    /// without it and then keeps to it again. Radio's pulls spread it over
+    /// the less played, and the queue, in `c.exclude`, keeps one session
+    /// from coming back to the same tracks. When their tracks run out the
+    /// list ends there, shorter.
+    ///
+    /// Empty with fewer than `ARTIST_MIN` of their tracks, which is no radio.
+    pub fn artist_radio(
+        &self,
+        artist: i64,
+        seed: Option<i64>,
+        skip: u32,
+        steps: usize,
+        c: &Constraints,
+        history: &History,
+    ) -> Vec<Step> {
+        let _request = Request::start();
+        let within = self.catalogue_of(artist);
+        if within.iter().filter(|&&inside| inside).count() < ARTIST_MIN || steps == 0 {
+            return Vec::new();
+        }
+        let start = match seed {
+            Some(id) => match self.index_of.get(&id) {
+                Some(&i) if !self.catalog.is_blocked(i) => i,
+                _ => return Vec::new(),
+            },
+            None => {
+                let openers = self.artist_openers(&within, c);
+                match openers.get(skip as usize % openers.len().max(1)) {
+                    Some(&i) => i,
+                    None => return Vec::new(),
+                }
+            }
+        };
+
+        let strict = Constraints { artist_cooldown: 0, ..c.clone() };
+        let relaxed = Constraints { allow_same_album_consecutive: true, ..strict.clone() };
+        let mut walk = Walk::new(self, &[start]);
+        let pulls = self.pulls(history);
+        loop {
+            self.walk_on(&mut walk, steps, 0.0, &pulls, Some(&within), None, &strict);
+            let before = walk.chosen.len();
+            if before >= steps {
+                break;
+            }
+            self.walk_on(&mut walk, before + 1, 0.0, &pulls, Some(&within), None, &relaxed);
+            if walk.chosen.len() == before {
+                break;
+            }
+        }
+        walk.steps(self)
+    }
+
+    /// Per row, whether it is by `artist`, hidden ones left out.
+    pub fn catalogue_of(&self, artist: i64) -> Vec<bool> {
+        let mut within = vec![false; self.space.n_tracks];
+        for i in self.catalog.visible() {
+            if i < within.len() && self.catalog.get(i).artist_id == artist {
+                within[i] = true;
+            }
+        }
+        within
+    }
+
+    /// Where an artist radio without a seed may open, in the order a reroll
+    /// goes through them: of each of their albums the track nearest the
+    /// middle of their whole catalogue, the mean of its rows, those albums
+    /// nearest it first. The first is the track most like the rest of what
+    /// they made, which leaves the walk the most of it to go through, and
+    /// asking again starts on another record rather than on the next track
+    /// of the same one. A track on no album counts as a record of its own.
+    /// What the queue holds already is passed over.
+    fn artist_openers(&self, within: &[bool], c: &Constraints) -> Vec<usize> {
+        let rows: Vec<usize> = (0..within.len()).filter(|&i| within[i]).collect();
+        let mut middle = vec![0.0f32; self.space.n_dims];
+        for &i in &rows {
+            for (sum, &value) in middle.iter_mut().zip(self.space.row(i)) {
+                *sum += value;
+            }
+        }
+        let mut sims = vec![0.0f32; self.space.n_tracks];
+        self.space.similarities_into(&middle, &mut sims);
+        let mut ranked: Vec<usize> = rows.into_iter().filter(|&i| self.allowed(i, &[], c)).collect();
+        ranked.sort_by(|&a, &b| sims[b].total_cmp(&sims[a]).then(a.cmp(&b)));
+        let mut albums = HashSet::new();
+        ranked.retain(|&i| {
+            let album = &self.catalog.get(i).album_id;
+            album.is_empty() || albums.insert(album.as_str())
+        });
+        ranked
     }
 
     /// What is taken off each row's similarity on every step of a walk:
@@ -1640,6 +1866,170 @@ mod tests {
         let fallback = nav.graph_path(1, 4, 1, 3, Duration::ZERO);
         assert_eq!(ids(&fallback), ids(&nav.interpolate(1, 4, 3, &Constraints::default())));
         assert_eq!(fallback.last().map(|step| step.track.track_id), Some(4));
+    }
+
+    /// Thirty tracks 3° apart, ids 100 to 129, each by an artist of its own
+    /// unless `artist` says otherwise, and on an album only when `album`
+    /// names one. `blocked` hides those artists.
+    fn circle(artist: impl Fn(i64) -> i64, album: impl Fn(i64) -> &'static str, blocked: &[i64]) -> Navigator {
+        let rows: Vec<(i64, f32)> = (0..30).map(|k| (100 + k, 3.0 * k as f32)).collect();
+        let mut nav = navigator(&rows);
+        let mut tracks = nav.catalog.tracks.to_vec();
+        for track in &mut tracks {
+            track.artist_id = artist(track.track_id);
+            track.album_id = album(track.track_id).into();
+        }
+        nav.catalog = Arc::new(Catalog::new(tracks, None, 0, blocked.iter().copied().collect()));
+        nav
+    }
+
+    fn walked(steps: &[Step]) -> Vec<i64> {
+        steps.iter().map(|step| step.track.track_id).collect()
+    }
+
+    /// Six liked tracks, newest first, four off a liked album, and one by a
+    /// liked artist, which is not a favourite for that.
+    fn liked() -> History {
+        History {
+            liked_tracks: vec![110, 100, 102, 104, 106, 108],
+            liked_albums: vec!["fav".into()],
+            liked_artists: vec![125],
+            ..History::default()
+        }
+    }
+
+    fn fav_album(id: i64) -> &'static str {
+        if (120..124).contains(&id) {
+            "fav"
+        } else {
+            ""
+        }
+    }
+
+    #[test]
+    fn favourites_are_liked_tracks_and_liked_albums_but_not_liked_artists() {
+        let nav = circle(|id| id, fav_album, &[104]);
+        let within = nav.favourites(&liked());
+        let ids: Vec<i64> = (0..30).filter(|&i| within[i]).map(|i| 100 + i as i64).collect();
+        assert_eq!(ids, vec![100, 102, 106, 108, 110, 120, 121, 122, 123], "104 is hidden, 125 only by a liked artist");
+    }
+
+    /// From a seed that is not one of them, into them, and no further than
+    /// them: ten favourites, so the seed and ten, though twenty were asked.
+    #[test]
+    fn a_favourites_radio_keeps_to_them_and_ends_when_they_run_out() {
+        let nav = circle(|id| id, fav_album, &[]);
+        let ids = walked(&nav.favourites_radio(Some(101), 0, 20, 0.1, &loose(), &liked()));
+        assert_eq!(ids[0], 101);
+        let mut rest = ids[1..].to_vec();
+        rest.sort();
+        assert_eq!(rest, vec![100, 102, 104, 106, 108, 110, 120, 121, 122, 123]);
+    }
+
+    /// A liked album by one artist: radio's cooldown and album rule would
+    /// stop after its first track, but favourites remain, so it plays on.
+    #[test]
+    fn a_favourites_radio_of_one_record_still_plays_it() {
+        let nav = circle(|_| 7, |id| if id < 110 { "one" } else { "" }, &[]);
+        let history = History { liked_albums: vec!["one".into()], ..History::default() };
+        let ids = walked(&nav.favourites_radio(Some(100), 0, 20, 0.1, &Constraints::default(), &history));
+        assert_eq!(ids.len(), 10, "{ids:?}");
+        assert!(ids.iter().all(|&id| id < 110), "{ids:?}");
+    }
+
+    /// Without a seed it opens on the newest like, then, asked again, on the
+    /// next by another artist: 100 is by 110's, so the second is 102. What
+    /// the queue holds is passed over. The twelve-track walk from 110 with
+    /// radio's constraints still keeps to the ten favourites.
+    #[test]
+    fn a_favourites_radio_without_a_seed_opens_on_the_newest_likes() {
+        let nav = circle(|id| if id == 100 { 110 } else { id }, fav_album, &[]);
+        let first = |skip: u32, c: &Constraints| walked(&nav.favourites_radio(None, skip, 5, 0.1, c, &liked()))[0];
+        assert_eq!(first(0, &loose()), 110);
+        assert_eq!(first(1, &loose()), 102);
+        // Past the liked tracks, the liked album's.
+        assert_eq!(first(5, &loose()), 120);
+        assert_eq!(first(6, &loose()), 121);
+        // With 110 queued, its artist's next like opens instead.
+        let queued = Constraints { exclude: HashSet::from([110]), ..loose() };
+        assert_eq!(first(0, &queued), 100);
+        let mut ids = walked(&nav.favourites_radio(None, 0, 12, 0.1, &Constraints::default(), &liked()));
+        ids.sort();
+        assert_eq!(ids, vec![100, 102, 104, 106, 108, 110, 120, 121, 122, 123]);
+    }
+
+    #[test]
+    fn a_favourites_radio_needs_enough_favourites() {
+        let nav = circle(|id| id, fav_album, &[]);
+        let few = History { liked_tracks: vec![100, 101, 102], ..History::default() };
+        assert!(nav.favourites_radio(None, 0, 10, 0.1, &loose(), &few).is_empty());
+        assert!(nav.favourites_radio(Some(100), 0, 10, 0.1, &loose(), &few).is_empty());
+    }
+
+    /// From a seed that is not theirs, into the artist's ten tracks, and no
+    /// further than them, though twenty were asked and radio's cooldown
+    /// would have stopped it after one.
+    #[test]
+    fn an_artist_radio_keeps_to_their_tracks_and_ends_when_they_run_out() {
+        let nav = circle(|id| if (110..120).contains(&id) { 7 } else { id }, |_| "", &[]);
+        let ids = walked(&nav.artist_radio(7, Some(101), 0, 20, &Constraints::default(), &History::default()));
+        assert_eq!(ids[0], 101);
+        let mut rest = ids[1..].to_vec();
+        rest.sort();
+        assert_eq!(rest, (110..120).collect::<Vec<i64>>());
+        // What the queue holds is not played again.
+        let queued = Constraints { exclude: HashSet::from([112, 113]), ..Constraints::default() };
+        let ids = walked(&nav.artist_radio(7, Some(110), 0, 20, &queued, &History::default()));
+        assert_eq!(ids.len(), 8, "{ids:?}");
+        assert!(!ids.contains(&112) && !ids.contains(&113), "{ids:?}");
+    }
+
+    /// Seven tracks on one record and three on another: it goes from one to
+    /// the other while both have some left, then plays the rest of the first
+    /// one after another rather than stop.
+    #[test]
+    fn an_artist_radio_alternates_albums_until_it_cannot() {
+        let album = |id: i64| if id < 107 { "a" } else { "b" };
+        let nav = circle(|id| if id < 110 { 7 } else { id }, album, &[]);
+        let ids = walked(&nav.artist_radio(7, Some(100), 0, 20, &Constraints::default(), &History::default()));
+        assert_eq!(ids.len(), 10, "{ids:?}");
+        let repeats = ids.windows(2).filter(|pair| album(pair[0]) == album(pair[1])).count();
+        assert_eq!(repeats, 3, "{ids:?}");
+        assert!(ids[..6].windows(2).all(|pair| album(pair[0]) != album(pair[1])), "{ids:?}");
+    }
+
+    /// Seven tracks 3° apart, their middle 103's: it opens there, and asked
+    /// again on the nearest track of another record, 102, then on the third
+    /// record's, 105, then round again. A hidden artist has nothing to play.
+    #[test]
+    fn an_artist_radio_without_a_seed_opens_near_the_middle_then_on_other_albums() {
+        let album = |id: i64| match id {
+            100..=102 => "a",
+            103..=104 => "b",
+            _ => "c",
+        };
+        let nav = circle(|id| if id < 107 { 7 } else { id }, album, &[]);
+        let first = |skip: u32, c: &Constraints| walked(&nav.artist_radio(7, None, skip, 5, c, &History::default()))[0];
+        assert_eq!(first(0, &Constraints::default()), 103);
+        assert_eq!(first(1, &Constraints::default()), 102);
+        assert_eq!(first(2, &Constraints::default()), 105);
+        assert_eq!(first(3, &Constraints::default()), 103);
+        // With 103 queued, a track next to it opens instead.
+        let queued = Constraints { exclude: HashSet::from([103]), ..Constraints::default() };
+        assert!([102, 104].contains(&first(0, &queued)));
+
+        let hidden = circle(|id| if id < 107 { 7 } else { id }, album, &[7]);
+        assert!(hidden.catalogue_of(7).iter().all(|&inside| !inside));
+        assert!(hidden.artist_radio(7, None, 0, 5, &Constraints::default(), &History::default()).is_empty());
+    }
+
+    #[test]
+    fn an_artist_radio_needs_enough_tracks() {
+        let nav = circle(|id| if id < 102 { 7 } else { id }, |_| "", &[]);
+        assert!(nav.artist_radio(7, None, 0, 10, &loose(), &History::default()).is_empty());
+        assert!(nav.artist_radio(7, Some(100), 0, 10, &loose(), &History::default()).is_empty());
+        let nav = circle(|id| if id < 103 { 7 } else { id }, |_| "", &[]);
+        assert_eq!(nav.artist_radio(7, None, 0, 10, &loose(), &History::default()).len(), 3);
     }
 
     /// Tracks a degree apart round the circle, with energies scattered over

@@ -5,9 +5,9 @@
 //! to download before it can generate. Audio does not proxy.
 
 use crate::api::{
-    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, MixBrief, MixQueue, MixSelect, MixState,
-    Mine, OrderRequest, PairingGrant, PipelineStatus, Scope, SpaceIndex, SpaceInfo, SpaceSearch,
-    SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
+    ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFitsRequest, MixPlan, MixQueue, MixRender,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SpaceIndex,
+    SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
 use crate::catalogue::{Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack, SearchResults};
@@ -33,6 +33,20 @@ impl std::error::Error for Unauthorised {}
 pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
+
+/// A handler's own 404: the route is there, what it was asked about is not.
+/// It reads as any other refusal, and is kept apart so that a caller can
+/// tell it from one.
+#[derive(Debug)]
+struct NotFound(String);
+
+impl std::fmt::Display for NotFound {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NotFound {}
 
 /// How the server took a session command.
 pub enum Sent {
@@ -130,6 +144,9 @@ impl Remote {
                 "the server does not have this feature yet (404), it is older than this \
                  app; update it to use this"
             );
+        }
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Err(NotFound(format!("server returned {status}: {message}")).into());
         }
         anyhow::bail!("server returned {status}: {message}")
     }
@@ -676,6 +693,65 @@ impl Remote {
         self.get(&format!("/api/mix/state/{track_id}")).await
     }
 
+    /// A mix-analysed track's waveform: per column its loudest sample then
+    /// its RMS, a byte each. `None` while the server is making it, for a
+    /// track analysed before waveforms were kept: ask again in a few seconds.
+    pub async fn mix_peaks(&self, track_id: i64) -> Result<Option<Vec<u8>>> {
+        let path = format!("/api/mix/peaks/{track_id}");
+        let body = self.exchange("GET", &path, self.http.get(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        // A waveform always has a column, so nothing at all is the 202.
+        Ok((!body.as_ref().is_empty()).then(|| body.as_ref().to_vec()))
+    }
+
+    /// The best `limit` ways from a mix-analysed track into another, best
+    /// first, within the server's default reach of tempo. `None` when the
+    /// track has no mix analysis.
+    pub async fn mix_next(&self, track_id: i64, limit: usize) -> Result<Option<Vec<MixWay>>> {
+        match self.get(&format!("/api/mix/next/{track_id}?limit={limit}")).await {
+            Ok(ways) => Ok(Some(ways)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// The tracks that go between `from` and `to` in a mix, the best `limit`
+    /// first, leaving out `except`; or, given `only`, how well each of those
+    /// goes there, a track with no mix analysis left out. A side may be
+    /// none, for the start or the end of a mix, but not both.
+    pub async fn mix_between(
+        &self,
+        from: Option<i64>,
+        to: Option<i64>,
+        limit: usize,
+        except: &[i64],
+        only: Option<&[i64]>,
+    ) -> Result<Vec<MixBridge>> {
+        let list = |ids: &[i64]| ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let mut path = format!("/api/mix/between?limit={limit}&except={}", list(except));
+        if let Some(from) = from {
+            path.push_str(&format!("&from={from}"));
+        }
+        if let Some(to) = to {
+            path.push_str(&format!("&to={to}"));
+        }
+        if let Some(only) = only {
+            path.push_str(&format!("&only={}", list(only)));
+        }
+        self.get(&path).await
+    }
+
+    /// How `track_id` would go in at each of `spots`, in their order: its way
+    /// in from the track before, its way out into the one after and the two
+    /// as one score. `None` when it has no mix analysis.
+    pub async fn mix_fits(&self, track_id: i64, spots: Vec<MixSpot>) -> Result<Option<Vec<MixBridge>>> {
+        let request = MixFitsRequest { track_id, spots, stretch: None };
+        match self.post("/api/mix/fits", &request).await {
+            Ok(fits) => Ok(Some(fits)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
     /// The mix queue: what waits and why, and the selection last asked for.
     pub async fn mix_queue(&self) -> Result<MixQueue> {
         self.get("/api/mix/queue").await
@@ -706,6 +782,98 @@ impl Remote {
     pub async fn mix_analyse(&self, track_id: i64) -> Result<()> {
         let path = format!("/api/mix/tracks/{track_id}/analyse");
         let _: serde_json::Value = self.post_within(&path, &(), std::time::Duration::from_secs(11 * 60)).await?;
+        Ok(())
+    }
+
+    /// A set planned from a track, or a description. A beam search over
+    /// every mix-analysed track, which takes seconds rather than the usual
+    /// moment.
+    pub async fn mix_set(&self, request: &MixSetRequest) -> Result<MixPlan> {
+        self.post_within("/api/mix/set", request, std::time::Duration::from_secs(90)).await
+    }
+
+    /// Have the server render a planned mix as a stream, or find the render
+    /// it already has of it.
+    pub async fn mix_render(&self, plan: &MixPlan) -> Result<MixRender> {
+        self.post("/api/mix/render", plan).await
+    }
+
+    /// How far the render of `key` has got. `at`, the stream's second the
+    /// listener is at, keeps the render going ahead of it. `None` when the
+    /// server has no such render, having thrown it away: ask for it again.
+    pub async fn mix_render_status(&self, key: &str, at: Option<f64>) -> Result<Option<MixRender>> {
+        let path = match at {
+            Some(at) => format!("/api/mix/render/{key}?at={:.1}", at.max(0.0)),
+            None => format!("/api/mix/render/{key}"),
+        };
+        match self.get(&path).await {
+            Ok(render) => Ok(Some(render)),
+            Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
+    }
+
+    /// This account's saved mixes, the newest first, without their plans.
+    pub async fn saved_mixes(&self) -> Result<Vec<SavedMix>> {
+        self.get("/api/mixes").await
+    }
+
+    /// One saved mix with its plan.
+    pub async fn saved_mix(&self, id: i64) -> Result<SavedMix> {
+        self.get(&format!("/api/mixes/{id}")).await
+    }
+
+    /// Keep a mix's plan under a name.
+    pub async fn save_mix(&self, mix: &SaveMix) -> Result<SavedMix> {
+        self.post("/api/mixes", mix).await
+    }
+
+    pub async fn rename_mix(&self, id: i64, name: &str) -> Result<()> {
+        let path = format!("/api/mixes/{id}");
+        let request = self.http.put(self.url(&path)).json(&serde_json::json!({ "name": name })).timeout(REQUEST_TIMEOUT);
+        self.exchange("PUT", &path, request).await?;
+        Ok(())
+    }
+
+    pub async fn delete_mix(&self, id: i64) -> Result<()> {
+        let path = format!("/api/mixes/{id}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// The programs a saved mix can be exported for.
+    pub async fn export_targets(&self) -> Result<Vec<ExportTarget>> {
+        self.get("/api/mix/exports/targets").await
+    }
+
+    /// Have the server write a saved mix's folder for a DJ program.
+    pub async fn export_mix(&self, id: i64, request: &ExportRequest) -> Result<ExportJob> {
+        self.post(&format!("/api/mixes/{id}/export"), request).await
+    }
+
+    /// How an export is getting on.
+    pub async fn export_job(&self, job: &str) -> Result<ExportJob> {
+        self.get(&format!("/api/mix/exports/{job}")).await
+    }
+
+    /// Done with an export: the server throws its folder away.
+    pub async fn forget_export(&self, job: &str) -> Result<()> {
+        let path = format!("/api/mix/exports/{job}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// File `n` of a written export, handed to `piece` as it comes: a track
+    /// is tens of megabytes, never held whole. No overall timeout, which a
+    /// slow connection would run out of on a big file.
+    pub async fn export_file(&self, job: &str, n: usize, mut piece: impl FnMut(&[u8]) -> Result<()>) -> Result<()> {
+        let path = format!("/api/mix/exports/{job}/files/{n}");
+        let sent = self.http.get(self.url(&path)).bearer_auth(&self.token).send().await;
+        let response = Self::check(sent.with_context(|| format!("GET {}", self.url(&path)))?).await?;
+        let mut body = response.bytes_stream();
+        while let Some(bytes) = body.next().await {
+            piece(&bytes.context("reading the file")?)?;
+        }
         Ok(())
     }
 

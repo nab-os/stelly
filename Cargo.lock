@@ -3904,6 +3904,24 @@ dependencies = [
 ]
 
 [[package]]
+name = "mp3lame-encoder"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a768064bbfe7e0853bda4d0fd9c2ee65e4642f9a4d085265a2a12702a8d30f78"
+dependencies = [
+ "mp3lame-sys",
+]
+
+[[package]]
+name = "mp3lame-sys"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a01c8bcc75d256a40b8e3c8dfefbbebe704eef1615cab5025bf362ba2a55f0c0"
+dependencies = [
+ "cc",
+]
+
+[[package]]
 name = "muda"
 version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6054,7 +6072,7 @@ checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "stelly"
-version = "2.11.0"
+version = "2.12.0"
 dependencies = [
  "android_logger",
  "anyhow",
@@ -6065,6 +6083,7 @@ dependencies = [
  "log",
  "ndk-context",
  "reqwest 0.13.5",
+ "rfd",
  "rustls",
  "serde",
  "serde_json",
@@ -6092,7 +6111,7 @@ dependencies = [
 
 [[package]]
 name = "stelly-core"
-version = "2.11.0"
+version = "2.12.0"
 dependencies = [
  "anyhow",
  "bytemuck",
@@ -6141,7 +6160,7 @@ dependencies = [
 
 [[package]]
 name = "stelly-server"
-version = "2.11.0"
+version = "2.12.0"
 dependencies = [
  "anyhow",
  "argh",
@@ -6149,10 +6168,12 @@ dependencies = [
  "bytemuck",
  "collapse",
  "diesel",
+ "ebur128",
  "flate2",
  "futures-util",
  "libc",
  "moka",
+ "mp3lame-encoder",
  "nalgebra",
  "ort",
  "rand 0.9.5",

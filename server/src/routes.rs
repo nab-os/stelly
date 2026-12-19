@@ -18,7 +18,7 @@ use axum::{Json, Router};
 use stelly_core::api::{
     BlockedArtist, Corpus, CrawlStatus, Device, GenerateRequest, Mine, OrderRequest, PairingGrant,
     PipelineStatus, Recipe, Scope, SpaceInfo, SpaceSearch, SpaceSort, Stage, Step,
-    Lyrics, Target, TrackMeta, TracksRequest, User, Word,
+    ExportJob, ExportRequest, ExportTarget, Lyrics, SaveMix, SavedMix, Target, TrackMeta, TracksRequest, User, Word,
 };
 use stelly_core::session::{Command, Session};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
@@ -100,15 +100,25 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mix/tracks/{id}", get(mix_track))
         .route("/api/mix/tracks/{id}/analyse", post(mix_track_analyse))
         .route("/api/mix/state/{id}", get(mix_state))
+        .route("/api/mix/peaks/{id}", get(mix_peaks))
         .route("/api/mix/briefs", post(mix_briefs))
         .route("/api/mix/queue", get(mix_queue))
         .route("/api/mix/liked", get(mix_liked))
         .route("/api/mix/select", post(mix_select))
         .route("/api/mix/next/{id}", get(mix_next))
+        .route("/api/mix/between", get(mix_between))
+        .route("/api/mix/fits", post(mix_fits))
         .route("/api/mix/set", post(mix_set))
         .route("/api/mix/find", get(mix_find))
+        .route("/api/mix/render", post(mix_render))
+        .route("/api/mix/render/{key}", get(mix_render_status))
         .route("/api/mix/analyse", get(mix_job).post(mix_analyse))
         .route("/api/mix/analyse/stop", post(mix_stop))
+        .route("/api/mixes", get(saved_mixes).post(save_mix))
+        .route("/api/mixes/{id}", get(saved_mix).put(rename_mix).delete(delete_mix))
+        .route("/api/mixes/{id}/export", post(export_mix))
+        .route("/api/mix/exports/targets", get(export_targets))
+        .route("/api/mix/exports/{job}", get(export_status).delete(export_forget))
         // ---------------------------------------------------------- devices
         .route("/api/devices", get(devices).post(pair_device))
         .route("/api/devices/{id}", delete(revoke_device))
@@ -131,6 +141,11 @@ pub fn router(state: AppState) -> Router {
                 .route("/api/space/points/meta", get(space_points_meta))
                 .route("/api/space/vectors", get(space_vectors))
                 .route("/api/mix/phrases", get(mix_phrases))
+                // Audio, and served by byte range, which compression would
+                // undo.
+                .route("/api/mix/render/{key}/stream/{secret}", get(mix_render_stream))
+                // Whole tracks, mostly FLAC, which compression gains nothing on.
+                .route("/api/mix/exports/{job}/files/{n}", get(export_file))
                 .with_state(state),
         )
 }
@@ -362,11 +377,24 @@ async fn session_command(
     PlayAuth(device): PlayAuth,
     Json(command): Json<Command>,
 ) -> Reply<serde_json::Value> {
+    use stelly_core::session::Op;
+    let endless = matches!(command.op, Op::Endless { on: true });
+    let mixed = matches!(command.op, Op::Mixed { on: true });
+    // The server's own, which no device sends.
+    if matches!(command.op, Op::Mixing { .. }) {
+        return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
+    }
     state
         .playback
         .of(device.user_id)
         .command(&device, command)
         .map_err(|_| Failure::conflict("the session changed before this reached it"))?;
+    if endless {
+        crate::endless::keep(state.clone(), device.user_id);
+    }
+    if mixed {
+        crate::mixer::keep(state.clone(), device.user_id);
+    }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -681,7 +709,7 @@ fn not_built() -> Failure {
 
 /// Run something against the loaded space off the async threads: a radio
 /// walk scans the corpus once per step.
-async fn on_space<T: Send + 'static>(
+pub(crate) async fn on_space<T: Send + 'static>(
     state: &AppState,
     work: impl FnOnce(&crate::space::SpaceService) -> Option<T> + Send + 'static,
 ) -> Result<T, Failure> {
@@ -858,8 +886,14 @@ async fn space_mine(State(state): State<AppState>, PlayAuth(device): PlayAuth) -
 async fn space_generate(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
-    Json(mut body): Json<GenerateRequest>,
+    Json(body): Json<GenerateRequest>,
 ) -> Reply<Vec<Step>> {
+    Ok(Json(generate_for(&state, device.user_id, body).await?))
+}
+
+/// Generate for one listener: what the route does, and what an endless
+/// queue asks for on its own, see `endless`.
+pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: GenerateRequest) -> Result<Vec<Step>, Failure> {
     // Clamped rather than refused, so a client asking for more still gets a
     // list.
     body.count = body.count.min(GENERATE_CAP);
@@ -867,18 +901,26 @@ async fn space_generate(
     // trip and 512 floats each way.
     let embedding = match &body.recipe {
         Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
-        Recipe::Wave { .. } => energy_axes(&state).await.map(std::sync::Arc::new),
+        Recipe::Wave { .. } => energy_axes(state).await.map(std::sync::Arc::new),
         _ => None,
     };
-    // Whose ears it is for: radio steers away from what they have heard,
-    // and an excursion, or a wave without a seed, leaves from what they know.
-    let history = match &body.recipe {
-        Recipe::Radio { .. } | Recipe::Excursion { .. } | Recipe::Wave { .. } => state.hub.history(device.user_id).await?,
-        _ => Default::default(),
-    };
-    Ok(Json(
-        on_space(&state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await?,
-    ))
+    let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
+    on_space(state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await
+}
+
+/// Whether a recipe is for someone's ears: radio steers away from what they
+/// have heard, an excursion, or a wave without a seed, leaves from what they
+/// know, a favourites radio keeps to what they like, and an artist radio
+/// steers away from what they have heard of that artist's.
+fn wants_history(recipe: &Recipe) -> bool {
+    matches!(
+        recipe,
+        Recipe::Radio { .. }
+            | Recipe::Excursion { .. }
+            | Recipe::Wave { .. }
+            | Recipe::Favourites { .. }
+            | Recipe::Artist { .. }
+    )
 }
 
 /// CLAP's energy and danceability directions, one after the other, as a
@@ -1044,6 +1086,20 @@ async fn mix_track(State(state): State<AppState>, _: PlayAuth, Path(id): Path<i6
     Ok(Json(track))
 }
 
+/// A mix-analysed track's waveform, as raw bytes: per column of the whole
+/// track its loudest sample then its RMS, 0 to 255 of the track's loudest,
+/// so as many columns as half its length. 202 with no body while it is
+/// being made for a track analysed before waveforms were kept: ask again.
+async fn mix_peaks(State(state): State<AppState>, _: PlayAuth, Path(id): Path<i64>) -> Result<Response, Failure> {
+    use crate::peaks::Peaks;
+    match state.hub.mix_peaks(id).await? {
+        None => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+        Some(Peaks::Ready(peaks)) => Ok(([(header::CONTENT_TYPE, "application/octet-stream")], peaks).into_response()),
+        Some(Peaks::Making) => Ok((StatusCode::ACCEPTED, [(header::RETRY_AFTER, "3")]).into_response()),
+        Some(Peaks::Failed(why)) => Err(Failure::unavailable(format!("the waveform of track {id} could not be made: {why}"))),
+    }
+}
+
 /// Where a track stands for mixing, and what its analysis found once it has
 /// one: the app's, which has no use for the beats themselves.
 async fn mix_state(State(state): State<AppState>, _: PlayAuth, Path(id): Path<i64>) -> Reply<stelly_core::api::MixState> {
@@ -1133,12 +1189,100 @@ async fn mix_next(
     Ok(Json(ways))
 }
 
+#[derive(Deserialize)]
+struct BetweenQuery {
+    from: Option<i64>,
+    to: Option<i64>,
+    #[serde(default = "default_stretch")]
+    stretch: f64,
+    #[serde(default = "default_ways")]
+    limit: usize,
+    /// Tracks not to suggest, by id, separated by commas: the mix's own and
+    /// what the queue has played.
+    #[serde(default)]
+    except: String,
+    /// Tracks to weigh there rather than a ranking, by id, separated by
+    /// commas: what a search found.
+    only: Option<String>,
+}
+
+/// Ids separated by commas, anything else left out.
+fn ids(list: &str) -> Vec<i64> {
+    list.split(',').filter_map(|id| id.trim().parse().ok()).collect()
+}
+
+/// The tracks that go between `from` and `to` in a mix, best first, or how
+/// well those in `only` do; see `bridges`. Either side may be left out, for
+/// the start or the end of a mix.
+async fn mix_between(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Query(query): Query<BetweenQuery>,
+) -> Reply<Vec<stelly_core::api::MixBridge>> {
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let ask = crate::bridges::Ask {
+        from: query.from,
+        to: query.to,
+        stretch: query.stretch,
+        limit: query.limit.min(200),
+        except: ids(&query.except).into_iter().collect(),
+        only: query.only.as_deref().map(ids),
+    };
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::between(&mix, scale, &ask)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match found {
+        Ok(found) => Ok(Json(found)),
+        Err(crate::bridges::Refused::Nowhere) => Err(Failure::unprocessable("ask for a track before or after, or both")),
+        Err(crate::bridges::Refused::Unknown(id)) => Err(Failure::not_found(format!("track {id} has no mix analysis"))),
+    }
+}
+
+/// The most spots `/api/mix/fits` weighs at once: more than a queue shows.
+const FITS_SPOTS: usize = 200;
+
+/// How one track would go in at each of a list of spots, in their order:
+/// what the queue shows while a track is dragged over it, asked once per
+/// drag; see `bridges::fits`.
+async fn mix_fits(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<stelly_core::api::MixFitsRequest>,
+) -> Reply<Vec<stelly_core::api::MixBridge>> {
+    if request.spots.len() > FITS_SPOTS {
+        return Err(Failure::unprocessable(format!("at most {FITS_SPOTS} spots at once")));
+    }
+    let service = state.hub.mix().clone();
+    let mix = service.mix().await?;
+    let stretch = request.stretch.unwrap_or_else(default_stretch);
+    let found = tokio::task::spawn_blocking(move || {
+        let scale = service.scale(&mix);
+        crate::bridges::fits(&mix, scale, request.track_id, &request.spots, stretch)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    match found {
+        Some(found) => Ok(Json(found)),
+        None => Err(Failure::not_found(format!("track {} has no mix analysis", request.track_id))),
+    }
+}
+
 /// A set, its description, if any, embedded by the server's own text tower.
 async fn mix_set(
     State(state): State<AppState>,
     _: PlayAuth,
     Json(request): Json<stelly_mix::api::SetRequest>,
 ) -> Reply<stelly_mix::api::SetPlan> {
+    Ok(Json(plan_set(&state, request).await?))
+}
+
+/// Plan a set: what `/api/mix/set` does, and an endless queue carrying a mix
+/// on, see `endless`.
+pub(crate) async fn plan_set(state: &AppState, request: stelly_mix::api::SetRequest) -> Result<stelly_mix::api::SetPlan, Failure> {
     let mix = state.hub.mix().mix().await?;
     let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(description) => {
@@ -1154,7 +1298,7 @@ async fn mix_set(
     })
         .await
         .map_err(anyhow::Error::from)??;
-    Ok(Json(plan))
+    Ok(plan)
 }
 
 #[derive(Deserialize)]
@@ -1177,6 +1321,220 @@ async fn mix_find(
         .await
         .map_err(anyhow::Error::from)?;
     Ok(Json(found))
+}
+
+/// A planned mix rendered as a stream: started, or found already going or
+/// done. A `SetPlan` from `/api/mix/set` is a request as it is.
+async fn mix_render(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Json(request): Json<crate::render::RenderRequest>,
+) -> Reply<stelly_core::api::MixRender> {
+    Ok(Json(render_plan(&state, request, None).await?))
+}
+
+/// Start a planned mix's render, or find it: what `/api/mix/render` does,
+/// and an endless queue carrying a mix on, which says with `at` where in it
+/// the listener already is, so it renders on up to there and past.
+pub(crate) async fn render_plan(
+    state: &AppState,
+    request: crate::render::RenderRequest,
+    at: Option<f64>,
+) -> Result<stelly_core::api::MixRender, Failure> {
+    let mix = state.hub.mix().mix().await?;
+    let render = state.hub.render().clone();
+    let started = tokio::task::spawn_blocking(move || {
+        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let started = render.start(plan).map_err(Failure::from)?;
+        Ok::<_, Failure>(match at {
+            Some(at) => render.status(&started.key, Some(at)).unwrap_or(started),
+            None => started,
+        })
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    Ok(started)
+}
+
+#[derive(Deserialize)]
+struct RenderQuery {
+    /// The stream's second the listener is at, which the render keeps ahead
+    /// of.
+    at: Option<f64>,
+}
+
+// ------------------------------------------------------------ saved mixes
+
+/// The asking user's saved mixes, the newest first, without their plans.
+async fn saved_mixes(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Vec<SavedMix>> {
+    Ok(Json(state.hub.saved_mixes(device.user_id).await?))
+}
+
+/// One of them with its plan, which `/api/mix/render` takes as it is.
+async fn saved_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SavedMix> {
+    let found = state.hub.saved_mix(device.user_id, id).await?;
+    found.map(Json).ok_or_else(|| Failure::not_found(format!("you have no saved mix {id}")))
+}
+
+/// Keep a planned mix under a name. Its plan is only checked to hold
+/// together: whether it still renders is for the render to say.
+async fn save_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(mix): Json<SaveMix>) -> Reply<SavedMix> {
+    crate::mixes::check(&mix).map_err(Failure::unprocessable)?;
+    Ok(Json(state.hub.save_mix(device.user_id, mix).await?))
+}
+
+#[derive(Deserialize)]
+struct RenameBody {
+    name: String,
+}
+
+async fn rename_mix(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(body): Json<RenameBody>,
+) -> Reply<serde_json::Value> {
+    if body.name.trim().is_empty() {
+        return Err(Failure::unprocessable("a saved mix wants a name"));
+    }
+    if !state.hub.rename_mix(device.user_id, id, body.name).await? {
+        return Err(Failure::not_found(format!("you have no saved mix {id}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+async fn delete_mix(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    if !state.hub.delete_mix(device.user_id, id).await? {
+        return Err(Failure::not_found(format!("you have no saved mix {id}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+// ------------------------------------------------------------- DJ exports
+
+/// The programs a saved mix can be exported for, and what each needs next.
+async fn export_targets(_: PlayAuth) -> Reply<Vec<ExportTarget>> {
+    Ok(Json(crate::export::targets()))
+}
+
+/// Export one of the asking user's saved mixes for DJ software, as a job:
+/// its tracks fetched, the folder written, then fetched a file at a time
+/// from `/api/mix/exports/{job}/files/{n}`. The same export asked for again
+/// is the one already going or written.
+async fn export_mix(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<ExportRequest>,
+) -> Reply<ExportJob> {
+    let target: stelly_mix::export::Target = request.target.parse().map_err(Failure::unprocessable)?;
+    let saved = state
+        .hub
+        .saved_mix(device.user_id, id)
+        .await?
+        .ok_or_else(|| Failure::not_found(format!("you have no saved mix {id}")))?;
+    let plan = saved.plan.unwrap_or_default();
+    let mix = state.hub.mix().mix().await?;
+    let fetch = std::sync::Arc::new(state.hub.export_fetch(request.quality)?);
+    // Checked as the render checks it, so a plan the tracks' analyses have
+    // moved on from is refused in the same words, before anything is fetched.
+    let asked = tokio::task::spawn_blocking(move || {
+        let render: crate::render::RenderRequest =
+            serde_json::from_value(serde_json::to_value(&plan).map_err(anyhow::Error::from)?).map_err(anyhow::Error::from)?;
+        crate::render::Plan::of(&mix, &render).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let tracks = render.tracks.iter().filter_map(|&track| mix.track(track).cloned()).collect();
+        Ok::<_, Failure>(crate::export::Asked {
+            user_id: device.user_id,
+            mix: id,
+            name: saved.name,
+            target,
+            quality: request.quality,
+            ids: render.tracks,
+            tracks,
+            ways: render.ways,
+        })
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    let started = state.hub.exports().start(asked, fetch).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+    Ok(Json(started))
+}
+
+/// How an export is getting on, and its files once it is written.
+async fn export_status(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(job): Path<String>) -> Reply<ExportJob> {
+    state
+        .hub
+        .exports()
+        .status(device.user_id, &job)
+        .map(Json)
+        .ok_or_else(|| Failure::not_found(format!("no export {job}; ask for it again")))
+}
+
+/// Done with an export, fetched or not wanted: its folder goes.
+async fn export_forget(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(job): Path<String>) -> Reply<serde_json::Value> {
+    if !state.hub.exports().forget(device.user_id, &job) {
+        return Err(Failure::not_found(format!("no export {job}")));
+    }
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// One file of a written export, read from the disk as it is sent.
+async fn export_file(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path((job, n)): Path<(String, usize)>,
+) -> Result<Response, Failure> {
+    use tokio::io::AsyncReadExt;
+    let path = state
+        .hub
+        .exports()
+        .file(device.user_id, &job, n)
+        .ok_or_else(|| Failure::not_found(format!("export {job} has no file {n}")))?;
+    let file = tokio::fs::File::open(&path).await.map_err(|_| Failure::not_found(format!("export {job}'s file {n} is gone")))?;
+    let length = file.metadata().await.map_err(anyhow::Error::from)?.len();
+    let body = futures_util::stream::unfold(file, |mut file| async move {
+        let mut piece = vec![0; 256 * 1024];
+        match file.read(&mut piece).await {
+            Ok(0) => None,
+            Ok(read) => {
+                piece.truncate(read);
+                Some((Ok::<_, std::io::Error>(axum::body::Bytes::from(piece)), file))
+            }
+            Err(err) => Some((Err(err), file)),
+        }
+    });
+    Ok(Response::builder()
+        .header(header::CONTENT_TYPE, "application/octet-stream")
+        .header(header::CONTENT_LENGTH, length)
+        .body(axum::body::Body::from_stream(body))
+        .map_err(anyhow::Error::from)?)
+}
+
+/// How far a render has got, and its cues.
+async fn mix_render_status(
+    State(state): State<AppState>,
+    _: PlayAuth,
+    Path(key): Path<String>,
+    Query(query): Query<RenderQuery>,
+) -> Reply<stelly_core::api::MixRender> {
+    let render = state.hub.render().clone();
+    let found = tokio::task::spawn_blocking(move || render.status(&key, query.at).ok_or(key))
+        .await
+        .map_err(anyhow::Error::from)?;
+    found.map(Json).map_err(|key| Failure::not_found(format!("no render {key}; ask for the mix again")))
+}
+
+/// The stream itself, by byte range. No bearer token: an `<audio>` element
+/// sends none, so the path carries the render's own secret, which only a
+/// device that asked for the render was given, as a provider's signed URL
+/// carries its signature.
+async fn mix_render_stream(State(state): State<AppState>, Path((key, secret)): Path<(String, String)>, headers: HeaderMap) -> Response {
+    let render = state.hub.render().clone();
+    let opened = tokio::task::spawn_blocking(move || render.open(&key, &secret)).await.ok().flatten();
+    let Some(opened) = opened else {
+        return Failure::not_found("no such stream; ask for the mix again").into_response();
+    };
+    crate::render::respond(opened, headers.get(header::RANGE).and_then(|v| v.to_str().ok())).await
 }
 
 async fn mix_job(State(state): State<AppState>, _: AdminAuth) -> Reply<stelly_mix::api::JobStatus> {
@@ -1214,6 +1572,17 @@ mod tests {
         assert!(!accepts_zstd(&with(header::ACCEPT_ENCODING, "zstd;q=0, gzip")));
         assert!(!accepts_zstd(&with(header::ACCEPT_ENCODING, "gzip, br")));
         assert!(!accepts_zstd(&HeaderMap::new()));
+    }
+
+    /// A favourites radio is built from the asker's likes, so the route has
+    /// to read them, as it does for the other modes that are about them.
+    #[test]
+    fn a_favourites_radio_reads_whose_likes_they_are() {
+        assert!(wants_history(&Recipe::Favourites { seed: None, skip: 0 }));
+        assert!(wants_history(&Recipe::Favourites { seed: Some(1), skip: 2 }));
+        assert!(wants_history(&Recipe::Radio { seed: 1 }));
+        assert!(wants_history(&Recipe::Artist { artist: 1, name: String::new(), seed: None, skip: 0 }));
+        assert!(!wants_history(&Recipe::Neighbours { seed: 1 }));
     }
 
     #[test]

@@ -29,7 +29,7 @@ default = ["desktop"]
 # Anything with a screen: brings in `app` and `ui`, which desktop and mobile
 # share in full.
 gui = ["dep:dioxus"]
-desktop = ["gui", "dioxus/desktop"]
+desktop = ["gui", "dioxus/desktop", "dep:rfd"]
 mobile = ["gui", "dioxus/mobile"]
 # Exploratory; see the wasm notes in README.
 web = ["gui", "dioxus/web"]
@@ -56,6 +56,13 @@ version = "0.7"
 optional = true
 # Defaults carry rsx!, signals, hooks and html, and no platform, that comes
 # from the desktop/mobile features above.
+
+# The folder a DJ export is saved into, asked for in the system's own
+# dialog. Already in every desktop build, as dioxus-desktop's file inputs,
+# with the same features, so it costs nothing new; never on Android, which
+# has no folder to hand.
+[target.'cfg(not(target_os = "android"))'.dependencies]
+rfd = { version = "0.17", default-features = false, features = ["xdg-portal"], optional = true }
 
 # The JNI entry point and logging; see src/mobile.rs. `jni` and `ndk-context`
 # are the versions tao already uses, for the playback notification in

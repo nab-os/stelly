@@ -145,11 +145,13 @@ pub fn list<T: DeserializeOwned>(conn: &mut SqliteConnection, user_id: i64, kind
         .collect())
 }
 
-/// The ids of one person's likes of one kind, in no order.
+/// The ids of one person's likes of one kind, newest first, which is where
+/// a favourites radio without a seed opens.
 pub fn ids(conn: &mut SqliteConnection, user_id: i64, kind: &str) -> Result<Vec<String>> {
     Ok(likes::table
         .filter(likes::user_id.eq(user_id))
         .filter(likes::kind.eq(kind))
+        .order((likes::liked_at.desc(), likes::ref_id))
         .select(likes::ref_id)
         .load::<String>(conn)?)
 }
@@ -215,6 +217,9 @@ mod tests {
             .collect();
         seeds.sort();
         assert_eq!(seeds, vec!["album:a", "track:1", "track:2"]);
+
+        // Newest first for a favourites radio's openers too.
+        assert_eq!(ids(conn, sasha.id, "track").unwrap(), vec!["2", "1"]);
 
         forget(conn, sasha.id, "track", "1").unwrap();
         assert_eq!(list::<RemoteTrack>(conn, sasha.id, "track", 10).unwrap().len(), 1);
