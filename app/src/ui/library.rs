@@ -203,7 +203,7 @@ impl View {
             View::Artist(_) => "artist".into(),
             View::Track(_) => "track".into(),
             View::Settings => "settings".into(),
-            View::Dj => "Set".into(),
+            View::Dj => "Live".into(),
             View::Releases => "new releases".into(),
         }
     }
@@ -1566,7 +1566,6 @@ pub fn MainScreen() -> Element {
         }
     });
 
-    let home = matches!(view, View::Favourites { .. });
     let searching = matches!(view, View::Search { .. });
     let settings = matches!(view, View::Settings);
     let releases = matches!(view, View::Releases);
@@ -1586,40 +1585,16 @@ pub fn MainScreen() -> Element {
                         {icons::back()}
                     }
                 }
-                h2 { class: "ellipsis", "{view.label()}" }
+                // The Set screen is Live, or Prep while a set is open in it.
+                h2 { class: "ellipsis",
+                    if view == View::Dj && !super::dj::showing_live() { "Prep" } else { "{view.label()}" }
+                }
                 span { class: "spacer" }
+                // The places are the sidebar's and, on a phone, the tab
+                // bar's; a phone keeps these three here, and what is going.
+                super::nav::ActivityButton {}
                 button {
-                    class: if home { "icon-btn active" } else { "icon-btn" },
-                    title: "home",
-                    onclick: move |_| {
-                        map.close();
-                        library.home();
-                    },
-                    {icons::home()}
-                }
-                // The map, from the top bar rather than floating over the
-                // page's corner; the map's own bar closes it.
-                button {
-                    class: "icon-btn map-btn",
-                    title: "the map",
-                    "aria-label": "the map",
-                    onclick: move |_| map.toggle(),
-                    {icons::constellation()}
-                }
-                // Sets, saved mixes among them: the DJ's own place, from
-                // anywhere rather than a chip among the library's filters.
-                button {
-                    class: if sets { "icon-btn active" } else { "icon-btn" },
-                    title: "your sets",
-                    "aria-label": "your sets",
-                    onclick: move |_| {
-                        map.close();
-                        library.go(View::Sets);
-                    },
-                    {icons::record()}
-                }
-                button {
-                    class: if releases { "icon-btn active" } else { "icon-btn" },
+                    class: if releases { "icon-btn phone-only active" } else { "icon-btn phone-only" },
                     title: "new releases",
                     onclick: move |_| {
                         map.close();
@@ -1628,7 +1603,7 @@ pub fn MainScreen() -> Element {
                     {icons::releases()}
                 }
                 button {
-                    class: if searching { "icon-btn active" } else { "icon-btn" },
+                    class: if searching { "icon-btn phone-only active" } else { "icon-btn phone-only" },
                     title: if searching { "close search" } else { "search" },
                     onclick: move |_| {
                         map.close();
@@ -1637,7 +1612,7 @@ pub fn MainScreen() -> Element {
                     {icons::search()}
                 }
                 button {
-                    class: if settings { "icon-btn active" } else { "icon-btn" },
+                    class: if settings { "icon-btn phone-only active" } else { "icon-btn phone-only" },
                     title: "settings",
                     onclick: move |_| {
                         map.close();
@@ -1647,6 +1622,11 @@ pub fn MainScreen() -> Element {
                 }
             }
 
+            // On a phone, the set being worked on, under the bar, where the
+            // sidebar's card would be; not where it is beside the point.
+            if !sets && !matches!(view, View::Dj | View::Settings) {
+                super::working::WorkingPill {}
+            }
             div {
                 class: "screen-body",
                 match view {
@@ -2282,6 +2262,11 @@ fn MixedRows() -> Element {
                             },
                             {super::icons::play()}
                         }
+                        if local.0.read().contains(&track.id) {
+                            div { class: "tile-add",
+                                super::working::AddToWorking { track: track.id, title: track.title.clone(), named: true }
+                            }
+                        }
                         span { class: "title", "{track.title}" }
                         {artist_link(library, track.artist_id, track.artist.clone(), "artist")}
                     } else {
@@ -2291,6 +2276,16 @@ fn MixedRows() -> Element {
                             span { class: "in-space-dot", title: "analysed, on the map", "•" }
                         }
                         span { class: "muted", "{track.duration_label()}" }
+                        super::working::RowActions {
+                            track: track.id,
+                            title: track.title.clone(),
+                            in_space: local.0.read().contains(&track.id),
+                            playable: track.streamable,
+                            play: move |_| {
+                                let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                super::player::play_list(player, queue, index);
+                            },
+                        }
                     }
                     {menu_button(menu, MenuTarget::ShelfTrack(index))}
                 }
@@ -2374,11 +2369,27 @@ fn MixedRows() -> Element {
                         class: if grid { String::new() } else { "thumb".to_string() },
                     }
                     if grid {
+                        div { class: "tile-add",
+                            super::working::AddToWorking { track: row.track_id, title: row.title.clone(), named: true }
+                        }
                         span { class: "title", "{row.title}" }
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                     } else {
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                         span { class: "title", "{row.title}" }
+                        super::working::RowActions {
+                            track: row.track_id,
+                            title: row.title.clone(),
+                            in_space: true,
+                            play: {
+                                let id = row.track_id;
+                                move |_| {
+                                    if let Some(track) = super::space_track(id) {
+                                        super::player::play_list(player, vec![track], 0);
+                                    }
+                                }
+                            },
+                        }
                     }
                     {menu_button(menu, MenuTarget::SpaceTrack(row.track_id))}
                 }
@@ -2481,6 +2492,7 @@ fn catalogue_only(
 /// neighbour of the row you opened it on.
 #[component]
 fn SpaceRows() -> Element {
+    let player = use_context::<Player>();
     let library = use_context::<Library>();
     let matches = use_context::<SpaceMatches>().0;
     let selection = use_context::<Selection>().0;
@@ -2568,11 +2580,27 @@ fn SpaceRows() -> Element {
                     // Grid mode follows the tile convention it just joined
                     // rather than keeping the row order under a cover.
                     if grid {
+                        div { class: "tile-add",
+                            super::working::AddToWorking { track: row.track_id, title: row.title.clone(), named: true }
+                        }
                         span { class: "title", "{row.title}" }
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                     } else {
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                         span { class: "title", "{row.title}" }
+                        super::working::RowActions {
+                            track: row.track_id,
+                            title: row.title.clone(),
+                            in_space: true,
+                            play: {
+                                let id = row.track_id;
+                                move |_| {
+                                    if let Some(track) = super::space_track(id) {
+                                        super::player::play_list(player, vec![track], 0);
+                                    }
+                                }
+                            },
+                        }
                     }
                     {menu_button(menu, MenuTarget::SpaceTrack(row.track_id))}
                 }
@@ -2786,6 +2814,16 @@ fn TrackRows() -> Element {
                             span { class: "in-space-dot", title: "analysed, on the map", "•" }
                         }
                         span { class: "muted", "{track.duration_label()}" }
+                        super::working::RowActions {
+                            track: track.id,
+                            title: track.title.clone(),
+                            in_space: local.0.read().contains(&track.id),
+                            playable: track.streamable,
+                            play: move |_| {
+                                let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                super::player::play_list(player, queue, index);
+                            },
+                        }
                     }
                     {menu_button(menu, MenuTarget::ShelfTrack(index))}
                 }
@@ -2982,8 +3020,8 @@ mod tests {
     }
 
     #[test]
-    fn the_set_screen_is_headed_set() {
-        assert_eq!(View::Dj.label(), "Set");
+    fn the_set_screen_is_headed_live() {
+        assert_eq!(View::Dj.label(), "Live");
     }
 
     #[test]

@@ -6,9 +6,8 @@
 //! it, a radio, its neighbours, a path to it or a drift away from it, which
 //! lands in the queue as a section of its own.
 
-use super::generate::{Generator, Mode, PathEnd};
+use super::generate::{Generator, Mode};
 use super::pipeline::queued_label;
-use super::side::title_for;
 use super::icons;
 use super::library::{ArtistRows, Library, TracksView, View, ViewToggle};
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
@@ -156,45 +155,6 @@ fn AddOrBadge(
                 });
             },
             if held == Held::Some { "Add the rest to space" } else { "Add to space" }
-        }
-    }
-}
-
-/// The two path ends, green for where it starts and red for where it goes.
-/// Disabled for a track the space does not hold: it has no coordinates to
-/// walk from or to.
-#[component]
-pub(crate) fn PathButtons(track: RemoteTrack, enabled: bool, compact: bool) -> Element {
-    let generator = use_context::<Generator>();
-    let track_id = track.id;
-    if enabled {
-        // So the panel can name the end even with the server out of reach.
-        super::glimpse(&track);
-    }
-    let from = *generator.from.read();
-    let to = *generator.to.read();
-    let why = if enabled { "" } else { ", only for tracks in your space" };
-
-    rsx! {
-        button {
-            class: if from == Some(track_id) { "path-end a set" } else { "path-end a" },
-            disabled: !enabled,
-            title: "start a path here{why}",
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                generator.set_path_end(PathEnd::A, track_id);
-            },
-            if compact { "A" } else { "Path A" }
-        }
-        button {
-            class: if to == Some(track_id) { "path-end b set" } else { "path-end b" },
-            disabled: !enabled,
-            title: "end a path here{why}",
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                generator.set_path_end(PathEnd::B, track_id);
-            },
-            if compact { "B" } else { "Path B" }
         }
     }
 }
@@ -351,6 +311,12 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             }
                         }
                     }
+                    // Into the set being worked on, in one click.
+                    if in_space {
+                        div { class: "working-add-row",
+                            super::working::AddToWorking { track: track.id, title: track.title.clone(), named: true }
+                        }
+                    }
                     StartBox { track: track.clone(), in_space, status }
                     if let Some(message) = status() {
                         p { class: "muted", "{message}" }
@@ -441,6 +407,52 @@ fn energy_words(energy: f32) -> &'static str {
     }
 }
 
+/// What is wanted from a track, each a button with its ways under it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Intent {
+    /// The radios and the neighbours.
+    Like,
+    /// A drift towards words, or somewhere new.
+    Somewhere,
+    /// A mix, or a wave.
+    Mix,
+}
+
+impl Intent {
+    fn title(self) -> &'static str {
+        match self {
+            Intent::Like => "More like this",
+            Intent::Somewhere => "Take me somewhere",
+            Intent::Mix => "Make a mix",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Intent::Like => "radios and neighbours from this track",
+            Intent::Somewhere => "away from this track: towards words, or somewhere new",
+            Intent::Mix => "a mix or a wave from this track, played as one stream",
+        }
+    }
+
+    fn icon(self) -> Element {
+        match self {
+            Intent::Like => icons::radio(),
+            Intent::Somewhere => icons::path(),
+            Intent::Mix => icons::mix(),
+        }
+    }
+
+    /// Its ways, the one most often wanted first.
+    fn modes(self) -> &'static [Mode] {
+        match self {
+            Intent::Like => &[Mode::Radio, Mode::Favourites, Mode::Neighbours],
+            Intent::Somewhere => &[Mode::Drift, Mode::Excursion],
+            Intent::Mix => &[Mode::Mix, Mode::Wave],
+        }
+    }
+}
+
 /// What to start from a track, its own row under play and queue: a radio,
 /// split from the other walks behind its arrow, and the path button, which
 /// says what it would do with a path's start already set or not. A track the
@@ -451,12 +463,11 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let generator = use_context::<Generator>();
     let mut selection = use_context::<Selection>().0;
     let offline = use_context::<super::Space>().offline.read().is_some();
-    let mut menu_open = use_signal(|| false);
+    let mut open_intent = use_signal(|| None::<Intent>);
     let mut phrase = use_signal(String::new);
     let mut sounds_like = use_signal(String::new);
 
     let id = track.id;
-    let from = *generator.from.read();
     let busy = *generator.busy.read();
     let steer = generator.can_steer();
     let drifting = *generator.drift_for.read() == Some(id);
@@ -476,113 +487,77 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     rsx! {
         div { class: if locked { "start-box locked" } else { "start-box" },
             div { class: "start-row",
-                div { class: "split",
-                    button {
-                        class: "split-main",
-                        disabled: locked || busy,
-                        title: "a radio from this track, into the queue{why}",
-                        onclick: move |_| start(Mode::Radio),
-                        {icons::radio()}
-                        if busy { "working…" } else { "Radio" }
-                    }
-                    button {
-                        class: if menu_open() { "split-more active" } else { "split-more" },
-                        disabled: locked || busy,
-                        title: "other ways to start from this track",
-                        onclick: move |_| menu_open.set(!menu_open()),
-                        "▾"
-                    }
-                    if menu_open() {
-                        // Under the menu, over everything else: a click
-                        // anywhere outside it closes it.
-                        div { class: "split-scrim", onclick: move |_| menu_open.set(false) }
-                        div { class: "split-menu",
-                            for mode in [Mode::Radio, Mode::Favourites, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift, Mode::Mix] {
-                                button {
-                                    key: "{mode.label()}",
-                                    class: "split-item",
-                                    disabled: mode.steered() && !steer,
-                                    title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        match mode {
-                                            Mode::Drift => generator.aim_drift(id),
-                                            Mode::Mix => generator.aim_mix(id),
-                                            _ => start(mode),
-                                        }
-                                    },
-                                    {mode.icon()}
-                                    span { class: "split-text",
-                                        span { class: "title",
+                // Three things to want from a track, each opening its
+                // ways: more like it, somewhere else, or a mix.
+                for intent in [Intent::Like, Intent::Somewhere, Intent::Mix] {
+                    div { key: "{intent.title()}", class: "intent",
+                        button {
+                            class: if open_intent() == Some(intent) { "intent-btn on" } else { "intent-btn" },
+                            disabled: locked || busy,
+                            "aria-expanded": "{open_intent() == Some(intent)}",
+                            title: "{intent.hint()}{why}",
+                            onclick: move |_| open_intent.set(if open_intent() == Some(intent) { None } else { Some(intent) }),
+                            {intent.icon()}
+                            if busy && intent == Intent::Like { "working…" } else { "{intent.title()}" }
+                            span { class: "intent-caret", {icons::chevron()} }
+                        }
+                        if open_intent() == Some(intent) {
+                            // Under the menu, over everything else: a click
+                            // anywhere outside it closes it.
+                            div { class: "split-scrim", onclick: move |_| open_intent.set(None) }
+                            div { class: "split-menu",
+                                for mode in intent.modes().iter().copied() {
+                                    button {
+                                        key: "{mode.label()}",
+                                        class: "split-item",
+                                        disabled: mode.steered() && !steer,
+                                        title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
+                                        onclick: move |_| {
+                                            open_intent.set(None);
                                             match mode {
-                                                Mode::Drift => "Drift…".to_string(),
-                                                Mode::Mix => "Mix…".to_string(),
-                                                _ => mode.title().to_string(),
+                                                Mode::Drift => generator.aim_drift(id),
+                                                Mode::Mix => generator.aim_mix(id),
+                                                _ => start(mode),
+                                            }
+                                        },
+                                        {mode.icon()}
+                                        span { class: "split-text",
+                                            span { class: "title",
+                                                match mode {
+                                                    Mode::Drift => "Drift towards words…".to_string(),
+                                                    Mode::Mix => "A mix, sounding like…".to_string(),
+                                                    _ => mode.title().to_string(),
+                                                }
+                                            }
+                                            span { class: "muted", "{mode.blurb()}" }
+                                        }
+                                    }
+                                }
+                                // Its artist's catalogue, from here: named,
+                                // since whose radio it is is the point of it.
+                                if intent == Intent::Like {
+                                    if let Some((artist, name)) = by.clone() {
+                                        button {
+                                            class: "split-item",
+                                            onclick: move |_| {
+                                                open_intent.set(None);
+                                                selection.set(Some(id));
+                                                generator.artist_radio(artist, name.clone(), Some(id));
+                                            },
+                                            {Mode::Artist.icon()}
+                                            span { class: "split-text",
+                                                span { class: "title", "{by_name} radio" }
+                                                span { class: "muted", "Radio through their tracks on the map, from this one" }
                                             }
                                         }
-                                        span { class: "muted", "{mode.blurb()}" }
                                     }
                                 }
-                            }
-                            // Its artist's catalogue, from here: named, since
-                            // whose radio it is is the point of it.
-                            if let Some((artist, name)) = by.clone() {
-                                button {
-                                    class: "split-item",
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        selection.set(Some(id));
-                                        generator.artist_radio(artist, name.clone(), Some(id));
-                                    },
-                                    {Mode::Artist.icon()}
-                                    span { class: "split-text",
-                                        span { class: "title", "{by_name} radio" }
-                                        span { class: "muted", "Radio through their tracks on the map, from this one" }
-                                    }
+                                div { class: "split-foot muted",
+                                    "{generator.count} tracks, after what is playing · change in settings"
                                 }
-                            }
-                            div { class: "split-foot muted",
-                                "{generator.count} tracks, after what is playing · change in settings"
                             }
                         }
                     }
-                }
-
-                // A path is two tracks apart: its start set on one page, then
-                // walked to from another.
-                match from {
-                    Some(a) if a != id => rsx! {
-                        button {
-                            class: "path-to",
-                            disabled: locked || busy,
-                            title: "walk from {title_for(a)} to this track{why}",
-                            onclick: move |_| {
-                                selection.set(Some(id));
-                                generator.set_path_end(PathEnd::B, id);
-                            },
-                            {icons::path()}
-                            "Path to here"
-                        }
-                    },
-                    Some(_) => rsx! {
-                        button {
-                            class: "path-to set",
-                            title: "this track starts the path; open another and pick “Path to here”. Click to cancel.",
-                            onclick: move |_| generator.cancel_path(),
-                            {icons::path()}
-                            "Path starts here ×"
-                        }
-                    },
-                    None => rsx! {
-                        button {
-                            class: "path-to",
-                            disabled: locked,
-                            title: "start a path here, then pick “Path to here” on another track{why}",
-                            onclick: move |_| generator.start_path(id),
-                            {icons::path()}
-                            "Path from here"
-                        }
-                    },
                 }
 
                 span { class: "spacer" }
@@ -666,7 +641,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
 
             if locked {
                 span { class: "start-why muted",
-                    "{track.title} isn't in your space yet. Add it to start a radio, path or drift from here."
+                    "{track.title} isn't in your space yet. Add it to start something from here."
                 }
             } else if offline {
                 span { class: "start-why error", "The server is unreachable, generating needs it." }
@@ -1126,27 +1101,18 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                 {briefs.get(&track.id).and_then(|b| b.camelot.clone()).unwrap_or_default()}
                             }
                             span { class: "time muted", "{track.duration_label()}" }
-                            div { class: "row-actions",
-                                button {
-                                    class: "icon-btn",
-                                    title: "play from here",
-                                    disabled: !track.streamable,
-                                    onclick: {
-                                        let group = group.clone();
-                                        move |event: Event<MouseData>| {
-                                            event.stop_propagation();
-                                            let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                            play_album(player, queue, index, group.clone());
-                                        }
-                                    },
-                                    {icons::play()}
-                                }
-                                RowAddToSet { track_id: track.id, enabled: local_ids.contains(&track.id) }
-                                PathButtons {
-                                    track: track.clone(),
-                                    enabled: local_ids.contains(&track.id),
-                                    compact: true,
-                                }
+                            super::working::RowActions {
+                                track: track.id,
+                                title: track.title.clone(),
+                                in_space: local_ids.contains(&track.id),
+                                playable: track.streamable,
+                                play: {
+                                    let group = group.clone();
+                                    move |_| {
+                                        let queue = library.shelf.peek().visible_tracks(&blocklist);
+                                        play_album(player, queue, index, group.clone());
+                                    }
+                                },
                             }
                             {menu_button(menu, MenuTarget::ShelfTrack(index))}
                         }
@@ -1156,57 +1122,6 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                     MoreRows { key: "{visible}", rows: window }
                 }
             }
-            }
-        }
-    }
-}
-
-/// A row's way into a set, beside its play: the sets, at the button, to
-/// put the track in one's My tracks. Only for a track the space holds,
-/// which is all a set can plan with.
-#[component]
-fn RowAddToSet(track_id: i64, enabled: bool) -> Element {
-    let mut at = use_signal(|| None::<(f64, f64)>);
-    use_effect(move || {
-        if at().is_some() {
-            // Back inside the window, as the context menu is.
-            document::eval(
-                "const el = document.querySelector('.row-set-menu');
-                 if (el) {
-                   const box = el.getBoundingClientRect();
-                   const dx = Math.min(0, window.innerWidth - 8 - box.right);
-                   const dy = Math.min(0, window.innerHeight - 8 - box.bottom);
-                   el.style.transform = `translate(${dx}px, ${dy}px)`;
-                 }",
-            );
-        }
-    });
-    rsx! {
-        button {
-            class: "icon-btn",
-            title: if enabled { "add it to a set" } else { "add it to a set, once it is in your space" },
-            "aria-label": "add it to a set",
-            disabled: !enabled,
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                let point = event.client_coordinates();
-                at.set(Some((point.x, point.y)));
-            },
-            {icons::added()}
-        }
-        if let Some((x, y)) = at() {
-            div {
-                class: "menu-backdrop",
-                onclick: move |event: Event<MouseData>| {
-                    event.stop_propagation();
-                    at.set(None);
-                },
-            }
-            div {
-                class: "context-menu row-set-menu",
-                style: "left: {x}px; top: {y}px;",
-                onclick: move |event: Event<MouseData>| event.stop_propagation(),
-                super::sets::AddToSet { track_id, opened: true }
             }
         }
     }
@@ -1542,20 +1457,15 @@ enum Yours {
 }
 
 /// Their tracks among the space's, liked first, then played, then the rest,
-/// each group in the space's order. `ids` and `artists` run side by side, as
-/// the space's index sends them.
+/// each group in the order the server sent them.
 fn theirs_ranked(
     ids: &[i64],
-    artists: &[i64],
-    artist_id: i64,
     liked: &std::collections::HashSet<i64>,
     heard: &std::collections::HashSet<i64>,
 ) -> Vec<(i64, Yours)> {
     let mut theirs: Vec<(i64, Yours)> = ids
         .iter()
-        .zip(artists)
-        .filter(|(_, artist)| **artist == artist_id)
-        .map(|(&id, _)| {
+        .map(|&id| {
             let yours = if liked.contains(&id) {
                 Yours::Liked
             } else if heard.contains(&id) {
@@ -1577,19 +1487,21 @@ const THEIRS_SHOWN: usize = 8;
 /// first: what a set can use today, beside the discography.
 #[component]
 fn TheirsInSpace(artist_id: i64) -> Element {
+    let player = use_context::<Player>();
     let library = use_context::<Library>();
     let selection = use_context::<Selection>().0;
-    let index = use_context::<super::Space>().index;
     let found = use_resource(move || async move {
-        let index = index.read().clone();
+        // A server from before this answers nothing, and the list is not
+        // shown.
+        let rows = backend().space_artist(artist_id).await.unwrap_or_default();
+        super::remember(&rows);
         let mine = backend().space_mine().await.unwrap_or_default();
         let liked = mine.liked.into_iter().collect();
         let heard = mine.heard.into_iter().collect();
-        let ranked = theirs_ranked(&index.ids, &index.artists, artist_id, &liked, &heard);
+        let ids: Vec<i64> = rows.iter().map(|row| row.track_id).collect();
+        let ranked = theirs_ranked(&ids, &liked, &heard);
         let total = ranked.len();
         let head: Vec<(i64, Yours)> = ranked.into_iter().take(THEIRS_SHOWN).collect();
-        let rows = backend().space_tracks(head.iter().map(|(id, _)| *id).collect()).await.unwrap_or_default();
-        super::remember(&rows);
         let by_id: HashMap<i64, crate::api::TrackMeta> = rows.into_iter().map(|row| (row.track_id, row)).collect();
         let shown: Vec<(crate::api::TrackMeta, Yours)> =
             head.into_iter().filter_map(|(id, yours)| Some((by_id.get(&id)?.clone(), yours))).collect();
@@ -1630,6 +1542,15 @@ fn TheirsInSpace(artist_id: i64) -> Element {
                             Yours::Played => rsx! { span { class: "theirs-mark", title: "you have played it", "played" } },
                             Yours::Neither => rsx! {},
                         }
+                        super::working::RowActions {
+                            track: row.track_id,
+                            title: row.title.clone(),
+                            in_space: true,
+                            play: {
+                                let row = row.clone();
+                                move |_| super::player::play_list(player, vec![super::generate::as_remote(&row)], 0)
+                            },
+                        }
                     }
                 }
             }
@@ -1651,15 +1572,14 @@ mod tests {
 
     #[test]
     fn theirs_are_liked_then_played_then_the_rest() {
-        let ids = [1, 2, 3, 4, 5];
-        let artists = [7, 9, 7, 7, 7];
+        let ids = [1, 3, 4, 5];
         let liked = [5].into_iter().collect();
         let heard = [4, 2].into_iter().collect();
         assert_eq!(
-            theirs_ranked(&ids, &artists, 7, &liked, &heard),
+            theirs_ranked(&ids, &liked, &heard),
             vec![(5, Yours::Liked), (4, Yours::Played), (1, Yours::Neither), (3, Yours::Neither)]
         );
-        assert!(theirs_ranked(&ids, &artists, 8, &liked, &heard).is_empty());
+        assert!(theirs_ranked(&[], &liked, &heard).is_empty());
     }
 
     #[test]
@@ -1672,7 +1592,6 @@ mod tests {
         assert_eq!(camelot_rank("8é"), None);
     }
 
-    #[test]
     /// Qobuz also runs its credits together with " - " between people,
     /// the way Random Access Memories comes: each person is still their
     /// own credit, and a hyphen inside a name is not a split.

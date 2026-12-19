@@ -11,7 +11,7 @@
 //! re-reads that list when the item is chosen, and does nothing if the row has
 //! since gone.
 
-use super::generate::{Generator, Mode, PathEnd};
+use super::generate::{Generator, Mode};
 use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
@@ -269,6 +269,7 @@ fn ShelfTrackItems(index: usize) -> Element {
         }
         CrateItem { track: track.clone() }
         if in_space {
+            WorkingItem { track_id: track.id, title: track.title.clone() }
             super::sets::AddToSet { track_id: track.id }
         }
         // A click on the row plays it, so the page is reached from here.
@@ -733,7 +734,7 @@ fn CrateItem(track: RemoteTrack) -> Element {
     rsx! {
         button {
             class: "menu-item",
-            title: if kept { "take it out of Live's crate" } else { "keep it in Live's crate, to play at some point" },
+            title: if kept { "Live no longer plays it later" } else { "Live plays it at some point, in a good spot" },
             onclick: move |_| {
                 if kept {
                     uncrate(player, id);
@@ -742,7 +743,7 @@ fn CrateItem(track: RemoteTrack) -> Element {
                 }
                 menu.set(None);
             },
-            if kept { "Out of the crate" } else { "To the crate" }
+            if kept { "Not for later" } else { "Keep for later" }
         }
     }
 }
@@ -817,10 +818,6 @@ fn MoreWaysItems(track_id: i64) -> Element {
     let mut selection = use_context::<Selection>().0;
     let mut menu = use_context::<ContextMenu>().0;
 
-    // Path's second end is only worth offering once a first one exists, and
-    // naming A twice is how you get a path from a track to itself.
-    let from = *generator.from.read();
-    let to = *generator.to.read();
     // Whose catalogue an artist radio from this track keeps to, when the
     // space has told us whose it is.
     let by = super::space_row_or_glimpse(track_id)
@@ -829,6 +826,7 @@ fn MoreWaysItems(track_id: i64) -> Element {
     let by_name = by.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
 
     rsx! {
+        div { class: "menu-group", "More like this" }
         button {
             class: "menu-item",
             onclick: move |_| {
@@ -861,59 +859,7 @@ fn MoreWaysItems(track_id: i64) -> Element {
                 "Radio from {by_name}'s catalogue"
             }
         }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Excursion, track_id);
-                menu.set(None);
-            },
-            "Go somewhere new from here"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Wave, track_id);
-                menu.set(None);
-            },
-            "Start a wave here"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Mix, track_id);
-                menu.set(None);
-            },
-            "Start a mix here"
-        }
-        button {
-            class: "menu-item",
-            disabled: from == Some(track_id),
-            onclick: move |_| {
-                generator.set_path_end(PathEnd::A, track_id);
-                menu.set(None);
-            },
-            if to.is_some() && from != Some(track_id) {
-                "Set as path A, and go"
-            } else {
-                "Set as path A"
-            }
-        }
-        button {
-            class: "menu-item",
-            disabled: to == Some(track_id),
-            onclick: move |_| {
-                generator.set_path_end(PathEnd::B, track_id);
-                menu.set(None);
-            },
-            if from.is_some() && to != Some(track_id) {
-                "Set as path B, and go"
-            } else {
-                "Set as path B"
-            }
-        }
+        div { class: "menu-group", "Take me somewhere" }
         if generator.can_steer() {
             button {
                 class: "menu-item",
@@ -927,6 +873,59 @@ fn MoreWaysItems(track_id: i64) -> Element {
                 },
                 "Drift from here…"
             }
+        }
+
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Excursion, track_id);
+                menu.set(None);
+            },
+            "Go somewhere new from here"
+        }
+        div { class: "menu-group", "Make a mix" }
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Mix, track_id);
+                menu.set(None);
+            },
+            "Start a mix here"
+        }
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Wave, track_id);
+                menu.set(None);
+            },
+            "Start a wave here"
+        }
+    }
+}
+
+/// "Add to <the set being worked on>", in one click; said done for a track
+/// it holds already. Nothing with no set picked: "Add to set …" is there.
+#[component]
+fn WorkingItem(track_id: i64, title: String) -> Element {
+    let working = use_context::<super::working::WorkingSet>();
+    let mut menu = use_context::<ContextMenu>().0;
+    let Some(name) = working.id.read().and(working.summary.read().as_ref().map(|set| set.name.clone())) else {
+        return rsx! {};
+    };
+    if working.holds_track(track_id) {
+        return rsx! { button { class: "menu-item", disabled: true, "In {name}" } };
+    }
+    rsx! {
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                working.add(track_id, title.clone());
+                menu.set(None);
+            },
+            "Add to {name}"
         }
     }
 }
@@ -986,6 +985,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             "Add to queue"
         }
         CrateItem { track: track.clone() }
+        WorkingItem { track_id, title: track.title.clone() }
         super::sets::AddToSet { track_id }
 
         // The navigation verbs. These used to fire on their own the moment

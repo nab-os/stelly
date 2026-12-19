@@ -39,6 +39,9 @@ pub struct Prefs {
     /// When the listener wants the plan in the DJ view to end, "HH:MM" local
     /// time, which the timeline measures it against. `None` when not set.
     pub end_at: Option<String>,
+    /// The set every "+" adds to, see `working`. `None` until one is picked.
+    #[serde(default)]
+    pub working_set: Option<i64>,
 }
 
 impl Prefs {

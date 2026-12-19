@@ -384,6 +384,21 @@ pub fn mood() -> Element {
     })
 }
 
+/// A dot sounding out both ways: what plays now, Live.
+pub fn live() -> Element {
+    stroked(rsx! {
+        circle { cx: "12", cy: "12", r: "3" }
+        path { d: "M6.3 6.3a8 8 0 0 0 0 11.4M17.7 6.3a8 8 0 0 1 0 11.4" }
+    })
+}
+
+/// A plus: add it.
+pub fn plus() -> Element {
+    stroked(rsx! {
+        path { d: "M12 5v14M5 12h14" }
+    })
+}
+
 /// Done, for a pipeline step with nothing left to do.
 pub fn check() -> Element {
     stroked(rsx! {

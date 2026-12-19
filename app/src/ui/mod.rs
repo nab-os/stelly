@@ -11,6 +11,7 @@ pub mod generate;
 pub mod icons;
 pub mod library;
 mod live;
+pub mod nav;
 pub mod menu;
 pub mod mix_edit;
 mod mix_drag;
@@ -39,6 +40,7 @@ pub mod side;
 #[cfg(all(feature = "desktop", not(feature = "mobile")))]
 mod titlebar;
 pub mod tour;
+pub mod working;
 mod waveform;
 pub(crate) mod window;
 
@@ -62,7 +64,6 @@ pub use pipeline::Pipeline;
 pub use player::{use_session, use_transport, Player, PlayerBar};
 pub use queue::QueueView;
 pub use release::{ReleaseNotice, Releases};
-pub use side::PathPill;
 
 use dioxus::prelude::*;
 use crate::api::{BlockedArtist, Device, SpaceIndex, SpaceInfo, TrackMeta};

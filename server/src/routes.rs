@@ -89,6 +89,7 @@ pub fn router(state: AppState) -> Router {
         // ------------------------------------------------------------ space
         .route("/api/space", get(space_info))
         .route("/api/space/tracks", post(space_tracks))
+        .route("/api/space/artist/{id}", get(space_artist))
         .route("/api/space/search", get(space_search))
         .route("/api/space/mine", get(space_mine))
         .route("/api/space/generate", post(space_generate))
@@ -864,6 +865,11 @@ async fn space_tracks(
     Json(body): Json<TracksRequest>,
 ) -> Reply<Vec<TrackMeta>> {
     Ok(Json(on_space(&state, move |space| space.tracks(&body.ids)).await?))
+}
+
+/// An artist's tracks in the space, for their page.
+async fn space_artist(State(state): State<AppState>, _: PlayAuth, Path(id): Path<i64>) -> Reply<Vec<TrackMeta>> {
+    Ok(Json(on_space(&state, move |space| space.artist_tracks(id)).await?))
 }
 
 /// How many words a description runs to.

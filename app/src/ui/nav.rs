@@ -1,0 +1,299 @@
+//! The app's four places, Library, Sets, Live and the Map, by name: down the
+//! side on a wide screen, with search, new releases, the set being worked
+//! on and settings; along the foot on a phone, where the top bar keeps
+//! search and settings.
+
+use super::dj::open_dj;
+use super::icons;
+use super::library::{Library, View};
+use super::player::Player;
+use super::working::WorkingCard;
+use super::crawler::Crawler;
+use super::generate::Generator;
+use super::pipeline::Pipeline;
+use super::{MapView, Search};
+use dioxus::prelude::*;
+
+#[derive(Clone, Copy, PartialEq)]
+enum Place {
+    Library,
+    Sets,
+    Live,
+    Map,
+}
+
+/// Which place the view on screen belongs to.
+fn place_of(view: &View, map_open: bool) -> Option<Place> {
+    if map_open {
+        return Some(Place::Map);
+    }
+    match view {
+        View::Dj => Some(Place::Live),
+        View::Sets | View::Mixes | View::SavedMix { .. } => Some(Place::Sets),
+        View::Settings | View::Releases | View::Search { .. } => None,
+        _ => Some(Place::Library),
+    }
+}
+
+/// Go to a place, closing the map unless it is the map.
+fn go(place: Place, library: Library, player: Player, map: MapView) {
+    match place {
+        Place::Map => {
+            if !*map.map_open.peek() {
+                map.toggle();
+            }
+        }
+        other => {
+            map.close();
+            match other {
+                Place::Library => library.home(),
+                Place::Sets => library.go(View::Sets),
+                Place::Live => open_dj(library, player),
+                Place::Map => {}
+            }
+        }
+    }
+}
+
+const PLACES: [(Place, &str); 4] = [(Place::Library, "Library"), (Place::Sets, "Sets"), (Place::Live, "Live"), (Place::Map, "Map")];
+
+fn icon(place: Place) -> Element {
+    match place {
+        Place::Library => icons::home(),
+        Place::Sets => icons::record(),
+        Place::Live => icons::live(),
+        Place::Map => icons::constellation(),
+    }
+}
+
+/// The sidebar, on a wide screen.
+#[component]
+pub fn SideNav() -> Element {
+    let library = use_context::<Library>();
+    let player = use_context::<Player>();
+    let map = use_context::<MapView>();
+    let search = use_context::<Search>();
+    let view = library.view.read().clone();
+    let here = place_of(&view, *map.map_open.read());
+    let playing_set = player.set.read().as_ref().is_some_and(|set| !set.ended);
+
+    rsx! {
+        nav { class: "side-nav", "aria-label": "Main",
+            div { class: "side-brand", {icons::constellation()} "Stelly" }
+            button {
+                class: if matches!(view, View::Search { .. }) { "side-search on" } else { "side-search" },
+                onclick: move |_| {
+                    map.close();
+                    library.toggle_search(search.text.peek().trim().to_string());
+                },
+                {icons::search()}
+                "Search"
+            }
+            for (place, label) in PLACES {
+                button {
+                    key: "{label}",
+                    class: if here == Some(place) { "side-link on" } else { "side-link" },
+                    "aria-current": if here == Some(place) { "page" } else { "false" },
+                    onclick: move |_| go(place, library, player, map),
+                    {icon(place)}
+                    "{label}"
+                    if place == Place::Live && playing_set {
+                        span { class: "side-live", "playing" }
+                    }
+                }
+            }
+            button {
+                class: if matches!(view, View::Releases) { "side-link minor on" } else { "side-link minor" },
+                onclick: move |_| {
+                    map.close();
+                    library.toggle_releases();
+                },
+                {icons::releases()}
+                "New releases"
+            }
+            // Live has the set that plays; everywhere else, the one being
+            // worked on.
+            if here != Some(Place::Live) {
+                WorkingCard {}
+            }
+            span { class: "spacer" }
+            Activity {}
+            button {
+                class: if matches!(view, View::Settings) { "side-link minor on" } else { "side-link minor" },
+                onclick: move |_| {
+                    map.close();
+                    library.toggle_settings();
+                },
+                {icons::settings()}
+                "Settings"
+            }
+        }
+    }
+}
+
+/// What the app and the server are working on now, in a line each: a list
+/// being made, tracks going into the space, a pipeline step, the crawl, a
+/// mix's render. Nothing while nothing is.
+fn activity_lines(
+    making: Option<String>,
+    stage: Option<(String, Option<f64>)>,
+    adding: usize,
+    crawling: bool,
+    render: Option<(bool, Option<String>)>,
+) -> Vec<(String, bool)> {
+    let mut lines = Vec::new();
+    if let Some(making) = making {
+        lines.push((making, false));
+    }
+    if adding > 0 {
+        lines.push((if adding == 1 { "1 going into your space".to_string() } else { format!("{adding} going into your space") }, false));
+    }
+    if let Some((stage, fraction)) = stage {
+        lines.push((
+            match fraction {
+                Some(f) => format!("{} {:.0}%", capitalised(&stage), f * 100.0),
+                None => capitalised(&stage),
+            },
+            false,
+        ));
+    }
+    if crawling {
+        lines.push(("Crawling for new music".to_string(), false));
+    }
+    match render {
+        Some((_, Some(why))) => lines.push((format!("The mix render stopped: {why}"), true)),
+        Some((true, None)) => lines.push(("Rendering the mix".to_string(), false)),
+        _ => {}
+    }
+    lines
+}
+
+fn capitalised(words: &str) -> String {
+    let mut chars = words.chars();
+    match chars.next() {
+        Some(first) => first.to_uppercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// The lines of `activity_lines`, from what the app knows now.
+fn use_activity() -> Vec<(String, bool)> {
+    let generator = use_context::<Generator>();
+    let pipeline = use_context::<Pipeline>();
+    let crawler = use_context::<Crawler>();
+    let player = use_context::<Player>();
+    let making = (*generator.busy.read()).then(|| generator.status.read().clone().unwrap_or_else(|| format!("Making a {}", generator.mode.read().label())));
+    let status = pipeline.status.read();
+    let stage = status.running.map(|stage| (stage.label().to_string(), status.progress.as_ref().map(|p| p.fraction())));
+    let adding = status.adding.len();
+    let render = player.render.read().as_ref().map(|seen| (seen.behind, seen.failed.clone()));
+    activity_lines(making, stage, adding, crawler.running(), render)
+}
+
+/// In the sidebar, above settings: the lines, each with a dot that pulses.
+#[component]
+fn Activity() -> Element {
+    let lines = use_activity();
+    if lines.is_empty() {
+        return rsx! {};
+    }
+    rsx! {
+        section { class: "activity", "aria-label": "Working on", role: "status",
+            for (line, failed) in lines {
+                div { key: "{line}", class: if failed { "activity-line failed" } else { "activity-line" },
+                    span { class: "activity-dot" }
+                    span { class: "ellipsis", title: "{line}", "{line}" }
+                }
+            }
+        }
+    }
+}
+
+/// On a phone, in the top bar: a dot that says how many things are going,
+/// opening their lines.
+#[component]
+pub fn ActivityButton() -> Element {
+    let lines = use_activity();
+    let mut open = use_signal(|| false);
+    if lines.is_empty() {
+        return rsx! {};
+    }
+    let count = lines.len();
+    rsx! {
+        div { class: "activity-picker phone-only",
+            button {
+                class: "icon-btn activity-btn",
+                "aria-label": "{count} things going",
+                onclick: move |_| open.set(!open()),
+                span { class: "activity-dot" }
+                "{count}"
+            }
+            if open() {
+                div { class: "menu-backdrop", onclick: move |_| open.set(false) }
+                div { class: "context-menu activity-menu",
+                    for (line, failed) in lines {
+                        div { key: "{line}", class: if failed { "activity-line failed" } else { "activity-line" },
+                            span { class: "activity-dot" }
+                            span { "{line}" }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The tab bar, on a phone.
+#[component]
+pub fn TabBar() -> Element {
+    let library = use_context::<Library>();
+    let player = use_context::<Player>();
+    let map = use_context::<MapView>();
+    let view = library.view.read().clone();
+    let here = place_of(&view, *map.map_open.read());
+
+    rsx! {
+        nav { class: "tab-bar", "aria-label": "Main",
+            for (place, label) in PLACES {
+                button {
+                    key: "{label}",
+                    class: if here == Some(place) { "tab on" } else { "tab" },
+                    "aria-current": if here == Some(place) { "page" } else { "false" },
+                    onclick: move |_| go(place, library, player, map),
+                    {icon(place)}
+                    span { "{label}" }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{activity_lines, place_of, Place};
+
+    #[test]
+    fn activity_says_each_thing_going_once() {
+        assert!(activity_lines(None, None, 0, false, None).is_empty());
+        let lines = activity_lines(
+            Some("Making a radio".into()),
+            Some(("analyse".into(), Some(0.42))),
+            2,
+            true,
+            Some((true, None)),
+        );
+        let words: Vec<&str> = lines.iter().map(|(line, _)| line.as_str()).collect();
+        assert_eq!(words, ["Making a radio", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
+        let failed = activity_lines(None, None, 0, false, Some((false, Some("no audio".into()))));
+        assert_eq!(failed, vec![("The mix render stopped: no audio".to_string(), true)]);
+    }
+    use crate::ui::library::View;
+
+    #[test]
+    fn each_view_lights_its_place() {
+        assert!(place_of(&View::Dj, false) == Some(Place::Live));
+        assert!(place_of(&View::Sets, false) == Some(Place::Sets));
+        assert!(place_of(&View::Settings, false).is_none());
+        assert!(place_of(&View::Dj, true) == Some(Place::Map), "the map is over whatever is under it");
+    }
+}

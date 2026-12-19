@@ -693,6 +693,11 @@ impl Remote {
         .await
     }
 
+    /// An artist's tracks in the space. An older server answers 404.
+    pub async fn space_artist(&self, artist: i64) -> Result<Vec<TrackMeta>> {
+        self.get(&format!("/api/space/artist/{artist}")).await
+    }
+
     /// This user's likes and listens among the space's tracks.
     pub async fn space_mine(&self) -> Result<Mine> {
         self.get("/api/space/mine").await

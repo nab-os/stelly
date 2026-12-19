@@ -111,7 +111,7 @@ impl Mode {
             Mode::Path => "Path",
             Mode::Drift => "Drift",
             Mode::Mood => "Mood",
-            Mode::Excursion => "Excursion",
+            Mode::Excursion => "Somewhere new",
             Mode::Wave => "Wave",
             Mode::Mix => "Mix",
         }
@@ -496,36 +496,6 @@ impl Generator {
         generator.run(Some(seed));
     }
 
-    /// Set one end of a path. Runs once both ends are known, two deliberate
-    /// acts, so nothing is produced by accident, but naming the second end
-    /// does not then need a third click to be worth anything.
-    pub fn set_path_end(self, end: PathEnd, id: i64) {
-        let mut generator = self;
-        match end {
-            PathEnd::A => generator.from.set(Some(id)),
-            PathEnd::B => generator.to.set(Some(id)),
-        }
-        if generator.from.peek().is_some() && generator.to.peek().is_some() {
-            generator.mode.set(Mode::Path);
-            generator.run(None);
-        }
-    }
-
-    /// Start a path here, forgetting any end it had: a new start is a new
-    /// path, and keeping the old end would walk it at once.
-    pub fn start_path(self, id: i64) {
-        let mut generator = self;
-        generator.to.set(None);
-        generator.from.set(Some(id));
-    }
-
-    /// Forget a half-built path.
-    pub fn cancel_path(self) {
-        let mut generator = self;
-        generator.from.set(None);
-        generator.to.set(None);
-    }
-
     /// Ask for drift's phrase on a track's page, without running it. What
     /// drift still lacks is the phrase, and guessing one would be inventing
     /// the user's intent.
@@ -882,8 +852,8 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
             format!("Drift from {} towards “{phrase}”", label(Some(*seed)))
         }
         Recipe::Mood { phrase } => format!("Sounds like “{phrase}”"),
-        Recipe::Excursion { seed: Some(seed), .. } => format!("Excursion from {}", label(Some(*seed))),
-        Recipe::Excursion { seed: None, .. } => "Excursion somewhere new".into(),
+        Recipe::Excursion { seed: Some(seed), .. } => format!("Somewhere new from {}", label(Some(*seed))),
+        Recipe::Excursion { seed: None, .. } => "Somewhere new".into(),
         Recipe::Wave { seed: Some(seed), shape, .. } => format!("Wave ({}) from {}", shape_label(*shape), label(Some(*seed))),
         Recipe::Wave { seed: None, shape, .. } => format!("Wave ({}) from what you know", shape_label(*shape)),
     }
