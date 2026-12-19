@@ -285,16 +285,22 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
         (None, key) => key.clone(),
     });
     let length = track.duration.filter(|d| *d > 0).map(clock);
+    // Its energy among the space's tracks, once analysed for mixing.
+    let energy_id = track.id;
+    let energy = use_resource(move || async move {
+        backend().mix_briefs(vec![energy_id]).await.ok()?.into_iter().find_map(|brief| brief.energy)
+    });
+    let energy = energy.read().flatten();
     let chips: Vec<String> = [tempo, key, length, Some(if track.hires { "hi-res" } else { "CD quality" }.to_string())]
         .into_iter()
         .flatten()
         .collect();
 
     rsx! {
-        div { class: "page split",
+        div { class: "page page-split",
             // Cover, names and what to do with it, kept in view while the
             // rest scrolls past.
-            aside { class: "split-side",
+            aside { class: "page-side",
                 // Dragged by its cover onto the queue, see `mix_drag`.
                 div {
                     class: "hero-drag",
@@ -352,10 +358,17 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                 }
             }
 
-            div { class: "split-main",
+            div { class: "page-main",
                 div { class: "track-chips",
                     for chip in chips {
                         span { key: "{chip}", class: "track-chip", "{chip}" }
+                    }
+                    if let Some(energy) = energy {
+                        span {
+                            class: "track-chip",
+                            title: "more energy than {(energy * 100.0).round()}% of your space",
+                            "{energy_words(energy)} energy"
+                        }
                     }
                     if !in_space {
                         span { class: "track-chip off", "not in your space" }
@@ -414,6 +427,17 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                 }
             }
         }
+    }
+}
+
+/// Where a track's energy sits among the space's, 0 to 1, in a word.
+fn energy_words(energy: f32) -> &'static str {
+    if energy < 0.34 {
+        "Low"
+    } else if energy < 0.67 {
+        "Medium"
+    } else {
+        "High"
     }
 }
 
@@ -989,8 +1013,8 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
     .collect();
 
     rsx! {
-        div { class: "page split",
-            aside { class: "split-side",
+        div { class: "page page-split",
+            aside { class: "page-side",
                 Cover { url: album.image.clone(), class: "hero-art split-art eager" }
                 div { class: "hero-meta",
                     h1 { class: "hero-title", "{album.title}" }
@@ -1045,7 +1069,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                 }
             }
 
-            div { class: "split-main",
+            div { class: "page-main",
             if loading {
                 p { class: "muted", "loading…" }
             } else if let Some(message) = library.error.read().clone() {
@@ -1117,6 +1141,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                     },
                                     {icons::play()}
                                 }
+                                RowAddToSet { track_id: track.id, enabled: local_ids.contains(&track.id) }
                                 PathButtons {
                                     track: track.clone(),
                                     enabled: local_ids.contains(&track.id),
@@ -1131,6 +1156,57 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                     MoreRows { key: "{visible}", rows: window }
                 }
             }
+            }
+        }
+    }
+}
+
+/// A row's way into a set, beside its play: the sets, at the button, to
+/// put the track in one's My tracks. Only for a track the space holds,
+/// which is all a set can plan with.
+#[component]
+fn RowAddToSet(track_id: i64, enabled: bool) -> Element {
+    let mut at = use_signal(|| None::<(f64, f64)>);
+    use_effect(move || {
+        if at().is_some() {
+            // Back inside the window, as the context menu is.
+            document::eval(
+                "const el = document.querySelector('.row-set-menu');
+                 if (el) {
+                   const box = el.getBoundingClientRect();
+                   const dx = Math.min(0, window.innerWidth - 8 - box.right);
+                   const dy = Math.min(0, window.innerHeight - 8 - box.bottom);
+                   el.style.transform = `translate(${dx}px, ${dy}px)`;
+                 }",
+            );
+        }
+    });
+    rsx! {
+        button {
+            class: "icon-btn",
+            title: if enabled { "add it to a set" } else { "add it to a set, once it is in your space" },
+            "aria-label": "add it to a set",
+            disabled: !enabled,
+            onclick: move |event: Event<MouseData>| {
+                event.stop_propagation();
+                let point = event.client_coordinates();
+                at.set(Some((point.x, point.y)));
+            },
+            {icons::added()}
+        }
+        if let Some((x, y)) = at() {
+            div {
+                class: "menu-backdrop",
+                onclick: move |event: Event<MouseData>| {
+                    event.stop_propagation();
+                    at.set(None);
+                },
+            }
+            div {
+                class: "context-menu row-set-menu",
+                style: "left: {x}px; top: {y}px;",
+                onclick: move |event: Event<MouseData>| event.stop_propagation(),
+                super::sets::AddToSet { track_id, opened: true }
             }
         }
     }
@@ -1563,7 +1639,15 @@ fn TheirsInSpace(artist_id: i64) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{by_role, camelot_rank, theirs_ranked, Yours};
+    use super::{by_role, camelot_rank, energy_words, theirs_ranked, Yours};
+
+    #[test]
+    fn energy_reads_as_a_word() {
+        assert_eq!(energy_words(0.0), "Low");
+        assert_eq!(energy_words(0.5), "Medium");
+        assert_eq!(energy_words(0.67), "High");
+        assert_eq!(energy_words(1.0), "High");
+    }
 
     #[test]
     fn theirs_are_liked_then_played_then_the_rest() {

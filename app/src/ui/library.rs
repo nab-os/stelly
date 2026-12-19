@@ -1899,7 +1899,9 @@ fn BrowseScreen() -> Element {
                 span { class: "busy-dot", title: "searching" }
             }
             SortMenu {}
-            if mixed {
+            // A list always goes by kind, its rows alike but for what they
+            // are; tiles say what they are, so a grid may mix them.
+            if mixed && library.layout() == TracksView::Grid {
                 GroupingToggle {}
             }
             ViewToggle {}
@@ -2242,7 +2244,7 @@ fn MixedRows() -> Element {
     }
 
     let tile = if grid { "tile" } else { "row" };
-    let split = library.grouping() == Grouping::Split;
+    let split = !grid || library.grouping() == Grouping::Split;
 
     let row = move |item: Item| -> Element {
         let mut menu = menu;

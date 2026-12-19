@@ -905,8 +905,8 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
 /// "Add to set …" in a track's menu: opens to the sets, and puts the track
 /// in the one picked as a crate track with no anchor.
 #[component]
-pub fn AddToSet(track_id: i64) -> Element {
-    let mut open = use_signal(|| false);
+pub fn AddToSet(track_id: i64, #[props(default)] opened: bool) -> Element {
+    let mut open = use_signal(|| opened);
     let mut said = use_signal(|| None::<Note>);
     let sets = use_resource(move || async move {
         if open() {

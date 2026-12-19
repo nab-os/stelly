@@ -27,6 +27,29 @@
   --tray: #0f1730;
   --tray-edge: #1f2a56;
   --star: #c9d0e6;
+  /* The night's deeper blues: a lit patch of sky, the sky itself, and the
+     faint ring and axis drawn on it. */
+  --glow: #16214a;
+  --sky: #131d42;
+  --axis: #26326a;
+  /* The waveform's strokes: peaks, the body, bar and phrase lines. */
+  --wave-peak: #2a3870;
+  --wave-body: #6f7fb0;
+  --wave-bar: rgba(255, 255, 255, 0.07);
+  --wave-bar-key: rgba(255, 255, 255, 0.25);
+  --wave-phrase: rgba(122, 162, 247, 0.4);
+  /* The three mix points a transition can be cued at. */
+  --cue-1: #7dcfff;
+  --cue-2: #bb9af7;
+  --cue-3: #ff9e64;
+  /* A block on the set's timeline, before it is known. */
+  --block: #545b70;
+  /* The danger colour's quiet ground, and its text on that ground. */
+  --danger-ground: #3a1d26;
+  --danger-soft: #f2b8c3;
+  /* The window's close button, red as every desktop has it. */
+  --window-close: #e5484d;
+  --white: #ffffff;
   --font: "Atkinson Hyperlegible Next", system-ui, -apple-system, "Segoe UI", sans-serif;
 }
 
@@ -84,7 +107,7 @@ input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius:
 input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: none; border-radius: 50%; background: var(--text); }
 /* Keyboard focus, always visible: a ring in the accent. */
 button:focus-visible, a:focus-visible, [tabindex]:focus-visible, input[type="range"]:focus-visible, input[type="checkbox"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
-::selection { background: rgba(169, 197, 255, 0.35); color: var(--text); }
+::selection { background: color-mix(in srgb, var(--accent) 35%, transparent); color: var(--text); }
 
 /* ----------------------------------------------------------------- layout
    Two rows: the workspace, then the player the full width of the window.
@@ -166,7 +189,7 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible, input[type="ran
 }
 .titlebar-btn .icon { width: 16px; height: 16px; }
 .titlebar-btn:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
-.titlebar-close:hover:not(:disabled) { background: #e5484d; color: #fff; }
+.titlebar-close:hover:not(:disabled) { background: var(--window-close); color: var(--white); }
 
 /* The resize border the system no longer draws: thin strips along the edges
    and squares at the corners, over everything, each with its own cursor. */
@@ -363,7 +386,7 @@ button.danger:hover:not(:disabled),
   padding: 8px 16px;
   border-radius: 999px;
   border: 1px solid var(--danger);
-  background: #3a1d26;
+  background: var(--danger-ground);
   color: var(--danger);
   font-size: 13px;
   font-weight: 600;
@@ -373,7 +396,7 @@ button.danger:hover:not(:disabled),
   /* Faded in late, so a rebuild with nothing new to fetch does not flash. */
   animation: sync-notice-in 0.2s 0.3s both;
 }
-.sync-notice .muted { color: #f2b8c3; font-weight: 400; }
+.sync-notice .muted { color: var(--danger-soft); font-weight: 400; }
 .sync-notice-dot {
   flex: none;
   width: 8px;
@@ -441,8 +464,8 @@ button.danger:hover:not(:disabled),
   pointer-events: none;
 }
 .map-bar > * { pointer-events: auto; }
-.map-close { gap: 6px; padding: 6px 12px 6px 8px; font-weight: 600; background: rgba(17, 26, 54, 0.85); }
-.map-chips { display: flex; gap: 4px; padding: 3px; border-radius: 8px; background: rgba(17, 26, 54, 0.85); }
+.map-close { gap: 6px; padding: 6px 12px 6px 8px; font-weight: 600; background: color-mix(in srgb, var(--panel) 85%, transparent); }
+.map-chips { display: flex; gap: 4px; padding: 3px; border-radius: 8px; background: color-mix(in srgb, var(--panel) 85%, transparent); }
 .map-chips button { padding: 5px 10px; font-size: 12px; background: transparent; color: var(--muted); }
 .map-chips button.on { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .map-route { position: absolute; top: 56px; left: 12px; z-index: 11; gap: 6px; color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
@@ -781,16 +804,17 @@ ol.list .row::before {
 .source-select:focus { outline: none; border-color: var(--accent); }
 .source-select option { background: var(--panel); color: var(--text); }
 
-/* Two options, exactly one of them lit. */
+/* A few options, exactly one of them lit: a switch rather than loose
+   chips. The one rule for every such group. */
 .segmented {
-  display: flex;
+  display: inline-flex;
   flex: none;
   padding: 2px;
   gap: 2px;
   background: var(--row);
   border-radius: 8px;
 }
-.segmented button { background: transparent; color: var(--muted); padding: 5px 12px; font-size: 12px; }
+.segmented button { background: transparent; color: var(--muted); padding: 5px 12px; font-size: 12px; border-radius: 6px; }
 .segmented button:hover:not(:disabled) { background: var(--row-hover); color: var(--text); }
 .segmented button.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .segmented button.active:hover:not(:disabled) { background: var(--accent-lit); color: var(--on-accent); }
@@ -859,7 +883,7 @@ button.adding:disabled {
   color: var(--muted);
   font-variant-numeric: tabular-nums;
   background: linear-gradient(to right,
-    rgba(169, 197, 255, 0.35) var(--progress),
+    color-mix(in srgb, var(--accent) 35%, transparent) var(--progress),
     var(--row) var(--progress));
 }
 
@@ -963,7 +987,7 @@ button.adding:disabled {
 
 .path-to { gap: 6px; }
 .path-to .icon { color: var(--path-a); }
-.path-to.set { color: var(--path-a); box-shadow: inset 0 0 0 1px rgba(159, 212, 154, 0.55); }
+.path-to.set { color: var(--path-a); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--path-a) 55%, transparent); }
 
 .start-box.locked .split-main,
 .start-box.locked .split-more,
@@ -989,10 +1013,10 @@ button.adding:disabled {
 .mix-wave.playing { cursor: pointer; }
 .mix-wave svg { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 .mix-wave svg * { vector-effect: non-scaling-stroke; }
-.mix-wave .peak { fill: none; stroke: #2a3870; stroke-width: 1; }
-.mix-wave .rms { fill: none; stroke: #6f7fb0; stroke-width: 1; }
-.mix-wave .bar { stroke: #ffffff12; stroke-width: 1; }
-.mix-wave .phrase { stroke: #7aa2f766; stroke-width: 1; }
+.mix-wave .peak { fill: none; stroke: var(--wave-peak); stroke-width: 1; }
+.mix-wave .rms { fill: none; stroke: var(--wave-body); stroke-width: 1; }
+.mix-wave .bar { stroke: var(--wave-bar); stroke-width: 1; }
+.mix-wave .phrase { stroke: var(--wave-phrase); stroke-width: 1; }
 .mix-wave .section { stroke: var(--amber); stroke-width: 1.5; }
 .mix-wave .drop { stroke: var(--danger); stroke-width: 2.5; }
 .mix-wave-head {
@@ -1006,7 +1030,7 @@ button.adding:disabled {
 .mix-wave-note { position: absolute; inset: 0; display: grid; place-items: center; font-size: 12px; }
 .mix-wave-legend { display: flex; flex-wrap: wrap; gap: 14px; margin-bottom: 12px; font-size: 12px; }
 .mix-wave-legend i { display: inline-block; width: 10px; height: 2px; margin-right: 5px; vertical-align: middle; }
-.mix-wave-legend i.bar { background: #ffffff40; }
+.mix-wave-legend i.bar { background: var(--wave-bar-key); }
 .mix-wave-legend i.phrase { background: var(--accent); }
 .mix-wave-legend i.section { background: var(--amber); }
 .mix-wave-legend i.drop { background: var(--danger); }
@@ -1050,7 +1074,7 @@ button.adding:disabled {
   overflow: hidden;
   -webkit-mask-image: linear-gradient(black 40%, transparent);
   mask-image: linear-gradient(black 40%, transparent);
-  color: #c6c9d6;
+  color: var(--star);
   max-width: 72ch;
 }
 .bio.open { max-height: none; -webkit-mask-image: none; mask-image: none; }
@@ -1060,10 +1084,10 @@ button.adding:disabled {
 /* Green A, red B: where a path starts and where it goes. Outlined until the
    track is that end, filled once it is. */
 .path-end { font-weight: 700; background: transparent; }
-.path-end.a { color: var(--path-a); box-shadow: inset 0 0 0 1px rgba(159, 212, 154, 0.55); }
-.path-end.b { color: var(--path-b); box-shadow: inset 0 0 0 1px rgba(255, 90, 78, 0.55); }
-.path-end.a:hover:not(:disabled) { background: rgba(159, 212, 154, 0.15); }
-.path-end.b:hover:not(:disabled) { background: rgba(255, 90, 78, 0.15); }
+.path-end.a { color: var(--path-a); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--path-a) 55%, transparent); }
+.path-end.b { color: var(--path-b); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--danger) 55%, transparent); }
+.path-end.a:hover:not(:disabled) { background: color-mix(in srgb, var(--path-a) 15%, transparent); }
+.path-end.b:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 .path-end.a.set { background: var(--path-a); color: var(--on-accent); }
 .path-end.b.set { background: var(--path-b); color: var(--on-accent); }
 span.path-end {
@@ -1225,7 +1249,7 @@ span.path-end {
 .transport .icon-btn { width: 36px; height: 36px; color: var(--text); }
 .transport .icon-btn .icon { width: 18px; height: 18px; }
 .transport .play { width: 42px; height: 42px; background: var(--text); color: var(--bg); }
-.transport .play:hover:not(:disabled) { background: #fff; color: var(--bg); }
+.transport .play:hover:not(:disabled) { background: var(--white); color: var(--bg); }
 .transport .play .icon { width: 20px; height: 20px; }
 .transport .time {
   min-width: 86px;
@@ -1443,7 +1467,7 @@ span.path-end {
   visibility: hidden;
   flex: none;
 }
-.queue-remove:hover:not(:disabled) { background: rgba(255, 90, 78, 0.15); }
+.queue-remove:hover:not(:disabled) { background: color-mix(in srgb, var(--danger) 15%, transparent); }
 .queue-remove .icon { width: 16px; height: 16px; }
 
 /* A track's pin: shown on hover, and always, filled, once pinned. */
@@ -1574,7 +1598,7 @@ span.path-end {
   display: grid;
   place-items: center;
   border-radius: 50%;
-  color: #fff;
+  color: var(--white);
   font-weight: 600;
 }
 
@@ -1612,7 +1636,7 @@ span.path-end {
   color: var(--muted);
   background: var(--row);
 }
-.access.admin { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
+.access.admin { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 
 .device .chip.danger { background: transparent; }
 .device .chip.danger.armed { background: var(--danger); color: var(--on-accent); }
@@ -1634,11 +1658,6 @@ span.path-end {
 .pair-form .search { margin: 0; flex: 1 1 200px; min-width: 0; }
 .pair-hint { flex: 1 1 100%; }
 .pair-actions { flex: 1 1 100%; display: flex; justify-content: flex-end; gap: 8px; }
-
-/* Two options, one chosen: a switch rather than a pair of loose chips. */
-.segmented { display: inline-flex; padding: 2px; border-radius: 7px; background: var(--row); }
-.segmented button { background: transparent; color: var(--muted); padding: 4px 14px; border-radius: 5px; }
-.segmented button.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 
 .token-card { border: 1px solid var(--accent); }
 .token-card p { margin: 0; flex: 1 1 100%; }
@@ -1697,8 +1716,8 @@ span.path-end {
   font-size: 11px;
   font-weight: 600;
 }
-.server-state.ok { color: var(--path-a); background: rgba(159, 212, 154, 0.12); }
-.server-state.down { color: var(--danger); background: rgba(255, 90, 78, 0.12); }
+.server-state.ok { color: var(--path-a); background: color-mix(in srgb, var(--path-a) 12%, transparent); }
+.server-state.down { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 .server-dot { width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
 .server-state.down .server-dot { animation: sync-notice-pulse 1.4s ease-in-out infinite; }
 
@@ -1732,10 +1751,10 @@ span.path-end {
   background: var(--row);
   color: var(--muted);
 }
-.pipeline-state.running { color: var(--accent); background: rgba(169, 197, 255, 0.14); }
-.pipeline-state.done { color: var(--path-a); background: rgba(159, 212, 154, 0.12); }
-.pipeline-state.down { color: var(--danger); background: rgba(255, 90, 78, 0.12); }
-.pipeline-state.needed { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
+.pipeline-state.running { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.pipeline-state.done { color: var(--path-a); background: color-mix(in srgb, var(--path-a) 12%, transparent); }
+.pipeline-state.down { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
+.pipeline-state.needed { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 
 .steps { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
 .step {
@@ -1769,8 +1788,8 @@ span.path-end {
   z-index: 1;
 }
 .step-icon .icon { width: 18px; height: 18px; }
-.step.done .step-icon { color: var(--path-a); background: rgba(159, 212, 154, 0.14); }
-.step.needed .step-icon { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
+.step.done .step-icon { color: var(--path-a); background: color-mix(in srgb, var(--path-a) 14%, transparent); }
+.step.needed .step-icon { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 .step.running .step-icon {
   color: var(--on-accent);
   background: var(--accent);
@@ -1785,7 +1804,7 @@ span.path-end {
   inset: 0;
   z-index: -1;
   border-radius: inherit;
-  background: rgba(169, 197, 255, 0.5);
+  background: color-mix(in srgb, var(--accent) 50%, transparent);
   pointer-events: none;
   animation: step-glow 1.6s ease-in-out infinite;
 }
@@ -1807,8 +1826,8 @@ span.path-end {
   color: var(--muted);
   background: var(--row);
 }
-.step-badge.running { color: var(--accent); background: rgba(169, 197, 255, 0.14); }
-.step-badge.needed { color: var(--amber); background: rgba(233, 180, 90, 0.14); }
+.step-badge.running { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.step-badge.needed { color: var(--amber); background: color-mix(in srgb, var(--amber) 14%, transparent); }
 .step-figure { font-variant-numeric: tabular-nums; }
 .step-blurb { line-height: 1.4; }
 .step-last { font-family: ui-monospace, "SF Mono", Menlo, Consolas, monospace; font-size: 11px; }
@@ -1909,7 +1928,7 @@ span.path-end {
   display: grid;
   place-items: center;
   padding: 2rem 1.25rem;
-  background: radial-gradient(ellipse at top, #16204a 0%, var(--bg) 60%);
+  background: radial-gradient(ellipse at top, var(--glow) 0%, var(--bg) 60%);
 }
 .setup-card {
   width: 100%;
@@ -1961,7 +1980,7 @@ span.path-end {
   padding: 10px 12px;
   border-radius: 8px;
   border: 1px solid var(--danger);
-  background: rgba(255, 90, 78, 0.1);
+  background: color-mix(in srgb, var(--danger) 10%, transparent);
   color: var(--danger);
   font-size: 12px;
   overflow-wrap: anywhere;
@@ -2274,9 +2293,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 /* The transition out of the track playing, over its waveform in the DJ
    view: the stretch where it mixes out shaded in the accent, which is where
    the next track comes in, and the bass swap a dashed green line. */
-.mix-wave .mix-out { fill: rgba(169, 197, 255, 0.16); stroke: none; }
+.mix-wave .mix-out { fill: color-mix(in srgb, var(--accent) 16%, transparent); stroke: none; }
 /* Where the track before mixed into this one: its way in, in green. */
-.mix-wave .mix-in { fill: rgba(159, 212, 154, 0.16); stroke: none; }
+.mix-wave .mix-in { fill: color-mix(in srgb, var(--path-a) 16%, transparent); stroke: none; }
 .mix-wave .swap { stroke: var(--path-a); stroke-width: 2; stroke-dasharray: 4 3; }
 .mix-wave-tag {
   position: absolute;
@@ -2289,8 +2308,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 }
 .mix-wave-tag.swap { top: auto; bottom: 3px; color: var(--path-a); }
 .mix-wave-tag.came { color: var(--path-a); }
-.mix-wave-legend i.mix-in { height: 8px; background: rgba(159, 212, 154, 0.5); }
-.mix-wave-legend i.mix-out { height: 8px; background: rgba(169, 197, 255, 0.5); }
+.mix-wave-legend i.mix-in { height: 8px; background: color-mix(in srgb, var(--path-a) 50%, transparent); }
+.mix-wave-legend i.mix-out { height: 8px; background: color-mix(in srgb, var(--accent) 50%, transparent); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
 /* The Set screen's Live page: the track playing and what comes. */
@@ -2437,7 +2456,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    the person's own in the accent, titles dark (7.3:1), standing out. One
    whose energy is unknown is half filled and dashed, its title light
    either way (at least 4.7:1 on the panel or a row). */
-.prep-block { fill: #545b70; stroke: var(--muted); stroke-width: 1; }
+.prep-block { fill: var(--block); stroke: var(--muted); stroke-width: 1; }
 .prep-block.mine { fill: var(--accent); stroke: none; }
 .prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.5; }
 .prep-block.mine.unknown:not(.unplayable) { stroke: var(--accent); }
@@ -2538,9 +2557,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .mix-wave .mix-point.chosen line { stroke-width: 4; stroke-opacity: 1; }
 .mix-wave .mix-point:hover line { stroke-opacity: 1; stroke-width: 3; }
 .mix-wave .mix-point.c0 line { stroke: var(--amber); }
-.mix-wave .mix-point.c1 line { stroke: #7dcfff; }
-.mix-wave .mix-point.c2 line { stroke: #bb9af7; }
-.mix-wave .mix-point.c3 line { stroke: #ff9e64; }
+.mix-wave .mix-point.c1 line { stroke: var(--cue-1); }
+.mix-wave .mix-point.c2 line { stroke: var(--cue-2); }
+.mix-wave .mix-point.c3 line { stroke: var(--cue-3); }
 
 /* A track's card, clicked on the timeline. */
 .prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
@@ -2667,18 +2686,18 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    its energy) with a faint trail as long as it plays, the transitions a
    constellation line between stars in their level, a red ring on a risky
    one, the energy curve an amber dotted ecliptic. */
-.prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, #142047 0%, var(--panel) 75%); }
-.prep-meridian { stroke: #1f2a56; stroke-width: 1; stroke-dasharray: 2 4; }
-.prep-axis { stroke: #26326a; }
+.prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, var(--glow) 0%, var(--panel) 75%); }
+.prep-meridian { stroke: var(--tray-edge); stroke-width: 1; stroke-dasharray: 2 4; }
+.prep-axis { stroke: var(--axis); }
 .prep-clock { fill: var(--amber); font-size: 11px; }
 .prep-tick { stroke: var(--amber); opacity: .6; }
 .prep-block-hit { fill: transparent; }
-.prep-trail { stroke: #c9d0e6; stroke-width: 1; opacity: .18; }
+.prep-trail { stroke: var(--star); stroke-width: 1; opacity: .18; }
 .prep-trail.mine { stroke: var(--accent); opacity: .45; }
 .prep-trail.unplayable { stroke: var(--danger); opacity: .45; }
-.prep-star { fill: #c9d0e6; stroke: none; pointer-events: none; }
+.prep-star { fill: var(--star); stroke: none; pointer-events: none; }
 .prep-star.mine { fill: var(--accent); }
-.prep-star.unknown { fill: none; stroke: #c9d0e6; stroke-width: 1; stroke-dasharray: 2 2; }
+.prep-star.unknown { fill: none; stroke: var(--star); stroke-width: 1; stroke-dasharray: 2 2; }
 .prep-star.off-vibe { fill-opacity: .45; }
 .prep-star.unplayable { fill: none; stroke: var(--danger); stroke-width: 1.5; stroke-dasharray: none; }
 .prep-star-halo { fill: none; stroke: var(--accent); stroke-width: 1; opacity: .7; pointer-events: none; }
@@ -2688,7 +2707,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block-g.picked .prep-star { stroke: var(--text); stroke-width: 2; }
 .prep-block-g:hover .prep-trail { opacity: .5; }
 .prep-link { pointer-events: none; }
-.prep-link line { stroke: #c9d0e6; stroke-width: 1; opacity: .5; }
+.prep-link line { stroke: var(--star); stroke-width: 1; opacity: .5; }
 .prep-link.mid line { stroke: var(--amber); stroke-width: 1.4; stroke-dasharray: 4 3; opacity: .9; }
 .prep-link.low line { stroke: var(--danger); stroke-width: 2; opacity: 1; }
 .prep-link.fine line { opacity: .3; stroke-dasharray: 1 3; }
@@ -2696,7 +2715,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-ring-chosen { fill: none; stroke: var(--text); stroke-width: 1; }
 .prep-link.chosen line { opacity: 1; stroke-width: 2.4; }
 .prep-curve { stroke-width: 1.5; stroke-dasharray: 1 5; stroke-linecap: round; }
-.prep-bar-line.high { fill: #c9d0e6; opacity: .55; }
+.prep-bar-line.high { fill: var(--star); opacity: .55; }
 .prep-now { stroke: var(--text); stroke-width: 1.5; }
 
 /* Check: the night across the top, then the chosen transition and To check
@@ -2728,8 +2747,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 /* Finish review: the sky plate drawn as a plate, its edge a neatline over
    the panel; a risky ring hides the line through it; the checklist wears the
    night's marks; the slot beside the set's name; icons, not glyphs. */
-.prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, #1a2758 0%, #131d42 75%); border: 1px solid #2c3a78; }
-.prep-ring { fill: #16214a; }
+.prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, var(--glow) 0%, var(--sky) 75%); border: 1px solid var(--neatline); }
+.prep-ring { fill: var(--glow); }
 .check-dot.todo.check-risky, .checklist-item.check-risky.todo .check-dot { background: none; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 .checklist-item.todo.check-cant-play .check-dot { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 .prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
@@ -2859,10 +2878,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .tile-play {
   position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; padding: 0;
   display: grid; place-items: center; border-radius: 8px;
-  background: rgba(11, 17, 36, 0.35);
+  background: color-mix(in srgb, var(--bg) 35%, transparent);
   opacity: 0; transition: opacity 120ms ease;
 }
-.tile-play:hover:not(:disabled) { background: rgba(11, 17, 36, 0.45); }
+.tile-play:hover:not(:disabled) { background: color-mix(in srgb, var(--bg) 45%, transparent); }
 .tile-play .icon { width: 46px; height: 46px; padding: 13px; box-sizing: border-box; border-radius: 50%; background: var(--accent); color: var(--on-accent); }
 @media (hover: hover) and (pointer: fine) {
   .tile:hover .tile-play, .tile-play:focus-visible { opacity: 1; }
@@ -2898,15 +2917,15 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    every status one badge shape, each keeping its own colour. */
 .setting { border: none; border-top: 1px solid var(--row); border-radius: 0; background: transparent; padding: 16px 2px; }
 .settings > .setting:first-child { border-top: none; }
-.person, .server-card { background: rgba(232, 235, 242, 0.03); }
+.person, .server-card { background: color-mix(in srgb, var(--text) 3%, transparent); }
 .access, .pipeline-state, .server-state, .status-badge {
   display: inline-flex; align-items: center; gap: 5px;
   padding: 2px 8px; border: none; border-radius: 4px;
   font-size: 10px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; line-height: 1.6;
 }
-.status-badge { color: var(--accent); background: rgba(169, 197, 255, 0.14); }
-.server-state.ok { color: var(--path-a); background: rgba(159, 212, 154, 0.12); }
-.server-state.down { color: var(--danger); background: rgba(255, 90, 78, 0.12); }
+.status-badge { color: var(--accent); background: color-mix(in srgb, var(--accent) 14%, transparent); }
+.server-state.ok { color: var(--path-a); background: color-mix(in srgb, var(--path-a) 12%, transparent); }
+.server-state.down { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 
 /* ---------------------------------------------------------------- sets list
    Each set a compact row: its marks by its name, the actions buttons, and
@@ -2922,13 +2941,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 /* ------------------------------------------------- track and album pages
    Cover, names and what to do with it in a column kept in view; what there
    is to know scrolls beside it. One column on a phone. */
-.split {
+.page-split {
   display: grid;
   grid-template-columns: minmax(240px, 320px) minmax(0, 1fr);
   gap: 28px;
   align-items: start;
 }
-.split-side {
+.page-side {
   position: sticky;
   top: 0;
   display: flex;
@@ -2938,10 +2957,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   border-radius: 14px;
   background: var(--panel);
 }
-.split .hero-art { width: 100%; height: auto; aspect-ratio: 1; }
-.split .hero-title { font-size: 24px; }
-.split-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
-.split-main > .shelf-head:first-child { margin-top: 0; }
+.page-split .hero-art { width: 100%; height: auto; aspect-ratio: 1; }
+.page-split .hero-title { font-size: 24px; }
+.page-main { display: flex; flex-direction: column; gap: 14px; min-width: 0; }
+.page-main > .shelf-head:first-child { margin-top: 0; }
 
 /* The numbers a DJ decides on, first thing on the right. */
 .track-chips { display: flex; flex-wrap: wrap; gap: 8px; }
@@ -2965,7 +2984,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .album-cols,
 .album-tracks .row {
   display: grid;
-  grid-template-columns: 28px minmax(0, 1fr) 14px 48px 44px 48px 104px 32px;
+  grid-template-columns: 28px minmax(0, 1fr) 14px 48px 44px 48px 140px 32px;
   gap: 8px;
   align-items: center;
 }
@@ -3064,9 +3083,9 @@ ol.list.album-tracks .row::before { content: none; display: none; }
 .settings-anchor { display: flex; flex-direction: column; gap: 12px; scroll-margin-top: 12px; }
 
 @media (max-width: 900px) {
-  .split, .artist-split, .settings-pair { grid-template-columns: minmax(0, 1fr); }
-  .split-side { position: static; }
-  .split .hero-art { width: min(240px, 70vw); align-self: center; }
+  .page-split, .artist-split, .settings-pair { grid-template-columns: minmax(0, 1fr); }
+  .page-side { position: static; }
+  .page-split .hero-art { width: min(240px, 70vw); align-self: center; }
   .album-cols,
   .album-tracks .row { grid-template-columns: 22px minmax(0, 1fr) 10px 36px 34px 40px 32px; }
   .album-tracks .row-actions { display: none; }
@@ -3140,3 +3159,6 @@ button.danger.armed { background: var(--danger); color: var(--on-accent); }
 
 /* A button that opens something in place, lit while it is open. */
 button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+
+/* A row's set list, over the backdrop it closes with. */
+.context-menu.row-set-menu { z-index: 31; }
