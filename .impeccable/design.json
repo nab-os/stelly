@@ -1,0 +1,386 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-19T02:36:19+00:00",
+  "title": "Design System: Stelly",
+  "extensions": {
+    "colorMeta": {
+      "night": {
+        "role": "neutral",
+        "displayName": "Night",
+        "canonical": "#12131a",
+        "tonalRamp": [
+          "#0a0b0e",
+          "#232428",
+          "#3e3f46",
+          "#5c5d65",
+          "#7b7d85",
+          "#9d9ea5",
+          "#c3c4ca",
+          "#edeef3"
+        ]
+      },
+      "console": {
+        "role": "neutral",
+        "displayName": "Console",
+        "canonical": "#1b1d26",
+        "tonalRamp": [
+          "#0a0b0f",
+          "#222429",
+          "#3d3f47",
+          "#5b5d67",
+          "#7a7d87",
+          "#9c9ea7",
+          "#c2c4cb",
+          "#edeef4"
+        ]
+      },
+      "row": {
+        "role": "neutral",
+        "displayName": "Row",
+        "canonical": "#23262f",
+        "tonalRamp": [
+          "#0a0b0f",
+          "#222429",
+          "#3d3f47",
+          "#5a5d67",
+          "#797d87",
+          "#9b9ea7",
+          "#c1c4cb",
+          "#eceef4"
+        ]
+      },
+      "row-lit": {
+        "role": "neutral",
+        "displayName": "Row Lit",
+        "canonical": "#2c303b",
+        "tonalRamp": [
+          "#0a0b0f",
+          "#21242a",
+          "#3c4048",
+          "#595d69",
+          "#797d89",
+          "#9a9ea9",
+          "#c1c4cc",
+          "#eceef5"
+        ]
+      },
+      "signal-blue": {
+        "role": "primary",
+        "displayName": "Signal Blue",
+        "canonical": "#7aa2f7",
+        "tonalRamp": [
+          "#020824",
+          "#0f214a",
+          "#243c75",
+          "#3a5aa2",
+          "#587bc5",
+          "#7f9ede",
+          "#aac4f9",
+          "#dbefff"
+        ]
+      },
+      "signal-blue-lit": {
+        "role": "primary",
+        "displayName": "Signal Blue Lit",
+        "canonical": "#8fb3ff",
+        "tonalRamp": [
+          "#020921",
+          "#122246",
+          "#273d6e",
+          "#3f5b9a",
+          "#5d7bbd",
+          "#839ed6",
+          "#adc4f3",
+          "#ddefff"
+        ]
+      },
+      "starlight": {
+        "role": "neutral",
+        "displayName": "Starlight",
+        "canonical": "#e5e7ef",
+        "tonalRamp": [
+          "#0a0b0d",
+          "#232427",
+          "#3e3f44",
+          "#5c5d63",
+          "#7b7d83",
+          "#9d9ea4",
+          "#c3c4c8",
+          "#edeef2"
+        ]
+      },
+      "dusk-grey": {
+        "role": "neutral",
+        "displayName": "Dusk Grey",
+        "canonical": "#8b90a3",
+        "tonalRamp": [
+          "#090b11",
+          "#21242d",
+          "#3c3f4c",
+          "#595d6d",
+          "#787c8e",
+          "#9a9ead",
+          "#c0c4d0",
+          "#ebeef7"
+        ]
+      },
+      "go-green": {
+        "role": "status",
+        "displayName": "Go Green",
+        "canonical": "#9ece6a",
+        "tonalRamp": [
+          "#030f00",
+          "#152b00",
+          "#2c4a00",
+          "#446b02",
+          "#638c31",
+          "#88ac63",
+          "#b2d096",
+          "#e1f8cc"
+        ]
+      },
+      "caution-amber": {
+        "role": "status",
+        "displayName": "Caution Amber",
+        "canonical": "#e0af68",
+        "tonalRamp": [
+          "#160700",
+          "#351e00",
+          "#583800",
+          "#7d5409",
+          "#9f7433",
+          "#bc9864",
+          "#ddbf96",
+          "#ffebcc"
+        ]
+      },
+      "alarm-red": {
+        "role": "status",
+        "displayName": "Alarm Red",
+        "canonical": "#f7768e",
+        "tonalRamp": [
+          "#210005",
+          "#470519",
+          "#711930",
+          "#9e2f4a",
+          "#c35269",
+          "#de7d8d",
+          "#fbaab5",
+          "#ffdbe3"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "A detail page's subject in its hero."
+      },
+      "lead": {
+        "displayName": "Lead",
+        "purpose": "The heading of a step or card."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "The open set or screen section."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Everything by default."
+      },
+      "small": {
+        "displayName": "Small",
+        "purpose": "Secondary lines and muted notes."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Uppercase section headings in panels and top bars."
+      },
+      "mono": {
+        "displayName": "Mono",
+        "purpose": "Technical readouts only."
+      }
+    },
+    "shadows": [
+      {
+        "name": "float",
+        "value": "0 4px 14px rgba(0, 0, 0, 0.4)",
+        "purpose": "Small floating controls and popovers."
+      },
+      {
+        "name": "sheet",
+        "value": "0 8px 28px rgba(0, 0, 0, 0.5)",
+        "purpose": "Menus, dialogs and drawers over the workspace."
+      },
+      {
+        "name": "lit-ring",
+        "value": "inset 0 0 0 1px #7aa2f7",
+        "purpose": "A chip or option lit without being filled."
+      },
+      {
+        "name": "go-ring",
+        "value": "inset 0 0 0 1px rgba(158, 206, 106, 0.55)",
+        "purpose": "A drop target that fits."
+      }
+    ],
+    "motion": [
+      {
+        "name": "press",
+        "value": "120ms ease",
+        "purpose": "Transforms and opacity on press and hover."
+      },
+      {
+        "name": "drawer",
+        "value": "200ms ease",
+        "purpose": "Drawers and sheets sliding in."
+      },
+      {
+        "name": "move",
+        "value": "260ms cubic-bezier(0.2, 0, 0, 1)",
+        "purpose": "Rows and blocks moving to a new place."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "phone",
+        "value": "480px"
+      },
+      {
+        "name": "narrow",
+        "value": "900px"
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Button",
+      "kind": "button",
+      "refersTo": "button",
+      "description": "The default action: a quiet rectangle.",
+      "html": "<button class=\"ds-btn\">Open</button>",
+      "css": ".ds-btn{display:inline-flex;align-items:center;gap:6px;background:#23262f;color:#e5e7ef;border:none;border-radius:6px;padding:6px 12px;font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;cursor:pointer}.ds-btn:hover{background:#2c303b}.ds-btn:focus-visible{outline:2px solid #7aa2f7;outline-offset:2px}.ds-btn:active{background:#1b1d26}"
+    },
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "The one thing to do on a view.",
+      "html": "<button class=\"ds-btn-primary\">Start this set</button>",
+      "css": ".ds-btn-primary{display:inline-flex;align-items:center;background:#7aa2f7;color:#12131a;font-weight:600;border:none;border-radius:6px;padding:6px 12px;font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;font-weight:600;cursor:pointer}.ds-btn-primary:hover{background:#8fb3ff}.ds-btn-primary:focus-visible{outline:2px solid #e5e7ef;outline-offset:2px}.ds-btn-primary:active{background:#7aa2f7}"
+    },
+    {
+      "name": "Danger Button",
+      "kind": "button",
+      "refersTo": "button-danger",
+      "description": "A destructive action.",
+      "html": "<button class=\"ds-btn-danger\">Delete</button>",
+      "css": ".ds-btn-danger{background:#23262f;color:#f7768e;border:none;border-radius:6px;padding:6px 12px;font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;cursor:pointer}.ds-btn-danger:hover{background:#f7768e;color:#12131a}.ds-btn-danger:focus-visible{outline:2px solid #f7768e;outline-offset:2px}.ds-btn-danger:active{background:#f7768e;color:#12131a}"
+    },
+    {
+      "name": "Chip",
+      "kind": "chip",
+      "refersTo": "chip",
+      "description": "A tag, filter or toggle; active when chosen.",
+      "html": "<span class=\"ds-chips\"><button class=\"ds-chip\">tracks</button><button class=\"ds-chip ds-chip-active\">Sets</button></span>",
+      "css": ".ds-chips{display:inline-flex;gap:6px}.ds-chip{background:#23262f;color:#8b90a3;border:none;border-radius:999px;padding:2px 10px;font:11px/1.5 system-ui,sans-serif;cursor:pointer}.ds-chip:hover{background:#2c303b;color:#e5e7ef}.ds-chip:focus-visible{outline:2px solid #7aa2f7;outline-offset:2px}.ds-chip-active,.ds-chip-active:active{background:#7aa2f7;color:#12131a}.ds-chip-active:hover{background:#8fb3ff;color:#12131a}"
+    },
+    {
+      "name": "Icon Button",
+      "kind": "button",
+      "refersTo": "icon-button",
+      "description": "A 32px circle around an 18px icon.",
+      "html": "<button class=\"ds-icon-btn\" aria-label=\"search\"><svg viewBox=\"0 0 24 24\" width=\"18\" height=\"18\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\"><circle cx=\"11\" cy=\"11\" r=\"7\"/><path d=\"M20 20l-3.5-3.5\"/></svg></button>",
+      "css": ".ds-icon-btn{display:inline-grid;place-items:center;width:32px;height:32px;padding:0;border:none;border-radius:50%;background:transparent;color:#8b90a3;cursor:pointer}.ds-icon-btn:hover{background:#2c303b;color:#e5e7ef}.ds-icon-btn:focus-visible{outline:2px solid #7aa2f7;outline-offset:2px}.ds-icon-btn:active{color:#7aa2f7}"
+    },
+    {
+      "name": "Segmented Control",
+      "kind": "custom",
+      "refersTo": "segmented",
+      "description": "Two to four options, exactly one lit.",
+      "html": "<div class=\"ds-seg\"><button class=\"ds-seg-on\">night</button><button>1 h</button><button>20 min</button></div>",
+      "css": ".ds-seg{display:inline-flex;gap:2px;padding:2px;background:#23262f;border-radius:8px}.ds-seg button{background:transparent;color:#8b90a3;border:none;border-radius:6px;padding:5px 12px;font:12px/1.5 system-ui,sans-serif;cursor:pointer}.ds-seg button:hover{background:#2c303b;color:#e5e7ef}.ds-seg button:focus-visible{outline:2px solid #7aa2f7;outline-offset:1px}.ds-seg .ds-seg-on,.ds-seg .ds-seg-on:active{background:#7aa2f7;color:#12131a;font-weight:600}"
+    },
+    {
+      "name": "Search Input",
+      "kind": "input",
+      "refersTo": "search-input",
+      "description": "Search and text fields.",
+      "html": "<input class=\"ds-search\" type=\"search\" placeholder=\"add a track: search by title\">",
+      "css": ".ds-search{background:#23262f;color:#e5e7ef;border:1px solid transparent;border-radius:6px;padding:6px 8px;font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;width:260px}.ds-search::placeholder{color:#8b90a3}.ds-search:hover{border-color:#2c303b}.ds-search:focus-visible,.ds-search:focus{outline:none;border-color:#7aa2f7}"
+    },
+    {
+      "name": "Panel",
+      "kind": "card",
+      "refersTo": "panel",
+      "description": "A Console surface headed by an uppercase label.",
+      "html": "<section class=\"ds-panel\"><h2>To check</h2><p>«The Evil ID» → «I Got To Know» · risky</p></section>",
+      "css": ".ds-panel{background:#1b1d26;border-radius:10px;padding:12px;color:#e5e7ef;font: 13px/1.5 system-ui, -apple-system, 'Segoe UI', sans-serif;width:280px}.ds-panel h2{margin:0 0 8px;font-size:11px;font-weight:600;text-transform:uppercase;letter-spacing:.08em;color:#8b90a3}.ds-panel p{margin:0}"
+    },
+    {
+      "name": "Traffic Light",
+      "kind": "custom",
+      "refersTo": "go-green",
+      "description": "The checklist's status dots: fits, needs a look, will fail.",
+      "html": "<span class=\"ds-lights\"><span><i style=\"background:#9ece6a\"></i>fits the slot</span><span><i style=\"background:#e0af68\"></i>waiting to render</span><span><i style=\"background:#f7768e\"></i>2 risky</span></span>",
+      "css": ".ds-lights{display:inline-flex;gap:14px;font:12px/1.5 system-ui,sans-serif;color:#8b90a3;background:#1b1d26;padding:8px 12px;border-radius:10px}.ds-lights span{display:inline-flex;align-items:center;gap:6px}.ds-lights i{width:7px;height:7px;border-radius:50%;display:inline-block}"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Night Console",
+    "overview": "Stelly is used where the lights are low: in a booth before a set, on a laptop beside the decks, on a phone at the edge of a dance floor. The interface is a console for that place. It is dark from edge to edge, so the window reads as one surface; it holds still while the music moves; and it speaks in a few precise signals that can be read at a glance, never in decoration.\n\nThe mood is calm, precise and quiet. Covers, track names, the night's timeline and the curve of a set lead; the chrome recedes into a ladder of near-black shades. Colour is spent only where it means something: the blue signal for what is selected or acted on, and a traffic light of green, amber and red for whether something fits, needs a look, or will fail. A screen with no problems on it is almost monochrome.\n\nDepth is tonal, not physical. Surfaces are separated by shade, and shadows belong only to what floats above the page: menus, popovers, the round action button, a sheet on a phone. Rejected on purpose: lifted panels with ambient shadows, a dense pro-tool look that crams everything on screen, and a warm, playful skin that competes with the music.",
+    "keyCharacteristics": [
+      "One dark surface edge to edge, the title bar included.",
+      "Depth from a four-step shade ladder, not from shadows.",
+      "One signal colour; a three-colour traffic light with fixed meanings.",
+      "Small, quiet type (13px body) with uppercase labels for sections.",
+      "Pills are tags and toggles; rectangles are actions."
+    ],
+    "rules": [
+      {
+        "name": "The One Signal Rule",
+        "body": "Signal Blue means \"this is selected, active or the thing you act on\", nothing else. It is never decoration, never a heading colour, never a second brand tint.",
+        "section": "colors"
+      },
+      {
+        "name": "The Traffic Light Rule",
+        "body": "Green, amber and red mean fits / needs a look / will fail, with the same meaning on every screen: the timeline, the checklist dots, the sets list, Live's readiness and the map's route ends. A status colour never carries any other meaning.",
+        "section": "colors"
+      },
+      {
+        "name": "The Quiet Screen Rule",
+        "body": "A screen with nothing to fix is close to monochrome. If a calm screen shows several colours, something is spending colour without meaning.",
+        "section": "colors"
+      },
+      {
+        "name": "The Small Steps Rule",
+        "body": "Weight 600 and a few size steps carry hierarchy; 700 belongs to the detail-page headline and the map's route ends alone. A bigger size is earned by naming the page or the step, not by emphasis.",
+        "section": "typography"
+      },
+      {
+        "name": "The Shade Ladder Rule",
+        "body": "Separate surfaces by stepping one shade up the ladder (Night, Console, Row, Row Lit), never by adding a shadow or a border. A shadow on something that does not float is a bug.",
+        "section": "elevation"
+      },
+      {
+        "name": "The Pill-or-Rectangle Rule",
+        "body": "A pill is a tag or a toggle; a rectangle is a verb. Never put an action that changes something in a pill, nor a filter or state in a rectangle.",
+        "section": "shapes"
+      }
+    ],
+    "dos": [
+      "**Do** take colours from the tokens (`var(--accent)`, `var(--row)`…); the text on any filled Signal Blue or status colour is Night (#12131a).",
+      "**Do** keep status colours to their meanings: Go Green fits, Caution Amber needs a look, Alarm Red fails.",
+      "**Do** separate surfaces by stepping the shade ladder (Night → Console → Row → Row Lit).",
+      "**Do** use a pill for a tag or toggle and a rectangle for an action.",
+      "**Do** keep hover-only affordances behind `(hover: hover) and (pointer: fine)` and visible on touch.",
+      "**Do** honour `prefers-reduced-motion`, as the drawers and moving rows already do."
+    ],
+    "donts": [
+      "**Don't** hard-code #12131a, #8fb3ff or #e0af68 in rules; they are tokens today only by convention and appear raw 17, 5 and 15 times.",
+      "**Don't** put a shadow on anything that doesn't float, or lift panels off the page.",
+      "**Don't** use Signal Blue for decoration, headings or a second emphasis.",
+      "**Don't** remove an outline without giving keyboard focus a visible replacement; today no control has a `:focus-visible` style.",
+      "**Don't** define a component twice: `.segmented` has two conflicting rule sets (8px and 7px radius).",
+      "**Don't** reach for weight 700 or a new size for emphasis outside the detail-page headline; use 600, Dusk Grey or a label instead."
+    ]
+  }
+}
