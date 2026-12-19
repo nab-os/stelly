@@ -438,7 +438,6 @@ pub(super) fn Timeline(
                         let gone = unplayable.contains(&block.track);
                         let class = block_class(block.known, gone, block.mine, off_vibe.contains(&block.track));
                         let top = (lit.y - lit.r - 6.0).max(0.0);
-                        let label_y = if lit.y - lit.r < 14.0 { lit.y + lit.r + 12.0 } else { lit.y - lit.r - 4.0 };
                         rsx! {
                             rect {
                                 class: "prep-block-hit",
@@ -471,19 +470,31 @@ pub(super) fn Timeline(
                                 line { class: "prep-cross", x1: "{lit.x - lit.r - 5.0}", x2: "{lit.x + lit.r + 5.0}", y1: "{lit.y}", y2: "{lit.y}" }
                                 line { class: "prep-cross", x1: "{lit.x}", x2: "{lit.x}", y1: "{lit.y - lit.r - 5.0}", y2: "{lit.y + lit.r + 5.0}" }
                             }
-                            if let Some(name) = names.get(&block.track).filter(|_| named(block.mine, gone, picked == Some(block.track), block.w)) {
-                                text {
-                                    class: if gone { "prep-star-name gone" } else { "prep-star-name" },
-                                    x: "{(lit.x - block.w / 2.0 + 2.0).max(block.x + 2.0)}",
-                                    y: "{label_y}",
-                                    "{fitted(name, block.w.max(NAMED_FROM * 1.6))}"
-                                }
-                            }
                         }
                     }
                     if let Some(asked) = block.asked_x {
                         path { class: "prep-asked", d: "M{asked - 4.0},0 L{asked + 4.0},0 L{asked},7 Z",
                             title { "asked to play here" }
+                        }
+                    }
+                }
+            }
+            // The names, over every star and line so none is hidden: under
+            // a star, where the chart is emptier than over the curve.
+            for block in laid.blocks.iter() {
+                {
+                    let lit = star(block);
+                    let gone = unplayable.contains(&block.track);
+                    let shift = landing_shift(landing(), block.track, block.x).unwrap_or(0.0);
+                    rsx! {
+                        if let Some(name) = names.get(&block.track).filter(|_| named(block.mine, gone, picked == Some(block.track), block.w)) {
+                            text {
+                                key: "name-{block.track}",
+                                class: if gone { "prep-star-name gone" } else { "prep-star-name" },
+                                x: "{(lit.x - block.w / 2.0 + 2.0).max(block.x + 2.0) + shift}",
+                                y: "{lit.y + lit.r + 13.0}",
+                                "{fitted(name, block.w.max(NAMED_FROM * 1.6))}"
+                            }
                         }
                     }
                 }
