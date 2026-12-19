@@ -1570,6 +1570,7 @@ pub fn MainScreen() -> Element {
     let searching = matches!(view, View::Search { .. });
     let settings = matches!(view, View::Settings);
     let releases = matches!(view, View::Releases);
+    let sets = view.is_sets() || view.is_mixes();
 
     rsx! {
         section { class: "screen",
@@ -1595,6 +1596,18 @@ pub fn MainScreen() -> Element {
                         library.home();
                     },
                     {icons::home()}
+                }
+                // Sets, saved mixes among them: the DJ's own place, from
+                // anywhere rather than a chip among the library's filters.
+                button {
+                    class: if sets { "icon-btn active" } else { "icon-btn" },
+                    title: "your sets",
+                    "aria-label": "your sets",
+                    onclick: move |_| {
+                        map.close();
+                        library.go(View::Sets);
+                    },
+                    {icons::record()}
                 }
                 button {
                     class: if releases { "icon-btn active" } else { "icon-btn" },
@@ -1853,18 +1866,6 @@ fn BrowseScreen() -> Element {
                         class: if view.is_playlists() { "chip active" } else { "chip" },
                         onclick: move |_| library.go(View::Playlists),
                         "playlists"
-                    }
-                    button {
-                        class: if view.is_mixes() { "chip active" } else { "chip" },
-                        title: "the mixes you saved",
-                        onclick: move |_| library.go(View::Mixes),
-                        "mixes"
-                    }
-                    button {
-                        class: if view.is_sets() { "chip active" } else { "chip" },
-                        title: "the sets you planned, and the mixes you saved",
-                        onclick: move |_| library.go(View::Sets),
-                        "sets"
                     }
                 }
                 if searching {

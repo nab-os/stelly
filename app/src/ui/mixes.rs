@@ -223,10 +223,11 @@ pub fn SaveMixAction(group: u64) -> Element {
     }
 }
 
-/// The chips that go from one part of Library to another, the saved mixes
-/// or the sets lit: the same row as the favourites' and playlists'.
+/// The library's filters over the sets and saved mixes, none lit: a tap
+/// goes back to the favourites narrowed to it. The sets themselves are the
+/// top bar's.
 #[component]
-pub(super) fn LibraryChips(#[props(default)] sets: bool) -> Element {
+pub(super) fn LibraryChips() -> Element {
     let library = use_context::<Library>();
     rsx! {
         div { class: "toolbar",
@@ -235,8 +236,6 @@ pub(super) fn LibraryChips(#[props(default)] sets: bool) -> Element {
                     button { class: "chip", onclick: move |_| library.filter(chip), "{label}" }
                 }
                 button { class: "chip", onclick: move |_| library.go(View::Playlists), "playlists" }
-                button { class: if sets { "chip" } else { "chip active" }, onclick: move |_| library.go(View::Mixes), "mixes" }
-                button { class: if sets { "chip active" } else { "chip" }, onclick: move |_| library.go(View::Sets), "sets" }
             }
         }
     }

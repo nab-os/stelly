@@ -4,7 +4,8 @@
 //! and a shape and opens the set it makes in Prep.
 //!
 //! A saved mix is a set with no slot, so it is listed here too, reading
-//! without one; it also stays under *mixes*, where an older app finds it.
+//! without one; an older app still finds it under its *mixes*. Reached from
+//! the top bar, not among the library's filters.
 
 use super::generate::{failure, mix_rows};
 use super::library::{Library, View};
@@ -427,7 +428,6 @@ pub fn SetsScreen() -> Element {
     let now = now_unix();
 
     rsx! {
-        super::mixes::LibraryChips { sets: true }
         div { class: "actions",
             button { class: if creating() { "on" } else { "" }, onclick: move |_| creating.toggle(), "New set" }
             // What the marks after each set say, in the night's own marks.
@@ -561,6 +561,7 @@ async fn rename(id: i64, name: String) -> anyhow::Result<()> {
 #[component]
 fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed: EventHandler<()>) -> Element {
     let library = use_context::<Library>();
+    let provider_title = use_context::<super::Provider>().title();
     let mut asking = use_signal(|| None::<Asking>);
     let id = set.id;
     let words = summary_words(&set, Some(now));
@@ -639,7 +640,7 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 StartButton { id, name: set.name.clone(), primary: false, chip: false, refused: start_refusal(&set).map(String::from) }
                 button {
                     class: "icon-btn",
-                    title: "rename, duplicate, delete, export",
+                    title: "rename, duplicate, delete, save, export",
                     aria_expanded: more(),
                     onclick: move |_| more.set(!more()),
                     "\u{22ef}"
@@ -649,7 +650,6 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 div { class: "actions set-more",
                     button { onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "Rename" }
                     button {
-                        class: "chip",
                         onclick: move |_| {
                             let mut note = note;
                             spawn_forever(async move {
@@ -662,6 +662,31 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                         "Duplicate"
                     }
                     button { class: "danger", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
+                    button {
+                        title: "a playlist of its tracks in your {provider_title} account",
+                        onclick: {
+                            let (name, title) = (set.name.clone(), provider_title.clone());
+                            move |_| {
+                                let (name, title) = (name.clone(), title.clone());
+                                let mut note = note;
+                                note.set(Some((id, (format!("saving to {title}…"), false))));
+                                spawn_forever(async move {
+                                    let done = match backend().set(id).await {
+                                        Ok(doc) => {
+                                            let tracks: Vec<i64> = doc.tracks.iter().map(|t| t.id).collect();
+                                            backend().export_playlist(&name, &tracks).await
+                                        }
+                                        Err(err) => Err(err),
+                                    };
+                                    note.set(Some((id, match done {
+                                        Ok(playlist) => (format!("saved to {title} as playlist {playlist}"), false),
+                                        Err(err) => (failure(&err), true),
+                                    })));
+                                });
+                            }
+                        },
+                        "Save to {provider_title}"
+                    }
                     super::dj_export::DjExport { id }
                 }
             }
