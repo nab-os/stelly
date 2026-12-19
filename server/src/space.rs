@@ -312,6 +312,14 @@ impl SpaceService {
         )
     }
 
+    /// An artist's tracks in the space, the hidden ones left out, in the
+    /// space's order.
+    pub fn artist_tracks(&self, artist: i64) -> Option<Vec<TrackMeta>> {
+        let loaded = self.loaded()?;
+        let catalog = loaded.engine.catalog();
+        Some(catalog.visible().map(|i| catalog.get(i)).filter(|track| track.artist_id == artist).cloned().collect())
+    }
+
     /// Which of the space's tracks `history` likes, directly or through an
     /// album, and which it has heard. Hidden ones left out. Not through a
     /// liked artist: the crawl grows the space out of those, so they would

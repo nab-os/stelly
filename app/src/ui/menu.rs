@@ -269,6 +269,7 @@ fn ShelfTrackItems(index: usize) -> Element {
         }
         CrateItem { track: track.clone() }
         if in_space {
+            WorkingItem { track_id: track.id, title: track.title.clone() }
             super::sets::AddToSet { track_id: track.id }
         }
         // A click on the row plays it, so the page is reached from here.
@@ -829,6 +830,7 @@ fn MoreWaysItems(track_id: i64) -> Element {
     let by_name = by.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
 
     rsx! {
+        div { class: "menu-group", "More like this" }
         button {
             class: "menu-item",
             onclick: move |_| {
@@ -861,6 +863,22 @@ fn MoreWaysItems(track_id: i64) -> Element {
                 "Radio from {by_name}'s catalogue"
             }
         }
+        div { class: "menu-group", "Take me somewhere" }
+        if generator.can_steer() {
+            button {
+                class: "menu-item",
+                onclick: move |_| {
+                    // Deliberately does not run: drift still needs a phrase,
+                    // and inventing one would be inventing the intent. The
+                    // track's page has the box to type it in.
+                    generator.aim_drift(track_id);
+                    super::open_track(library, selection, track_id);
+                    menu.set(None);
+                },
+                "Drift from here…"
+            }
+        }
+
         button {
             class: "menu-item",
             onclick: move |_| {
@@ -869,24 +887,6 @@ fn MoreWaysItems(track_id: i64) -> Element {
                 menu.set(None);
             },
             "Go somewhere new from here"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Wave, track_id);
-                menu.set(None);
-            },
-            "Start a wave here"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Mix, track_id);
-                menu.set(None);
-            },
-            "Start a mix here"
         }
         button {
             class: "menu-item",
@@ -914,19 +914,48 @@ fn MoreWaysItems(track_id: i64) -> Element {
                 "Set as path B"
             }
         }
-        if generator.can_steer() {
-            button {
-                class: "menu-item",
-                onclick: move |_| {
-                    // Deliberately does not run: drift still needs a phrase,
-                    // and inventing one would be inventing the intent. The
-                    // track's page has the box to type it in.
-                    generator.aim_drift(track_id);
-                    super::open_track(library, selection, track_id);
-                    menu.set(None);
-                },
-                "Drift from here…"
-            }
+        div { class: "menu-group", "Make a mix" }
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Mix, track_id);
+                menu.set(None);
+            },
+            "Start a mix here"
+        }
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                selection.set(Some(track_id));
+                generator.request(Mode::Wave, track_id);
+                menu.set(None);
+            },
+            "Start a wave here"
+        }
+    }
+}
+
+/// "Add to <the set being worked on>", in one click; said done for a track
+/// it holds already. Nothing with no set picked: "Add to set …" is there.
+#[component]
+fn WorkingItem(track_id: i64, title: String) -> Element {
+    let working = use_context::<super::working::WorkingSet>();
+    let mut menu = use_context::<ContextMenu>().0;
+    let Some(name) = working.id.read().and(working.summary.read().as_ref().map(|set| set.name.clone())) else {
+        return rsx! {};
+    };
+    if working.holds_track(track_id) {
+        return rsx! { button { class: "menu-item", disabled: true, "In {name}" } };
+    }
+    rsx! {
+        button {
+            class: "menu-item",
+            onclick: move |_| {
+                working.add(track_id, title.clone());
+                menu.set(None);
+            },
+            "Add to {name}"
         }
     }
 }
@@ -986,6 +1015,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             "Add to queue"
         }
         CrateItem { track: track.clone() }
+        WorkingItem { track_id, title: track.title.clone() }
         super::sets::AddToSet { track_id }
 
         // The navigation verbs. These used to fire on their own the moment

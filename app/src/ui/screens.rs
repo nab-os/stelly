@@ -447,6 +447,52 @@ fn energy_words(energy: f32) -> &'static str {
     }
 }
 
+/// What is wanted from a track, each a button with its ways under it.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Intent {
+    /// The radios and the neighbours.
+    Like,
+    /// A drift towards words, somewhere new, a path.
+    Somewhere,
+    /// A mix, or a wave.
+    Mix,
+}
+
+impl Intent {
+    fn title(self) -> &'static str {
+        match self {
+            Intent::Like => "More like this",
+            Intent::Somewhere => "Take me somewhere",
+            Intent::Mix => "Make a mix",
+        }
+    }
+
+    fn hint(self) -> &'static str {
+        match self {
+            Intent::Like => "radios and neighbours from this track",
+            Intent::Somewhere => "away from this track: towards words, somewhere new, or to another track",
+            Intent::Mix => "a mix or a wave from this track, played as one stream",
+        }
+    }
+
+    fn icon(self) -> Element {
+        match self {
+            Intent::Like => icons::radio(),
+            Intent::Somewhere => icons::path(),
+            Intent::Mix => icons::mix(),
+        }
+    }
+
+    /// Its ways, the one most often wanted first.
+    fn modes(self) -> &'static [Mode] {
+        match self {
+            Intent::Like => &[Mode::Radio, Mode::Favourites, Mode::Neighbours],
+            Intent::Somewhere => &[Mode::Drift, Mode::Excursion],
+            Intent::Mix => &[Mode::Mix, Mode::Wave],
+        }
+    }
+}
+
 /// What to start from a track, its own row under play and queue: a radio,
 /// split from the other walks behind its arrow, and the path button, which
 /// says what it would do with a path's start already set or not. A track the
@@ -457,7 +503,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let generator = use_context::<Generator>();
     let mut selection = use_context::<Selection>().0;
     let offline = use_context::<super::Space>().offline.read().is_some();
-    let mut menu_open = use_signal(|| false);
+    let mut open_intent = use_signal(|| None::<Intent>);
     let mut phrase = use_signal(String::new);
     let mut sounds_like = use_signal(String::new);
 
@@ -482,73 +528,90 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     rsx! {
         div { class: if locked { "start-box locked" } else { "start-box" },
             div { class: "start-row",
-                div { class: "split",
-                    button {
-                        class: "split-main",
-                        disabled: locked || busy,
-                        title: "a radio from this track, into the queue{why}",
-                        onclick: move |_| start(Mode::Radio),
-                        {icons::radio()}
-                        if busy { "working…" } else { "Radio" }
-                    }
-                    button {
-                        class: if menu_open() { "split-more active" } else { "split-more" },
-                        disabled: locked || busy,
-                        title: "other ways to start from this track",
-                        onclick: move |_| menu_open.set(!menu_open()),
-                        "▾"
-                    }
-                    if menu_open() {
-                        // Under the menu, over everything else: a click
-                        // anywhere outside it closes it.
-                        div { class: "split-scrim", onclick: move |_| menu_open.set(false) }
-                        div { class: "split-menu",
-                            for mode in [Mode::Radio, Mode::Favourites, Mode::Neighbours, Mode::Excursion, Mode::Wave, Mode::Drift, Mode::Mix] {
-                                button {
-                                    key: "{mode.label()}",
-                                    class: "split-item",
-                                    disabled: mode.steered() && !steer,
-                                    title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        match mode {
-                                            Mode::Drift => generator.aim_drift(id),
-                                            Mode::Mix => generator.aim_mix(id),
-                                            _ => start(mode),
-                                        }
-                                    },
-                                    {mode.icon()}
-                                    span { class: "split-text",
-                                        span { class: "title",
+                // Three things to want from a track, each opening its
+                // ways: more like it, somewhere else, or a mix.
+                for intent in [Intent::Like, Intent::Somewhere, Intent::Mix] {
+                    div { key: "{intent.title()}", class: "intent",
+                        button {
+                            class: if open_intent() == Some(intent) { "intent-btn on" } else { "intent-btn" },
+                            disabled: locked || busy,
+                            "aria-expanded": "{open_intent() == Some(intent)}",
+                            title: "{intent.hint()}{why}",
+                            onclick: move |_| open_intent.set(if open_intent() == Some(intent) { None } else { Some(intent) }),
+                            {intent.icon()}
+                            if busy && intent == Intent::Like { "working…" } else { "{intent.title()}" }
+                            span { class: "intent-caret", {icons::chevron()} }
+                        }
+                        if open_intent() == Some(intent) {
+                            // Under the menu, over everything else: a click
+                            // anywhere outside it closes it.
+                            div { class: "split-scrim", onclick: move |_| open_intent.set(None) }
+                            div { class: "split-menu",
+                                for mode in intent.modes().iter().copied() {
+                                    button {
+                                        key: "{mode.label()}",
+                                        class: "split-item",
+                                        disabled: mode.steered() && !steer,
+                                        title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
+                                        onclick: move |_| {
+                                            open_intent.set(None);
                                             match mode {
-                                                Mode::Drift => "Drift…".to_string(),
-                                                Mode::Mix => "Mix…".to_string(),
-                                                _ => mode.title().to_string(),
+                                                Mode::Drift => generator.aim_drift(id),
+                                                Mode::Mix => generator.aim_mix(id),
+                                                _ => start(mode),
+                                            }
+                                        },
+                                        {mode.icon()}
+                                        span { class: "split-text",
+                                            span { class: "title",
+                                                match mode {
+                                                    Mode::Drift => "Drift towards words…".to_string(),
+                                                    Mode::Mix => "A mix, sounding like…".to_string(),
+                                                    _ => mode.title().to_string(),
+                                                }
+                                            }
+                                            span { class: "muted", "{mode.blurb()}" }
+                                        }
+                                    }
+                                }
+                                // Its artist's catalogue, from here: named,
+                                // since whose radio it is is the point of it.
+                                if intent == Intent::Like {
+                                    if let Some((artist, name)) = by.clone() {
+                                        button {
+                                            class: "split-item",
+                                            onclick: move |_| {
+                                                open_intent.set(None);
+                                                selection.set(Some(id));
+                                                generator.artist_radio(artist, name.clone(), Some(id));
+                                            },
+                                            {Mode::Artist.icon()}
+                                            span { class: "split-text",
+                                                span { class: "title", "{by_name} radio" }
+                                                span { class: "muted", "Radio through their tracks on the map, from this one" }
                                             }
                                         }
-                                        span { class: "muted", "{mode.blurb()}" }
                                     }
                                 }
-                            }
-                            // Its artist's catalogue, from here: named, since
-                            // whose radio it is is the point of it.
-                            if let Some((artist, name)) = by.clone() {
-                                button {
-                                    class: "split-item",
-                                    onclick: move |_| {
-                                        menu_open.set(false);
-                                        selection.set(Some(id));
-                                        generator.artist_radio(artist, name.clone(), Some(id));
-                                    },
-                                    {Mode::Artist.icon()}
-                                    span { class: "split-text",
-                                        span { class: "title", "{by_name} radio" }
-                                        span { class: "muted", "Radio through their tracks on the map, from this one" }
+                                // A path is two tracks apart: started here,
+                                // walked to from another track's page.
+                                if intent == Intent::Somewhere && from.is_none() {
+                                    button {
+                                        class: "split-item",
+                                        onclick: move |_| {
+                                            open_intent.set(None);
+                                            generator.start_path(id);
+                                        },
+                                        {icons::path()}
+                                        span { class: "split-text",
+                                            span { class: "title", "A path from here…" }
+                                            span { class: "muted", "Then open another track and pick “Path to here”" }
+                                        }
                                     }
                                 }
-                            }
-                            div { class: "split-foot muted",
-                                "{generator.count} tracks, after what is playing · change in settings"
+                                div { class: "split-foot muted",
+                                    "{generator.count} tracks, after what is playing · change in settings"
+                                }
                             }
                         }
                     }
@@ -579,16 +642,8 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                             "Path starts here ×"
                         }
                     },
-                    None => rsx! {
-                        button {
-                            class: "path-to",
-                            disabled: locked,
-                            title: "start a path here, then pick “Path to here” on another track{why}",
-                            onclick: move |_| generator.start_path(id),
-                            {icons::path()}
-                            "Path from here"
-                        }
-                    },
+                    // Started from Take me somewhere.
+                    None => rsx! {},
                 }
 
                 span { class: "spacer" }
@@ -1497,20 +1552,15 @@ enum Yours {
 }
 
 /// Their tracks among the space's, liked first, then played, then the rest,
-/// each group in the space's order. `ids` and `artists` run side by side, as
-/// the space's index sends them.
+/// each group in the order the server sent them.
 fn theirs_ranked(
     ids: &[i64],
-    artists: &[i64],
-    artist_id: i64,
     liked: &std::collections::HashSet<i64>,
     heard: &std::collections::HashSet<i64>,
 ) -> Vec<(i64, Yours)> {
     let mut theirs: Vec<(i64, Yours)> = ids
         .iter()
-        .zip(artists)
-        .filter(|(_, artist)| **artist == artist_id)
-        .map(|(&id, _)| {
+        .map(|&id| {
             let yours = if liked.contains(&id) {
                 Yours::Liked
             } else if heard.contains(&id) {
@@ -1534,17 +1584,18 @@ const THEIRS_SHOWN: usize = 8;
 fn TheirsInSpace(artist_id: i64) -> Element {
     let library = use_context::<Library>();
     let selection = use_context::<Selection>().0;
-    let index = use_context::<super::Space>().index;
     let found = use_resource(move || async move {
-        let index = index.read().clone();
+        // A server from before this answers nothing, and the list is not
+        // shown.
+        let rows = backend().space_artist(artist_id).await.unwrap_or_default();
+        super::remember(&rows);
         let mine = backend().space_mine().await.unwrap_or_default();
         let liked = mine.liked.into_iter().collect();
         let heard = mine.heard.into_iter().collect();
-        let ranked = theirs_ranked(&index.ids, &index.artists, artist_id, &liked, &heard);
+        let ids: Vec<i64> = rows.iter().map(|row| row.track_id).collect();
+        let ranked = theirs_ranked(&ids, &liked, &heard);
         let total = ranked.len();
         let head: Vec<(i64, Yours)> = ranked.into_iter().take(THEIRS_SHOWN).collect();
-        let rows = backend().space_tracks(head.iter().map(|(id, _)| *id).collect()).await.unwrap_or_default();
-        super::remember(&rows);
         let by_id: HashMap<i64, crate::api::TrackMeta> = rows.into_iter().map(|row| (row.track_id, row)).collect();
         let shown: Vec<(crate::api::TrackMeta, Yours)> =
             head.into_iter().filter_map(|(id, yours)| Some((by_id.get(&id)?.clone(), yours))).collect();
@@ -1580,6 +1631,7 @@ fn TheirsInSpace(artist_id: i64) -> Element {
                         span { class: "muted theirs-bpm",
                             {row.bpm.map(|bpm| format!("{bpm:.0} BPM")).unwrap_or_default()}
                         }
+                        super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
                         match yours {
                             Yours::Liked => rsx! { span { class: "theirs-mark liked", title: "you like it", {icons::heart(true)} } },
                             Yours::Played => rsx! { span { class: "theirs-mark", title: "you have played it", "played" } },
@@ -1606,15 +1658,14 @@ mod tests {
 
     #[test]
     fn theirs_are_liked_then_played_then_the_rest() {
-        let ids = [1, 2, 3, 4, 5];
-        let artists = [7, 9, 7, 7, 7];
+        let ids = [1, 3, 4, 5];
         let liked = [5].into_iter().collect();
         let heard = [4, 2].into_iter().collect();
         assert_eq!(
-            theirs_ranked(&ids, &artists, 7, &liked, &heard),
+            theirs_ranked(&ids, &liked, &heard),
             vec![(5, Yours::Liked), (4, Yours::Played), (1, Yours::Neither), (3, Yours::Neither)]
         );
-        assert!(theirs_ranked(&ids, &artists, 8, &liked, &heard).is_empty());
+        assert!(theirs_ranked(&[], &liked, &heard).is_empty());
     }
 
     #[test]

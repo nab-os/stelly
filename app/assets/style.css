@@ -3348,3 +3348,22 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
   .working-pill-change { color: var(--accent); font-size: 13px; flex: none; }
   .added-line { bottom: 150px; }
 }
+
+/* The menu's second page in three groups, by what is wanted. */
+.menu-group {
+  padding: 8px 10px 2px;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+}
+.menu-group:not(:first-of-type) { margin-top: 4px; border-top: 1px solid var(--row); }
+
+/* A track's three wants, each opening its ways under it. */
+.intent { position: relative; display: flex; }
+.intent-btn { gap: 6px; }
+.intent-btn.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.intent-caret { display: grid; place-items: center; color: var(--muted); }
+.intent-caret .icon { width: 14px; height: 14px; }
+.intent-btn.on .intent-caret { transform: rotate(180deg); }

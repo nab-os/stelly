@@ -111,7 +111,7 @@ impl Mode {
             Mode::Path => "Path",
             Mode::Drift => "Drift",
             Mode::Mood => "Mood",
-            Mode::Excursion => "Excursion",
+            Mode::Excursion => "Somewhere new",
             Mode::Wave => "Wave",
             Mode::Mix => "Mix",
         }
@@ -882,8 +882,8 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
             format!("Drift from {} towards “{phrase}”", label(Some(*seed)))
         }
         Recipe::Mood { phrase } => format!("Sounds like “{phrase}”"),
-        Recipe::Excursion { seed: Some(seed), .. } => format!("Excursion from {}", label(Some(*seed))),
-        Recipe::Excursion { seed: None, .. } => "Excursion somewhere new".into(),
+        Recipe::Excursion { seed: Some(seed), .. } => format!("Somewhere new from {}", label(Some(*seed))),
+        Recipe::Excursion { seed: None, .. } => "Somewhere new".into(),
         Recipe::Wave { seed: Some(seed), shape, .. } => format!("Wave ({}) from {}", shape_label(*shape), label(Some(*seed))),
         Recipe::Wave { seed: None, shape, .. } => format!("Wave ({}) from what you know", shape_label(*shape)),
     }
