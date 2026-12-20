@@ -3344,7 +3344,10 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 @media (prefers-reduced-motion: reduce) { .activity-dot { animation: none; } }
 
 /* A tapped tab keeps no focus ring; the keyboard's still shows. */
-.tab:focus:not(:focus-visible), .side-link:focus:not(:focus-visible) { outline: none; }
+/* WebKit counts a tap on a button as keyboard focus, so a tab tapped kept a
+   box round it: a thin line under the label instead, which lines up with
+   the lit tab it nearly always is. */
+.tab:focus-visible, .side-link:focus-visible { outline: none; box-shadow: inset 0 -2px 0 var(--accent); }
 
 
 /* The Sets list: one row of buttons of one size, on a phone too. */
@@ -3357,3 +3360,5 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 /* Settings: Playback and Generate one under the other; side by side left a
    tall empty column under Playback's one row. */
 .settings-pair { grid-template-columns: minmax(0, 1fr); }
+/* On a phone the last tap stays "hovered": the tab bar keeps no hover box. */
+.tab:hover:not(:disabled) { background: transparent; }
