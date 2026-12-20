@@ -242,8 +242,8 @@ pub fn QueueView() -> Element {
         section { class: if queue_open() { "panel queue-drawer open" } else { "panel queue-drawer" },
             "aria-label": "Queue",
             "aria-hidden": "{!queue_open()}",
-            // Phone only: dragged down, or tapped, it closes the drawer.
-            div { class: "drawer-handle", title: "close" }
+            // Phone only: pulled down, it closes the drawer.
+            div { class: "drawer-handle", title: "pull down to close" }
 
             div { class: "queue-head",
                 h2 { "Queue" }

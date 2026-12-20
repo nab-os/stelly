@@ -2061,6 +2061,10 @@ button.adding:disabled {
     transition: transform 200ms ease;
   }
   .queue-head { margin: 0 -12px; border-bottom: none; padding-top: 0; }
+  /* Pulled by the head as by the handle, and by the list from its top: the
+     browser neither scrolls nor bounces under the finger. */
+  .queue-drawer .queue-head { touch-action: none; }
+  .queue-drawer .queue-list { overscroll-behavior-y: contain; }
   .drawer-handle {
     display: block;
     position: relative;

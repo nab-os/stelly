@@ -1,6 +1,6 @@
 // Gestures for the queue drawer: reorder by dragging a row, move a whole
 // segment (an album, a generated list) by dragging its card's head, remove a
-// row by swiping it away, close the drawer by its handle.
+// row by swiping it away, pull the drawer down to close it.
 //
 // A mouse drags a row as soon as it moves a few pixels with the button held;
 // a plain click still plays it. A finger has to hold still first (a long
@@ -321,46 +321,88 @@ if (!window.stellyQueueGesturesInstalled) {
 
   // --------------------------------------------------------------- handle
   //
-  // The phone drawer's grab bar. Dragged down far enough, or tapped, it
-  // closes the drawer; the drawer follows the finger in between.
+  // The phone drawer, pulled down to close: by its grab bar or its head, or
+  // by the list when it is scrolled to the top and the finger goes down. The
+  // drawer follows the finger; let go far enough down, or flicked down, it
+  // slides on shut from where it is, else back up. A tap closes nothing: the
+  // queue button does.
+
+  const CLOSE_PX = 80;
+  const FLICK_PX_PER_MS = 0.5;
+  const SLIDE_MS = 200;
 
   let handle = null;
 
   document.addEventListener(
     "touchstart",
     (event) => {
-      const grip = event.target.closest && event.target.closest(".drawer-handle");
-      if (!grip) return;
-      const drawer = grip.closest(".queue-drawer");
-      if (!drawer) return;
-      handle = { drawer, y: event.touches[0].clientY, dy: 0 };
-      drawer.style.transition = "none";
+      if (event.touches.length !== 1 || !event.target.closest) return;
+      const drawer = event.target.closest(".queue-drawer.open");
+      if (!drawer || !window.matchMedia("(max-width: 900px)").matches) return;
+      const top = event.target.closest(".drawer-handle, .queue-head");
+      const list = !top && event.target.closest(".queue-list");
+      if (!top && !list) return;
+      const y = event.touches[0].clientY;
+      // From the list only once the finger shows it is pulling down from
+      // the top: until then it may be a scroll, a hold or a swipe.
+      handle = { drawer, list, y, dy: 0, last: y, at: event.timeStamp, speed: 0, pulling: !list };
+      if (handle.pulling) drawer.style.transition = "none";
     },
     { passive: true }
   );
 
+  // True while the drawer has the gesture.
   const handleMove = (event) => {
-    if (!handle) return;
+    if (!handle) return false;
+    const y = event.touches[0].clientY;
+    if (!handle.pulling) {
+      const dy = y - handle.y;
+      if (Math.abs(dy) < SLOP_PX) return false;
+      // Down, from the top, and no row already held or swiped: the drawer's.
+      if (dy > 0 && handle.list.scrollTop <= 0 && (!touch || touch.mode === "pending")) {
+        if (touch) {
+          clearTimeout(touch.timer);
+          touch = null;
+        }
+        handle.pulling = true;
+        handle.y = y;
+        handle.drawer.style.transition = "none";
+      } else {
+        handle = null;
+        return false;
+      }
+    }
     event.preventDefault();
-    handle.dy = Math.max(0, event.touches[0].clientY - handle.y);
+    const elapsed = Math.max(1, event.timeStamp - handle.at);
+    handle.speed = (y - handle.last) / elapsed;
+    handle.last = y;
+    handle.at = event.timeStamp;
+    handle.dy = Math.max(0, y - handle.y);
     handle.drawer.style.transform = `translateY(${handle.dy}px)`;
+    return true;
   };
 
   const handleEnd = () => {
     if (!handle) return;
-    const { drawer, dy } = handle;
+    const { drawer, dy, speed, pulling } = handle;
     handle = null;
-    drawer.style.transition = "";
-    drawer.style.transform = "";
-    if (dy > 60 || dy < 4) send({ type: "close" });
+    if (!pulling) return;
+    if (dy > CLOSE_PX || (dy > SLOP_PX && speed > FLICK_PX_PER_MS)) {
+      // On down from where it was let go, then shut for good.
+      drawer.style.transition = `transform ${SLIDE_MS}ms ease-out`;
+      drawer.style.transform = "translateY(calc(100% + 16px))";
+      send({ type: "close" });
+      setTimeout(() => {
+        drawer.style.transition = "";
+        drawer.style.transform = "";
+      }, SLIDE_MS + 60);
+    } else {
+      drawer.style.transition = "";
+      drawer.style.transform = "";
+    }
   };
   document.addEventListener("touchend", handleEnd, { passive: true });
   document.addEventListener("touchcancel", handleEnd, { passive: true });
-
-  // A mouse clicks the handle to close, same as a tap.
-  document.addEventListener("click", (event) => {
-    if (event.target.closest && event.target.closest(".drawer-handle")) send({ type: "close" });
-  });
 
   // ------------------------------------------------------------ touchmove
   //
@@ -378,7 +420,7 @@ if (!window.stellyQueueGesturesInstalled) {
   let bound = null;
 
   const onTouchMove = (event) => {
-    handleMove(event);
+    if (handleMove(event)) return;
     rowMove(event);
   };
 
