@@ -316,6 +316,7 @@ pub fn draft(
     doc: &SetDoc,
     vibe: Option<&HashMap<i64, f32>>,
     sources: &[(u8, Vec<i64>)],
+    scales: &BandScales,
     cancel: &AtomicBool,
     progress: &dyn Fn(f32),
 ) -> Result<SetDoc, Drafted> {
@@ -358,7 +359,7 @@ pub fn draft(
         progress,
         told: std::cell::Cell::new(None),
         scale: OnceCell::new(),
-        band_scales: Default::default(),
+        band_scales: scales,
         rows: Vec::new(),
         ways: Vec::new(),
         lengths: Vec::new(),
@@ -442,6 +443,37 @@ pub fn source_picks(
     picked
 }
 
+/// The sound scales of the bands a night is drafted in, kept between
+/// drafts: a band's scale barely moves from one draft to the next, and
+/// measuring each again was a quarter of every draft. Measured afresh once
+/// the library has grown or shrunk by more than `bridges::REMEASURE`.
+#[derive(Default)]
+pub struct BandScales(std::sync::Mutex<(usize, HashMap<BandKey, SoundScale>)>);
+
+/// A band: its ends to a twentieth of energy, its tempo to four beats a
+/// minute, whether its pool leaves out the last draft's tracks, and the
+/// pool's size to a thousand tracks, which a filter such as one on lyrics
+/// changes.
+type BandKey = (i32, i32, i32, bool, usize);
+
+impl BandScales {
+    fn get(&self, library: usize, key: &BandKey) -> Option<SoundScale> {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !bridges::same_library(held.0, library) {
+            *held = (library, HashMap::new());
+        }
+        held.1.get(key).copied()
+    }
+
+    fn keep(&self, library: usize, key: BandKey, scale: SoundScale) {
+        let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if !bridges::same_library(held.0, library) {
+            *held = (library, HashMap::new());
+        }
+        held.1.insert(key, scale);
+    }
+}
+
 /// What the draft keeps of `doc`, in the order of the times they are asked
 /// for: every row locked, put there by hand or anchored, a run of them next
 /// to each other with no anchor among them staying together with its ways;
@@ -510,7 +542,7 @@ struct Drafter<'a> {
     /// The pool's sound scale, measured when first wanted.
     scale: OnceCell<SoundScale>,
     /// See `band_sound`.
-    band_scales: std::cell::RefCell<HashMap<(i32, i32, i32, bool), SoundScale>>,
+    band_scales: &'a BandScales,
     rows: Vec<SetTrack>,
     /// The way into each row, none into the first or after a cut.
     ways: Vec<Option<MixWay>>,
@@ -648,9 +680,10 @@ impl Drafter<'_> {
             (band.1 * 20.0).round() as i32,
             tempo.map_or(-1, |bpm| (bpm / 4.0).round() as i32),
             fresh,
+            pool.len() / 1000,
         );
-        if let Some(found) = self.band_scales.borrow().get(&key) {
-            return *found;
+        if let Some(found) = self.band_scales.get(self.mix.len(), &key) {
+            return found;
         }
         let tracks: Vec<&Track> = pool
             .iter()
@@ -658,7 +691,7 @@ impl Drafter<'_> {
             .filter_map(|&id| self.mix.track(id))
             .collect();
         let measured = SoundScale::of(&tracks);
-        self.band_scales.borrow_mut().insert(key, measured);
+        self.band_scales.keep(self.mix.len(), key, measured);
         measured
     }
 
@@ -1215,7 +1248,7 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
-        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         let close = |out: &SetDoc| out.tracks.iter().map(|row| closeness[&row.id]).sum::<f32>() / out.tracks.len() as f32;
         assert!(close(&leaned) > close(&plain), "{} against {}", close(&leaned), close(&plain));
         for row in &leaned.tracks {
@@ -1240,7 +1273,7 @@ mod tests {
             let picked: HashSet<i64> = plain.tracks.iter().map(|row| row.id).collect();
             let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if picked.contains(&id) { 0.0 } else { 1.0 })).collect();
             doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
-            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
             assert!(vibed.tracks.iter().any(|row| !picked.contains(&row.id)), "{shape:?}: the vibe leans at all");
             assert!(cuts(&vibed) <= cuts(&plain) + 1, "{shape:?}: {} cuts against {}", cuts(&vibed), cuts(&plain));
             assert!(mean(&vibed) >= mean(&plain) - 0.03, "{shape:?}: mean way {:.3} against {:.3}", mean(&vibed), mean(&plain));
@@ -1254,16 +1287,16 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 0.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, (id % 5) as f32 / 4.0)).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
         // A space with no CLAP vectors leans nothing either, at any strength.
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
-        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
         // Nor one every track is as close to: at full strength the leans
         // and the planner's like, the same for all, reorder nothing.
         let even: HashMap<i64, f32> = ids.iter().map(|&id| (id, 0.5)).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&even), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&even), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((out.tracks, out.plan.ways), (plain.tracks, plain.plan.ways));
     }
 
@@ -1281,7 +1314,7 @@ mod tests {
         doc.lengths = vec![Some(300.0); 2];
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id == locked || id == mine { 0.0 } else { 1.0 })).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         let at = |id: i64| out.tracks.iter().position(|row| row.id == id).unwrap();
         assert!(at(locked) < at(mine));
         assert_eq!((&out.tracks[at(locked)], &out.tracks[at(mine)]), (&doc.tracks[0], &doc.tracks[1]));
@@ -1296,7 +1329,7 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(out.tracks, plain.tracks);
         assert_eq!(vibe_said(&doc, None), None, "nothing to lean: nothing missed");
     }
@@ -1323,7 +1356,7 @@ mod tests {
     }
 
     fn drafted(mix: &Mix, space: &[i64], doc: &SetDoc) -> SetDoc {
-        draft(mix, &energy, space, doc, None, &[], &AtomicBool::new(false), &|_| {}).unwrap()
+        draft(mix, &energy, space, doc, None, &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap()
     }
 
     /// The way into row `row`, if any.
@@ -1650,7 +1683,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let started = std::time::Instant::now();
-            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, &[], &cancel, &|_| {}));
+            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, &[], &BandScales::default(), &cancel, &|_| {}));
             std::thread::sleep(std::time::Duration::from_secs(2));
             let asked = std::time::Instant::now();
             cancel.store(true, Ordering::Relaxed);
@@ -1709,7 +1742,7 @@ mod tests {
             progress: &|_| {},
             told: std::cell::Cell::new(None),
             scale: OnceCell::new(),
-        band_scales: Default::default(),
+        band_scales: Box::leak(Box::default()),
             rows: Vec::new(),
             ways: Vec::new(),
             lengths: Vec::new(),
@@ -2075,7 +2108,7 @@ mod tests {
     fn progress_moves_on_chunk_by_chunk() {
         let (mix, ids) = library(400);
         let heard = std::cell::RefCell::new(Vec::new());
-        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, &[], &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
+        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, &[], &BandScales::default(), &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
         let heard = heard.into_inner();
         assert!(heard.len() >= 4, "{heard:?}");
         assert!(heard.windows(2).all(|pair| pair[0] <= pair[1]), "{heard:?}");
@@ -2091,7 +2124,7 @@ mod tests {
         let (artist, rest) = ids.split_at(12);
         let doc = set(60, Shape::Steady);
         let sources = vec![(2u8, artist.to_vec())];
-        let out = draft(&mix, &energy, rest, &doc, None, &sources, &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, rest, &doc, None, &sources, &BandScales::default(), &AtomicBool::new(false), &|_| {}).unwrap();
         let taken = out.tracks.iter().filter(|row| artist.contains(&row.id)).count();
         assert_eq!(taken, 2, "{:?}", out.tracks.iter().map(|row| row.id).collect::<Vec<_>>());
         // Spread: one in each half of the hour.
@@ -2114,13 +2147,28 @@ mod tests {
         assert_eq!(bridge_in_band(&mix, &energy, &ids, from, Some(far), 20.0, (0.0, 1.0), &[]), None);
     }
 
+    /// A draft keeps what it measured of its bands for the next, which,
+    /// with the same pool, drafts the same night from it.
+    #[test]
+    fn band_scales_are_kept_for_the_next_draft() {
+        let (mix, ids) = library(400);
+        let doc = set(60, Shape::WarmUpPeakClose);
+        let scales = BandScales::default();
+        let first = draft(&mix, &energy, &ids, &doc, None, &[], &scales, &AtomicBool::new(false), &|_| {}).unwrap();
+        let kept = scales.0.lock().unwrap().1.len();
+        assert!(kept > 0);
+        let again = draft(&mix, &energy, &ids, &doc, None, &[], &scales, &AtomicBool::new(false), &|_| {}).unwrap();
+        assert_eq!(scales.0.lock().unwrap().1.len(), kept, "nothing measured again");
+        assert_eq!(first.tracks, again.tracks);
+    }
+
     #[test]
     fn a_cancelled_draft_returns_cancelled() {
         let (mix, ids) = library(100);
         let doc = set(30, Shape::Steady);
-        assert_eq!(draft(&mix, &energy, &ids, &doc, None, &[], &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
+        assert_eq!(draft(&mix, &energy, &ids, &doc, None, &[], &BandScales::default(), &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
         // A set with no slot has nothing to draft towards.
         let unslotted = SetDoc { slot: None, ..doc };
-        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, &[], &AtomicBool::new(false), &|_| {}), Ok(unslotted));
+        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, &[], &BandScales::default(), &AtomicBool::new(false), &|_| {}), Ok(unslotted));
     }
 }

@@ -83,6 +83,12 @@ pub enum Refused {
 #[derive(Default)]
 pub struct Scales(Mutex<Option<(usize, SoundScale)>>);
 
+/// Whether a library of `now` tracks is near enough one of `measured` that
+/// a scale measured over that one stands for it: within `REMEASURE`.
+pub fn same_library(measured: usize, now: usize) -> bool {
+    (now as f64 - measured as f64).abs() <= REMEASURE * measured.max(1) as f64
+}
+
 impl Scales {
     /// The scale of `mix`, measured again only when it has grown or shrunk
     /// by more than `REMEASURE` since. Measured under the lock, so two asks
@@ -91,7 +97,7 @@ impl Scales {
         let mut held = self.0.lock().unwrap_or_else(|e| e.into_inner());
         let len = mix.len();
         if let Some((measured, scale)) = *held {
-            if (len as f64 - measured as f64).abs() <= REMEASURE * measured.max(1) as f64 {
+            if same_library(measured, len) {
                 return scale;
             }
         }

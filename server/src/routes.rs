@@ -1668,7 +1668,7 @@ async fn start_draft(
                 job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
             }
             let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), &sourced, cancel, progress)
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), &sourced, &job_state.drafts.scales, cancel, progress)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;
