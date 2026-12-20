@@ -139,6 +139,9 @@ CREATE TABLE IF NOT EXISTS mix (
 CREATE INDEX IF NOT EXISTS idx_mix_current ON mix(version, drops);
 -- Every track's tempo, read from the index alone for the same reason.
 CREATE INDEX IF NOT EXISTS idx_mix_tempo ON mix(track_id, bpm);
+-- What `mix::load` checks the library's snapshot against, read without
+-- walking past the analyses themselves.
+CREATE INDEX IF NOT EXISTS idx_mix_stamp ON mix(version, track_id, analysed_at);
 
 -- Each mix-analysed track's waveform, for the track page: per column of the
 -- whole track its loudest sample then its RMS, a byte each, ~2KB a track.

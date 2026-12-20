@@ -45,6 +45,12 @@ tokio-stream = "0.1"
 tower-http = { version = "0.6", features = ["compression-zstd"] }
 # The space's cached bodies, compressed once per change rather than per request.
 zstd = "0.14"
+# The mix library's snapshot beside the database: CBOR, as an analysis
+# skips fields a format without names could not; mapped, and decoded on
+# every core.
+ciborium = "0.2"
+memmap2 = "0.9"
+rayon = "1"
 
 # CLAP's two towers, for text steering and the whole of `analyse`. Exact, and
 # the same as stelly-audio's, where the pin lives: only one ort can link into

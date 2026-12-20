@@ -498,11 +498,87 @@ struct Row {
     entry_json: String,
 }
 
-/// Every current mix analysis, in memory, ready to be asked of.
-pub fn load(db_path: &std::path::Path) -> Result<Mix> {
+/// How many analyses the snapshot may lack, or hold at another time, before
+/// it is written again: past this the reads of them from the database cost
+/// more than writing it.
+const SNAPSHOT_BEHIND: usize = 2000;
+
+/// Every current mix analysis, in memory, ready to be asked of; and, when
+/// the snapshot beside the database had fallen behind it, each analysis's id
+/// and time, to write it again from: see `mix_snapshot`.
+pub fn load(db_path: &std::path::Path) -> Result<(Mix, Option<Vec<(i64, String)>>)> {
+    use rayon::prelude::*;
+    let started = std::time::Instant::now();
     // Through the writer's connection, which brings the schema up to date: the
     // first read of a database from before mixing makes its tables.
     let conn = &mut crate::db::open_for_write(db_path)?;
+    // Through the index alone: the analyses themselves are gigabytes, in
+    // the pages after each row's, which reading even the time past them
+    // would walk.
+    #[derive(QueryableByName)]
+    struct Stamp {
+        #[diesel(sql_type = BigInt)]
+        track_id: i64,
+        #[diesel(sql_type = Text)]
+        analysed_at: String,
+    }
+    let stamps: Vec<(i64, String)> = diesel::sql_query(format!("SELECT track_id, analysed_at FROM mix INDEXED BY idx_mix_stamp WHERE version = {VERSION}"))
+        .load::<Stamp>(conn)?
+        .into_iter()
+        .map(|stamp| (stamp.track_id, stamp.analysed_at))
+        .collect();
+    let path = crate::mix_snapshot::path_for(db_path);
+    let snapshot = crate::mix_snapshot::Snapshot::read(&path, VERSION as u32).unwrap_or_else(|err| {
+        eprintln!("mix: the library's snapshot is of no use, reading the database: {err:#}");
+        None
+    });
+    let Some(snapshot) = snapshot else {
+        let mix = load_all(conn)?;
+        eprintln!("mix: read {} analyses from the database in {:.1?}", mix.len(), started.elapsed());
+        return Ok((mix, Some(stamps)));
+    };
+    // From the snapshot, what it holds at the time the database does, on
+    // every core; the rest, and any it could not decode, from the database.
+    let kept: Vec<(i64, &std::ops::Range<usize>)> = stamps
+        .iter()
+        .filter_map(|(id, stamp)| snapshot.entries.get(id).filter(|(kept, _)| kept == stamp).map(|(_, range)| (*id, range)))
+        .collect();
+    let decoded: Vec<std::result::Result<(i64, Track), i64>> = kept.par_iter().map(|&(id, range)| snapshot.decode(range).map(|track| (id, track)).map_err(|_| id)).collect();
+    let in_snapshot: HashSet<i64> = kept.iter().map(|(id, _)| *id).collect();
+    let mut missing: Vec<i64> = stamps.iter().map(|(id, _)| *id).filter(|id| !in_snapshot.contains(id)).collect();
+    let mut entries = Vec::with_capacity(stamps.len());
+    for one in decoded {
+        match one {
+            Ok(entry) => entries.push(entry),
+            Err(id) => missing.push(id),
+        }
+    }
+    for ids in missing.chunks(500) {
+        let list = ids.iter().map(i64::to_string).collect::<Vec<_>>().join(",");
+        let rows = diesel::sql_query(format!("SELECT track_id, entry_json FROM mix WHERE version = {VERSION} AND track_id IN ({list})"))
+            .load_iter::<Row, diesel::connection::DefaultLoadingMode>(conn)?;
+        for row in rows {
+            let row = row?;
+            match serde_json::from_str::<Track>(&row.entry_json) {
+                Ok(track) => entries.push((row.track_id, track)),
+                Err(err) => eprintln!("mix: the analysis of track {} does not read: {err}", row.track_id),
+            }
+        }
+    }
+    let gone = snapshot.entries.len().saturating_sub(in_snapshot.len());
+    let behind = missing.len() + gone > SNAPSHOT_BEHIND;
+    let mix = Mix::new(entries);
+    eprintln!(
+        "mix: read {} analyses in {:.1?}, {} of them from the database",
+        mix.len(),
+        started.elapsed(),
+        missing.len()
+    );
+    Ok((mix, behind.then_some(stamps)))
+}
+
+/// Every current mix analysis, from the database alone, one scan of it.
+fn load_all(conn: &mut SqliteConnection) -> Result<Mix> {
     // Row by row: the table is gigabytes of JSON on a large library, and
     // all of it as strings beside the parsed entries would be twice that.
     let rows = diesel::sql_query(format!("SELECT track_id, entry_json FROM mix WHERE version = {VERSION}"))
@@ -510,11 +586,24 @@ pub fn load(db_path: &std::path::Path) -> Result<Mix> {
     let mut entries = Vec::new();
     for row in rows {
         let row = row?;
-        if let Ok(track) = serde_json::from_str::<Track>(&row.entry_json) {
-            entries.push((row.track_id, track));
+        match serde_json::from_str::<Track>(&row.entry_json) {
+            Ok(track) => entries.push((row.track_id, track)),
+            Err(err) => eprintln!("mix: the analysis of track {} does not read: {err}", row.track_id),
         }
     }
     Ok(Mix::new(entries))
+}
+
+/// Writes the snapshot of `mix` beside the database at `db_path`, the
+/// analyses at `stamps`: on a thread of its own after a read, so the
+/// library is not held up for it.
+fn write_snapshot(db_path: &std::path::Path, mix: &Mix, stamps: &[(i64, String)]) {
+    let entries: Vec<(i64, &str, &Track)> = stamps.iter().filter_map(|(id, stamp)| Some((*id, stamp.as_str(), mix.track(*id)?))).collect();
+    let started = std::time::Instant::now();
+    match crate::mix_snapshot::write(&crate::mix_snapshot::path_for(db_path), VERSION as u32, &entries) {
+        Ok(()) => eprintln!("mix: wrote the library's snapshot, {} analyses, in {:.1?}", entries.len(), started.elapsed()),
+        Err(err) => eprintln!("mix: writing the library's snapshot: {err:#}"),
+    }
 }
 
 /// The library as `MixService` holds it: what was last read, and how the
@@ -638,6 +727,10 @@ impl Reading {
                 reading.stale.store(false, Ordering::SeqCst);
                 let db_path = reading.db_path.clone();
                 let read = tokio::task::spawn_blocking(move || load(&db_path)).await.map_err(anyhow::Error::from).and_then(|read| read);
+                let (read, stamps) = match read {
+                    Ok((mix, stamps)) => (Ok(mix), stamps),
+                    Err(err) => (Err(err), None),
+                };
                 let again = read.is_ok() && reading.stale.load(Ordering::SeqCst);
                 if !again {
                     // Before the watchers wake: done, they can see, or
@@ -646,7 +739,11 @@ impl Reading {
                 }
                 match read {
                     Ok(mix) => {
-                        reading.with_added(Some(mix));
+                        let published = reading.with_added(Some(mix));
+                        if let (Some(mix), Some(stamps)) = (published, stamps) {
+                            let db_path = reading.db_path.clone();
+                            tokio::task::spawn_blocking(move || write_snapshot(&db_path, &mix, &stamps));
+                        }
                     }
                     Err(err) => {
                         reading.log.push(format!("mix: reading the library: {err:#}"));
@@ -1756,6 +1853,42 @@ mod tests {
                              "downbeat_confidence": 0.0, "phrases": [], "sections": []}}"#,
         )
         .unwrap()
+    }
+
+    /// The first read is the database's, and asks for the snapshot to be
+    /// written; the next takes from it what the database holds at the same
+    /// time, and from the database what changed or is new.
+    #[test]
+    fn the_library_reads_its_snapshot_and_what_changed_since() {
+        let dir = std::env::temp_dir().join(format!("stelly-mix-snapshot-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let db_path = dir.join("stelly.db");
+        let conn = &mut crate::db::open_for_write(&db_path).unwrap();
+        diesel::connection::SimpleConnection::batch_execute(conn, "INSERT INTO tracks (id, title) VALUES (1, 'One'), (2, 'Two'), (3, 'Three');").unwrap();
+        let named = |path: &str| Track { path: path.into(), ..bare_track() };
+        store(conn, 1, &named("one")).unwrap();
+        store(conn, 2, &named("two")).unwrap();
+
+        let (mix, stamps) = load(&db_path).unwrap();
+        assert_eq!(mix.len(), 2);
+        let stamps = stamps.expect("no snapshot yet: one to write");
+        write_snapshot(&db_path, &mix, &stamps);
+
+        // One the database says was analysed again, one new, and one the
+        // snapshot holds at the same time: garbled in the database, so read
+        // back it can only be the snapshot's.
+        diesel::sql_query("UPDATE mix SET entry_json = 'not json' WHERE track_id = 1").execute(conn).unwrap();
+        store(conn, 2, &named("two again")).unwrap();
+        diesel::sql_query("UPDATE mix SET analysed_at = 'later' WHERE track_id = 2").execute(conn).unwrap();
+        store(conn, 3, &named("three")).unwrap();
+        let (mix, stamps) = load(&db_path).unwrap();
+        assert_eq!(mix.len(), 3);
+        assert_eq!(mix.track(1).unwrap().path, std::path::PathBuf::from("one"));
+        assert_eq!(mix.track(2).unwrap().path, std::path::PathBuf::from("two again"));
+        assert_eq!(mix.track(3).unwrap().path, std::path::PathBuf::from("three"));
+        assert!(stamps.is_none(), "two behind: not worth writing again");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
