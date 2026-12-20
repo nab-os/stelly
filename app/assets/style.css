@@ -2066,6 +2066,8 @@ button.adding:disabled {
   /* Pulled by the head as by the handle, and by the list from its top: the
      browser neither scrolls nor bounces under the finger. */
   .queue-drawer .queue-head { touch-action: none; }
+  /* Pulled up to the top, however little it holds. */
+  .queue-drawer.open[data-full] { height: 100%; max-height: 100%; }
   .queue-drawer .queue-list { overscroll-behavior-y: contain; }
   .drawer-handle {
     display: block;
