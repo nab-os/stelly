@@ -246,7 +246,11 @@ pub async fn follow_draft<S: SetStore>(store: &S, id: i64, mut progress: impl Fn
                 return Ok(status.doc);
             }
             DraftState::Cancelled => return Ok(None),
-            DraftState::Failed => anyhow::bail!("the build failed"),
+            // Why, when the server says: a library it could not read, say.
+            DraftState::Failed => match status.said {
+                Some(why) => anyhow::bail!("the build failed: {why}"),
+                None => anyhow::bail!("the build failed"),
+            },
         }
         tokio::time::sleep(DRAFT_POLL).await;
     }

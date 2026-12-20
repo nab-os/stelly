@@ -137,6 +137,7 @@ pub fn SideNav() -> Element {
 /// being made, tracks going into the space, a pipeline step, the crawl, a
 /// mix's render. Nothing while nothing is.
 fn activity_lines(
+    starting: Option<String>,
     making: Option<String>,
     building: Option<(String, f32)>,
     stage: Option<(String, Option<f64>)>,
@@ -145,6 +146,9 @@ fn activity_lines(
     render: Option<(bool, Option<String>)>,
 ) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
+    if let Some(starting) = starting {
+        lines.push((format!("Server starting: {starting}"), false));
+    }
     if let Some(making) = making {
         lines.push((making, false));
     }
@@ -194,7 +198,8 @@ fn use_activity() -> Vec<(String, bool)> {
     let adding = status.adding.len();
     let render = player.render.read().as_ref().map(|seen| (seen.behind, seen.failed.clone()));
     let building = super::prep::BUILDING.read().clone();
-    activity_lines(making, building, stage, adding, crawler.running(), render)
+    let starting = status.starting.clone();
+    activity_lines(starting, making, building, stage, adding, crawler.running(), render)
 }
 
 /// In the sidebar, above settings: the lines, each with a dot that pulses.
@@ -281,8 +286,9 @@ mod tests {
 
     #[test]
     fn activity_says_each_thing_going_once() {
-        assert!(activity_lines(None, None, None, 0, false, None).is_empty());
+        assert!(activity_lines(None, None, None, None, 0, false, None).is_empty());
         let lines = activity_lines(
+            Some("reading the mix library".into()),
             Some("Making a radio".into()),
             Some(("Saturday".into(), 0.5)),
             Some(("analyse".into(), Some(0.42))),
@@ -291,8 +297,8 @@ mod tests {
             Some((true, None)),
         );
         let words: Vec<&str> = lines.iter().map(|(line, _)| line.as_str()).collect();
-        assert_eq!(words, ["Making a radio", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
-        let failed = activity_lines(None, None, None, 0, false, Some((false, Some("no audio".into()))));
+        assert_eq!(words, ["Server starting: reading the mix library", "Making a radio", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
+        let failed = activity_lines(None, None, None, None, 0, false, Some((false, Some("no audio".into()))));
         assert_eq!(failed, vec![("The mix render stopped: no audio".to_string(), true)]);
     }
     use crate::ui::library::View;

@@ -1134,6 +1134,7 @@ impl Hub {
             adding: queue.adding.clone(),
             waiting: queue.targets.iter().cloned().collect(),
             progress: progress_of(&self.pipeline.progress),
+            starting: self.mix.not_ready().map(str::to_string),
         })
     }
 
