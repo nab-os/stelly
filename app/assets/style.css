@@ -3174,6 +3174,10 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 }
 .tile-add > * { pointer-events: auto; }
 .tile-add .in-working { padding: 4px 10px 4px 7px; border-radius: 999px; background: color-mix(in srgb, var(--bg) 85%, transparent); }
+/* A round + in the cover's corner, clear of the play in its middle. */
+.tile-add { justify-content: flex-end; }
+.tile-add .add-working { width: 34px; height: 34px; background: color-mix(in srgb, var(--bg) 80%, transparent); color: var(--text); }
+.tile-add .add-working:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 @media (hover: hover) and (pointer: fine) {
   .tile-add .add-working { opacity: 0; transition: opacity 120ms ease; }
   .tile:hover .tile-add .add-working, .tile-add .add-working:focus-visible { opacity: 1; }
@@ -3335,9 +3339,26 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .activity-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--accent); animation: sync-notice-pulse 1.4s ease-in-out infinite; }
 .activity-line.failed .activity-dot { background: var(--danger); animation: none; }
 .activity-picker { position: relative; }
-.activity-btn { width: auto; gap: 6px; padding: 0 10px; font-size: 12px; }
+.activity-btn { display: inline-flex; flex-direction: row; align-items: center; gap: 6px; padding: 5px 10px; border-radius: 999px; background: var(--row); color: var(--text); font-size: 12px; white-space: nowrap; }
 .context-menu.activity-menu { position: absolute; right: 0; top: calc(100% + 6px); z-index: 31; min-width: 240px; display: flex; flex-direction: column; gap: 6px; padding: 10px; }
 @media (prefers-reduced-motion: reduce) { .activity-dot { animation: none; } }
 
 /* A tapped tab keeps no focus ring; the keyboard's still shows. */
-.tab:focus:not(:focus-visible), .side-link:focus:not(:focus-visible) { outline: none; }
+/* WebKit counts a tap on a button as keyboard focus, so a tab tapped kept a
+   box round it: a thin line under the label instead, which lines up with
+   the lit tab it nearly always is. */
+.tab:focus-visible, .side-link:focus-visible { outline: none; box-shadow: inset 0 -2px 0 var(--accent); }
+
+
+/* The Sets list: one row of buttons of one size, on a phone too. */
+.set-item .actions .live-btn { width: auto; min-height: 0; padding: 5px 12px; font-size: 13px; border-radius: 6px; flex: none; }
+@media (max-width: 900px) {
+  .set-item .actions { flex-wrap: wrap; }
+  .set-item .actions .live-btn, .set-item .actions button { min-height: 40px; }
+}
+
+/* Settings: Playback and Generate one under the other; side by side left a
+   tall empty column under Playback's one row. */
+.settings-pair { grid-template-columns: minmax(0, 1fr); }
+/* On a phone the last tap stays "hovered": the tab bar keeps no hover box. */
+.tab:hover:not(:disabled) { background: transparent; }

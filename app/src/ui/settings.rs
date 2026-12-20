@@ -92,7 +92,14 @@ fn StatusBoard() -> Element {
         .to_string();
     let scope = me.read().as_ref().map(|device| device.scope.as_str().to_string());
     let corpus = pipeline.corpus.read().clone();
-    let (work, work_line, work_class) = pipeline_state(pipeline.running(), crawler.running(), &corpus);
+    // Not heard yet: counts the server has not sent are not zeros.
+    let known = corpus != Corpus::default();
+    let (work, work_line, work_class) = if known || pipeline.running().is_some() {
+        pipeline_state(pipeline.running(), crawler.running(), &corpus)
+    } else {
+        ("Checking".to_string(), "asking the server…".to_string(), "")
+    };
+    let count = |n: i64| if known { grouped(n) } else { "…".to_string() };
     let devices = family.devices.read().len();
     let people = family.people.read().len();
 
@@ -118,13 +125,13 @@ fn StatusBoard() -> Element {
             }
             button { class: "status-card", onclick: go("set-pipeline"),
                 span { class: "status-label", "Catalogue" }
-                span { class: "status-value", {grouped(corpus.tracks)} }
+                span { class: "status-value", {count(corpus.tracks)} }
                 span { class: "status-line", "tracks found by the crawl" }
             }
             button { class: "status-card", onclick: go("set-pipeline"),
                 span { class: "status-label", "Space" }
-                span { class: "status-value", {grouped(corpus.in_space)} }
-                span { class: "status-line", "tracks, {grouped(corpus.on_map)} on the map" }
+                span { class: "status-value", {count(corpus.in_space)} }
+                span { class: "status-line", "tracks, {count(corpus.on_map)} on the map" }
             }
             button { class: "status-card", onclick: go("set-pipeline"),
                 span { class: "status-label", "Pipeline" }

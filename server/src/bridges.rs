@@ -246,16 +246,18 @@ pub fn check_fill(ask: &MixFillRequest) -> Result<(), String> {
 /// likeness to a description in the library's own order when there is one.
 /// `NoWay` when no run gets there within the stretch allowed.
 pub fn fill(mix: &Mix, ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
-    fill_over(&library(mix), ask, like)
+    fill_over(&library(mix), ask, like, None)
 }
 
 /// `fill` over `among` alone, with the run's two ends: what a set's draft
 /// plans a stretch from, the tracks whose energy suits it there. `like`
 /// leans the run towards the tracks it rates higher, see `liked`.
-pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64], like: Option<&dyn Fn(i64) -> f64>) -> Result<MixPlan, Refused> {
+/// `sound`, measured already over a library `among` is part of, saves
+/// measuring it over `among`, most of a short plan's time.
+pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64], like: Option<&dyn Fn(i64) -> f64>, sound: Option<SoundScale>) -> Result<MixPlan, Refused> {
     let entries = subset(mix, among, &[ask.from, ask.to]);
     let like = like.map(|like| liked(&entries, like));
-    fill_over(&entries, ask, like)
+    fill_over(&entries, ask, like, sound)
 }
 
 /// A run from `from` that plays for `seconds`, over `among` alone with
@@ -263,7 +265,16 @@ pub fn fill_among(mix: &Mix, ask: &MixFillRequest, among: &[i64], like: Option<&
 /// into `avoid`: the longest there is when `among` runs out first. It ends
 /// on the first transition at or past `seconds`, as a set does.
 /// `like` leans the run towards the tracks it rates higher, see `liked`.
-pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[i64], stretch: f64, like: Option<&dyn Fn(i64) -> f64>) -> Result<MixPlan, Refused> {
+pub fn onward_among(
+    mix: &Mix,
+    from: i64,
+    among: &[i64],
+    seconds: f64,
+    avoid: &[i64],
+    stretch: f64,
+    like: Option<&dyn Fn(i64) -> f64>,
+    sound: Option<SoundScale>,
+) -> Result<MixPlan, Refused> {
     let entries = subset(mix, among, &[from]);
     let place = |id: i64| entries.iter().position(|(other, _)| *other == id);
     let first = place(from).ok_or(Refused::Unknown(from))?;
@@ -273,6 +284,7 @@ pub fn onward_among(mix: &Mix, from: i64, among: &[i64], seconds: f64, avoid: &[
         max_stretch: stretch / 100.0,
         avoid: avoid.iter().filter_map(|&id| place(id)).collect(),
         like: like.map(|like| liked(&entries, like)),
+        sound,
         ..Default::default()
     };
     let plan = set::plan(&tracks, first, &options).ok_or(Refused::NoWay)?;
@@ -300,7 +312,7 @@ fn subset<'a>(mix: &'a Mix, among: &[i64], ends: &[i64]) -> Vec<(i64, &'a Track)
     library(mix).into_iter().filter(|(id, _)| wanted.contains(id)).collect()
 }
 
-fn fill_over(entries: &[(i64, &Track)], ask: &MixFillRequest, like: Option<Vec<f64>>) -> Result<MixPlan, Refused> {
+fn fill_over(entries: &[(i64, &Track)], ask: &MixFillRequest, like: Option<Vec<f64>>, sound: Option<SoundScale>) -> Result<MixPlan, Refused> {
     let place = |id: i64| entries.iter().position(|(other, _)| *other == id).ok_or(Refused::Unknown(id));
     let (first, last) = (place(ask.from)?, place(ask.to)?);
     let tracks: Vec<&Track> = entries.iter().map(|(_, track)| *track).collect();
@@ -308,6 +320,7 @@ fn fill_over(entries: &[(i64, &Track)], ask: &MixFillRequest, like: Option<Vec<f
         max_stretch: ask.stretch / 100.0,
         like,
         avoid: ask.avoid.iter().filter_map(|&id| place(id).ok()).collect(),
+        sound,
         ..Default::default()
     };
     let plan = set::bridge(&tracks, first, last, ask.between, &options).ok_or(Refused::NoWay)?;
@@ -719,11 +732,17 @@ pub(crate) mod tests {
         // Without the tracks the whole library's run goes through.
         let whole = fill(&mix, &ask, None).unwrap();
         let among: Vec<i64> = (2..=400).filter(|id| !whole.tracks[1..4].contains(id)).collect();
-        let plan = fill_among(&mix, &ask, &among, None).unwrap();
+        let plan = fill_among(&mix, &ask, &among, None, None).unwrap();
         assert_eq!((plan.tracks[0], plan.tracks[4]), (1, 13));
         assert!(plan.tracks[1..4].iter().all(|id| among.contains(id)));
-        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None).unwrap();
+        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None, None).unwrap();
         assert!(run.seconds >= 600.0 && run.tracks[1..].iter().all(|id| among.contains(id)));
+        // A scale measured already, as a draft hands each stretch, plans the
+        // run the one measured over `among` would.
+        let entries = subset(&mix, &among, &[1]);
+        let tracks: Vec<&Track> = entries.iter().map(|(_, track)| *track).collect();
+        let given = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None, Some(SoundScale::of(&tracks))).unwrap();
+        assert_eq!(given.tracks, run.tracks);
         assert_eq!(run.ways.len(), run.tracks.len() - 1);
     }
 
@@ -732,12 +751,12 @@ pub(crate) mod tests {
         let mix = Mix::new(synthetic(400, 2));
         let ask = MixFillRequest { from: 1, to: 13, between: 3, stretch: 6.0, ..Default::default() };
         let among: Vec<i64> = (2..=400).collect();
-        let plain = fill_among(&mix, &ask, &among, None).unwrap().tracks;
+        let plain = fill_among(&mix, &ask, &among, None, None).unwrap().tracks;
         let (floor, under) = (|_: i64| LIKE_FLOOR, |_: i64| 0.0);
-        assert_eq!(fill_among(&mix, &ask, &among, Some(&floor)).unwrap().tracks, plain);
-        assert_eq!(fill_among(&mix, &ask, &among, Some(&under)).unwrap().tracks, plain, "raised to the floor: a lean, never a filter");
-        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None).unwrap().tracks;
-        assert_eq!(onward_among(&mix, 1, &among, 600.0, &[], 6.0, Some(&floor)).unwrap().tracks, run);
+        assert_eq!(fill_among(&mix, &ask, &among, Some(&floor), None).unwrap().tracks, plain);
+        assert_eq!(fill_among(&mix, &ask, &among, Some(&under), None).unwrap().tracks, plain, "raised to the floor: a lean, never a filter");
+        let run = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None, None).unwrap().tracks;
+        assert_eq!(onward_among(&mix, 1, &among, 600.0, &[], 6.0, Some(&floor), None).unwrap().tracks, run);
     }
 
     #[test]

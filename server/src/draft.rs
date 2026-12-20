@@ -183,7 +183,7 @@ pub fn bridge_in_band(
     avoid: &[i64],
 ) -> Option<MixPlan> {
     let never = AtomicBool::new(false);
-    in_band(mix, energy, pool, from, to, minutes, band, avoid, None, MINUTES_A_TRACK, &never).ok().flatten()
+    in_band(mix, energy, pool, from, to, minutes, band, avoid, None, MINUTES_A_TRACK, None, &never).ok().flatten()
 }
 
 /// `bridge_in_band`, leaning by `like` where given, `per_track` minutes a
@@ -200,6 +200,7 @@ fn in_band(
     avoid: &[i64],
     like: Option<&dyn Fn(i64) -> f64>,
     per_track: f64,
+    sound: Option<SoundScale>,
     cancel: &AtomicBool,
 ) -> Result<Option<MixPlan>, Drafted> {
     let ends = |id: i64| id == from || Some(id) == to;
@@ -215,7 +216,7 @@ fn in_band(
         .collect();
     let minutes = minutes.max(0.0);
     let Some(to) = to else {
-        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, like).ok();
+        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, like, sound).ok();
         return Ok(plan.filter(|plan| !plan.ways.is_empty()));
     };
     let target = minutes * 60.0;
@@ -225,7 +226,7 @@ fn in_band(
     let fill = |between: usize| -> Result<Option<MixPlan>, Drafted> {
         check(cancel)?;
         let ask = MixFillRequest { from, to, between, like: None, avoid: avoid.clone(), stretch: SET_STRETCH };
-        Ok(bridges::fill_among(mix, &ask, &among, like).ok())
+        Ok(bridges::fill_among(mix, &ask, &among, like, sound).ok())
     };
     // From the likeliest count, one more track while the runs arrive early
     // or one fewer while late, until one crosses the time asked for. Where
@@ -336,6 +337,7 @@ pub fn draft(
         progress,
         told: std::cell::Cell::new(None),
         scale: OnceCell::new(),
+        band_scales: Default::default(),
         rows: Vec::new(),
         ways: Vec::new(),
         lengths: Vec::new(),
@@ -443,6 +445,8 @@ struct Drafter<'a> {
     told: std::cell::Cell<Option<f32>>,
     /// The pool's sound scale, measured when first wanted.
     scale: OnceCell<SoundScale>,
+    /// See `band_sound`.
+    band_scales: std::cell::RefCell<HashMap<(i32, i32, i32, bool), SoundScale>>,
     rows: Vec<SetTrack>,
     /// The way into each row, none into the first or after a cut.
     ways: Vec<Option<MixWay>>,
@@ -513,17 +517,18 @@ impl Drafter<'_> {
         let centre = self.curve_at(centre);
         let vibe_like = |id: i64| self.lean.as_ref().map_or(bridges::LIKE_FLOOR, |lean| like_of(lean.of(id), lean.strength));
         let like: Option<&dyn Fn(i64) -> f64> = if self.lean.is_some() { Some(&vibe_like) } else { None };
-        let plan = |pool: &[i64]| {
+        let plan = |pool: &[i64], fresh: bool| {
             let band = band(self.energy, pool, centre, &self.used);
-            in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), self.cancel)
+            let sound = self.band_sound(pool, band, tempo, fresh);
+            in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), Some(sound), self.cancel)
         };
         if !self.stale.is_empty() {
             let fresh: Vec<i64> = pool.iter().copied().filter(|id| !self.stale.contains(id)).collect();
-            if let Some(found) = plan(&fresh)? {
+            if let Some(found) = plan(&fresh, true)? {
                 return Ok(Some(found));
             }
         }
-        plan(&pool)
+        plan(&pool, false)
     }
 
     /// The pool track not yet used, nor another edit of one, nearest the
@@ -567,6 +572,32 @@ impl Drafter<'_> {
     }
 
     /// The pool's sound scale.
+    /// The scale of the band's tracks at this tempo, measured the first time
+    /// that band comes up and kept for the rest of the night: each stretch
+    /// measuring its own was two thirds of a draft, and the stretches next
+    /// to each other mostly share one. Keyed to a twentieth of energy and
+    /// four beats a minute, near enough that the scale does not move, and to
+    /// whether the pool leaves out the last draft's tracks.
+    fn band_sound(&self, pool: &[i64], band: (f32, f32), tempo: Option<f64>, fresh: bool) -> SoundScale {
+        let key = (
+            (band.0 * 20.0).round() as i32,
+            (band.1 * 20.0).round() as i32,
+            tempo.map_or(-1, |bpm| (bpm / 4.0).round() as i32),
+            fresh,
+        );
+        if let Some(found) = self.band_scales.borrow().get(&key) {
+            return *found;
+        }
+        let tracks: Vec<&Track> = pool
+            .iter()
+            .filter(|&&id| (self.energy)(id).is_some_and(|e| e >= band.0 && e <= band.1))
+            .filter_map(|&id| self.mix.track(id))
+            .collect();
+        let measured = SoundScale::of(&tracks);
+        self.band_scales.borrow_mut().insert(key, measured);
+        measured
+    }
+
     fn sound(&self) -> SoundScale {
         *self.scale.get_or_init(|| {
             let tracks: Vec<&Track> = self.pool.iter().filter_map(|&id| self.mix.track(id)).collect();
@@ -1536,6 +1567,7 @@ mod tests {
             progress: &|_| {},
             told: std::cell::Cell::new(None),
             scale: OnceCell::new(),
+        band_scales: Default::default(),
             rows: Vec::new(),
             ways: Vec::new(),
             lengths: Vec::new(),

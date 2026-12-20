@@ -41,6 +41,9 @@
   // second for up to five, then `then()`; nothing while `still()` is false.
   // WebKitGTK knows a stream's length, and so where it can seek, a moment
   // after its metadata, and a seek before then lands on 0.
+  // Seconds into a stream below which a start plays from its top instead
+  // of seeking there.
+  const NEAR_THE_TOP = 2;
   function seekSoon(element, there, still, then) {
     const until = performance.now() + 5000;
     const settle = () => {
@@ -63,11 +66,15 @@
     const swap = ++swaps;
     const asked = performance.now();
     audio.src = url;
+    // A start a moment in is the session's clock running while the URL was
+    // signed, not a place to seek to: played from the top at once. Waiting
+    // to seek there held every first play up by seekSoon's five seconds.
+    const fromTop = !(start >= NEAR_THE_TOP);
     // Set even when it is 0: a previous track's position survives a src swap
     // in some webviews.
-    audio.currentTime = start || 0;
+    audio.currentTime = fromTop ? 0 : start;
     const loaded = () => dioxus.send({ type: "loaded" });
-    if (!(start > 0)) {
+    if (fromTop) {
       if (autoplay) audio.play().then(loaded, loaded);
       else setTimeout(loaded, 0);
       return;

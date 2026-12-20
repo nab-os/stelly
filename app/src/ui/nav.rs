@@ -138,6 +138,7 @@ pub fn SideNav() -> Element {
 /// mix's render. Nothing while nothing is.
 fn activity_lines(
     making: Option<String>,
+    building: Option<(String, f32)>,
     stage: Option<(String, Option<f64>)>,
     adding: usize,
     crawling: bool,
@@ -146,6 +147,9 @@ fn activity_lines(
     let mut lines = Vec::new();
     if let Some(making) = making {
         lines.push((making, false));
+    }
+    if let Some((set, done)) = building {
+        lines.push((format!("Building {set} {:.0}%", done * 100.0), false));
     }
     if adding > 0 {
         lines.push((if adding == 1 { "1 going into your space".to_string() } else { format!("{adding} going into your space") }, false));
@@ -189,7 +193,8 @@ fn use_activity() -> Vec<(String, bool)> {
     let stage = status.running.map(|stage| (stage.label().to_string(), status.progress.as_ref().map(|p| p.fraction())));
     let adding = status.adding.len();
     let render = player.render.read().as_ref().map(|seen| (seen.behind, seen.failed.clone()));
-    activity_lines(making, stage, adding, crawler.running(), render)
+    let building = super::prep::BUILDING.read().clone();
+    activity_lines(making, building, stage, adding, crawler.running(), render)
 }
 
 /// In the sidebar, above settings: the lines, each with a dot that pulses.
@@ -224,11 +229,11 @@ pub fn ActivityButton() -> Element {
     rsx! {
         div { class: "activity-picker phone-only",
             button {
-                class: "icon-btn activity-btn",
-                "aria-label": "{count} things going",
+                class: "activity-btn",
+                title: "what is running",
                 onclick: move |_| open.set(!open()),
                 span { class: "activity-dot" }
-                "{count}"
+                "{count} running"
             }
             if open() {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
@@ -276,17 +281,18 @@ mod tests {
 
     #[test]
     fn activity_says_each_thing_going_once() {
-        assert!(activity_lines(None, None, 0, false, None).is_empty());
+        assert!(activity_lines(None, None, None, 0, false, None).is_empty());
         let lines = activity_lines(
             Some("Making a radio".into()),
+            Some(("Saturday".into(), 0.5)),
             Some(("analyse".into(), Some(0.42))),
             2,
             true,
             Some((true, None)),
         );
         let words: Vec<&str> = lines.iter().map(|(line, _)| line.as_str()).collect();
-        assert_eq!(words, ["Making a radio", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
-        let failed = activity_lines(None, None, 0, false, Some((false, Some("no audio".into()))));
+        assert_eq!(words, ["Making a radio", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
+        let failed = activity_lines(None, None, None, 0, false, Some((false, Some("no audio".into()))));
         assert_eq!(failed, vec![("The mix render stopped: no audio".to_string(), true)]);
     }
     use crate::ui::library::View;

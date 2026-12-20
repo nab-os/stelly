@@ -253,12 +253,15 @@ pub fn PipelineControls() -> Element {
         Stage::BuildSpace => corpus.buildable != corpus.in_space,
         Stage::Layout => corpus.in_space > corpus.on_map,
     };
+    // Nothing heard from the server about the corpus yet: its counts are not
+    // zeros, they are not known, and no step is done or due on them.
+    let known = corpus != crate::api::Corpus::default();
     let state = |stage: Stage| {
         if running == Some(stage) || (stage == Stage::Crawl && crawling) {
             StepState::Running
         } else if queued.contains(&stage) {
             StepState::Queued
-        } else if stage == Stage::Crawl || offline {
+        } else if stage == Stage::Crawl || offline || !known {
             StepState::Idle
         } else if needs(stage) {
             StepState::Needed
@@ -266,9 +269,12 @@ pub fn PipelineControls() -> Element {
             StepState::Done
         }
     };
-    let up_to_date = !busy && !offline && Stage::ALL.iter().all(|stage| !needs(*stage));
+    let up_to_date = known && !busy && !offline && Stage::ALL.iter().all(|stage| !needs(*stage));
 
     let figure = |stage: Stage| -> (String, Option<String>) {
+        if !known {
+            return ("counting…".to_string(), None);
+        }
         match stage {
             Stage::Crawl => (
                 format!("{} tracks found", corpus.tracks),
