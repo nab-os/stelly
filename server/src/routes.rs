@@ -25,7 +25,7 @@ use stelly_core::session::{Command, Session};
 use stelly_core::sets::{SetDoc, SetEdit};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
 use serde::Deserialize;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::convert::Infallible;
 use std::time::{Duration, Instant};
 use tokio_stream::wrappers::ReceiverStream;
@@ -1661,14 +1661,14 @@ async fn start_draft(
         id,
         None,
         move |cancel, progress| {
-            let (mix, space, energies, closeness) = handle
+            let (mix, space, energies, closeness, sourced) = handle
                 .block_on(draft_inputs(&job_state, &doc))
                 .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
             if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
                 job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
             }
             let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), cancel, progress)
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), &sourced, cancel, progress)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;
@@ -1682,10 +1682,12 @@ async fn start_draft(
 /// What a draft of `doc` works from: the mix library, the space's tracks,
 /// the energy of every track it may pick or holds, and how close each sounds
 /// to the set's vibe when the vibe counts and the server can hear it.
-async fn draft_inputs(
-    state: &AppState,
-    doc: &SetDoc,
-) -> anyhow::Result<(std::sync::Arc<stelly_mix::mix::Mix>, Vec<i64>, HashMap<i64, f32>, Option<HashMap<i64, f32>>)> {
+/// What a draft works from: the mix library, the space's tracks it may pick
+/// from, their energies, their closeness to the vibe, and the tracks of the
+/// set's artists and albums.
+type DraftInputs = (std::sync::Arc<stelly_mix::mix::Mix>, Vec<i64>, HashMap<i64, f32>, Option<HashMap<i64, f32>>, Vec<(u8, Vec<i64>)>);
+
+async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInputs> {
     let mix = state.hub.mix().clone().mix().await?;
     // The energy of what the draft may pick from, as a wave reads it: the
     // space's tracks, the account's blocked artists already out, and the
@@ -1698,18 +1700,27 @@ async fn draft_inputs(
         Some(vibe) => state.hub.vibe_direction(&vibe.words).await,
         None => None,
     };
+    // Tracks known to be sung, when the set skips them: never Stelly's pick,
+    // though one the DJ put in stays.
+    let sung = if doc.no_lyrics { state.hub.sung().await? } else { HashSet::new() };
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
-    let (space, energies, closeness) = on_space(state, move |space| {
-        let space_ids = space.derived()?.index.ids.clone();
+    let sources = doc.sources.clone();
+    let (space, energies, closeness, sourced) = on_space(state, move |space| {
+        let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id)).collect();
+        let mut sourced = space.source_tracks(&sources)?;
+        for (_, ids) in &mut sourced {
+            ids.retain(|id| !sung.contains(id));
+        }
         asked.extend(space_ids.iter().copied());
+        asked.extend(sourced.iter().flat_map(|(_, ids)| ids.iter().copied()));
         let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
         let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
-        Some((space_ids, energies, closeness))
+        Some((space_ids, energies, closeness, sourced))
     })
     .await
     .map_err(|err| anyhow::anyhow!("{}", err.message()))?;
-    Ok((mix, space, energies, closeness))
+    Ok((mix, space, energies, closeness, sourced))
 }
 
 /// The most tracks one ask of a set's vibe may name.

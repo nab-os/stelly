@@ -320,6 +320,32 @@ impl SpaceService {
         Some(catalog.visible().map(|i| catalog.get(i)).filter(|track| track.artist_id == artist).cloned().collect())
     }
 
+    /// The tracks of each of a set's artists and albums in the space, the
+    /// hidden ones left out, with how many the set takes of each.
+    pub fn source_tracks(&self, sources: &[stelly_core::sets::Source]) -> Option<Vec<(u8, Vec<i64>)>> {
+        use stelly_core::sets::SourceKind;
+        let loaded = self.loaded()?;
+        let catalog = loaded.engine.catalog();
+        Some(
+            sources
+                .iter()
+                .map(|source| {
+                    let artist = source.id.parse::<i64>().ok();
+                    let ids = catalog
+                        .visible()
+                        .map(|i| catalog.get(i))
+                        .filter(|track| match source.kind {
+                            SourceKind::Artist => Some(track.artist_id) == artist,
+                            SourceKind::Album => track.album_id == source.id,
+                        })
+                        .map(|track| track.track_id)
+                        .collect();
+                    (source.count, ids)
+                })
+                .collect(),
+        )
+    }
+
     /// Which of the space's tracks `history` likes, directly or through an
     /// album, and which it has heard. Hidden ones left out. Not through a
     /// liked artist: the crawl grows the space out of those, so they would

@@ -305,6 +305,7 @@ pub fn draft(
     space: &[i64],
     doc: &SetDoc,
     vibe: Option<&HashMap<i64, f32>>,
+    sources: &[(u8, Vec<i64>)],
     cancel: &AtomicBool,
     progress: &dyn Fn(f32),
 ) -> Result<SetDoc, Drafted> {
@@ -315,10 +316,17 @@ pub fn draft(
     let mut pieces = kept(doc, &loose);
     let used: HashSet<i64> = pieces.iter().flat_map(|piece| piece.rows.iter().map(|row| row.id)).collect();
     let stale: HashSet<i64> = doc.tracks.iter().filter(|row| row.open && !row.mine && !used.contains(&row.id)).map(|row| row.id).collect();
+    // A few of each artist's and album's asked for: placed as the loose crate
+    // tracks are, but Stelly's picks, chosen again on each build.
+    let taken: HashSet<i64> = used.iter().chain(&loose).copied().collect();
+    let sourced = source_picks(mix, energy, curve, &taken, sources);
+    // The rest of theirs stays out, so the set takes as many as asked: else
+    // the bridges, near what was placed, bring in more of the same artist.
+    let theirs: HashSet<i64> = sources.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
     let pool: Vec<i64> = if doc.crate_only {
-        loose.iter().copied().filter(|id| !used.contains(id)).collect()
+        loose.iter().chain(&sourced).copied().filter(|id| !used.contains(id)).collect()
     } else {
-        space.iter().copied().filter(|id| !used.contains(id) && !loose.contains(id)).collect()
+        space.iter().copied().filter(|id| !used.contains(id) && !loose.contains(id) && !theirs.contains(id)).collect()
     };
     let strength = doc.vibe.as_ref().map_or(0.0, |vibe| vibe.strength);
     let lean = vibe
@@ -347,7 +355,7 @@ pub fn draft(
     };
     check(cancel)?;
     if !doc.crate_only {
-        let unplaced: Vec<i64> = loose.iter().copied().filter(|id| !drafter.used.contains(id)).collect();
+        let unplaced: Vec<i64> = loose.iter().chain(&sourced).copied().filter(|id| !drafter.used.contains(id)).collect();
         for (track, at) in drafter.spots(&unplaced, &pieces)? {
             drafter.used.insert(track);
             pieces.push(Piece { rows: vec![drafter.row(track)], ways: vec![None], at });
@@ -378,6 +386,45 @@ pub fn draft(
     let minutes = drafter.minutes;
     drafter.stretch(None, minutes)?;
     Ok(drafter.into_doc(doc))
+}
+
+/// Of each source, `count` of its tracks a run can be made of, spread over
+/// the night: the night cut in `count` stretches, the one nearest in energy
+/// to the middle of each, each another song, and none of `taken`. A source
+/// with too few gives what it has.
+pub fn source_picks(
+    mix: &Mix,
+    energy: &dyn Fn(i64) -> Option<f32>,
+    curve: &stelly_core::sets::Curve,
+    taken: &HashSet<i64>,
+    sources: &[(u8, Vec<i64>)],
+) -> Vec<i64> {
+    let mut picked: Vec<i64> = Vec::new();
+    for (count, ids) in sources {
+        let candidates: Vec<(f32, i64)> = ids
+            .iter()
+            .copied()
+            .filter(|id| !taken.contains(id))
+            .filter(|&id| mix.track(id).is_some_and(|track| set::steady(track) && track.bpm().is_some()))
+            .filter_map(|id| Some((energy(id)?, id)))
+            .collect();
+        for stretch in 0..*count {
+            let aim = curve.at((f32::from(stretch) + 0.5) / f32::from(*count));
+            let best = candidates
+                .iter()
+                .filter(|(_, id)| !picked.contains(id))
+                .filter(|(_, id)| {
+                    let Some(track) = mix.track(*id) else { return false };
+                    !picked.iter().filter_map(|&other| mix.track(other)).any(|other| same_song(track, other) || same_recording(track, other))
+                })
+                .min_by(|a, b| (a.0 - aim).abs().total_cmp(&(b.0 - aim).abs()).then(a.1.cmp(&b.1)));
+            match best {
+                Some(&(_, id)) => picked.push(id),
+                None => break,
+            }
+        }
+    }
+    picked
 }
 
 /// What the draft keeps of `doc`, in the order of the times they are asked
@@ -1108,7 +1155,7 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
-        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
         let close = |out: &SetDoc| out.tracks.iter().map(|row| closeness[&row.id]).sum::<f32>() / out.tracks.len() as f32;
         assert!(close(&leaned) > close(&plain), "{} against {}", close(&leaned), close(&plain));
         for row in &leaned.tracks {
@@ -1133,7 +1180,7 @@ mod tests {
             let picked: HashSet<i64> = plain.tracks.iter().map(|row| row.id).collect();
             let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if picked.contains(&id) { 0.0 } else { 1.0 })).collect();
             doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
-            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
             assert!(vibed.tracks.iter().any(|row| !picked.contains(&row.id)), "{shape:?}: the vibe leans at all");
             assert!(cuts(&vibed) <= cuts(&plain) + 1, "{shape:?}: {} cuts against {}", cuts(&vibed), cuts(&plain));
             assert!(mean(&vibed) >= mean(&plain) - 0.03, "{shape:?}: mean way {:.3} against {:.3}", mean(&vibed), mean(&plain));
@@ -1147,16 +1194,16 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 0.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, (id % 5) as f32 / 4.0)).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
         // A space with no CLAP vectors leans nothing either, at any strength.
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
-        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &[], &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
         // Nor one every track is as close to: at full strength the leans
         // and the planner's like, the same for all, reorder nothing.
         let even: HashMap<i64, f32> = ids.iter().map(|&id| (id, 0.5)).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&even), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&even), &[], &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((out.tracks, out.plan.ways), (plain.tracks, plain.plan.ways));
     }
 
@@ -1174,7 +1221,7 @@ mod tests {
         doc.lengths = vec![Some(300.0); 2];
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id == locked || id == mine { 0.0 } else { 1.0 })).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
         let at = |id: i64| out.tracks.iter().position(|row| row.id == id).unwrap();
         assert!(at(locked) < at(mine));
         assert_eq!((&out.tracks[at(locked)], &out.tracks[at(mine)]), (&doc.tracks[0], &doc.tracks[1]));
@@ -1189,7 +1236,7 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(out.tracks, plain.tracks);
         assert_eq!(vibe_said(&doc, None), None, "nothing to lean: nothing missed");
     }
@@ -1216,7 +1263,7 @@ mod tests {
     }
 
     fn drafted(mix: &Mix, space: &[i64], doc: &SetDoc) -> SetDoc {
-        draft(mix, &energy, space, doc, None, &AtomicBool::new(false), &|_| {}).unwrap()
+        draft(mix, &energy, space, doc, None, &[], &AtomicBool::new(false), &|_| {}).unwrap()
     }
 
     /// The way into row `row`, if any.
@@ -1510,7 +1557,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let started = std::time::Instant::now();
-            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, &cancel, &|_| {}));
+            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, &[], &cancel, &|_| {}));
             std::thread::sleep(std::time::Duration::from_secs(2));
             let asked = std::time::Instant::now();
             cancel.store(true, Ordering::Relaxed);
@@ -1935,7 +1982,7 @@ mod tests {
     fn progress_moves_on_chunk_by_chunk() {
         let (mix, ids) = library(400);
         let heard = std::cell::RefCell::new(Vec::new());
-        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
+        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, &[], &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
         let heard = heard.into_inner();
         assert!(heard.len() >= 4, "{heard:?}");
         assert!(heard.windows(2).all(|pair| pair[0] <= pair[1]), "{heard:?}");
@@ -1943,13 +1990,29 @@ mod tests {
         assert!(*heard.last().unwrap() > 0.5, "{heard:?}");
     }
 
+    /// Of an artist's tracks, the draft takes as many as the set asks and no
+    /// more, and none from a source it can't use.
+    #[test]
+    fn a_few_of_a_sources_tracks_go_in() {
+        let (mix, ids) = library(400);
+        let (artist, rest) = ids.split_at(12);
+        let doc = set(60, Shape::Steady);
+        let sources = vec![(2u8, artist.to_vec())];
+        let out = draft(&mix, &energy, rest, &doc, None, &sources, &AtomicBool::new(false), &|_| {}).unwrap();
+        let taken = out.tracks.iter().filter(|row| artist.contains(&row.id)).count();
+        assert_eq!(taken, 2, "{:?}", out.tracks.iter().map(|row| row.id).collect::<Vec<_>>());
+        let picks = source_picks(&mix, &energy, doc.curve.as_ref().unwrap(), &HashSet::new(), &[(3, artist.to_vec()), (5, vec![])]);
+        assert_eq!(picks.len(), 3);
+        assert!(picks.iter().all(|id| artist.contains(id)));
+    }
+
     #[test]
     fn a_cancelled_draft_returns_cancelled() {
         let (mix, ids) = library(100);
         let doc = set(30, Shape::Steady);
-        assert_eq!(draft(&mix, &energy, &ids, &doc, None, &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
+        assert_eq!(draft(&mix, &energy, &ids, &doc, None, &[], &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
         // A set with no slot has nothing to draft towards.
         let unslotted = SetDoc { slot: None, ..doc };
-        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, &AtomicBool::new(false), &|_| {}), Ok(unslotted));
+        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, &[], &AtomicBool::new(false), &|_| {}), Ok(unslotted));
     }
 }

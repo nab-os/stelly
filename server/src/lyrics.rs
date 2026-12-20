@@ -336,6 +336,19 @@ pub fn languages(conn: &mut SqliteConnection) -> Result<HashMap<i64, String>> {
     Ok(rows.into_iter().filter_map(|r| Some((r.track_id, r.language?))).collect())
 }
 
+/// Every track known to have lyrics, however surely its language was told:
+/// what a set asked to skip them leaves out.
+pub fn sung(db_path: &Path) -> Result<std::collections::HashSet<i64>> {
+    #[derive(QueryableByName)]
+    struct Id {
+        #[diesel(sql_type = BigInt)]
+        track_id: i64,
+    }
+    let mut conn = db::open_for_write(db_path)?;
+    let rows: Vec<Id> = diesel::sql_query("SELECT track_id FROM lyrics WHERE status = 'lyrics'").load(&mut conn)?;
+    Ok(rows.into_iter().map(|row| row.track_id).collect())
+}
+
 // ------------------------------------------------------------------ import
 
 /// What `import` did.

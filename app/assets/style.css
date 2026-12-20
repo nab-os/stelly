@@ -2459,6 +2459,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-where { font-size: 11px; }
 .prep-crate-where.risky { color: var(--danger); }
 .prep-crate-only { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
+.prep-sources-head { margin: 12px 0 4px; }
+.prep-sources { list-style: none; margin: 0; padding: 0; }
+.prep-source { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.prep-source > .ellipsis { flex: 1; min-width: 0; }
+.prep-source-count { display: flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
+.prep-source-count span { min-width: 1.5em; text-align: center; }
+.brief-lyrics { margin-top: 14px; font-size: 13px; }
 .prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
 .prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
 .prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 420px; }

@@ -1031,6 +1031,9 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                             },
                             {icons::heart(liked)}
                         }
+                        if held != Held::None {
+                            super::working::AddSourceToWorking { kind: stelly_core::sets::SourceKind::Album, id: album.id.clone(), name: album.title.clone() }
+                        }
                         AddOrBadge {
                             held,
                             target: Target::Album(album.id.clone()),
@@ -1322,6 +1325,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                                 },
                                 "Artist radio"
                             }
+                            super::working::AddSourceToWorking { kind: stelly_core::sets::SourceKind::Artist, id: artist.id.to_string(), name: artist.name.clone() }
                         }
                         if *blocklist.editable.read() {
                             button {
