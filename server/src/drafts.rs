@@ -95,6 +95,11 @@ impl Drafts {
                     }
                 },
                 Ok(Err(Drafted::Cancelled)) => (State::Cancelled, None),
+                Ok(Err(Drafted::Failed(why))) => {
+                    eprintln!("drafting set {set}: {why}");
+                    drafts.say(user, set, id, why);
+                    (State::Failed, None)
+                }
                 Err(err) => {
                     eprintln!("drafting set {set}: {err}");
                     (State::Failed, None)
@@ -103,6 +108,15 @@ impl Drafts {
             drafts.finish(user, set, id, state, doc);
         });
         id
+    }
+
+    /// What job `id` could not follow, or why it failed, told with its
+    /// status from now: known only once it has read what it works from.
+    pub fn say(&self, user: i64, set: i64, id: u64, said: String) {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(job) = jobs.get_mut(&(user, set)).filter(|job| job.id == id) {
+            job.said = Some(said);
+        }
     }
 
     /// Job `id` is over, unless it was stopped or replaced meanwhile.
@@ -280,6 +294,16 @@ mod tests {
         assert_eq!(serde_json::to_value(&done).unwrap()["said"], "vibe not available on this server");
         drafts.start(1, 6, None, |_, _| Ok(doc(2)), saves);
         assert!(serde_json::to_value(settled(&drafts, 6).await).unwrap().get("said").is_none());
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_draft_that_cannot_read_its_inputs_fails_and_says_why() {
+        // The inputs are read in the job, so the ask is answered at once; a
+        // read that fails ends the job as failed, saying what failed.
+        let drafts = Arc::new(Drafts::default());
+        drafts.start(1, 7, None, |_, _| Err(crate::draft::Drafted::Failed("reading the mix library: gone".into())), saves);
+        let done = settled(&drafts, 7).await;
+        assert_eq!((done.state, done.said.as_deref()), (State::Failed, Some("reading the mix library: gone")));
     }
 
     #[tokio::test(flavor = "multi_thread")]

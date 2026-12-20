@@ -148,6 +148,8 @@ pub fn vibe_said(doc: &SetDoc, closeness: Option<&HashMap<i64, f32>>) -> Option<
 pub enum Drafted {
     /// A newer edit cancelled it.
     Cancelled,
+    /// What it needs could not be had: the mix library, the space.
+    Failed(String),
 }
 
 fn check(cancel: &AtomicBool) -> Result<(), Drafted> {

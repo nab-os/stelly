@@ -1648,8 +1648,45 @@ async fn start_draft(
     if doc.slot.is_none() || doc.curve.is_none() {
         return Err(Failure::unprocessable("give the set a slot to draft"));
     }
-    let service = state.hub.mix().clone();
-    let mix = service.mix().await?;
+    // Answered at once: what the draft works from, the mix library above all,
+    // is read in the job itself. Read here, a first draft after a restart
+    // waited minutes for it, past what any client waits for an answer.
+    let (user, revision, hub) = (device.user_id, request.revision, state.hub.clone());
+    let handle = tokio::runtime::Handle::current();
+    let (job_state, save_state) = (state.clone(), state.clone());
+    let job_id = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let this_job = job_id.clone();
+    let job = state.drafts.start(
+        user,
+        id,
+        None,
+        move |cancel, progress| {
+            let (mix, space, energies, closeness) = handle
+                .block_on(draft_inputs(&job_state, &doc))
+                .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
+            if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
+                job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
+            }
+            let energy = |track: i64| energies.get(&track).copied();
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), cancel, progress)
+        },
+        move |drafted| async move {
+            let planner = planning(&save_state, false).await;
+            hub.save_set(user, drafted, revision, planner).await
+        },
+    );
+    job_id.store(job, std::sync::atomic::Ordering::Relaxed);
+    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
+}
+
+/// What a draft of `doc` works from: the mix library, the space's tracks,
+/// the energy of every track it may pick or holds, and how close each sounds
+/// to the set's vibe when the vibe counts and the server can hear it.
+async fn draft_inputs(
+    state: &AppState,
+    doc: &SetDoc,
+) -> anyhow::Result<(std::sync::Arc<stelly_mix::mix::Mix>, Vec<i64>, HashMap<i64, f32>, Option<HashMap<i64, f32>>)> {
+    let mix = state.hub.mix().clone().mix().await?;
     // The energy of what the draft may pick from, as a wave reads it: the
     // space's tracks, the account's blocked artists already out, and the
     // set's own.
@@ -1663,28 +1700,16 @@ async fn start_draft(
     };
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
-    let (space, energies, closeness) = on_space(&state, move |space| {
+    let (space, energies, closeness) = on_space(state, move |space| {
         let space_ids = space.derived()?.index.ids.clone();
         asked.extend(space_ids.iter().copied());
         let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
         let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
         Some((space_ids, energies, closeness))
     })
-    .await?;
-    let said = crate::draft::vibe_said(&doc, closeness.as_ref()).map(str::to_string);
-    let (user, revision, hub) = (device.user_id, request.revision, state.hub.clone());
-    let planner = planning(&state, false).await;
-    let job = state.drafts.start(
-        user,
-        id,
-        said,
-        move |cancel, progress| {
-            let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), cancel, progress)
-        },
-        move |drafted| async move { hub.save_set(user, drafted, revision, planner).await },
-    );
-    Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
+    .await
+    .map_err(|err| anyhow::anyhow!("{}", err.message()))?;
+    Ok((mix, space, energies, closeness))
 }
 
 /// The most tracks one ask of a set's vibe may name.
