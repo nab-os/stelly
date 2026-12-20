@@ -185,7 +185,7 @@ pub fn bridge_in_band(
     avoid: &[i64],
 ) -> Option<MixPlan> {
     let never = AtomicBool::new(false);
-    in_band(mix, energy, pool, from, to, minutes, band, avoid, None, MINUTES_A_TRACK, None, &never).ok().flatten()
+    in_band(mix, energy, pool, from, to, minutes, band, avoid, None, MINUTES_A_TRACK, None, None, &never).ok().flatten()
 }
 
 /// `bridge_in_band`, leaning by `like` where given, `per_track` minutes a
@@ -203,6 +203,7 @@ fn in_band(
     like: Option<&dyn Fn(i64) -> f64>,
     per_track: f64,
     sound: Option<SoundScale>,
+    tempo: Option<f64>,
     cancel: &AtomicBool,
 ) -> Result<Option<MixPlan>, Drafted> {
     let ends = |id: i64| id == from || Some(id) == to;
@@ -218,7 +219,7 @@ fn in_band(
         .collect();
     let minutes = minutes.max(0.0);
     let Some(to) = to else {
-        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, like, sound).ok();
+        let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, like, sound, tempo).ok();
         return Ok(plan.filter(|plan| !plan.ways.is_empty()));
     };
     // A run keeps to one tempo: one into a track outside its reach is never
@@ -226,7 +227,7 @@ fn in_band(
     // build's searches were these, towards an artist's or album's tracks
     // at a tempo of their own.
     let bpm = |id: i64| mix.track(id).and_then(|track| track.bpm());
-    if bpm(from).zip(bpm(to)).is_some_and(|(from, to)| !reaches(from, to)) {
+    if tempo.or_else(|| bpm(from)).zip(bpm(to)).is_some_and(|(run, to)| !reaches(run, to)) {
         return Ok(None);
     }
     let target = minutes * 60.0;
@@ -236,7 +237,7 @@ fn in_band(
     let fill = |between: usize| -> Result<Option<MixPlan>, Drafted> {
         check(cancel)?;
         let ask = MixFillRequest { from, to, between, like: None, avoid: avoid.clone(), stretch: SET_STRETCH };
-        Ok(bridges::fill_among(mix, &ask, &among, like, sound).ok())
+        Ok(bridges::fill_among(mix, &ask, &among, like, sound, tempo).ok())
     };
     // From the likeliest count, one more track while the runs arrive early
     // or one fewer while late, until one crosses the time asked for. Where
@@ -583,7 +584,7 @@ impl Drafter<'_> {
         let plan = |pool: &[i64], fresh: bool| {
             let band = band(self.energy, pool, centre, &self.used);
             let sound = self.band_sound(pool, band, tempo, fresh);
-            in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), Some(sound), self.cancel)
+            in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), Some(sound), tempo, self.cancel)
         };
         if !self.stale.is_empty() {
             let fresh: Vec<i64> = pool.iter().copied().filter(|id| !self.stale.contains(id)).collect();
@@ -666,6 +667,12 @@ impl Drafter<'_> {
             let tracks: Vec<&Track> = self.pool.iter().filter_map(|&id| self.mix.track(id)).collect();
             SoundScale::of(&tracks)
         })
+    }
+
+    /// The tempo the run the last row is in plays at, its first row's: every
+    /// track of a run is rendered at it.
+    fn run_tempo(&self) -> Option<f64> {
+        self.run_first().and_then(|first| self.tempo_of(first))
     }
 
     /// The first row of the run the last row is in, back while a way leads
@@ -853,7 +860,7 @@ impl Drafter<'_> {
     /// `until`, or nothing mixes on: with the crate alone the set then stops
     /// short, else it cuts to the pool track nearest the curve and goes on.
     fn stretch(&mut self, to: Option<i64>, until: f64) -> Result<Option<MixWay>, Drafted> {
-        let mut tempo = self.rows.last().and_then(|row| self.tempo_of(row.id));
+        let mut tempo = self.run_tempo();
         let toward = to.and_then(|to| self.tempo_of(to));
         loop {
             self.check()?;
@@ -875,7 +882,7 @@ impl Drafter<'_> {
                         self.take(plan, false);
                     }
                     None if self.crate_only => return Ok(None),
-                    None if self.restart(now, None) => tempo = self.rows.last().and_then(|row| self.tempo_of(row.id)),
+                    None if self.restart(now, None) => tempo = self.run_tempo(),
                     None => return Ok(None),
                 }
                 continue;
@@ -886,7 +893,7 @@ impl Drafter<'_> {
                         self.take(plan, false);
                     }
                     // With the crate alone the stretch is one cut, never padded.
-                    None if !self.crate_only && self.restart(now, toward) => tempo = self.rows.last().and_then(|row| self.tempo_of(row.id)),
+                    None if !self.crate_only && self.restart(now, toward) => tempo = self.run_tempo(),
                     None => return Ok(None),
                 }
                 continue;
@@ -927,7 +934,7 @@ impl Drafter<'_> {
                 if self.crate_only || !self.restart(now, toward) {
                     return Ok(None);
                 }
-                tempo = self.rows.last().and_then(|row| self.tempo_of(row.id));
+                tempo = self.run_tempo();
             }
         }
     }
@@ -1383,6 +1390,39 @@ mod tests {
         let starts = starts(&out);
         let before = out.lengths[row - 1].unwrap();
         assert!((starts[row] - 30.0 * 60.0).abs() <= before, "{} s against {before} s", starts[row]);
+    }
+
+    /// A run is rendered at its first track's tempo: every track in it, and
+    /// in each piece the seams cut it in, plays within the stretch allowed
+    /// of that tempo, kept tracks at other tempos too.
+    #[test]
+    fn every_track_plays_within_the_stretch_of_its_run() {
+        let (mix, ids) = library(400);
+        let bpm = |id: i64| mix.track(id).and_then(|track| track.bpm()).unwrap();
+        for shape in [Shape::Steady, Shape::WarmUpPeakClose] {
+            let mut doc = set(90, shape);
+            // Anchors and loose crate tracks spread over the library's tempi.
+            let mut by_tempo: Vec<i64> = ids.clone();
+            by_tempo.sort_by(|a, b| bpm(*a).total_cmp(&bpm(*b)));
+            let pick = |k: usize| by_tempo[k * (by_tempo.len() - 1) / 5];
+            doc.crate_tracks = vec![
+                CrateEntry { track: pick(1), anchor: Some(25) },
+                CrateEntry { track: pick(4), anchor: Some(60) },
+                CrateEntry { track: pick(2), anchor: None },
+                CrateEntry { track: pick(5), anchor: None },
+            ];
+            let out = drafted(&mix, &ids, &doc);
+            let mut first = out.tracks[0].id;
+            for row in 1..out.tracks.len() {
+                let id = out.tracks[row].id;
+                if way_into(&out, row).is_none() || out.seams.contains(&row) {
+                    first = id;
+                    continue;
+                }
+                let off = (fold(bpm(id) / bpm(first)) - 1.0).abs();
+                assert!(off <= SET_STRETCH / 100.0 + 1e-9, "{shape:?}: row {row} at {:.1} in a run at {:.1}, {:.1}% off", bpm(id), bpm(first), off * 100.0);
+            }
+        }
     }
 
     #[test]
