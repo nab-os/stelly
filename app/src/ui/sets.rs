@@ -706,14 +706,21 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                 Some(Asking::Rename(name)) => rsx! {
                     div { class: "actions",
                         input {
-                            class: "search",
+                            class: "search rename-input",
                             value: "{name}",
                             autofocus: true,
                             placeholder: "its name",
+                            // Opened with the name selected, so typing
+                            // replaces it rather than going in front of it.
+                            onmounted: move |_| {
+                                document::eval("const input = document.querySelector('.rename-input'); if (input) { input.focus(); input.select(); }");
+                            },
                             oninput: move |event| asking.set(Some(Asking::Rename(event.value()))),
                             onkeydown: move |event: KeyboardEvent| match event.key() {
                                 Key::Enter => {
-                                    if let Some(Asking::Rename(name)) = asking.peek().clone() {
+                                    // Taken before, so the read has ended when renaming clears it.
+                                    let asked = asking.peek().clone();
+                                    if let Some(Asking::Rename(name)) = asked {
                                         do_rename(name);
                                     }
                                 }
@@ -725,7 +732,9 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                             class: "chip",
                             disabled: name.trim().is_empty(),
                             onclick: move |_| {
-                                if let Some(Asking::Rename(name)) = asking.peek().clone() {
+                                // Taken before, so the read has ended when renaming clears it.
+                                let asked = asking.peek().clone();
+                                if let Some(Asking::Rename(name)) = asked {
                                     do_rename(name);
                                 }
                             },

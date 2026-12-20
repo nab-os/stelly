@@ -480,7 +480,9 @@ fn SavedMixPage(opened: Opened) -> Element {
                             oninput: move |event| asking.set(Some(Asking::Rename(event.value()))),
                             onkeydown: move |event: KeyboardEvent| {
                                 if event.key() == Key::Enter {
-                                    if let Some(Asking::Rename(to)) = asking.peek().clone() {
+                                    // Taken before, so the read has ended when renaming clears it.
+                                    let asked = asking.peek().clone();
+                                    if let Some(Asking::Rename(to)) = asked {
                                         rename(to);
                                     }
                                 } else if event.key() == Key::Escape {
