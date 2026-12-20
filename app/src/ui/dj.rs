@@ -61,6 +61,9 @@ const UNDONE_SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
 /// so it is shut to show the view; beside it on a wide screen, it stays.
 pub fn open_dj(library: Library, player: Player) {
     *AIM.write() = None;
+    // Live, not Prep, whichever the screen showed last: every way here is
+    // a way to what plays, the queue's above all.
+    *TAB.write() = Tab::Live;
     library.go(View::Dj);
     spawn(async move {
         let narrow = document::eval("return window.matchMedia('(max-width: 900px)').matches;").join::<bool>().await;

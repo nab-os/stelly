@@ -2133,7 +2133,7 @@ pub fn PlayerBar() -> Element {
                             if narrow {
                                 let next = !*queue_open.peek();
                                 queue_open.set(next);
-                            } else if *library.view.peek() == super::library::View::Dj {
+                            } else if *library.view.peek() == super::library::View::Dj && super::dj::showing_live() {
                                 library.back();
                             } else {
                                 super::dj::open_dj(library, player);
