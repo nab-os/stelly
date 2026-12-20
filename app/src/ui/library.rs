@@ -2264,7 +2264,7 @@ fn MixedRows() -> Element {
                         }
                         if local.0.read().contains(&track.id) {
                             div { class: "tile-add",
-                                super::working::AddToWorking { track: track.id, title: track.title.clone(), named: true }
+                                super::working::AddToWorking { track: track.id, title: track.title.clone() }
                             }
                         }
                         span { class: "title", "{track.title}" }
@@ -2370,7 +2370,7 @@ fn MixedRows() -> Element {
                     }
                     if grid {
                         div { class: "tile-add",
-                            super::working::AddToWorking { track: row.track_id, title: row.title.clone(), named: true }
+                            super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
                         }
                         span { class: "title", "{row.title}" }
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
@@ -2581,7 +2581,7 @@ fn SpaceRows() -> Element {
                     // rather than keeping the row order under a cover.
                     if grid {
                         div { class: "tile-add",
-                            super::working::AddToWorking { track: row.track_id, title: row.title.clone(), named: true }
+                            super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
                         }
                         span { class: "title", "{row.title}" }
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}

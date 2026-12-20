@@ -51,6 +51,10 @@ pub use steps::{Step, StepsBar, STEP};
 /// The set Prep shows, by its id; Library → Sets opens one here.
 pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
+/// The set being built on the server, by name, and how far along, 0..1: for
+/// the activity list, which is beside every screen, not only Prep's.
+pub static BUILDING: GlobalSignal<Option<(String, f32)>> = Signal::global(|| None);
+
 /// The transition chosen on the timeline, by the track it goes into; the
 /// editor under the timeline works on it.
 pub static CHOSEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
@@ -493,9 +497,21 @@ impl Prepping {
             Ok(None) => {}
         }
         self.drafting.set(Some(0.0));
+        let name = before.name.clone();
+        *BUILDING.write() = Some((name.clone(), 0.0));
         let mut drafting = self.drafting;
         let mut said = self.said;
-        let drafted = follow_draft(backend(), id, |done| drafting.set(Some(done)), |words| said.set(Some(words))).await;
+        let drafted = follow_draft(
+            backend(),
+            id,
+            |done| {
+                drafting.set(Some(done));
+                *BUILDING.write() = Some((name.clone(), done));
+            },
+            |words| said.set(Some(words)),
+        )
+        .await;
+        *BUILDING.write() = None;
         self.drafting.set(None);
         let built = matches!(drafted, Ok(Some(_)));
         let mut undo = undo_of(id);
