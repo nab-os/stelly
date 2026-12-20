@@ -1810,6 +1810,15 @@ async fn stop_draft(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
 /// while the library can't be read.
 async fn planning(state: &AppState, fills: bool) -> Box<dyn crate::mixes::Planner + Send> {
     let service = state.hub.mix().clone();
+    // While the library is read, minutes after a start, an edit is kept at
+    // once rather than held until then: what it leaves to plan, it leaves
+    // open, as with no library.
+    if service.not_ready().is_some() {
+        // Asked once, so a read starts if none has: the library comes in
+        // for the edits after.
+        drop(tokio::time::timeout(std::time::Duration::ZERO, service.mix()).await.ok());
+        return Box::new(crate::mixes::NoPlanning);
+    }
     let Ok(mix) = service.mix().await else { return Box::new(crate::mixes::NoPlanning) };
     let scale = {
         let mix = mix.clone();
