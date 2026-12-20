@@ -102,8 +102,10 @@ jobs:
       - name: Build the server
         run: cargo build --release --locked -p stelly-server
 
-      - name: Test the server and the shared crate
-        run: cargo test --release --locked -p stelly-core -p stelly-server
+      # The app's tests too: its rules (the queue, sets, Prep) are most of
+      # them, and they run without a display.
+      - name: Test the server, the shared crate and the app
+        run: cargo test --release --locked -p stelly-core -p stelly-server -p stelly
 
       # dx leaves Depends and Maintainer blank; finish-deb.sh fills them in,
       # computing Depends with dpkg-shlibdeps against this runner's release.
