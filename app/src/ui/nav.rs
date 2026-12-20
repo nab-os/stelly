@@ -22,13 +22,15 @@ enum Place {
     Map,
 }
 
-/// Which place the view on screen belongs to.
-fn place_of(view: &View, map_open: bool) -> Option<Place> {
+/// Which place the view on screen belongs to. The Set screen is Live, or,
+/// with a set open in Prep, part of Sets.
+fn place_of(view: &View, map_open: bool, live: bool) -> Option<Place> {
     if map_open {
         return Some(Place::Map);
     }
     match view {
-        View::Dj => Some(Place::Live),
+        View::Dj if live => Some(Place::Live),
+        View::Dj => Some(Place::Sets),
         View::Sets | View::Mixes | View::SavedMix { .. } => Some(Place::Sets),
         View::Settings | View::Releases | View::Search { .. } => None,
         _ => Some(Place::Library),
@@ -74,7 +76,7 @@ pub fn SideNav() -> Element {
     let map = use_context::<MapView>();
     let search = use_context::<Search>();
     let view = library.view.read().clone();
-    let here = place_of(&view, *map.map_open.read());
+    let here = place_of(&view, *map.map_open.read(), super::dj::showing_live());
     let playing_set = player.set.read().as_ref().is_some_and(|set| !set.ended);
 
     rsx! {
@@ -250,7 +252,7 @@ pub fn TabBar() -> Element {
     let player = use_context::<Player>();
     let map = use_context::<MapView>();
     let view = library.view.read().clone();
-    let here = place_of(&view, *map.map_open.read());
+    let here = place_of(&view, *map.map_open.read(), super::dj::showing_live());
 
     rsx! {
         nav { class: "tab-bar", "aria-label": "Main",
@@ -291,9 +293,10 @@ mod tests {
 
     #[test]
     fn each_view_lights_its_place() {
-        assert!(place_of(&View::Dj, false) == Some(Place::Live));
-        assert!(place_of(&View::Sets, false) == Some(Place::Sets));
-        assert!(place_of(&View::Settings, false).is_none());
-        assert!(place_of(&View::Dj, true) == Some(Place::Map), "the map is over whatever is under it");
+        assert!(place_of(&View::Dj, false, true) == Some(Place::Live));
+        assert!(place_of(&View::Dj, false, false) == Some(Place::Sets), "Prep is part of Sets");
+        assert!(place_of(&View::Sets, false, true) == Some(Place::Sets));
+        assert!(place_of(&View::Settings, false, true).is_none());
+        assert!(place_of(&View::Dj, true, true) == Some(Place::Map), "the map is over whatever is under it");
     }
 }

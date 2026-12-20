@@ -401,7 +401,7 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
             _ => rsx! {},
         }
         if rows.is_empty() {
-            p { class: "muted", "No tracks of yours yet: search above, or “Add to set …” from a track's menu." }
+            p { class: "muted", "No tracks of yours yet: search above, or pick Work on this in Sets and press + on any track." }
         }
         ul { class: "prep-crate-list",
             for (mine, said) in rows {

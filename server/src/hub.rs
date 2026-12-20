@@ -1030,13 +1030,25 @@ impl Hub {
                 let reporter = Job::new(move |line| sink.push(line), job.cancel.clone())
                     .reporting(job.progress.clone());
                 let (stage_paths, scope) = (paths.clone(), target.clone());
+                // Whether a dedupe merged anything, which is all that moves
+                // mix analyses about; asked before and after it.
+                let merges = |db: std::path::PathBuf| async move {
+                    tokio::task::spawn_blocking(move || crate::dedupe::merges(&db)).await.ok().and_then(|n| n.ok())
+                };
+                let merged_before = if stage == Stage::Dedupe { merges(paths.db_path.clone()).await } else { None };
                 let outcome = off_thread(move || async move {
                     stages::run(stage, scope.as_ref(), &stage_paths, &reporter).await
                 })
                 .await;
                 corpus.clear();
+                // The mix library is read again only when the dedupe moved
+                // analyses: a whole read is gigabytes, and one at every
+                // dedupe, nothing merged, nearly doubled the server.
                 if stage == Stage::Dedupe {
-                    mix.reread().await;
+                    let merged_after = merges(paths.db_path.clone()).await;
+                    if merged_before.is_none() || merged_after != merged_before {
+                        mix.reread().await;
+                    }
                 }
 
                 // Build-space is nearly always followed by layout, and telling
