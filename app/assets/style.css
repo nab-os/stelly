@@ -1269,18 +1269,38 @@ button.adding:disabled {
 }
 
 /* ------------------------------------------------------------------ queue
-   On a wide screen, Live's own right-hand column, and nowhere else: what
-   plays next is Live's. On a phone, a drawer instead, opened from the
-   player and never over Live; see the `@media` block. */
+   Over whatever screen shows, from the right, and not in its way: the screen
+   stays as it was and can still be used, tracks dragged from it into the
+   queue. Shut by the player's queue button or Escape. On a phone, a drawer
+   from the bottom instead; see the `@media` block. */
 
 .queue-drawer {
+  display: flex;
+  position: absolute;
+  top: 12px;
+  right: 12px;
+  bottom: 0;
+  z-index: 26;
   width: 380px;
-  flex: none;
+  max-width: calc(100% - 24px);
   gap: 8px;
   padding: 0 8px 8px;
-  display: none;
+  border: 1px solid var(--tray-edge);
+  border-bottom: none;
+  border-radius: 10px 10px 0 0;
+  box-shadow: -16px 0 40px rgba(0, 0, 0, 0.55);
+  transform: translateX(calc(100% + 24px));
+  visibility: hidden;
+  transition: transform 200ms cubic-bezier(0.2, 0, 0, 1), visibility 0s linear 200ms;
 }
-.queue-drawer.on-live { display: flex; }
+.queue-drawer.open {
+  transform: none;
+  visibility: visible;
+  transition: transform 220ms cubic-bezier(0.2, 0, 0, 1);
+}
+@media (prefers-reduced-motion: reduce) {
+  .queue-drawer, .queue-drawer.open { transition: visibility 0s; }
+}
 
 .queue-head {
   display: flex;
@@ -2019,11 +2039,14 @@ button.adding:disabled {
   .queue-drawer {
     display: flex;
     position: absolute;
+    top: auto;
     bottom: 0;
+    border: none;
     z-index: 27;
     left: 0;
     right: 0;
     width: auto;
+    max-width: none;
     max-height: 88%;
     padding: 0 12px 12px;
     border-radius: 16px 16px 0 0;
@@ -2037,7 +2060,6 @@ button.adding:disabled {
     visibility: visible;
     transition: transform 200ms ease;
   }
-  .queue-drawer.on-live { display: none; }
   .queue-head { margin: 0 -12px; border-bottom: none; padding-top: 0; }
   .drawer-handle {
     display: block;
