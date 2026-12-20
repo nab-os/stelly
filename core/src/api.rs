@@ -178,6 +178,11 @@ pub struct PipelineStatus {
     /// How far the running stage has got, when it can tell.
     #[serde(default)]
     pub progress: Option<Progress>,
+    /// What the server is still getting ready before a set can be built,
+    /// such as its mix library on a start: none once it is. An older
+    /// server says nothing, and builds are taken as ready.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub starting: Option<String>,
 }
 
 /// How far through one step of a stage: `catalogue`, `analyse`,

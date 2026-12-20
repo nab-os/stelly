@@ -918,6 +918,20 @@ impl MixService {
         self.scales.of(mix)
     }
 
+    /// What keeps a set from being built yet: the library being read, on a
+    /// start or after a dedupe moved analyses, or a read that failed. None
+    /// once it is in.
+    pub fn not_ready(&self) -> Option<&'static str> {
+        let loaded = self.library.loaded.borrow();
+        if loaded.mix.is_some() {
+            None
+        } else if loaded.failed.is_some() {
+            Some("the mix library could not be read: a build will try again")
+        } else {
+            Some("reading the mix library")
+        }
+    }
+
     /// Read the library again now, if it was loaded: after a dedupe, which
     /// moves analyses from the tracks it merges to the ones it keeps. Asks
     /// meanwhile get what was loaded.

@@ -104,6 +104,9 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
     // What the last build changed, while the set is as it left it.
     let built = (prepping.built)().filter(|built| built.id == doc.id && built.revision == doc.revision);
     let (listened, skipped) = use_heard(doc.id)();
+    // What the server is still getting ready, its mix library on a start:
+    // a build asked for meanwhile waits for it, and says so.
+    let starting = use_context::<crate::ui::pipeline::Pipeline>().status.read().starting.clone();
     let unplayable = with_skipped(&night.unplayable, &skipped);
     rsx! {
         div { class: "prep",
@@ -127,6 +130,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             },
                             onclick: move |_| prepping.draft(),
                             match drafting {
+                                Some(done) if done <= 0.0 && starting.is_some() => "waiting for the server…".to_string(),
                                 Some(done) => format!("building {}%", (done * 100.0).round() as u32),
                                 None => build_label(&doc).to_string(),
                             }
@@ -140,6 +144,11 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                         }
                         if !can_build {
                             span { class: "muted", "Give the set a slot in Brief to build it." }
+                        } else if let Some(starting) = starting.as_ref() {
+                            span { class: "build-waiting", role: "status",
+                                span { class: "activity-dot" }
+                                "The server is still starting ({starting}). A build pressed now waits for it, then runs."
+                            }
                         } else if let Some(since) = since_words(&doc) {
                             span { class: "muted build-hint", "{since}" }
                         }

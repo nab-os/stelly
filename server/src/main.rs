@@ -519,6 +519,12 @@ fn serve(args: Serve, paths: Paths, store: AuthStore) -> Result<()> {
         state.hub.show_mix_finds();
         state.hub.mix().queue_likes();
         set_renders::start(state.clone());
+        // The mix library read now, not on the first build or Live that
+        // needs it: on a large library on slow disks it is minutes.
+        let mix = state.hub.mix().clone();
+        tokio::spawn(async move {
+            let _ = mix.mix().await;
+        });
 
         if !no_lyrics {
             tokio::spawn(state.hub.clone().watch_lyrics());

@@ -3360,3 +3360,7 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .settings-pair { grid-template-columns: minmax(0, 1fr); }
 /* On a phone the last tap stays "hovered": the tab bar keeps no hover box. */
 .tab:hover:not(:disabled) { background: transparent; }
+
+/* Beside Build, while the server is still starting: why a build waits. */
+.build-waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font-size: 13px; }
+.build-waiting .activity-dot { background: var(--amber); }
