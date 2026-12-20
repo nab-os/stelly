@@ -1708,9 +1708,13 @@ async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInp
     let sources = doc.sources.clone();
     let (space, energies, closeness, sourced) = on_space(state, move |space| {
         let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id)).collect();
+        // An album asked for is taken as it is, sung or not; an artist's
+        // tracks keep to the set's filter, as there are many to choose from.
         let mut sourced = space.source_tracks(&sources)?;
-        for (_, ids) in &mut sourced {
-            ids.retain(|id| !sung.contains(id));
+        for ((_, ids), source) in sourced.iter_mut().zip(&sources) {
+            if source.kind != stelly_core::sets::SourceKind::Album {
+                ids.retain(|id| !sung.contains(id));
+            }
         }
         asked.extend(space_ids.iter().copied());
         asked.extend(sourced.iter().flat_map(|(_, ids)| ids.iter().copied()));
