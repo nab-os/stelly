@@ -1993,7 +1993,9 @@ button.adding:disabled {
    the player as a drawer. */
 
 @media (max-width: 900px) {
-  .workspace { padding: 0; gap: 0; }
+  /* Clipped, so the queue drawer, sliding shut or pulled down, goes under the
+     player and the tab bar rather than over them. */
+  .workspace { padding: 0; gap: 0; overflow: hidden; }
   .main { border-radius: 0; }
 
   .screen-body { padding: 12px 12px 96px; }
