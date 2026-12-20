@@ -57,21 +57,16 @@ pub static TAB: GlobalSignal<Tab> = Signal::global(Tab::default);
 /// How long what an undo came to stays in the controls.
 const UNDONE_SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
 
-/// Open the DJ view. On a phone the queue is a drawer over the main area,
-/// so it is shut to show the view; beside it on a wide screen, it stays.
+/// Open the DJ view, at Live. The queue is over the screens, so it is shut
+/// to show the view.
 pub fn open_dj(library: Library, player: Player) {
     *AIM.write() = None;
     // Live, not Prep, whichever the screen showed last: every way here is
-    // a way to what plays, the queue's above all.
+    // a way to what plays.
     *TAB.write() = Tab::Live;
     library.go(View::Dj);
-    spawn(async move {
-        let narrow = document::eval("return window.matchMedia('(max-width: 900px)').matches;").join::<bool>().await;
-        if narrow.unwrap_or(false) {
-            let mut queue_open = player.queue_open;
-            queue_open.set(false);
-        }
-    });
+    let mut queue_open = player.queue_open;
+    queue_open.set(false);
 }
 
 /// How the row at `row` goes on into the next one.

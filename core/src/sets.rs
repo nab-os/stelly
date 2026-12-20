@@ -319,6 +319,39 @@ pub struct Note {
     pub done: bool,
 }
 
+/// What a source of tracks for a set is: an artist or an album.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SourceKind {
+    #[default]
+    Artist,
+    Album,
+}
+
+/// How many tracks a source brings, unless asked otherwise.
+pub const SOURCE_COUNT: u8 = 3;
+/// The most a source may bring.
+pub const SOURCE_MOST: u8 = 10;
+/// The most sources a set keeps.
+pub const SOURCES_MOST: usize = 30;
+
+fn source_count() -> u8 {
+    SOURCE_COUNT
+}
+
+/// An artist or album the set should take a few tracks from: the build picks
+/// that many of theirs that fit the curve and mix, spread over the night.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Source {
+    pub kind: SourceKind,
+    /// The artist's id, or the album's.
+    pub id: String,
+    /// Its name, to show without asking for it.
+    pub name: String,
+    #[serde(default = "source_count")]
+    pub count: u8,
+}
+
 /// A set: what is stored, listed, planned on Prep and started in Live.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -363,6 +396,12 @@ pub struct SetDoc {
     /// Notes dropped while listening, by `(minute, id)`.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub notes: Vec<Note>,
+    /// Stelly picks no track known to have lyrics; the person's own stay.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub no_lyrics: bool,
+    /// Artists and albums to take a few tracks from.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sources: Vec<Source>,
     pub opened_at: i64,
     pub created_at: i64,
 }
@@ -379,6 +418,11 @@ pub enum SetEdit {
     CrateRemove { track: i64 },
     CratePin { track: i64, anchor: Option<u32> },
     CrateOnly { on: bool },
+    /// Stelly's picks keep to tracks not known to have lyrics, or not.
+    NoLyrics { on: bool },
+    /// Takes a few tracks from an artist or album, or changes how many.
+    SourceAdd { source: Source },
+    SourceRemove { kind: SourceKind, id: String },
     /// Asks the track to play at a minute of the slot, which makes it an
     /// anchor of its own.
     Move { track: i64, to_minute: u32 },
@@ -476,6 +520,23 @@ impl SetDoc {
                 }
             }
             SetEdit::CrateOnly { on } => self.crate_only = on,
+            SetEdit::NoLyrics { on } => self.no_lyrics = on,
+            SetEdit::SourceAdd { mut source } => {
+                source.count = source.count.clamp(1, SOURCE_MOST);
+                let full = self.sources.len() >= SOURCES_MOST;
+                match self.sources.iter_mut().find(|held| held.kind == source.kind && held.id == source.id) {
+                    Some(held) => *held = source,
+                    None if full => return Err("a set takes from at most 30 artists and albums"),
+                    None => self.sources.push(source),
+                }
+            }
+            SetEdit::SourceRemove { kind, id } => {
+                let before = self.sources.len();
+                self.sources.retain(|held| !(held.kind == kind && held.id == id));
+                if self.sources.len() == before {
+                    return Err("not among the set's artists and albums");
+                }
+            }
             SetEdit::Move { track, to_minute } => {
                 let row = self.tracks.iter_mut().find(|row| row.id == track).ok_or("not in the set")?;
                 row.asked_at = Some(to_minute);
@@ -577,12 +638,15 @@ impl SetDoc {
             SetEdit::Replace { doc, whole } => {
                 let (revision, vibe, built_vibe, notes) =
                     (self.revision, self.vibe.take(), self.built_vibe.take(), std::mem::take(&mut self.notes));
+                let (no_lyrics, sources) = (self.no_lyrics, std::mem::take(&mut self.sources));
                 *self = *doc;
                 self.revision = revision;
                 if !whole {
                     self.vibe = vibe;
                     self.built_vibe = built_vibe;
                     self.notes = notes;
+                    self.no_lyrics = no_lyrics;
+                    self.sources = sources;
                 }
             }
         }
@@ -902,6 +966,34 @@ pub fn outside_the_slot(doc: &SetDoc) -> Vec<(i64, u32)> {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_source_is_added_once_and_taken_back() {
+        let mut set = SetDoc::default();
+        let daft = Source { kind: SourceKind::Artist, id: "36".into(), name: "Daft Punk".into(), count: 3 };
+        set.apply(SetEdit::SourceAdd { source: daft.clone() }).unwrap();
+        set.apply(SetEdit::SourceAdd { source: Source { count: 50, ..daft.clone() } }).unwrap();
+        assert_eq!(set.sources.len(), 1, "the same artist again changes its count");
+        assert_eq!(set.sources[0].count, SOURCE_MOST);
+        let album = Source { kind: SourceKind::Album, id: "36".into(), name: "Same id, an album".into(), count: 0 };
+        set.apply(SetEdit::SourceAdd { source: album }).unwrap();
+        assert_eq!((set.sources.len(), set.sources[1].count), (2, 1), "an album is its own, and brings at least one");
+        set.apply(SetEdit::SourceRemove { kind: SourceKind::Artist, id: "36".into() }).unwrap();
+        assert_eq!(set.sources.len(), 1);
+        assert!(set.apply(SetEdit::SourceRemove { kind: SourceKind::Artist, id: "36".into() }).is_err());
+    }
+
+    #[test]
+    fn an_undo_from_an_older_app_keeps_sources_and_the_lyrics_filter() {
+        let mut set = SetDoc::default();
+        set.apply(SetEdit::NoLyrics { on: true }).unwrap();
+        set.apply(SetEdit::SourceAdd { source: Source { kind: SourceKind::Album, id: "a".into(), name: "A".into(), count: 2 } }).unwrap();
+        set.apply(SetEdit::Replace { doc: Box::new(SetDoc::default()), whole: false }).unwrap();
+        assert!(set.no_lyrics);
+        assert_eq!(set.sources.len(), 1);
+        set.apply(SetEdit::Replace { doc: Box::new(SetDoc::default()), whole: true }).unwrap();
+        assert!(!set.no_lyrics && set.sources.is_empty(), "a whole undo takes them back too");
+    }
     use super::*;
 
     #[test]

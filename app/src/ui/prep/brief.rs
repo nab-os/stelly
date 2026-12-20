@@ -270,6 +270,15 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                             }
                         }
                         p { class: "muted brief-hint", "{VIBE_HINT}" }
+                        label { class: "prep-crate-only brief-lyrics",
+                            input {
+                                r#type: "checkbox",
+                                checked: doc.no_lyrics,
+                                onchange: move |event: Event<FormData>| prepping.edit(SetEdit::NoLyrics { on: event.checked() }),
+                            }
+                            "Skip tracks with lyrics"
+                        }
+                        p { class: "muted brief-hint", "Stelly won't pick a track known to have lyrics. Yours stay, and so do tracks it knows nothing of yet." }
                     }
                 }
                 aside { class: "prep-crate brief-mine",

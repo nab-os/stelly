@@ -16,7 +16,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use stelly_core::api::SetEditRequest;
-use stelly_core::sets::{SetDoc, SetEdit};
+use stelly_core::sets::{SetDoc, SetEdit, Source, SourceKind};
 
 /// How long the line saying what was added stays.
 const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(8);
@@ -27,11 +27,36 @@ const LOOK_AGAIN: std::time::Duration = std::time::Duration::from_secs(30);
 /// How many of the last tracks added the card shows.
 const RECENT: usize = 3;
 
+/// What was put in the set: a track, or an artist or album to take a few from.
+#[derive(Clone, PartialEq)]
+pub enum Put {
+    Track(i64),
+    Source(SourceKind, String),
+}
+
+impl Put {
+    fn edit(&self, title: &str) -> SetEdit {
+        match self {
+            Put::Track(track) => SetEdit::CrateAdd { track: *track, anchor: None },
+            Put::Source(kind, id) => SetEdit::SourceAdd {
+                source: Source { kind: *kind, id: id.clone(), name: title.to_string(), count: stelly_core::sets::SOURCE_COUNT },
+            },
+        }
+    }
+
+    fn undo(&self) -> SetEdit {
+        match self {
+            Put::Track(track) => SetEdit::CrateRemove { track: *track },
+            Put::Source(kind, id) => SetEdit::SourceRemove { kind: *kind, id: id.clone() },
+        }
+    }
+}
+
 /// The last thing added, to say and to undo.
 #[derive(Clone, PartialEq)]
 pub struct Added {
     pub set: i64,
-    pub track: i64,
+    pub put: Put,
     pub title: String,
     /// Said as failed, with nothing to undo.
     pub failed: Option<String>,
@@ -44,6 +69,8 @@ pub struct WorkingSet {
     pub summary: Signal<Option<SetSummary>>,
     /// Its tracks and crate tracks.
     pub holds: Signal<HashSet<i64>>,
+    /// Its artists and albums.
+    pub sources: Signal<HashSet<(SourceKind, String)>>,
     /// The last added here, newest first, with their titles.
     pub recent: Signal<Vec<(i64, String, Option<String>)>>,
     pub added: Signal<Option<Added>>,
@@ -56,6 +83,7 @@ impl WorkingSet {
             id: Signal::new(prefs::Prefs::load().working_set),
             summary: Signal::new(None),
             holds: Signal::new(HashSet::new()),
+            sources: Signal::new(HashSet::new()),
             recent: Signal::new(Vec::new()),
             added: Signal::new(None),
             stamp: Signal::new(0),
@@ -77,6 +105,7 @@ impl WorkingSet {
         this.id.set(None);
         this.summary.set(None);
         this.holds.set(HashSet::new());
+        this.sources.set(HashSet::new());
         prefs::update(|prefs| prefs.working_set = None);
     }
 
@@ -96,6 +125,7 @@ impl WorkingSet {
             }
             if let Ok(doc) = backend().set(id).await {
                 this.holds.set(held(&doc));
+                this.sources.set(doc.sources.iter().map(|source| (source.kind, source.id.clone())).collect());
             }
         });
     }
@@ -104,33 +134,57 @@ impl WorkingSet {
         self.holds.read().contains(&track)
     }
 
+    pub fn holds_source(&self, kind: SourceKind, id: &str) -> bool {
+        self.sources.read().contains(&(kind, id.to_string()))
+    }
+
     /// Put `track` in the set's crate, and say so with a way back.
     pub fn add(self, track: i64, title: String) {
+        self.put(Put::Track(track), title);
+    }
+
+    /// Have the set take a few of an artist's or an album's tracks, and say
+    /// so with a way back.
+    pub fn add_source(self, kind: SourceKind, id: String, name: String) {
+        self.put(Put::Source(kind, id), name);
+    }
+
+    fn put(self, put: Put, title: String) {
         let Some(set) = *self.id.peek() else { return };
         let mut this = self;
-        this.holds.write().insert(track);
+        this.hold(&put, true);
         spawn_forever(async move {
             let done = async {
                 let doc = backend().set(set).await?;
-                backend()
-                    .edit_set(set, &SetEditRequest { revision: doc.revision, edit: SetEdit::CrateAdd { track, anchor: None } })
-                    .await?
-                    .done()
+                backend().edit_set(set, &SetEditRequest { revision: doc.revision, edit: put.edit(&title) }).await?.done()
             }
             .await;
             let failed = done.err().map(|err| failure(&err));
             if failed.is_some() {
-                this.holds.write().remove(&track);
+                this.hold(&put, false);
             } else {
                 super::prep::reload_if_open(set);
-                let mut recent = this.recent.write();
-                recent.retain(|(id, _, _)| *id != track);
-                recent.insert(0, (track, title.clone(), None));
-                recent.truncate(RECENT);
+                if let Put::Track(track) = put {
+                    let mut recent = this.recent.write();
+                    recent.retain(|(id, _, _)| *id != track);
+                    recent.insert(0, (track, title.clone(), None));
+                    recent.truncate(RECENT);
+                }
             }
-            this.say(Added { set, track, title, failed, stamp: 0 });
+            this.say(Added { set, put, title, failed, stamp: 0 });
             this.refresh();
         });
+    }
+
+    /// Say at once that the set holds `put`, or no longer does.
+    fn hold(self, put: &Put, held: bool) {
+        let mut this = self;
+        match put {
+            Put::Track(track) if held => drop(this.holds.write().insert(*track)),
+            Put::Track(track) => drop(this.holds.write().remove(track)),
+            Put::Source(kind, id) if held => drop(this.sources.write().insert((*kind, id.clone()))),
+            Put::Source(kind, id) => drop(this.sources.write().remove(&(*kind, id.clone()))),
+        }
     }
 
     /// Take the last added back out.
@@ -138,15 +192,14 @@ impl WorkingSet {
         let Some(added) = self.added.peek().clone().filter(|added| added.failed.is_none()) else { return };
         let mut this = self;
         this.added.set(None);
-        this.holds.write().remove(&added.track);
-        this.recent.write().retain(|(id, _, _)| *id != added.track);
+        this.hold(&added.put, false);
+        if let Put::Track(track) = added.put {
+            this.recent.write().retain(|(id, _, _)| *id != track);
+        }
         spawn_forever(async move {
             let done = async {
                 let doc = backend().set(added.set).await?;
-                backend()
-                    .edit_set(added.set, &SetEditRequest { revision: doc.revision, edit: SetEdit::CrateRemove { track: added.track } })
-                    .await?
-                    .done()
+                backend().edit_set(added.set, &SetEditRequest { revision: doc.revision, edit: added.put.undo() }).await?.done()
             }
             .await;
             if done.is_ok() {
@@ -335,6 +388,41 @@ pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool, #[
     }
 }
 
+/// An artist's or album's way into the set worked on: the set then takes a
+/// few of its tracks, those that fit the night best. "in the set" once it
+/// does; with no set picked, the way to pick one.
+#[component]
+pub fn AddSourceToWorking(kind: SourceKind, id: String, name: String) -> Element {
+    let working = use_context::<WorkingSet>();
+    let library = use_context::<Library>();
+    let set = working.summary.read().as_ref().map(|set| set.name.clone()).unwrap_or_default();
+    let what = match kind {
+        SourceKind::Artist => "of theirs",
+        SourceKind::Album => "from it",
+    };
+    if working.id.read().is_some() && working.holds_source(kind, &id) {
+        return rsx! {
+            span { class: "in-working named", title: "{set} takes a few {what}", {icons::check()} "in the set" }
+        };
+    }
+    let has_set = working.id.read().is_some();
+    rsx! {
+        button {
+            class: "add-working named",
+            title: if has_set { format!("{set} takes a few {what}, those that fit the night best") } else { "pick a set first".to_string() },
+            onclick: move |_| {
+                if has_set {
+                    working.add_source(kind, id.clone(), name.clone());
+                } else {
+                    library.go(View::Sets);
+                }
+            },
+            {icons::plus()}
+            if has_set { "{set}" } else { "Add to a set" }
+        }
+    }
+}
+
 /// On a phone, the card folded to one line under the top bar.
 #[component]
 pub fn WorkingPill() -> Element {
@@ -396,7 +484,11 @@ pub fn AddedLine() -> Element {
                 Some(why) => rsx! { span { "{added.title} could not go in {name}: {why}" } },
                 None => rsx! {
                     {icons::check()}
-                    span { "{added.title} added to {name}" }
+                    if matches!(added.put, Put::Source(..)) {
+                        span { "{name} takes a few of {added.title}" }
+                    } else {
+                        span { "{added.title} added to {name}" }
+                    }
                     button { class: "link", onclick: move |_| working.undo(), "Undo" }
                 },
             }

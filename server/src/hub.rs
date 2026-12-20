@@ -490,6 +490,12 @@ impl Hub {
         tokio::task::spawn_blocking(move || crate::lyrics::of(&db_path, id)).await?
     }
 
+    /// Every track known to have lyrics.
+    pub async fn sung(&self) -> Result<std::collections::HashSet<i64>> {
+        let db_path = self.db_path.clone();
+        tokio::task::spawn_blocking(move || crate::lyrics::sung(&db_path)).await?
+    }
+
     /// `check_releases` every `every`, for the life of the server. The first
     /// check waits a minute, for the space to load and the first requests to
     /// go out ahead of it.

@@ -22,7 +22,7 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use std::sync::Mutex;
 use stelly_core::mixing::UNKNOWN_LENGTH;
-use stelly_core::sets::{CrateEntry, SetDoc, SetEdit};
+use stelly_core::sets::{CrateEntry, SetDoc, SetEdit, Source, SourceKind, SOURCE_MOST};
 
 /// How many loose tracks are weighed against the set's gaps, the first in
 /// the crate: a request each.
@@ -408,6 +408,14 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
                 MyRow { key: "{mine.track}", offered: time_offered(&doc, &starts, &mine), mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
             }
         }
+        if !doc.sources.is_empty() {
+            h4 { class: "muted prep-sources-head", "A few from" }
+            ul { class: "prep-sources",
+                for source in doc.sources.clone() {
+                    SourceRow { key: "{source.id}", source }
+                }
+            }
+        }
         label { class: "prep-crate-only",
             input {
                 r#type: "checkbox",
@@ -415,6 +423,49 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
                 onchange: move |event: Event<FormData>| prepping.edit(SetEdit::CrateOnly { on: event.checked() }),
             }
             "Only my tracks (no Stelly's picks)"
+        }
+    }
+}
+
+/// An artist or album the set takes a few from: how many, to change, and a
+/// way to take it out.
+#[component]
+fn SourceRow(source: Source) -> Element {
+    let prepping = use_context::<Prepping>();
+    let kind = match source.kind {
+        SourceKind::Artist => "artist",
+        SourceKind::Album => "album",
+    };
+    let more = Source { count: source.count.saturating_add(1), ..source.clone() };
+    let fewer = Source { count: source.count.saturating_sub(1), ..source.clone() };
+    let (id, k) = (source.id.clone(), source.kind);
+    rsx! {
+        li { class: "prep-source",
+            span { class: "ellipsis", "{source.name}" span { class: "muted", " · {kind}" } }
+            div { class: "prep-source-count", role: "group", "aria-label": "how many of {source.name}",
+                button {
+                    class: "icon-btn",
+                    disabled: source.count <= 1,
+                    "aria-label": "fewer",
+                    onclick: move |_| prepping.edit(SetEdit::SourceAdd { source: fewer.clone() }),
+                    "−"
+                }
+                span { "{source.count}" }
+                button {
+                    class: "icon-btn",
+                    disabled: source.count >= SOURCE_MOST,
+                    "aria-label": "more",
+                    onclick: move |_| prepping.edit(SetEdit::SourceAdd { source: more.clone() }),
+                    "+"
+                }
+            }
+            button {
+                class: "icon-btn",
+                title: "take {source.name} out",
+                "aria-label": "take {source.name} out",
+                onclick: move |_| prepping.edit(SetEdit::SourceRemove { kind: k, id: id.clone() }),
+                {icons::close()}
+            }
         }
     }
 }

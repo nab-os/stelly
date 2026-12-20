@@ -182,6 +182,25 @@ pub fn QueueView() -> Element {
         }
     });
 
+    // Escape shuts it, unless something it would rather close has it: a
+    // field being typed in, or a menu.
+    use_future(move || async move {
+        let mut handle = document::eval(
+            r#"document.addEventListener('keydown', (event) => {
+                if (event.key !== 'Escape' || event.defaultPrevented) return;
+                const at = event.target;
+                if (at && (at.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(at.tagName))) return;
+                if (document.querySelector('.context-menu')) return;
+                dioxus.send(true);
+            });"#,
+        );
+        while handle.recv::<bool>().await.is_ok() {
+            if *queue_open.peek() {
+                queue_open.set(false);
+            }
+        }
+    });
+
     // The rows are up only while the drawer is open, and while it slides
     // shut. Closed, it is hidden, and every row of a 500-track "play all"
     // was being drawn there for nobody. Taken down rather than kept once
@@ -212,25 +231,19 @@ pub fn QueueView() -> Element {
     let mixed = *player.mixed.read();
     let current = *player.index.read();
     let library = use_context::<Library>();
-    let in_dj = *library.view.read() == super::library::View::Dj;
-    // Live, not Prep: on a wide screen the queue is Live's column.
-    let on_live = in_dj && super::dj::showing_live();
-    // Docked on Live, its rows are always up.
-    let shown = queue_open() || rows_up() || on_live;
+    let on_live = *library.view.read() == super::library::View::Dj && super::dj::showing_live();
+    let shown = queue_open() || rows_up();
     let mut clear_armed = use_signal(|| false);
 
     rsx! {
         // Always mounted, so opening and closing can slide rather than pop.
-        // The Set screen has the queue's job to itself while it shows, so the
-        // panel steps aside, and stays mounted for its gestures.
-        section { class: match (queue_open(), on_live) {
-                (true, true) => "panel queue-drawer open on-live",
-                (true, false) => "panel queue-drawer open",
-                (false, true) => "panel queue-drawer on-live",
-                (false, false) => "panel queue-drawer",
-            },
-            // Phone only: dragged down, or tapped, it closes the drawer.
-            div { class: "drawer-handle", title: "close" }
+        // Over whatever screen shows, which stays as it was beneath: opening
+        // the queue never takes anyone anywhere.
+        section { class: if queue_open() { "panel queue-drawer open" } else { "panel queue-drawer" },
+            "aria-label": "Queue",
+            "aria-hidden": "{!queue_open()}",
+            // Phone only: pulled down, it closes the drawer.
+            div { class: "drawer-handle", title: "pull down to close" }
 
             div { class: "queue-head",
                 h2 { "Queue" }
@@ -248,7 +261,10 @@ pub fn QueueView() -> Element {
                     } else {
                         "open Live: how the tracks go into each other, what to mix next, and mixing the whole queue"
                     },
-                    onclick: move |_| open_dj(library, player),
+                    onclick: move |_| {
+                        queue_open.set(false);
+                        open_dj(library, player);
+                    },
                     "Live"
                     {icons::chevron()}
                 }
