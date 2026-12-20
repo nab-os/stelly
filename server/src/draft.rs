@@ -221,6 +221,14 @@ fn in_band(
         let plan = bridges::onward_among(mix, from, &among, minutes * 60.0, &avoid, SET_STRETCH, like, sound).ok();
         return Ok(plan.filter(|plan| !plan.ways.is_empty()));
     };
+    // A run keeps to one tempo: one into a track outside its reach is never
+    // found, and each count tried costs as much as one that is. Most of a
+    // build's searches were these, towards an artist's or album's tracks
+    // at a tempo of their own.
+    let bpm = |id: i64| mix.track(id).and_then(|track| track.bpm());
+    if bpm(from).zip(bpm(to)).is_some_and(|(from, to)| !reaches(from, to)) {
+        return Ok(None);
+    }
     let target = minutes * 60.0;
     let around = (minutes / per_track).round() as usize;
     let lowest = around.saturating_sub(COUNTS_AROUND);
@@ -299,6 +307,7 @@ fn band(energy: &dyn Fn(i64) -> Option<f32>, pool: &[i64], centre: f32, used: &H
 /// towards the set's vibe by `vibe`, each track's closeness to it, among
 /// those that fit the curve and mix ok; the person's never do. `progress`
 /// hears how much of the slot is planned, 0..1, as each chunk of it is.
+#[allow(clippy::too_many_arguments)]
 pub fn draft(
     mix: &Mix,
     energy: &dyn Fn(i64) -> Option<f32>,
@@ -316,10 +325,11 @@ pub fn draft(
     let mut pieces = kept(doc, &loose);
     let used: HashSet<i64> = pieces.iter().flat_map(|piece| piece.rows.iter().map(|row| row.id)).collect();
     let stale: HashSet<i64> = doc.tracks.iter().filter(|row| row.open && !row.mine && !used.contains(&row.id)).map(|row| row.id).collect();
-    // A few of each artist's and album's asked for: placed as the loose crate
-    // tracks are, but Stelly's picks, chosen again on each build.
+    // A few of each artist's and album's asked for, Stelly's picks chosen
+    // again on each build: with only the person's tracks, among them; else
+    // placed over the night once the drafter can tell which mix.
     let taken: HashSet<i64> = used.iter().chain(&loose).copied().collect();
-    let sourced = source_picks(mix, energy, curve, &taken, sources);
+    let sourced = if doc.crate_only { source_picks(mix, energy, curve, &taken, sources) } else { Vec::new() };
     // The rest of theirs stays out, so the set takes as many as asked: else
     // the bridges, near what was placed, bring in more of the same artist.
     let theirs: HashSet<i64> = sources.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
@@ -355,9 +365,12 @@ pub fn draft(
     };
     check(cancel)?;
     if !doc.crate_only {
-        let unplaced: Vec<i64> = loose.iter().chain(&sourced).copied().filter(|id| !drafter.used.contains(id)).collect();
+        let unplaced: Vec<i64> = loose.iter().copied().filter(|id| !drafter.used.contains(id)).collect();
         for (track, at) in drafter.spots(&unplaced, &pieces)? {
             drafter.used.insert(track);
+            pieces.push(Piece { rows: vec![drafter.row(track)], ways: vec![None], at });
+        }
+        for (track, at) in drafter.source_spots(sources, &pieces)? {
             pieces.push(Piece { rows: vec![drafter.row(track)], ways: vec![None], at });
         }
         pieces.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -391,7 +404,8 @@ pub fn draft(
 /// Of each source, `count` of its tracks a run can be made of, spread over
 /// the night: the night cut in `count` stretches, the one nearest in energy
 /// to the middle of each, each another song, and none of `taken`. A source
-/// with too few gives what it has.
+/// with too few gives what it has. For a set of only the person's tracks;
+/// see `Drafter::source_spots` for the others.
 pub fn source_picks(
     mix: &Mix,
     energy: &dyn Fn(i64) -> Option<f32>,
@@ -692,6 +706,45 @@ impl Drafter<'_> {
         }
         let into = transitions::Options { max_stretch, tempo: None, sound };
         others.iter().any(|other| good(transitions::from(other, std::slice::from_ref(&crated), &into)))
+    }
+
+    /// Of each source, `count` of its tracks and where each goes, spread
+    /// over the night: the night cut in `count` stretches, in each the track
+    /// nearest the curve in energy at its middle that fits, as a loose crate
+    /// track must, and is another song than the night's; placed at that
+    /// middle, or the nearest minute at least `CRATE_SPACING` from the
+    /// pieces and the others. A source with too few that fit gives those.
+    fn source_spots(&mut self, sources: &[(u8, Vec<i64>)], pieces: &[Piece]) -> Result<Vec<(i64, f64)>, Drafted> {
+        let mut taken: Vec<f64> = pieces.iter().map(|piece| piece.at).collect();
+        let minutes: Vec<f64> = (OPENS_BY as i64 + 1..=(self.minutes - 4.0) as i64).map(|m| m as f64).collect();
+        let mut spots = Vec::new();
+        if minutes.is_empty() {
+            return Ok(spots);
+        }
+        for (count, ids) in sources {
+            let candidates: Vec<(f32, i64)> = ids
+                .iter()
+                .copied()
+                .filter(|&id| self.mix.track(id).is_some_and(|track| set::steady(track) && track.bpm().is_some()))
+                .filter_map(|id| Some(((self.energy)(id)?, id)))
+                .collect();
+            for stretch in 0..*count {
+                self.check()?;
+                let aim = self.minutes * (f64::from(stretch) + 0.5) / f64::from(*count);
+                let wanted = self.curve_at(aim);
+                let mut nearest: Vec<&(f32, i64)> = candidates.iter().filter(|(_, id)| !self.used.contains(id)).collect();
+                nearest.sort_by(|a, b| (a.0 - wanted).abs().total_cmp(&(b.0 - wanted).abs()).then(a.1.cmp(&b.1)));
+                let Some(&(_, track)) = nearest.into_iter().find(|(_, id)| !self.clashes(*id) && self.fits(*id)) else { break };
+                let room = |m: f64| taken.iter().map(|t| (t - m).abs()).fold(f64::INFINITY, f64::min);
+                let spaced: Vec<f64> = minutes.iter().copied().filter(|&m| room(m) >= CRATE_SPACING).collect();
+                let among = if spaced.is_empty() { &minutes } else { &spaced };
+                let at = among.iter().copied().min_by(|a, b| (a - aim).abs().total_cmp(&(b - aim).abs())).expect("minutes to choose from");
+                self.used.insert(track);
+                taken.push(at);
+                spots.push((track, at));
+            }
+        }
+        Ok(spots)
     }
 
     /// Where each loose crate track that fits goes: the minute the curve's
@@ -2001,9 +2054,24 @@ mod tests {
         let out = draft(&mix, &energy, rest, &doc, None, &sources, &AtomicBool::new(false), &|_| {}).unwrap();
         let taken = out.tracks.iter().filter(|row| artist.contains(&row.id)).count();
         assert_eq!(taken, 2, "{:?}", out.tracks.iter().map(|row| row.id).collect::<Vec<_>>());
+        // Spread: one in each half of the hour.
+        let zeros = zeros(&out);
+        let at: Vec<f64> = out.tracks.iter().zip(&zeros).filter(|(row, _)| artist.contains(&row.id)).map(|(_, zero)| zero / 60.0).collect();
+        assert!(at[0] < 30.0 && at[1] >= 30.0, "{at:?}");
         let picks = source_picks(&mix, &energy, doc.curve.as_ref().unwrap(), &HashSet::new(), &[(3, artist.to_vec()), (5, vec![])]);
         assert_eq!(picks.len(), 3);
         assert!(picks.iter().all(|id| artist.contains(id)));
+    }
+
+    /// No run is looked for into a track out of the tempo reach of the one
+    /// it starts from: none is ever found.
+    #[test]
+    fn no_run_into_a_track_at_another_tempo() {
+        let (mix, ids) = library(300);
+        let bpm = |id: i64| mix.track(id).and_then(|track| track.bpm()).unwrap();
+        let from = ids[0];
+        let far = *ids.iter().find(|&&id| !reaches(bpm(from), bpm(id))).expect("a track at another tempo");
+        assert_eq!(bridge_in_band(&mix, &energy, &ids, from, Some(far), 20.0, (0.0, 1.0), &[]), None);
     }
 
     #[test]
