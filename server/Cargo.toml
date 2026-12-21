@@ -14,7 +14,7 @@ stelly-core = { workspace = true, features = ["engine"] }
 anyhow.workspace = true
 # Mixing: a whole track's beats, bars, phrases and phrase embeddings, and the
 # ways from one track into another.
-stelly-mix = { git = "https://github.com/nab-os/stelly-mix", tag = "v0.8.1" }
+stelly-mix = { git = "https://github.com/nab-os/stelly-mix", tag = "v0.8.2" }
 # A rendered mix's stream: LAME, built from its source by `cc`, so nothing new
 # in the image. See `render.rs` for why MP3 rather than Opus.
 mp3lame-encoder = "0.3"

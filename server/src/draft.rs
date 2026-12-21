@@ -1195,6 +1195,7 @@ pub fn fill_dropped(mix: &Mix, scale: SoundScale, before: &SetDoc, after: &mut S
 /// nearest it that leaves every run within the cap, or there. The rows
 /// where a run starts go to `seams`; the ways into them stay, for the
 /// set's clock, and `sets::render_runs` starts a run there.
+#[cfg(test)]
 pub fn split_runs(doc: &mut SetDoc) {
     split_runs_at(doc, None);
 }
