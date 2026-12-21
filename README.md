@@ -1,28 +1,33 @@
 # Stelly
 
-Music as a navigable space. Every track becomes a point in ~80 dimensions where
-distance approximates perceptual similarity, so recommendation becomes geometry:
-the nearest neighbours of a track, a path that morphs from A to B, or a drift in
-a direction you describe in words.
+A music player for DJs: dig for tracks, prepare a set that plays by itself, and
+steer it on the night.
 
-A music catalogue's metadata stops at titles, credits and genres (no BPM, no
-key, no energy), so the acoustic half of every vector is computed from the
-audio itself.
+Every track becomes a point in ~80 dimensions where distance approximates how
+alike two tracks sound. A catalogue's metadata stops at titles, credits and
+genres (no BPM, no key, no energy), so all of that is computed from the audio
+itself: what sounds alike, what mixes into what, and how well.
 
-![Favourites in the Stelly desktop app](docs/favourites.png)
+![Live: what plays now, when it mixes out, and what comes next](docs/live.png)
 
-Your likes in the main area, the generate panel always on the right, and
-the player along the bottom. The two round buttons open search and the map.
+**Live** is the night: what plays, how long until it mixes out, how good the
+next transition is. Take a request and it goes in where it mixes best.
 
-![The map of the space](docs/map.png)
+![Prep: a set's slot, energy curve, vibe and tracks](docs/prep.png)
 
-The map: a UMAP projection of every analysed track, coloured by genre, over
-the main area while the generate panel stays beside it.
+**Sets** are prepared in four steps. *Brief* says when, how the energy goes, the
+vibe, and the tracks that must be in it; *Build* fills the rest around them;
+*Check* rates every transition smooth, ok or risky; *Ready* says whether it can
+be trusted, and starts it.
 
-<img src="docs/phone.png" alt="The narrow, phone-sized layout" width="320">
+![The map: every analysed track, coloured by genre](docs/map.png)
 
-On a narrow screen the generate panel slides in from the right over the main
-area, from its own floating button.
+The **Map** is every analysed track, near what it sounds like.
+
+<img src="docs/phone.png" alt="The library on a phone" width="300">
+
+The same app on a phone, for walking around with: every device of yours is a
+remote for the one that plays.
 
 ## Shape of the system
 
@@ -312,33 +317,33 @@ STELLY_SERVER=http://127.0.0.1:7700 STELLY_TOKEN=<token> cargo run --release
 Without those two variables the app opens on a setup screen that asks for the
 address and token once and remembers them.
 
-Two views, switched from the header, over a transport bar that stays put.
+The first launch opens a short tour. The places are down the left side, along the
+bottom on a phone:
 
-**Explore** is three columns: the catalogue live on the left, the map in the middle, the
-analysed space on the right. Clicking a track plays it and makes the list you
-clicked in the queue. **in space** selects an analysed track on the map;
-**fetch** pulls an album's tracklist, or an artist's discography, into the
-catalogue.
-
-Generation is one panel with four modes:
-
-| mode | what it does |
+| place | what it is for |
 |---|---|
-| neighbours | the *k* most similar tracks; follows the selection as you browse |
-| radio | a greedy walk, each jump to the nearest track not yet played |
-| path | A to B, either the shortest route or an evenly paced interpolation |
-| drift | away from the selection, towards a phrase |
+| Library | what you have liked: tracks with their tempo and key, albums, artists, playlists |
+| Sets | the sets you prepare; **Work on this** makes one the set every **+** in the app adds to |
+| Live | what plays now and next, the set's steering, requests |
+| Map | the whole space; **Liked** and **Played** light up yours |
+| New releases | from the artists you like |
 
-Radio has an *artist pull* slider, which stops a walk sitting inside one
-discography. Map positions are fixed until `layout` is re-run, the weight
-sliders change which tracks are near each other, not where the dots sit.
+A track's page, or a right click on any row (a long press on a phone), starts
+something from it:
 
-**Pipeline** runs the four stages on the server and streams their output into a
-log. A stage started from a client **outlives that client**, start `analyse`
-from a phone and walk away, so **stop** is the only thing that ends one early.
+| | |
+|---|---|
+| **More like this** | a radio: a walk to the nearest track not played yet |
+| **Take me somewhere** | away from it, towards words you give or somewhere new |
+| **Make a mix** | tracks mixed into each other as one continuous stream |
 
-**Playback** offers lossy, CD quality or hi-res, as far as the provider
-has them, streamed from wherever it says straight to the device.
+While a set plays, anything that would replace it asks first, and offers to take
+the track as a request instead. Space plays and pauses; Escape shuts what is open.
+
+**Settings** has the server, the stream quality (lossy, CD or hi-res, as far as the
+provider has them), how radios and mixes come out, the people and devices, and
+the pipeline, whose stages run on the server and **outlive the client** that
+started them: start `analyse` from a phone and walk away.
 
 To try the app without a provider, build a synthetic corpus, eight fake albums run
 through the real pipeline, and serve that:
@@ -448,6 +453,29 @@ version tag and `:latest`, but everything here pins a version, so that pulling
 never silently changes the server underneath a corpus that took hours to build.
 `docker build .` reproduces it when you need to run uncommitted changes.
 
+### Updating, and going back
+
+The database is brought up to a new version when the server starts, and an older
+server is not promised to read it after. So before moving to a new version, stop
+the server and copy the database, both files of it:
+
+```sh
+docker compose stop server
+docker compose run --rm --entrypoint sh server -c \
+  'mkdir -p /data/before && cp /data/stelly.db* /data/before/'
+# the new version in compose.yaml, then:
+docker compose pull server && docker compose up -d server
+curl -s http://127.0.0.1:7700/api/health      # {"ok":true,"ready":false,…}
+```
+
+`ok` is the server answering, which is what the container's health check goes by;
+`ready` is the mix library read, before which music plays but nothing builds or
+mixes. The first start on a new version can take minutes longer than later ones.
+
+`stelly.db` cannot be made again without weeks of analysis, and `stelly.mix.bin`
+beside it can, from the database: leave that one out of a backup. Keep a copy
+somewhere other than the disks it lives on, with the providers' own sign-ins.
+
 ### Dev builds
 
 Every push to `main`, and every pull request from a branch of this
@@ -510,8 +538,11 @@ block are leftovers from `cargo mobile init` and are unused.
 
 ## Packages
 
-`.github/workflows/build.yml` builds on every push to `main`, on `v*` tags, and
-on demand. A tag additionally opens a GitHub release with everything attached.
+`.github/workflows/build.yml` tests and builds on every pull request, every push to
+`main`, on `v*` tags, and on demand. A tag, which has to match the version in
+`Cargo.toml`, additionally opens a GitHub release with everything attached, once
+every package and the Docker image are built. `audit.yml` checks the dependencies
+against known advisories, weekly.
 
 | target | artifacts |
 |---|---|
@@ -524,8 +555,8 @@ on demand. A tag additionally opens a GitHub release with everything attached.
 Each Ubuntu release builds on its own runner, and the desktop and server
 packages are separate, see [docs/design.md](docs/design.md#packaging).
 
-The image is built on every push so a broken `Dockerfile` fails next to the
-`.deb`s, but only pushed from a tag. It needs `DOCKERHUB_USERNAME` and
+The image is built and started on every push, so one that does not run fails next to
+the `.deb`s, but only pushed to Docker Hub from a tag. It needs `DOCKERHUB_USERNAME` and
 `DOCKERHUB_TOKEN` as repository secrets; the GHCR half uses `GITHUB_TOKEN` and
 needs nothing.
 
