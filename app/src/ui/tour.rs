@@ -55,7 +55,7 @@ const STEPS: &[Step] = &[
         title: "Settings",
         body: "Your server, stream quality, family devices, hidden artists and the pipeline \
                that builds the space. The tour is in there too, for another look.",
-        targets: &[".side-link.minor", ".topbar"],
+        targets: &[".side-link.settings", ".topbar"],
     },
 ];
 
@@ -130,8 +130,10 @@ pub fn TourView() -> Element {
             tabindex: "-1",
             onkeydown: move |event| match event.key() {
                 Key::Escape => tour.close(),
-                Key::ArrowRight | Key::Enter if last => tour.close(),
-                Key::ArrowRight | Key::Enter => tour.go(at + 1),
+                // Not Enter: it presses the button focused, Next, and taken
+                // here as well it went two steps on.
+                Key::ArrowRight if last => tour.close(),
+                Key::ArrowRight => tour.go(at + 1),
                 Key::ArrowLeft if at > 0 => tour.go(at - 1),
                 _ => {}
             },

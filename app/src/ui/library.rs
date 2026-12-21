@@ -1649,6 +1649,11 @@ pub fn MainScreen() -> Element {
     }
 }
 
+/// Puts the cursor in the search field, once it is on the page.
+pub fn focus_search() {
+    document::eval("setTimeout(() => { const el = document.querySelector('.search-bar .search'); if (el) el.focus(); }, 0);");
+}
+
 /// The search box, and where it looks.
 ///
 /// Its own component, and deliberately propless, so Dioxus memoises it: it
@@ -1678,11 +1683,7 @@ fn SearchBar() -> Element {
 
     // The magnifier opened this screen to type into, so the keyboard should
     // already be up.
-    use_effect(|| {
-        document::eval(
-            "setTimeout(() => { const el = document.querySelector('.search-bar .search'); if (el) el.focus(); }, 0);",
-        );
-    });
+    use_effect(focus_search);
 
     // A source, and for the catalogue the one provider to ask, if any.
     let pick = move |wanted: Source, provider: Option<String>| {
@@ -1838,6 +1839,8 @@ fn BrowseScreen() -> Element {
         // tap on the lit one widens back. Playlists is a place of its own
         // rather than a narrowing, and not something a search returns.
         div { class: "toolbar",
+            // All albums already: narrowing them went to the favourites.
+            if view != View::Releases {
             div { class: "filters",
                 for (label, chip) in [
                     ("tracks", Scope::Tracks),
@@ -1872,6 +1875,7 @@ fn BrowseScreen() -> Element {
                         "liked"
                     }
                 }
+            }
             }
             span { class: "spacer" }
             // The results below are the last query's until this one lands.
@@ -2064,6 +2068,10 @@ fn SortMenu() -> Element {
     });
 
     let arrow = if sort.descending { "↓" } else { "↑" };
+    // New releases were never liked: left in the order they came, they go by
+    // when they came out.
+    let releases = *library.view.read() == View::Releases;
+    let named = move |key: SortKey| if releases && key == SortKey::Liked { "newest first" } else { key.label() };
 
     rsx! {
         button {
@@ -2073,7 +2081,7 @@ fn SortMenu() -> Element {
                 let point = event.client_coordinates();
                 open.set(Some((point.x, point.y)));
             },
-            "{sort.key.label()} {arrow}"
+            if releases && sort == Sort::default() { "newest first" } else { "{named(sort.key)} {arrow}" }
         }
         if let Some((x, y)) = open() {
             div { class: "menu-backdrop", onclick: move |_| open.set(None),
@@ -2081,11 +2089,11 @@ fn SortMenu() -> Element {
                     class: "context-menu sort-menu",
                     style: "left: {x}px; top: {y}px;",
                     onclick: move |event: Event<MouseData>| event.stop_propagation(),
-                    for key in SortKey::ALL {
+                    for key in SortKey::ALL.into_iter().filter(|key| !releases || *key != SortKey::Released) {
                         button {
                             class: if sort.key == key { "menu-item checked" } else { "menu-item" },
                             onclick: move |_| library.set_sort(Sort { key, ..sort }),
-                            "{key.label()}"
+                            "{named(key)}"
                         }
                     }
                     div { class: "menu-rule" }
@@ -2334,6 +2342,7 @@ fn MixedRows() -> Element {
                     Cover {
                         url: artist.image.clone(),
                         class: if grid { "round".to_string() } else { "thumb round".to_string() },
+                        name: artist.name.clone(),
                     }
                     if grid {
                         {space_mark(reach.read().1.contains(&artist.id))}
@@ -2745,6 +2754,18 @@ fn TrackRows() -> Element {
     };
     let now_playing = player.current().map(|t| t.id);
     let grid = library.layout() == TracksView::Grid;
+    // The tempo and key of the listed tracks, as an album's are said: what a
+    // track is chosen by. A server from before them answers nothing.
+    let briefs = use_resource(move || async move {
+        let listed = library.layout() != TracksView::Grid;
+        let ids: Vec<i64> = if listed { library.shelf.read().tracks.iter().map(|track| track.id).collect() } else { Vec::new() };
+        if ids.is_empty() {
+            return std::collections::HashMap::new();
+        }
+        let briefs = crate::backend::backend().mix_briefs(ids).await.unwrap_or_default();
+        briefs.into_iter().map(|brief| (brief.track_id, brief)).collect::<std::collections::HashMap<i64, stelly_core::api::MixBrief>>()
+    });
+    let briefs = briefs.read();
     let count = tracks.len();
     let visible = window.shown().min(count);
     let keys = row_keys(tracks.iter().take(visible).map(|(_, track)| track.id));
@@ -2805,6 +2826,16 @@ fn TrackRows() -> Element {
                         span { class: "title", "{track.title}" }
                         if !track.streamable {
                             span { class: "muted tag", "-" }
+                        }
+                        {
+                            let brief = briefs.as_ref().and_then(|briefs| briefs.get(&track.id));
+                            let bpm = brief.and_then(|brief| brief.bpm).map(|bpm| format!("{bpm:.0}")).unwrap_or_default();
+                            let key = brief.and_then(|brief| brief.camelot.clone()).unwrap_or_default();
+                            // Always there, empty when not known, so the columns stay put.
+                            rsx! {
+                                span { class: "row-bpm", title: "BPM", "{bpm}" }
+                                span { class: "row-key", title: "key", "{key}" }
+                            }
                         }
                         if local.0.read().contains(&track.id) {
                             // A mark, not a button: that this track is a
@@ -2953,7 +2984,7 @@ pub(crate) fn ArtistRows(heading: String, similar: bool) -> Element {
                         event.prevent_default();
                         open_menu(&mut menu, &event, MenuTarget::ShelfArtist { index, similar });
                     },
-                    Cover { url: artist.image.clone(), class: "round" }
+                    Cover { url: artist.image.clone(), class: "round", name: artist.name.clone() }
                     {space_mark(reach.read().1.contains(&artist.id))}
                     span { class: "title", "{artist.name}" }
                     if let Some(count) = artist.albums_count {

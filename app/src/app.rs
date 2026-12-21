@@ -705,6 +705,10 @@ fn Shell() -> Element {
         let _ = handle.recv::<serde_json::Value>().await;
     });
 
+    use_effect(|| {
+        document::eval(include_str!("../assets/keys.js"));
+    });
+
     // Long press opens the row menu on a touch screen, where there is no
     // right-click to open it with.
     let mut menu = use_context::<ContextMenu>().0;

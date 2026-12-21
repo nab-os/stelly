@@ -601,7 +601,7 @@ impl Blocklist {
 /// do, leaves the placeholder showing instead of a broken-image glyph, with no
 /// `onerror` handler to install. Sizing is the caller's, via `class`.
 #[component]
-pub fn Cover(url: Option<String>, class: Option<String>) -> Element {
+pub fn Cover(url: Option<String>, class: Option<String>, #[props(default)] name: Option<String>) -> Element {
     // Single quotes and parens would break out of `url('…')`. A provider's
     // cover URL has neither, so one containing one is corrupt rather than
     // merely unusual.
@@ -645,6 +645,10 @@ pub fn Cover(url: Option<String>, class: Option<String>) -> Element {
                 (Some(background), true) => background,
                 _ => String::new(),
             },
+            // No picture: whose it is by its initial, rather than a blank.
+            if let Some(initial) = name.filter(|_| art.is_none()).and_then(|name| name.trim().chars().next()) {
+                span { class: "cover-initial", "aria-hidden": "true", "{initial.to_uppercase()}" }
+            }
         }
     }
 }

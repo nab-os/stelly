@@ -84,9 +84,15 @@ pub fn SideNav() -> Element {
             div { class: "side-brand", {icons::constellation()} "Stelly" }
             button {
                 class: if matches!(view, View::Search { .. }) { "side-search on" } else { "side-search" },
+                // Where the others go is where they are: pressed again, the
+                // screen stays, and the field is ready to type in.
                 onclick: move |_| {
                     map.close();
-                    library.toggle_search(search.text.peek().trim().to_string());
+                    if matches!(&*library.view.peek(), View::Search { .. }) {
+                        super::library::focus_search();
+                    } else {
+                        library.toggle_search(search.text.peek().trim().to_string());
+                    }
                 },
                 {icons::search()}
                 "Search"
@@ -108,7 +114,9 @@ pub fn SideNav() -> Element {
                 class: if matches!(view, View::Releases) { "side-link minor on" } else { "side-link minor" },
                 onclick: move |_| {
                     map.close();
-                    library.toggle_releases();
+                    if !matches!(&*library.view.peek(), View::Releases) {
+                        library.toggle_releases();
+                    }
                 },
                 {icons::releases()}
                 "New releases"
@@ -121,10 +129,12 @@ pub fn SideNav() -> Element {
             span { class: "spacer" }
             Activity {}
             button {
-                class: if matches!(view, View::Settings) { "side-link minor on" } else { "side-link minor" },
+                class: if matches!(view, View::Settings) { "side-link minor settings on" } else { "side-link minor settings" },
                 onclick: move |_| {
                     map.close();
-                    library.toggle_settings();
+                    if !matches!(&*library.view.peek(), View::Settings) {
+                        library.toggle_settings();
+                    }
                 },
                 {icons::settings()}
                 "Settings"
