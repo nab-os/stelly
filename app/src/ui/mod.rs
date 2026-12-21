@@ -23,6 +23,7 @@ mod dj_ways;
 mod mix_next;
 mod mix_preview;
 pub mod mixes;
+pub mod set_guard;
 pub mod sets;
 #[cfg(target_os = "android")]
 mod now_playing;

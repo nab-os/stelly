@@ -3245,6 +3245,31 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .working-mark { display: inline-flex; align-items: center; gap: 4px; color: var(--path-a); font-size: 13px; font-weight: 600; }
 .working-mark .icon { width: 14px; height: 14px; }
 
+/* The question before a running set is ended: see set_guard.rs. */
+.guard {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(5, 8, 20, 0.72);
+}
+.guard-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(440px, 100%);
+  padding: 20px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.guard-card h2 { margin: 0; font-size: 17px; }
+.guard-card p { margin: 0; line-height: 1.5; }
+.guard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.guard-actions button { min-height: 40px; }
+
 .added-line {
   position: fixed;
   left: 50%;
@@ -3348,6 +3373,9 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
   .working-pill-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 13px; }
   .working-pill-change { color: var(--accent); font-size: 13px; flex: none; }
   .added-line { bottom: 150px; }
+  .guard { place-items: end center; }
+  .guard-actions { flex-direction: column; }
+  .guard-actions button { min-height: 48px; }
 }
 
 /* The menu's second page in three groups, by what is wanted. */

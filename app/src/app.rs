@@ -1187,6 +1187,9 @@ fn Shell() -> Element {
             // Last, so it paints over everything it can be opened from.
             ContextMenuView {}
 
+            // Before a running set is ended by whatever was pressed.
+            crate::ui::set_guard::SetGuard {}
+
             // Over even that: while it shows, the app is only something to
             // point at.
             TourView {}

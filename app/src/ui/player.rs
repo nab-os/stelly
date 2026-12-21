@@ -1537,10 +1537,25 @@ fn transport(command: &str) {
 
 // ---------------------------------------------------------- the gestures
 
+/// Make `op`, which replaces the whole queue, or hold it and ask first when
+/// a set is playing, see `set_guard`.
+fn replacing(player: Player, op: Op) {
+    let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
+    match ends {
+        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op }),
+        None => commit(player, op),
+    }
+}
+
+/// `replacing`, answered: the set ends. For `set_guard` alone.
+pub(super) fn replace_queue(player: Player, op: Op) {
+    commit(player, op);
+}
+
 /// Replace the queue and start at `index`, which refers to the caller's
-/// list; see `Op::Load`.
+/// list; see `Op::Load`. Asks first while a set plays.
 pub fn play_list(player: Player, queue: Vec<RemoteTrack>, index: usize) {
-    commit(player, Op::Load { tracks: queue, index, group: None });
+    replacing(player, Op::Load { tracks: queue, index, group: None });
 }
 
 /// Append to the queue, starting playback if nothing is going.
@@ -1557,7 +1572,7 @@ pub fn play_next(player: Player, tracks: Vec<RemoteTrack>) {
 /// An album's tracks, the three ways in, each shown in the queue as one
 /// group under the album's header.
 pub fn play_album(player: Player, tracks: Vec<RemoteTrack>, index: usize, album: GroupKind) {
-    commit(player, Op::Load { tracks, index, group: Some(album) });
+    replacing(player, Op::Load { tracks, index, group: Some(album) });
 }
 
 pub fn play_album_next(player: Player, tracks: Vec<RemoteTrack>, album: GroupKind) {
@@ -1726,9 +1741,9 @@ pub fn set_upcoming(player: Player, tracks: Vec<RemoteTrack>) {
     commit(player, Op::Upcoming { tracks });
 }
 
-/// Empty the queue and stop.
+/// Empty the queue and stop. Asks first while a set plays.
 pub fn clear_queue(player: Player) {
-    commit(player, Op::Clear);
+    replacing(player, Op::Clear);
 }
 
 /// Put a track picked by hand in at row `at`, in place of the row there
