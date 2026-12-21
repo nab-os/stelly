@@ -1,0 +1,26 @@
+name: audit
+
+# The dependencies against the advisories known, weekly and when they change.
+# Apart from the build: an advisory published overnight is something to act
+# on, not a reason for an unrelated pull request to go red.
+
+on:
+  schedule:
+    - cron: "23 5 * * 1"
+  push:
+    branches: [main]
+    paths: [Cargo.lock]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+      - uses: cargo-bins/cargo-binstall@7f2f8c753c9be7455f0f25b327a496c5df248a0a # main
+      - run: cargo binstall -y --locked cargo-audit
+      # Fails on a vulnerability; an unmaintained crate is only a warning.
+      - run: cargo audit

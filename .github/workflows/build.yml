@@ -23,6 +23,42 @@ env:
   MAINTAINER: "nab-os <9805355+nab-os@users.noreply.github.com>"
 
 jobs:
+  # ----------------------------------------------------------------- test
+  #
+  # Once, and not in release: the tests say the same thing on either Ubuntu,
+  # and built with the release's LTO, on both, they were half of the build.
+  test:
+    name: test
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang libclang-dev \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
+            libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
+
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          components: clippy
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+
+      - name: Lint
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # The app's too: its rules (the queue, sets, Prep) are most of them, and
+      # they run without a display.
+      - name: Test
+        run: cargo test --locked --workspace
+
   # ---------------------------------------------------------------- linux
   linux:
     name: ubuntu ${{ matrix.ubuntu }}
@@ -47,7 +83,7 @@ jobs:
             libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev \
             libxdo-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
@@ -61,7 +97,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       # Prebuilt dx: `cargo install dioxus-cli` is a ~10 minute build.
-      - uses: cargo-bins/cargo-binstall@main
+      - uses: cargo-bins/cargo-binstall@7f2f8c753c9be7455f0f25b327a496c5df248a0a # main
       - run: cargo binstall -y --locked dioxus-cli@${{ env.DX_VERSION }}
 
       # A tag is the version. Everything else gets the crate version plus a
@@ -76,6 +112,12 @@ jobs:
           CRATE=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           if [ "${{ github.ref_type }}" = "tag" ]; then
             VERSION="${GITHUB_REF_NAME#v}"
+            # The app says the crate's version and the updater compares it: a
+            # tag without the bump would offer itself as an update for ever.
+            if [ "$VERSION" != "$CRATE" ]; then
+              echo "::error::the tag is v$VERSION, Cargo.toml says $CRATE"
+              exit 1
+            fi
           else
             VERSION="${CRATE}+build${{ github.run_number }}.g$(git rev-parse --short HEAD)"
           fi
@@ -101,11 +143,6 @@ jobs:
       # dioxus, wry and GTK out of this build entirely.
       - name: Build the server
         run: cargo build --release --locked -p stelly-server
-
-      # The app's tests too: its rules (the queue, sets, Prep) are most of
-      # them, and they run without a display.
-      - name: Test the server, the shared crate and the app
-        run: cargo test --release --locked -p stelly-core -p stelly-server -p stelly
 
       # dx leaves Depends and Maintainer blank; finish-deb.sh fills them in,
       # computing Depends with dpkg-shlibdeps against this runner's release.
@@ -185,7 +222,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
           # The release job reads these minutes later. Kept any longer they fill
-          # the private repo's artifact storage within two builds.
+          # the repo's artifact storage within two builds.
           retention-days: 1
 
   # -------------------------------------------------------------- windows
@@ -205,7 +242,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
 
@@ -214,7 +251,7 @@ jobs:
           key: windows
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: cargo-bins/cargo-binstall@main
+      - uses: cargo-bins/cargo-binstall@7f2f8c753c9be7455f0f25b327a496c5df248a0a # main
       - run: cargo binstall -y --locked dioxus-cli@${{ env.DX_VERSION }}
 
       # Only names the files. The installers themselves carry the crate
@@ -259,7 +296,7 @@ jobs:
           path: dist/*
           if-no-files-found: error
           # The release job reads these minutes later. Kept any longer they fill
-          # the private repo's artifact storage within two builds.
+          # the repo's artifact storage within two builds.
           retention-days: 1
 
   # -------------------------------------------------------------- android
@@ -323,7 +360,7 @@ jobs:
             echo "::warning::No signing keystore readable; building an unsigned APK."
           fi
 
-      - uses: dtolnay/rust-toolchain@master
+      - uses: dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # master
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: aarch64-linux-android
@@ -333,7 +370,7 @@ jobs:
           key: android
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
-      - uses: cargo-bins/cargo-binstall@main
+      - uses: cargo-bins/cargo-binstall@7f2f8c753c9be7455f0f25b327a496c5df248a0a # main
       - run: cargo binstall -y --locked dioxus-cli@${{ env.DX_VERSION }}
 
       - name: Work out the version
@@ -429,7 +466,7 @@ jobs:
           path: dist/*.apk
           if-no-files-found: error
           # The release job reads these minutes later. Kept any longer they fill
-          # the private repo's artifact storage within two builds.
+          # the repo's artifact storage within two builds.
           retention-days: 1
 
   # --------------------------------------------------------------- docker
@@ -529,15 +566,15 @@ jobs:
           cache-from: type=gha
           cache-to: ${{ github.ref == 'refs/heads/main' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
-      # Cheap proof the binary in the image actually runs: it opens the
-      # database, finds no devices and says so.
+      # The image as a new install runs it: the server started on an empty
+      # volume, and answering.
       #
       # The reference comes from the metadata step rather than being written
       # out here. A literal `stellymusic/stelly:latest` reads as the same thing and
       # is not: docker would pull the published tag and test that instead of
       # the image just built, passing even on a Dockerfile that cannot build.
+      # On a tag it is pulled back from GHCR, by the release's own name.
       - name: Smoke test
-        if: github.ref_type != 'tag'
         run: |
           IMAGE=$(head -1 <<< "$DOCKER_METADATA_OUTPUT_TAGS")
           if [ -z "$IMAGE" ]; then
@@ -545,12 +582,25 @@ jobs:
             exit 1
           fi
           echo "testing $IMAGE"
-          docker run --rm "$IMAGE" devices
+          docker run -d --init --name smoke "$IMAGE"
+          for _ in $(seq 30); do
+            if docker exec smoke curl -fsS http://127.0.0.1:7700/api/health; then
+              docker exec smoke stelly-server devices
+              docker rm -f smoke
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "::error::the server in the image did not answer"
+          docker logs smoke
+          exit 1
 
   # -------------------------------------------------------------- release
   release:
     if: startsWith(github.ref, 'refs/tags/v')
-    needs: [linux, windows, android]
+    # The image too: compose.yaml and every deploy pull it by the release's
+    # name, so a release without it is one nobody can deploy.
+    needs: [test, linux, windows, android, docker]
     runs-on: ubuntu-24.04
     permissions:
       contents: write
@@ -575,19 +625,18 @@ jobs:
           path: artifacts/windows
           name: windows
       - run: ls -lhR artifacts
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           files: artifacts/**/*
           generate_release_notes: true
 
-      # The same files again, on the public repo the app's updater reads. This
-      # repo is private, so its releases are invisible to anyone without access.
+      # The same files again, on the repo the app's updater reads.
       #
       # GITHUB_TOKEN cannot write to another repository; STELLY_RELEASES_TOKEN
       # is a fine-grained token with Contents: read and write on
       # nab-os/stelly-releases and nothing else. The notes stay short on
       # purpose: generated ones would list this repo's PR titles there.
-      - uses: softprops/action-gh-release@v3
+      - uses: softprops/action-gh-release@b8fc24e13ab96efed5a0dd7ec0e96411a26065e3 # v3
         with:
           repository: nab-os/stelly-releases
           token: ${{ secrets.STELLY_RELEASES_TOKEN }}
