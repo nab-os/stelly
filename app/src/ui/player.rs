@@ -253,6 +253,9 @@ struct Mirror {
     /// The server could not read a volume op, being older than it, so there
     /// is no sending another.
     volume_refused: bool,
+    /// The connection to the server was lost, and what it says next may be
+    /// older than what is playing here, see `Session::resume_of`.
+    outage: bool,
     /// The server could not read an edit sent with its undo, being older
     /// than undo, so edits go to it bare from then on.
     edit_refused: bool,
@@ -285,6 +288,7 @@ impl Default for Mirror {
             reported: None,
             local: None,
             volume_refused: false,
+            outage: false,
             edit_refused: false,
             turning: false,
         }
@@ -477,6 +481,7 @@ pub fn undo_edit(player: Player) {
 /// Take what the server pushed.
 fn receive(player: Player, update: Update) {
     let mut resync = false;
+    let mut resumed = None;
     {
         let mut mirror = mirror();
         mirror.me = update.you;
@@ -506,6 +511,28 @@ fn receive(player: Player, update: Update) {
                 mirror.confirmed = None;
                 session.queue = mirror.session().queue.clone();
             }
+        }
+
+        // Back after the connection was gone: this device is what is heard,
+        // and says where it is rather than going where the server was.
+        if std::mem::take(&mut mirror.outage) {
+            resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me);
+        }
+        if let Some(resume) = resumed {
+            let volume = mirror.session().volume.filter(|_| session.volume.is_none());
+            mirror.shared = true;
+            mirror.clocked = Clocked::new(session);
+            drop(mirror);
+            // Made here before anything is shown, so the element is never
+            // sent where the server had it.
+            commit(player, resume);
+            if let Some(level) = volume {
+                commit(player, Op::Volume { level });
+            }
+            if resync {
+                spawn_forever(catch_up(player));
+            }
+            return;
         }
 
         // With commands still in flight this copy is ahead, and an older
@@ -2492,6 +2519,8 @@ pub fn use_session(player: Player) {
                         catch_up(player).await;
                     }
                     Err(err) => {
+                        // What it said may never have got there.
+                        mirror().outage = true;
                         status.set(Some(format!("{err:#}")));
                         catch_up(player).await;
                     }
@@ -2508,7 +2537,10 @@ pub fn use_session(player: Player) {
                 SessionFeed::Update(update) => receive(player, update),
                 // Maybe the server is gone: the pipeline poll is what says
                 // so, and between jobs it might not ask for seconds.
-                SessionFeed::Lost => super::pace::wake(),
+                SessionFeed::Lost => {
+                    mirror().outage = true;
+                    super::pace::wake();
+                }
                 SessionFeed::Unsupported => break,
             }
         }

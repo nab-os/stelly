@@ -833,6 +833,16 @@ pub enum Op {
     /// What the output's audio element is actually doing. Ignored from any
     /// other device.
     Report { index: usize, playing: bool, position: f64 },
+    /// The output is back after its connection was gone, and played on
+    /// meanwhile: it is still the output, and here is where it is. What it
+    /// went through was never heard of, and the session had let it go and
+    /// stopped where it last was, see `Session::resume_of`. Its element is
+    /// already there, so nothing is cued.
+    Resume { track: i64, index: usize, position: f64 },
+    /// The output is back to a server that was started again, whose session
+    /// is empty: here is the one that was playing, set and all. Taken only
+    /// by a session nothing was ever queued in.
+    Restore { session: Box<Session> },
     /// Send the sound to another device, or nowhere.
     Output { device_id: Option<i64> },
     /// Set the output's volume. From the output, what its system says it is;
@@ -1319,6 +1329,31 @@ impl Session {
                     self.position = position.max(0.0);
                 }
             }
+            Op::Resume { track, index, position } => {
+                // Unless another device took the sound meanwhile, or the
+                // track is no longer queued.
+                let free = self.output.is_none_or(|output| output == from);
+                if let Some(at) = self.nearest(track, index).filter(|_| free) {
+                    self.output = Some(from);
+                    self.index = at;
+                    self.position = position.max(0.0);
+                    self.playing = true;
+                }
+            }
+            Op::Restore { session } => {
+                if self.is_fresh() && !session.queue.is_empty() {
+                    *self = Session {
+                        version: self.version,
+                        cue: self.cue,
+                        devices: std::mem::take(&mut self.devices),
+                        output: Some(from),
+                        undo: Vec::new(),
+                        undo_top: None,
+                        undo_len: 0,
+                        ..*session
+                    };
+                }
+            }
             Op::Output { device_id } => {
                 if device_id != self.output {
                     self.output = device_id;
@@ -1473,6 +1508,36 @@ impl Session {
         let (slot, curve) = (set.slot.as_ref()?, set.curve.as_ref()?);
         let x = slot.fraction_at((unix as f64 + ahead.max(0.0)).round() as i64)?;
         Some(curve.at(x))
+    }
+
+    /// Nothing was ever queued in it: a server's just started.
+    fn is_fresh(&self) -> bool {
+        self.queue.is_empty() && self.queue_version == 0
+    }
+
+    /// The row holding track `id`, the nearest to `index` when several do.
+    fn nearest(&self, id: i64, index: usize) -> Option<usize> {
+        (0..self.queue.len()).filter(|&row| self.queue[row].id == id).min_by_key(|row| row.abs_diff(index))
+    }
+
+    /// What this copy, the output `me`'s, has to say to `server`, the
+    /// session as the server has it once the connection is back: that it
+    /// played on, and where. The device making the sound knows best, and to
+    /// take the server's word stopped the music and took it back to where
+    /// the connection was lost. None when the server has it right, when
+    /// this device was not playing, or another one is now, or when the track
+    /// playing is no longer in the queue, which someone replaced meanwhile.
+    pub fn resume_of(&self, server: &Session, me: i64) -> Option<Op> {
+        if self.output != Some(me) || !self.playing || server.output.is_some_and(|output| output != me) {
+            return None;
+        }
+        let track = self.current()?.id;
+        if server.is_fresh() {
+            return Some(Op::Restore { session: Box::new(self.clone()) });
+        }
+        let right = server.output == Some(me) && server.playing && server.current().is_some_and(|current| current.id == track);
+        let index = server.nearest(track, self.index).filter(|_| !right)?;
+        Some(Op::Resume { track, index, position: self.position })
     }
 
     /// The set playing, while it is and has not ended.
@@ -1713,7 +1778,7 @@ impl Session {
             _ => None,
         };
         match op {
-            Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } => Some(WOULD_CHANGE_PLAYING),
+            Op::Load { .. } | Op::Clear | Op::Jump { .. } | Op::Step { .. } | Op::Ended { .. } | Op::Seek { .. } | Op::Resume { .. } | Op::Restore { .. } => Some(WOULD_CHANGE_PLAYING),
             op if !op.undo_could_make() => Some(NOT_AN_UNDO),
             Op::Remove { at } => row(*at),
             // Put in at the end, after the track playing.
@@ -4037,6 +4102,81 @@ mod tests {
         // Only what the queue holds is pinned.
         apply(&mut session, Op::Pin { track: 9, on: true });
         assert_eq!(session.pins, vec![3]);
+    }
+
+    /// The output's connection drops for a few tracks: the server lets it go
+    /// and stops where it was, the output plays on. Back, it says where it
+    /// is, and the server takes its word, without cueing it.
+    #[test]
+    fn an_output_back_from_an_outage_plays_on() {
+        let mut server = Session::default();
+        apply(&mut server, Op::Load { tracks: tracks(&[1, 2, 3, 4]), index: 0, group: None });
+        assert_eq!(server.output, Some(ME));
+        let mut mine = server.clone();
+        assert_eq!(mine.resume_of(&server, ME), None, "nothing was missed");
+
+        apply(&mut server, Op::Output { device_id: None });
+        apply(&mut mine, Op::Ended { index: 0 });
+        apply(&mut mine, Op::Ended { index: 1 });
+        mine.position = 42.0;
+        let said = mine.resume_of(&server, ME).expect("it played on");
+        assert_eq!(said, Op::Resume { track: 3, index: 2, position: 42.0 });
+        let cue = server.cue;
+        apply(&mut server, said);
+        assert_eq!((server.index, server.position, server.playing, server.output), (2, 42.0, true, Some(ME)));
+        assert_eq!(server.cue, cue, "its element is already there");
+    }
+
+    /// The server was started again and knows nothing: the output hands it
+    /// the session back. One that was emptied by someone stays empty.
+    #[test]
+    fn a_server_started_again_takes_the_session_back() {
+        let mut mine = Session::default();
+        apply(&mut mine, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        mine.set = Some(Playing { name: "Friday".into(), ..Playing::default() });
+        mine.position = 30.0;
+        let mut server = Session::default();
+        let said = mine.resume_of(&server, ME).expect("the server lost it");
+        let wire: Op = serde_json::from_str(&serde_json::to_string(&said).unwrap()).unwrap();
+        apply(&mut server, wire);
+        assert_eq!((&server.queue, server.index, server.position, server.playing), (&mine.queue, 1, 30.0, true));
+        assert_eq!((&server.groups, server.output), (&mine.groups, Some(ME)));
+        assert_eq!(server.set.as_ref().map(|set| set.name.as_str()), Some("Friday"));
+        // Not over a session in use.
+        let mut cleared = Session::default();
+        apply(&mut cleared, Op::Load { tracks: tracks(&[5]), index: 0, group: None });
+        apply(&mut cleared, Op::Clear);
+        assert_eq!(mine.resume_of(&Session { output: None, ..cleared.clone() }, ME), None);
+        let before = cleared.clone();
+        apply(&mut cleared, Op::Restore { session: Box::new(mine) });
+        assert_eq!(cleared.queue, before.queue);
+    }
+
+    #[test]
+    fn an_outage_never_takes_the_sound_back() {
+        let mut server = Session::default();
+        apply(&mut server, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: None });
+        let mine = server.clone();
+        // Another device picked it up meanwhile.
+        apply(&mut server, Op::Output { device_id: Some(PHONE) });
+        assert_eq!(mine.resume_of(&server, ME), None);
+        apply(&mut server, Op::Resume { track: 2, index: 1, position: 9.0 });
+        assert_eq!((server.output, server.index), (Some(PHONE), 0), "nor when it is said all the same");
+        // Paused here while it was out: the server is right that it stopped.
+        let mut paused = mine.clone();
+        apply(&mut paused, Op::Pause);
+        apply(&mut server, Op::Output { device_id: None });
+        assert_eq!(paused.resume_of(&server, ME), None);
+        // The queue was replaced: what plays is no longer in it.
+        let mut replaced = Session::default();
+        apply(&mut replaced, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None });
+        apply(&mut replaced, Op::Output { device_id: None });
+        assert_eq!(mine.resume_of(&replaced, ME), None);
+        // A track put in before it moved its row: found where it is now.
+        let mut moved = mine.clone();
+        moved.queue = tracks(&[9, 1, 2, 3]);
+        apply(&mut moved, Op::Output { device_id: None });
+        assert_eq!(mine.resume_of(&moved, ME), Some(Op::Resume { track: 1, index: 1, position: mine.position }));
     }
 
     #[test]
