@@ -1085,10 +1085,12 @@ async fn add_user(
 
 // ------------------------------------------------------------------- health
 
-/// The one unauthenticated route. Says nothing except that something is
-/// listening, which is what a health check is for.
-async fn health() -> Json<serde_json::Value> {
-    Json(serde_json::json!({ "ok": true, "service": "stelly-server" }))
+/// The one unauthenticated route. Says that something is listening, which
+/// is what a health check is for, and whether the mix library is in, before
+/// which nothing builds or mixes: a deploy waits on `ready`, a restart does
+/// not, as music plays without it.
+async fn health(State(state): State<AppState>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({ "ok": true, "service": "stelly-server", "ready": state.hub.mix().not_ready().is_none() }))
 }
 
 // ---------------------------------------------------------------------- mix

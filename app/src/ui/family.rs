@@ -19,6 +19,12 @@ pub struct Family {
     pub devices: Signal<Vec<Device>>,
 }
 
+impl Default for Family {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl Family {
     pub fn new() -> Self {
         Self {

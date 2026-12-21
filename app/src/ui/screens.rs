@@ -1258,6 +1258,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     let keys = grouped.iter().flat_map(|(_, _, keys)| keys.iter().map(String::as_str));
     let drawn = split_window(&lengths, window.shown_keeping(keys));
     let visible: usize = drawn.iter().sum();
+    #[allow(clippy::type_complexity)]
     let sections: Vec<(&str, &[(usize, RemoteAlbum)], &[String])> = grouped
         .iter()
         .zip(drawn)

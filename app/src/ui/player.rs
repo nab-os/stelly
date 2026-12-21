@@ -2467,15 +2467,16 @@ pub fn use_session(player: Player) {
                     mirror().edit_refused = true;
                     sent = backend().session_command(&bare).await;
                 }
-                let mut mirror = mirror();
-                mirror.pending = mirror.pending.saturating_sub(1);
                 let volume = matches!(command.op, Op::Volume { .. });
-                if volume && matches!(sent, Ok(Sent::Unknown)) {
-                    // Each device keeps its own volume then, as before there
-                    // was a shared one.
-                    mirror.volume_refused = true;
+                {
+                    let mut mirror = mirror();
+                    mirror.pending = mirror.pending.saturating_sub(1);
+                    if volume && matches!(sent, Ok(Sent::Unknown)) {
+                        // Each device keeps its own volume then, as before
+                        // there was a shared one.
+                        mirror.volume_refused = true;
+                    }
                 }
-                drop(mirror);
                 let came = match &sent {
                     Ok(Sent::Applied) => Ok(()),
                     Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),

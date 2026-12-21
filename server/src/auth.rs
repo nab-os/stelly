@@ -175,7 +175,7 @@ impl AuthStore {
     /// the whole backup. Created here rather than in the shared `schema.sql`
     /// because the pipeline has no business knowing which phones are paired.
     fn ensure_schema(&self) -> Result<()> {
-        self.db.write_here(|conn| Self::make_tables(conn))
+        self.db.write_here(Self::make_tables)
     }
 
     fn make_tables(conn: &mut SqliteConnection) -> Result<()> {

@@ -713,7 +713,7 @@ impl Provider {
         // Replaced at one provider: no answer at all, since what the others
         // found alone would be held as this query's results.
         if let Some(at) = answers.iter().position(|(_, answer)| answer.as_ref().is_err_and(superseded)) {
-            return Err(answers.swap_remove(at).1.err().expect("found failed"));
+            return Err(answers.swap_remove(at).1.expect_err("found failed"));
         }
         let mut out = SearchResults::default();
         let (mut tracks, mut albums, mut artists) = (HashSet::new(), HashSet::new(), HashSet::new());

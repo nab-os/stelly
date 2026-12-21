@@ -1072,6 +1072,7 @@ impl Remote {
 }
 
 /// What the session stream says, as `follow_session` passes it on.
+#[allow(clippy::large_enum_variant)] // One at a time, handed on at once.
 pub enum SessionFeed {
     Update(Update),
     /// The stream dropped and is being reopened. The app keeps its copy.

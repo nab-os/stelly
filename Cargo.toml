@@ -24,7 +24,7 @@ diesel = { version = "2.3.13", features = ["sqlite"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 # Bundled, so there is no system SQLite to match and Android needs nothing but
 # the NDK's clang. Only one crate in a build may link SQLite.
-libsqlite3-sys = { version = "0.38", features = ["bundled"] }
+libsqlite3-sys = { version = "0.39", features = ["bundled"] }
 memmap2 = "0.9"
 rayon = "1.12"
 reqwest = { version = "0.13.5", default-features = false, features = ["json", "rustls", "http2", "query", "stream", "zstd"] }

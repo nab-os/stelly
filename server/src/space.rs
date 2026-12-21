@@ -845,7 +845,7 @@ mod tests {
                 worst = worst.max((a - b).abs());
             }
         }
-        assert!(catalog.len() > 0);
+        assert!(!catalog.is_empty());
         assert!(worst < 1e-3, "off by {worst}");
     }
 

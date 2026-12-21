@@ -513,7 +513,7 @@ fn holds(base: Option<&Liked>, flips: &[Flip], kind: &str, id: &str) -> bool {
 /// Let go of the flips an answer to fetch `asked` already has: those saved
 /// before it was sent. The rest still show over it.
 fn drop_seen(flips: &mut Vec<Flip>, asked: u64) {
-    flips.retain(|flip| !flip.saved.is_some_and(|saved| saved <= asked));
+    flips.retain(|flip| flip.saved.is_none_or(|saved| saved > asked));
 }
 
 impl Library {
@@ -1066,6 +1066,7 @@ impl Library {
 
     /// Show what the disk kept of the view asked for at `epoch`, read off
     /// the UI thread, unless its fetch has landed first or it was left.
+    #[allow(clippy::wrong_self_convention)]
     fn from_disk(self, epoch: u64, name: String) {
         spawn(async move {
             let read = tokio::task::spawn_blocking(move || crate::cache::read::<Shelf>(&name)).await;
