@@ -236,7 +236,7 @@ pub(crate) fn way_on(
     }
     let way = match own {
         Some(own) if picked => {
-            let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo), sound: scale };
+            let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo), sound: scale, ..Default::default() };
             let near = |(a, b): (f64, f64), (c, d): (f64, f64)| (a - c).abs() < SAME_PHRASE && (b - d).abs() < SAME_PHRASE;
             let same = transitions::pairs(last, into, 0, &options, Some(0.0))
                 .iter()
@@ -248,7 +248,7 @@ pub(crate) fn way_on(
         }
         Some(own) => own.clone(),
         None => {
-            let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo), sound: scale };
+            let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo), sound: scale, ..Default::default() };
             match cut {
                 Cut::Dj => crate::bridges::way(last, into, next, &options).ok_or(CutWhy::NoPhrases)?,
                 Cut::Whole => {
@@ -563,7 +563,7 @@ mod tests {
             .find(|&(a, b)| (tempo(b) / tempo(a) - 1.0).abs() < 0.03 && way_on(&mix, scale, Cut::Whole, &single(a), b, None, false).is_ok())
             .unwrap();
         let run = single(from);
-        let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo(from)), sound: scale };
+        let options = transitions::Options { max_stretch: STRETCH, tempo: Some(tempo(from)), sound: scale, ..Default::default() };
         let dj = way_on(&mix, scale, Cut::Dj, &run, to, None, false).expect("they mix");
         assert_eq!(Some(dj.clone()), crate::bridges::way(mix.track(from).unwrap(), mix.track(to).unwrap(), to, &options));
 

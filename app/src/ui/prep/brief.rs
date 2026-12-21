@@ -278,7 +278,7 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                             }
                             "Skip tracks with lyrics"
                         }
-                        p { class: "muted brief-hint", "Stelly won't pick a track known to have lyrics. Yours stay, and so do tracks it knows nothing of yet." }
+                        p { class: "muted brief-hint", "Stelly won't pick a track known to have lyrics. Yours stay, so do albums you added, and tracks it knows nothing of yet." }
                     }
                 }
                 aside { class: "prep-crate brief-mine",

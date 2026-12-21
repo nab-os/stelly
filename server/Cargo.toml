@@ -14,7 +14,7 @@ stelly-core = { workspace = true, features = ["engine"] }
 anyhow.workspace = true
 # Mixing: a whole track's beats, bars, phrases and phrase embeddings, and the
 # ways from one track into another.
-stelly-mix = { git = "https://github.com/nab-os/stelly-mix", tag = "v0.8.1" }
+stelly-mix = { git = "https://github.com/nab-os/stelly-mix", tag = "v0.8.2" }
 # A rendered mix's stream: LAME, built from its source by `cc`, so nothing new
 # in the image. See `render.rs` for why MP3 rather than Opus.
 mp3lame-encoder = "0.3"
@@ -45,6 +45,12 @@ tokio-stream = "0.1"
 tower-http = { version = "0.6", features = ["compression-zstd"] }
 # The space's cached bodies, compressed once per change rather than per request.
 zstd = "0.14"
+# The mix library's snapshot beside the database: CBOR, as an analysis
+# skips fields a format without names could not; mapped, and decoded on
+# every core.
+ciborium = "0.2"
+memmap2 = "0.9"
+rayon = "1"
 
 # CLAP's two towers, for text steering and the whole of `analyse`. Exact, and
 # the same as stelly-audio's, where the pin lives: only one ort can link into

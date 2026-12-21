@@ -38,6 +38,7 @@ mod likes;
 mod listens;
 mod lyrics;
 mod mix;
+mod mix_snapshot;
 mod mixer;
 mod mixes;
 mod peaks;

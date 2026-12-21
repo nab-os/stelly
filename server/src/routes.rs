@@ -1668,7 +1668,7 @@ async fn start_draft(
                 job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
             }
             let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), &sourced, cancel, progress)
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), &sourced, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;
@@ -1708,9 +1708,13 @@ async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInp
     let sources = doc.sources.clone();
     let (space, energies, closeness, sourced) = on_space(state, move |space| {
         let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id)).collect();
+        // An album asked for is taken as it is, sung or not; an artist's
+        // tracks keep to the set's filter, as there are many to choose from.
         let mut sourced = space.source_tracks(&sources)?;
-        for (_, ids) in &mut sourced {
-            ids.retain(|id| !sung.contains(id));
+        for ((_, ids), source) in sourced.iter_mut().zip(&sources) {
+            if source.kind != stelly_core::sets::SourceKind::Album {
+                ids.retain(|id| !sung.contains(id));
+            }
         }
         asked.extend(space_ids.iter().copied());
         asked.extend(sourced.iter().flat_map(|(_, ids)| ids.iter().copied()));
@@ -1806,6 +1810,15 @@ async fn stop_draft(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
 /// while the library can't be read.
 async fn planning(state: &AppState, fills: bool) -> Box<dyn crate::mixes::Planner + Send> {
     let service = state.hub.mix().clone();
+    // While the library is read, minutes after a start, an edit is kept at
+    // once rather than held until then: what it leaves to plan, it leaves
+    // open, as with no library.
+    if service.not_ready().is_some() {
+        // Asked once, so a read starts if none has: the library comes in
+        // for the edits after.
+        drop(tokio::time::timeout(std::time::Duration::ZERO, service.mix()).await.ok());
+        return Box::new(crate::mixes::NoPlanning);
+    }
     let Ok(mix) = service.mix().await else { return Box::new(crate::mixes::NoPlanning) };
     let scale = {
         let mix = mix.clone();

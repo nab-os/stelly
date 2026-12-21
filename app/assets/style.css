@@ -1993,7 +1993,9 @@ button.adding:disabled {
    the player as a drawer. */
 
 @media (max-width: 900px) {
-  .workspace { padding: 0; gap: 0; }
+  /* Clipped, so the queue drawer, sliding shut or pulled down, goes under the
+     player and the tab bar rather than over them. */
+  .workspace { padding: 0; gap: 0; overflow: hidden; }
   .main { border-radius: 0; }
 
   .screen-body { padding: 12px 12px 96px; }
@@ -2064,6 +2066,8 @@ button.adding:disabled {
   /* Pulled by the head as by the handle, and by the list from its top: the
      browser neither scrolls nor bounces under the finger. */
   .queue-drawer .queue-head { touch-action: none; }
+  /* Pulled up to the top, however little it holds. */
+  .queue-drawer.open[data-full] { height: 100%; max-height: 100%; }
   .queue-drawer .queue-list { overscroll-behavior-y: contain; }
   .drawer-handle {
     display: block;
