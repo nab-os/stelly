@@ -10,6 +10,7 @@
 
 pub mod backend;
 pub mod cache;
+pub mod offline;
 pub mod timings;
 pub mod update;
 

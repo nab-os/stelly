@@ -705,6 +705,10 @@ fn Shell() -> Element {
         let _ = handle.recv::<serde_json::Value>().await;
     });
 
+    use_effect(|| {
+        document::eval(include_str!("../assets/keys.js"));
+    });
+
     // Long press opens the row menu on a touch screen, where there is no
     // right-click to open it with.
     let mut menu = use_context::<ContextMenu>().0;
@@ -1186,6 +1190,11 @@ fn Shell() -> Element {
 
             // Last, so it paints over everything it can be opened from.
             ContextMenuView {}
+
+            crate::ui::offline_copy::OfflineKeeper {}
+
+            // Before a running set is ended by whatever was pressed.
+            crate::ui::set_guard::SetGuard {}
 
             // Over even that: while it shows, the app is only something to
             // point at.

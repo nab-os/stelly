@@ -1,0 +1,162 @@
+//! A running set is not ended by a stray press: whatever would replace the
+//! queue while one plays is held here, and asked about first. Every such
+//! gesture goes through `player`'s `play_list`, `play_album` and
+//! `clear_queue`, so a new button is guarded without knowing of it.
+//!
+//! What is asked is what the person likely meant: with a track pressed, a
+//! request, put in the set where it mixes best, as Live's own does.
+
+use super::dj::local_seconds;
+use super::player::{replace_queue, request, Player};
+use crate::catalogue::RemoteTrack;
+use crate::session::{Op, Playing};
+use dioxus::prelude::*;
+
+/// What is held until answered: the op, and the set it would end.
+#[derive(Clone, PartialEq)]
+pub struct Held {
+    pub set: String,
+    pub op: Op,
+}
+
+/// The gesture waiting for its answer, one at a time: the last one.
+pub static HELD: GlobalSignal<Option<Held>> = Signal::global(|| None);
+
+/// How long where a request went stays said.
+const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// The set `op` would end, if there is one playing: it has not ended, paused
+/// or not. Only for the ops that replace the whole queue.
+pub fn would_end<'a>(set: Option<&'a Playing>, op: &Op) -> Option<&'a str> {
+    matches!(op, Op::Load { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
+}
+
+/// The track pressed, for a request: the one `op` would start.
+fn pressed(op: &Op) -> Option<&RemoteTrack> {
+    match op {
+        Op::Load { tracks, index, .. } => tracks.get(*index),
+        _ => None,
+    }
+}
+
+/// The question, over everything while something is held.
+#[component]
+pub fn SetGuard() -> Element {
+    let player = use_context::<Player>();
+    let mut asking = use_signal(|| false);
+    let mut said = use_signal(|| None::<Result<String, String>>);
+
+    if let Some(outcome) = said() {
+        let failed = outcome.is_err();
+        let words = outcome.unwrap_or_else(|why| format!("It could not go in the set: {why}"));
+        return rsx! {
+            div { class: if failed { "added-line failed" } else { "added-line" }, role: "status", span { "{words}" } }
+        };
+    }
+    let Some(held) = HELD() else {
+        return rsx! {};
+    };
+    let keep = move || {
+        if !asking() {
+            *HELD.write() = None;
+        }
+    };
+    let track = pressed(&held.op).cloned();
+    let clearing = matches!(held.op, Op::Clear);
+
+    rsx! {
+        div {
+            class: "guard",
+            onclick: move |_| keep(),
+            onkeydown: move |event| {
+                if event.key() == Key::Escape {
+                    event.stop_propagation();
+                    keep();
+                }
+            },
+            div {
+                class: "guard-card",
+                role: "alertdialog",
+                "aria-modal": "true",
+                "aria-label": "A set is playing",
+                onclick: move |event| event.stop_propagation(),
+                h2 { "“{held.set}” is playing" }
+                p {
+                    match &track {
+                        Some(track) => format!("Playing “{}” now would end the set.", track.title),
+                        None if clearing => "Emptying the queue would end the set and stop the music.".to_string(),
+                        None => "This would end the set.".to_string(),
+                    }
+                }
+                div { class: "guard-actions",
+                    // First, and focused: Enter, Escape and a press outside
+                    // all leave the set playing.
+                    button {
+                        class: "primary",
+                        disabled: asking(),
+                        onmounted: move |button| async move {
+                            let _ = button.set_focus(true).await;
+                        },
+                        onclick: move |_| keep(),
+                        "Keep the set"
+                    }
+                    if let Some(track) = track {
+                        button {
+                            title: "put it in the set, where it mixes best",
+                            disabled: asking(),
+                            onclick: move |_| {
+                                let track = track.clone();
+                                asking.set(true);
+                                spawn(async move {
+                                    let now = local_seconds().await;
+                                    let outcome = request(player, track, now).await;
+                                    asking.set(false);
+                                    *HELD.write() = None;
+                                    said.set(Some(outcome));
+                                    tokio::time::sleep(SAID_FOR).await;
+                                    said.set(None);
+                                });
+                            },
+                            if asking() { "Finding its place…" } else { "Add as a request" }
+                        }
+                    }
+                    button {
+                        class: "danger",
+                        disabled: asking(),
+                        onclick: move |_| {
+                            let op = HELD.write().take().map(|held| held.op);
+                            if let Some(op) = op {
+                                replace_queue(player, op);
+                            }
+                        },
+                        if clearing { "End the set and clear" } else { "End the set and play" }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn load() -> Op {
+        Op::Load { tracks: Vec::new(), index: 0, group: None }
+    }
+
+    #[test]
+    fn only_what_replaces_the_queue_of_a_running_set_is_held() {
+        let running = Playing { name: "Friday".into(), ..Playing::default() };
+        assert_eq!(would_end(Some(&running), &load()), Some("Friday"));
+        assert_eq!(would_end(Some(&running), &Op::Clear), Some("Friday"));
+        // What leaves the set playing is never asked about.
+        assert_eq!(would_end(Some(&running), &Op::Append { tracks: Vec::new(), group: None }), None);
+        assert_eq!(would_end(Some(&running), &Op::PlayNext { tracks: Vec::new(), group: None }), None);
+        assert_eq!(would_end(Some(&running), &Op::EndSet), None);
+        // Nor anything with no set, or one that has ended.
+        assert_eq!(would_end(None, &load()), None);
+        let ended = Playing { ended: true, ..running };
+        assert_eq!(would_end(Some(&ended), &load()), None);
+    }
+}

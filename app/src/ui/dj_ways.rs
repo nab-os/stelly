@@ -148,7 +148,7 @@ pub(super) async fn ranked(from: i64, to: i64, tempo_of: Option<i64>, after: Opt
     let brief = |id: i64| briefs.iter().find(|brief| brief.track_id == id);
     let tempo = tempo_of.and_then(|id| brief(id)?.bpm);
     let keys = Keys { from: brief(from).and_then(|brief| brief.camelot.clone()), to: brief(to).and_then(|brief| brief.camelot.clone()) };
-    let ways = backend().mix_ways(from, to, tempo, after, soonest, count).await.map_err(|err| format!("{err:#}"))?;
+    let ways = backend().mix_ways(from, to, tempo, after, soonest, count).await.map_err(|err| crate::ui::generate::failure(&err))?;
     let ways = ways.ok_or_else(|| format!("{} or {} is not analysed for mixing", title_for(from), title_for(to)))?;
     Ok((ways, keys))
 }

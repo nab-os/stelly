@@ -258,6 +258,7 @@ mod tests {
             rsx! { span { "{shown}" } }
         }
 
+        #[allow(non_snake_case)]
         fn List() -> Element {
             let shown = SHOWN.load(Ordering::SeqCst);
             rsx! {

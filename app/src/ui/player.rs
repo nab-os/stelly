@@ -253,6 +253,9 @@ struct Mirror {
     /// The server could not read a volume op, being older than it, so there
     /// is no sending another.
     volume_refused: bool,
+    /// The connection to the server was lost, and what it says next may be
+    /// older than what is playing here, see `Session::resume_of`.
+    outage: bool,
     /// The server could not read an edit sent with its undo, being older
     /// than undo, so edits go to it bare from then on.
     edit_refused: bool,
@@ -285,6 +288,7 @@ impl Default for Mirror {
             reported: None,
             local: None,
             volume_refused: false,
+            outage: false,
             edit_refused: false,
             turning: false,
         }
@@ -477,9 +481,21 @@ pub fn undo_edit(player: Player) {
 /// Take what the server pushed.
 fn receive(player: Player, update: Update) {
     let mut resync = false;
+    let mut resumed = None;
     {
         let mut mirror = mirror();
+        // Playing since before the session was ever joined, from a copy on
+        // this device: the sound is still this device's, by its real number.
+        if mirror.me != update.you && mirror.is_output() {
+            mirror.clocked.session.output = Some(update.you);
+        }
         mirror.me = update.you;
+        // The queue here is not the one the server last sent, and nobody has
+        // changed that one: what was done with the connection gone.
+        let begun_here = match &mirror.confirmed {
+            Some((at, _)) => mirror.session().queue_version != *at && update.session.queue_version == *at,
+            None => !mirror.shared,
+        };
 
         let mut session = update.session;
         // The queue first, even from a push skipped below: the next one may
@@ -506,6 +522,28 @@ fn receive(player: Player, update: Update) {
                 mirror.confirmed = None;
                 session.queue = mirror.session().queue.clone();
             }
+        }
+
+        // Back after the connection was gone: this device is what is heard,
+        // and says where it is rather than going where the server was.
+        if std::mem::take(&mut mirror.outage) {
+            resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here);
+        }
+        if let Some(resume) = resumed {
+            let volume = mirror.session().volume.filter(|_| session.volume.is_none());
+            mirror.shared = true;
+            mirror.clocked = Clocked::new(session);
+            drop(mirror);
+            // Made here before anything is shown, so the element is never
+            // sent where the server had it.
+            commit(player, resume);
+            if let Some(level) = volume {
+                commit(player, Op::Volume { level });
+            }
+            if resync {
+                spawn_forever(catch_up(player));
+            }
+            return;
         }
 
         // With commands still in flight this copy is ahead, and an older
@@ -576,7 +614,7 @@ async fn catch_up(player: Player) {
         }
         Err(err) => {
             let mut status = player.status;
-            status.set(Some(format!("{err:#}")));
+            status.set(Some(crate::ui::generate::failure(&err)));
         }
     }
 }
@@ -842,7 +880,7 @@ fn queue_next(mirror: &mut Mirror) -> Option<(Queued, RemoteTrack)> {
 /// fetch ahead of the end, unless something else has been set up since.
 async fn set_up_next(player: Player, queued: Queued, track: RemoteTrack) {
     let url = match &queued.held {
-        Some(render) => render_of(render, None).await.map(|render| format!("{}{}", backend().base(), render.stream)),
+        Some(render) => render_of(render, None).await.map(|render| source(&render)),
         None if track.streamable && !track.artist_id.is_some_and(is_hidden) => stream_url(track.id, *player.quality.peek()).await,
         None => return,
     };
@@ -903,7 +941,7 @@ async fn load(mut player: Player, track: RemoteTrack, index: usize, ticket: u64)
             url
         }
         Err(err) => {
-            give_up(player, ticket, format!("{err:#}"));
+            give_up(player, ticket, crate::ui::generate::failure(&err));
             return;
         }
     };
@@ -959,7 +997,7 @@ async fn load_mix(mut player: Player, track: RemoteTrack, index: usize, ticket: 
         }
     };
     seen_render(player, &render, None);
-    let url = format!("{}{}", backend().base(), render.stream);
+    let url = source(&render);
     // Not rendered there yet: the track itself plays meanwhile.
     if place.is_some_and(|at| waits_for(&render, at)) && stand_in(player, &track, &mix, ticket).await {
         return;
@@ -1067,7 +1105,7 @@ async fn stand_in(mut player: Player, track: &RemoteTrack, mix: &MixSegment, tic
 /// and level and the stream at the mix's, but without a gap. The stream
 /// carries a new mark from then on, which says it has taken over.
 fn stand_down(player: Player, render: &MixRender) {
-    let url = format!("{}{}", backend().base(), render.stream);
+    let url = source(render);
     let handing = {
         let mut mirror = mirror();
         let Some(stand_in) = mirror.standing_in.filter(|stand_in| stand_in.mark.is_none()) else { return };
@@ -1124,12 +1162,22 @@ fn clear_mixing_in(mut player: Player) {
     }
 }
 
+/// Where the element plays `render` from: the copy on this device when it is
+/// kept, else the server's stream.
+fn source(render: &MixRender) -> String {
+    crate::offline::url(&crate::offline::What::Mix(render.key.clone())).unwrap_or_else(|| format!("{}{}", backend().base(), render.stream))
+}
+
 /// A render as the server has it now: the one it renders or has rendered,
 /// or else, the render having been thrown away or having failed, a new one,
 /// asked for from the plan the segment keeps. Asked with `at`, where in the
 /// stream the listener is, the server renders there first and says how far
 /// it has from there.
 async fn render_of(mix: &MixSegment, at: Option<f64>) -> anyhow::Result<MixRender> {
+    // On this device: played from here, whether or not there is a server.
+    if let Some(render) = crate::offline::render(&mix.key) {
+        return Ok(render);
+    }
     match backend().mix_render_status(&mix.key, at).await? {
         Some(render) if render.failed.is_none() => Ok(render),
         _ => {
@@ -1453,6 +1501,9 @@ impl Signed {
 static SIGNED_NOW: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
 async fn stream_url(track_id: i64, quality: Quality) -> anyhow::Result<String> {
+    if let Some(url) = crate::offline::url(&crate::offline::What::Track(track_id)) {
+        return Ok(url);
+    }
     let key = (track_id, quality);
     loop {
         // Registered before looking, so a presign ending in between still
@@ -1537,10 +1588,25 @@ fn transport(command: &str) {
 
 // ---------------------------------------------------------- the gestures
 
+/// Make `op`, which replaces the whole queue, or hold it and ask first when
+/// a set is playing, see `set_guard`.
+fn replacing(player: Player, op: Op) {
+    let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
+    match ends {
+        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op }),
+        None => commit(player, op),
+    }
+}
+
+/// `replacing`, answered: the set ends. For `set_guard` alone.
+pub(super) fn replace_queue(player: Player, op: Op) {
+    commit(player, op);
+}
+
 /// Replace the queue and start at `index`, which refers to the caller's
-/// list; see `Op::Load`.
+/// list; see `Op::Load`. Asks first while a set plays.
 pub fn play_list(player: Player, queue: Vec<RemoteTrack>, index: usize) {
-    commit(player, Op::Load { tracks: queue, index, group: None });
+    replacing(player, Op::Load { tracks: queue, index, group: None });
 }
 
 /// Append to the queue, starting playback if nothing is going.
@@ -1557,7 +1623,7 @@ pub fn play_next(player: Player, tracks: Vec<RemoteTrack>) {
 /// An album's tracks, the three ways in, each shown in the queue as one
 /// group under the album's header.
 pub fn play_album(player: Player, tracks: Vec<RemoteTrack>, index: usize, album: GroupKind) {
-    commit(player, Op::Load { tracks, index, group: Some(album) });
+    replacing(player, Op::Load { tracks, index, group: Some(album) });
 }
 
 pub fn play_album_next(player: Player, tracks: Vec<RemoteTrack>, album: GroupKind) {
@@ -1692,7 +1758,7 @@ pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Re
     let fits = if spots.is_empty() {
         None
     } else {
-        backend().mix_fits(track.id, spots.clone()).await.map_err(|err| format!("{err:#}"))?
+        backend().mix_fits(track.id, spots.clone()).await.map_err(|err| crate::ui::generate::failure(&err))?
     };
     let scored: Vec<(usize, f64)> = fits
         .unwrap_or_default()
@@ -1726,9 +1792,9 @@ pub fn set_upcoming(player: Player, tracks: Vec<RemoteTrack>) {
     commit(player, Op::Upcoming { tracks });
 }
 
-/// Empty the queue and stop.
+/// Empty the queue and stop. Asks first while a set plays.
 pub fn clear_queue(player: Player) {
-    commit(player, Op::Clear);
+    replacing(player, Op::Clear);
 }
 
 /// Put a track picked by hand in at row `at`, in place of the row there
@@ -2452,20 +2518,21 @@ pub fn use_session(player: Player) {
                     mirror().edit_refused = true;
                     sent = backend().session_command(&bare).await;
                 }
-                let mut mirror = mirror();
-                mirror.pending = mirror.pending.saturating_sub(1);
                 let volume = matches!(command.op, Op::Volume { .. });
-                if volume && matches!(sent, Ok(Sent::Unknown)) {
-                    // Each device keeps its own volume then, as before there
-                    // was a shared one.
-                    mirror.volume_refused = true;
+                {
+                    let mut mirror = mirror();
+                    mirror.pending = mirror.pending.saturating_sub(1);
+                    if volume && matches!(sent, Ok(Sent::Unknown)) {
+                        // Each device keeps its own volume then, as before
+                        // there was a shared one.
+                        mirror.volume_refused = true;
+                    }
                 }
-                drop(mirror);
                 let came = match &sent {
                     Ok(Sent::Applied) => Ok(()),
                     Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
                     Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
-                    Err(err) => Err(format!("{err:#}")),
+                    Err(err) => Err(crate::ui::generate::failure(err)),
                 };
                 match sent {
                     Ok(Sent::Applied) => {}
@@ -2476,7 +2543,9 @@ pub fn use_session(player: Player) {
                         catch_up(player).await;
                     }
                     Err(err) => {
-                        status.set(Some(format!("{err:#}")));
+                        // What it said may never have got there.
+                        mirror().outage = true;
+                        status.set(Some(crate::ui::generate::failure(&err)));
                         catch_up(player).await;
                     }
                 }
@@ -2492,7 +2561,10 @@ pub fn use_session(player: Player) {
                 SessionFeed::Update(update) => receive(player, update),
                 // Maybe the server is gone: the pipeline poll is what says
                 // so, and between jobs it might not ask for seconds.
-                SessionFeed::Lost => super::pace::wake(),
+                SessionFeed::Lost => {
+                    mirror().outage = true;
+                    super::pace::wake();
+                }
                 SessionFeed::Unsupported => break,
             }
         }
@@ -2581,7 +2653,12 @@ async fn watch_render(mut player: Player) {
             continue;
         }
         asked = Some((key.clone(), Instant::now()));
-        match backend().mix_render_status(&key, listening.then_some(at)).await {
+        // A copy on this device waits for no render.
+        let status = match crate::offline::render(&key).filter(|_| listening) {
+            Some(render) => Ok(Some(render)),
+            None => backend().mix_render_status(&key, listening.then_some(at)).await,
+        };
+        match status {
             Ok(Some(render)) if standing => {
                 seen_render(player, &render, None);
                 stand_down(player, &render);
@@ -2630,7 +2707,7 @@ const HANDOVER_ROOM: f64 = 15.0;
 /// same moment, which is a load's short gap, and a wait for the render when
 /// it is not there yet. Nothing that was playing is ever cut.
 fn hand_over(player: Player, render: &MixRender) {
-    let url = format!("{}{}", backend().base(), render.stream);
+    let url = source(render);
     let seamless = {
         let mut mirror = mirror();
         let Some(anchor) = mirror.loaded.and_then(|loaded| loaded.mix).filter(|_| mirror.is_output() && mirror.loading.is_none()) else {

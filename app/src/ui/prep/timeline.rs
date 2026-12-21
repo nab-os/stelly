@@ -705,6 +705,7 @@ mod tests {
     /// short, and answers a click there and down the clock's strip, never
     /// over the blocks.
     #[test]
+    #[allow(clippy::assertions_on_constants)]
     fn a_transition_is_drawn_and_clicked_under_the_blocks() {
         assert_eq!(lane_piece((88.0, 24.0)), (89.0, 22.0));
         assert_eq!(lane_piece((99.0, 6.0)), (99.0, BAR_W), "never narrower than a bar");

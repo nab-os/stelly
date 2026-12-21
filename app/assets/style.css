@@ -3245,6 +3245,31 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .working-mark { display: inline-flex; align-items: center; gap: 4px; color: var(--path-a); font-size: 13px; font-weight: 600; }
 .working-mark .icon { width: 14px; height: 14px; }
 
+/* The question before a running set is ended: see set_guard.rs. */
+.guard {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgba(5, 8, 20, 0.72);
+}
+.guard-card {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  width: min(440px, 100%);
+  padding: 20px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 10px 40px rgba(0, 0, 0, 0.5);
+}
+.guard-card h2 { margin: 0; font-size: 17px; }
+.guard-card p { margin: 0; line-height: 1.5; }
+.guard-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 8px; }
+.guard-actions button { min-height: 40px; }
+
 .added-line {
   position: fixed;
   left: 50%;
@@ -3348,6 +3373,9 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
   .working-pill-text { display: flex; flex-direction: column; flex: 1; min-width: 0; font-size: 13px; }
   .working-pill-change { color: var(--accent); font-size: 13px; flex: none; }
   .added-line { bottom: 150px; }
+  .guard { place-items: end center; }
+  .guard-actions { flex-direction: column; }
+  .guard-actions button { min-height: 48px; }
 }
 
 /* The menu's second page in three groups, by what is wanted. */
@@ -3401,3 +3429,39 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 /* Beside Build, while the server is still starting: why a build waits. */
 .build-waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font-size: 13px; }
 .build-waiting .activity-dot { background: var(--amber); }
+
+/* A track's tempo and key in a list, in columns of their own. */
+.row-bpm, .row-key { flex: none; text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.row-bpm { width: 32px; }
+.row-key { width: 30px; }
+/* As wide as the + it stands in for, so a row in the set lines up. */
+.row-actions .in-working { width: 30px; justify-content: center; }
+
+/* An artist without a picture. */
+.cover:has(> .cover-initial) { display: grid; place-items: center; container-type: size; }
+.cover-initial { font-size: 40cqmin; font-weight: 600; color: var(--muted); }
+
+/* A set's slot, checks and what is left, in columns down the list. */
+@media (min-width: 901px) {
+  .set-item .set-slot { width: 92px; text-align: right; }
+  .set-item .set-checks { width: 190px; flex: none; }
+}
+/* On a phone a track's row is two lines: what it is, then whose; beside
+   them its tempo over its key. Side by side, the title had no room left. */
+@media (max-width: 900px) {
+  .list > .row:has(> .row-bpm) {
+    display: grid;
+    grid-template-columns: 44px minmax(0, 1fr) auto auto auto;
+    grid-template-rows: auto auto;
+    column-gap: 10px;
+    row-gap: 0;
+    align-items: center;
+  }
+  .list > .row:has(> .row-bpm) > .cover { grid-area: 1 / 1 / 3 / 2; }
+  .list > .row:has(> .row-bpm) > .title { grid-area: 1 / 2 / 2 / 3; align-self: end; }
+  .list > .row:has(> .row-bpm) > .artist { grid-area: 2 / 2 / 3 / 3; align-self: start; justify-self: start; max-width: 100%; }
+  .list > .row > .row-bpm { grid-area: 1 / 3 / 2 / 4; align-self: end; color: var(--text); }
+  .list > .row > .row-key { grid-area: 2 / 3 / 3 / 4; align-self: start; width: 32px; }
+  .list > .row:has(> .row-bpm) > .row-actions { grid-area: 1 / 4 / 3 / 5; }
+  .list > .row:has(> .row-bpm) > :is(.in-space-dot, .muted:not(.artist)) { display: none; }
+}

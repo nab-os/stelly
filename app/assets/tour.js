@@ -72,6 +72,9 @@
     card.style.left = `${clamp(x, edge, Math.max(edge, vw - cw - edge))}px`;
     card.style.top = `${clamp(y, edge, Math.max(edge, vh - ch - edge))}px`;
     card.classList.add('placed');
+    // Visible now, so it can be focused: the keyboard drives the tour from
+    // its first card, and Enter presses Next. Not taken from Back or a dot.
+    if (!card.contains(document.activeElement)) card.querySelector('button.primary')?.focus({ preventScroll: true });
   };
 
   window.stellyTour = (selectors) => {

@@ -440,7 +440,7 @@ impl Hub {
     /// unless `add_days` is 0, whatever came out in the last `add_days` and
     /// is not in the space yet is added to it.
     pub async fn check_releases(&self, add_days: u32) -> Result<()> {
-        let liked = self.db.read(|conn| likes::family(conn)).await?;
+        let liked = self.db.read(likes::family).await?;
         let artists = liked
             .into_iter()
             .filter_map(|liked| match liked {
@@ -813,7 +813,7 @@ impl Hub {
     // ---------------------------------------------------------------- hiding
 
     pub async fn blocked_artists(&self) -> Result<Vec<BlockedArtist>> {
-        self.db.read(|conn| db::blocked_artists(conn)).await
+        self.db.read(db::blocked_artists).await
     }
 
     pub async fn block_artist(&self, artist_id: i64, name: &str) -> Result<()> {
@@ -849,7 +849,7 @@ impl Hub {
                 return Ok(corpus.clone());
             }
         }
-        let corpus = self.db.read(|conn| stages::corpus(conn)).await?;
+        let corpus = self.db.read(stages::corpus).await?;
         *held = Some((Instant::now(), epoch, corpus.clone()));
         Ok(corpus)
     }

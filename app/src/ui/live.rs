@@ -705,7 +705,7 @@ fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element 
                 return Ok(Vec::new());
             }
             tokio::time::sleep(super::DEBOUNCE).await;
-            let found = backend().space_search(&text, SpaceSort::Rank, false, FOUND).await.map_err(|err| format!("{err:#}"))?;
+            let found = backend().space_search(&text, SpaceSort::Rank, false, FOUND).await.map_err(|err| crate::ui::generate::failure(&err))?;
             super::remember(&found.tracks);
             Ok::<_, String>(found.tracks)
         }

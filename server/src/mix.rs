@@ -988,6 +988,7 @@ pub struct MixService {
 }
 
 /// What a track asked for came to.
+#[allow(clippy::large_enum_variant)] // One at a time, handed on at once.
 pub enum Asked {
     Analysed(Track),
     Failed(String),

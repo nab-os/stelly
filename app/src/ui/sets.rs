@@ -354,14 +354,27 @@ pub fn start_set(player: Player, library: Library, id: i64, then: impl FnOnce(Op
 /// ahead of time for the same plan, the row to play from, and the tracks
 /// to lock. A piece whose render is refused plays as plain rows rather
 /// than the set not starting.
+///
+/// With no server, or none that answers, from the copy on this device.
 async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i64>)> {
-    let doc = backend().set(id).await?;
+    match backend().set(id).await {
+        Ok(doc) => loaded_of(&doc).await,
+        Err(err) => {
+            let kept = crate::offline::of(id).ok_or(err)?;
+            let starting = starting(&kept.doc, now_unix());
+            Ok((kept.playing, kept.pieces, starting.at, starting.locked))
+        }
+    }
+}
+
+/// `loaded`, of the set as `doc` has it.
+pub(super) async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i64>)> {
     if doc.tracks.is_empty() {
         anyhow::bail!("the set has no tracks yet");
     }
-    let starting = starting(&doc, now_unix());
+    let starting = starting(doc, now_unix());
     let ids: Vec<i64> = starting.runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
-    let mut rows = with_lengths(mix_rows(&ids, &[]).await, &doc).into_iter();
+    let mut rows = with_lengths(mix_rows(&ids, &[]).await, doc).into_iter();
     let mut pieces = Vec::with_capacity(starting.runs.len());
     for run in starting.runs {
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
@@ -379,7 +392,7 @@ async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i
         });
         pieces.push(SetPiece { tracks, kind });
     }
-    Ok((Playing::of(&doc), pieces, starting.at, starting.locked))
+    Ok((Playing::of(doc), pieces, starting.at, starting.locked))
 }
 
 /// `rows` with the length `doc` knows of each, where the row has none: a
@@ -436,7 +449,7 @@ pub fn SetsScreen() -> Element {
                 span { class: "check-dot todo check-risky" } "risky"
                 span { class: "check-dot todo check-cant-play" } "can't play"
                 span { class: "check-dot waiting" } "rendering"
-                span { class: "check-dot na" } "offline copy"
+                span { class: "check-dot na" } "no offline copy"
             }
         }
         if creating() {
@@ -444,7 +457,10 @@ pub fn SetsScreen() -> Element {
         }
         match &*list.read() {
             None => rsx! { p { class: "muted", "loading…" } },
-            Some(Err(message)) => rsx! { p { class: "muted error", "{message}" } },
+            Some(Err(message)) => rsx! {
+                p { class: "muted error", "{message}" }
+                super::offline_copy::KeptSets {}
+            },
             Some(Ok(sets)) if sets.is_empty() => rsx! {
                 p { class: "muted", "No sets yet. Make one with New set, from a slot and a shape." }
             },

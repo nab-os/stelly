@@ -160,7 +160,7 @@ pub fn use_pipeline_watch(pipeline: Pipeline, space: Space) {
 
             // Counted from the view opening, so it opens on fresh counts.
             if pace::watched() {
-                if ticks % CORPUS_EVERY == 0 {
+                if ticks.is_multiple_of(CORPUS_EVERY) {
                     pipeline.refresh();
                 }
                 ticks = ticks.wrapping_add(1);
@@ -450,7 +450,7 @@ pub fn MixQueuePanel() -> Element {
             if *queue.peek() != Some(fetched.clone()) {
                 queue.set(Some(fetched));
             }
-            let wait = if moving || asked.peek().clone() > 0 { 2 } else { 10 };
+            let wait = if moving || *asked.peek() > 0 { 2 } else { 10 };
             asked.set(0);
             tokio::time::sleep(std::time::Duration::from_secs(wait)).await;
         }

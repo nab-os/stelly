@@ -120,10 +120,19 @@ pub fn connect(db_path: &Path, busy: Duration) -> Result<SqliteConnection> {
     // does. The database stays whole whatever happens; a power cut can lose
     // the last few commits, not corrupt it. A write a request makes, a new
     // provider item's id, no longer waits on the disk.
-    conn.batch_execute(&format!("PRAGMA busy_timeout = {}; PRAGMA synchronous = NORMAL;", busy.as_millis()))?;
+    // The log is cut back to this once it has been written into the
+    // database: SQLite reuses it but never shrinks it by itself, and one big
+    // write, an index over the mix table, left it at 9 GB for good.
+    conn.batch_execute(&format!(
+        "PRAGMA busy_timeout = {}; PRAGMA synchronous = NORMAL; PRAGMA journal_size_limit = {WAL_KEPT};",
+        busy.as_millis()
+    ))?;
     conn.set_instrumentation(Held::default());
     Ok(conn)
 }
+
+/// How big the write-ahead log is left, in bytes, see `connect`.
+const WAL_KEPT: u64 = 256 * 1024 * 1024;
 
 /// How long a statement may run, or a transaction hold the write lock,
 /// before it is logged: a request waits `REQUEST_WAIT` at most, a stage 30s.
@@ -215,7 +224,7 @@ impl diesel::connection::Instrumentation for Held {
                 }
                 // A batch can open and close one itself: its last statement
                 // says whether it is still open.
-                let last = sql.split(';').map(str::trim).filter(|s| !s.is_empty()).next_back().unwrap_or("");
+                let last = sql.split(';').map(str::trim).rfind(|s| !s.is_empty()).unwrap_or("");
                 let last = last.to_ascii_uppercase();
                 if last.starts_with("COMMIT") || last.starts_with("ROLLBACK") || last.starts_with("END") {
                     self.end();

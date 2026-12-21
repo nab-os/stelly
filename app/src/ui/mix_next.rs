@@ -64,7 +64,7 @@ pub fn MixNext(track_id: i64, camelot: Option<String>) -> Element {
 /// without asking again; a track whose row or key could not be had is still
 /// listed, by its id.
 async fn ways_out(track_id: i64) -> Result<Option<Vec<Next>>, String> {
-    let Some(ways) = backend().mix_next(track_id, SHOWN).await.map_err(|err| format!("{err:#}"))? else {
+    let Some(ways) = backend().mix_next(track_id, SHOWN).await.map_err(|err| crate::ui::generate::failure(&err))? else {
         return Ok(None);
     };
     let ids: Vec<i64> = ways.iter().map(|way| way.to).collect();

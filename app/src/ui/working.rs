@@ -77,6 +77,12 @@ pub struct WorkingSet {
     stamp: Signal<u64>,
 }
 
+impl Default for WorkingSet {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl WorkingSet {
     pub fn new() -> Self {
         Self {
