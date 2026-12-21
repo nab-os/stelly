@@ -56,8 +56,8 @@ struct Job {
 pub struct Drafts {
     jobs: Mutex<HashMap<(i64, i64), Job>>,
     next: AtomicU64,
-    /// What every draft measured of its bands' sounds, for the next.
-    pub scales: crate::draft::BandScales,
+    /// What every draft keeps for the next.
+    pub kept: crate::draft::Kept,
 }
 
 impl Drafts {

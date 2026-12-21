@@ -498,6 +498,9 @@ struct Row {
     entry_json: String,
 }
 
+/// Each analysis's track id and when it was analysed.
+type Stamps = Vec<(i64, String)>;
+
 /// How many analyses the snapshot may lack, or hold at another time, before
 /// it is written again: past this the reads of them from the database cost
 /// more than writing it.
@@ -506,7 +509,7 @@ const SNAPSHOT_BEHIND: usize = 2000;
 /// Every current mix analysis, in memory, ready to be asked of; and, when
 /// the snapshot beside the database had fallen behind it, each analysis's id
 /// and time, to write it again from: see `mix_snapshot`.
-pub fn load(db_path: &std::path::Path) -> Result<(Mix, Option<Vec<(i64, String)>>)> {
+pub fn load(db_path: &std::path::Path) -> Result<(Mix, Option<Stamps>)> {
     use rayon::prelude::*;
     let started = std::time::Instant::now();
     // Through the writer's connection, which brings the schema up to date: the
@@ -528,7 +531,7 @@ pub fn load(db_path: &std::path::Path) -> Result<(Mix, Option<Vec<(i64, String)>
         .map(|stamp| (stamp.track_id, stamp.analysed_at))
         .collect();
     let path = crate::mix_snapshot::path_for(db_path);
-    let snapshot = crate::mix_snapshot::Snapshot::read(&path, VERSION as u32).unwrap_or_else(|err| {
+    let snapshot = crate::mix_snapshot::Snapshot::read(&path, VERSION).unwrap_or_else(|err| {
         eprintln!("mix: the library's snapshot is of no use, reading the database: {err:#}");
         None
     });
@@ -600,7 +603,7 @@ fn load_all(conn: &mut SqliteConnection) -> Result<Mix> {
 fn write_snapshot(db_path: &std::path::Path, mix: &Mix, stamps: &[(i64, String)]) {
     let entries: Vec<(i64, &str, &Track)> = stamps.iter().filter_map(|(id, stamp)| Some((*id, stamp.as_str(), mix.track(*id)?))).collect();
     let started = std::time::Instant::now();
-    match crate::mix_snapshot::write(&crate::mix_snapshot::path_for(db_path), VERSION as u32, &entries) {
+    match crate::mix_snapshot::write(&crate::mix_snapshot::path_for(db_path), VERSION, &entries) {
         Ok(()) => eprintln!("mix: wrote the library's snapshot, {} analyses, in {:.1?}", entries.len(), started.elapsed()),
         Err(err) => eprintln!("mix: writing the library's snapshot: {err:#}"),
     }
