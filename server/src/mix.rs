@@ -601,6 +601,19 @@ fn load_all(conn: &mut SqliteConnection) -> Result<Mix> {
 /// analyses at `stamps`: on a thread of its own after a read, so the
 /// library is not held up for it.
 fn write_snapshot(db_path: &std::path::Path, mix: &Mix, stamps: &[(i64, String)]) {
+    // One at a time: a read again while one is written writes nothing, the
+    // next start reading from the database what it lacks.
+    static WRITING: AtomicBool = AtomicBool::new(false);
+    if WRITING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    struct Done;
+    impl Drop for Done {
+        fn drop(&mut self) {
+            WRITING.store(false, Ordering::SeqCst);
+        }
+    }
+    let _done = Done;
     let entries: Vec<(i64, &str, &Track)> = stamps.iter().filter_map(|(id, stamp)| Some((*id, stamp.as_str(), mix.track(*id)?))).collect();
     let started = std::time::Instant::now();
     match crate::mix_snapshot::write(&crate::mix_snapshot::path_for(db_path), VERSION, &entries) {

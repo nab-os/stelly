@@ -57,7 +57,8 @@ impl Snapshot {
             return Ok(None);
         }
         let count = u64::from_le_bytes(map[take(8)?].try_into().expect("eight bytes")) as usize;
-        let mut entries = HashMap::with_capacity(count);
+        // Not more than the file could hold, whatever its count says.
+        let mut entries = HashMap::with_capacity(count.min(map.len() / 16));
         for _ in 0..count {
             let id = i64::from_le_bytes(map[take(8)?].try_into().expect("eight bytes"));
             let stamp_len = u16::from_le_bytes(map[take(2)?].try_into().expect("two bytes")) as usize;
@@ -78,8 +79,33 @@ impl Snapshot {
 /// to `path` as a library of `version`: beside it first, then renamed over
 /// it, so a reader never sees half a file.
 pub fn write<'a>(path: &Path, version: u32, entries: &[(i64, &'a str, &'a Track)]) -> Result<()> {
-    let staging = path.with_extension("bin.part");
-    let file = std::fs::File::create(&staging).with_context(|| format!("creating {}", staging.display()))?;
+    // Its own, so a write never shares a file with another, nor with what
+    // a reader has mapped once it is renamed.
+    let stamp = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
+    let staging = path.with_extension(format!("{}-{stamp}.part", std::process::id()));
+    // What a write cut short left, gigabytes each: one at a time is
+    // written, so none is under way.
+    if let (Some(dir), Some(name)) = (path.parent(), path.file_name().and_then(|name| name.to_str())) {
+        let left = format!("{}.", name.trim_end_matches(".bin"));
+        for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+            let other = entry.file_name();
+            let other = other.to_string_lossy();
+            if other.starts_with(&left) && other.ends_with(".part") {
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    let written = write_to(&staging, version, entries);
+    if written.is_err() {
+        let _ = std::fs::remove_file(&staging);
+    }
+    written?;
+    std::fs::rename(&staging, path).with_context(|| format!("replacing {}", path.display()))?;
+    Ok(())
+}
+
+fn write_to(staging: &Path, version: u32, entries: &[(i64, &str, &Track)]) -> Result<()> {
+    let file = std::fs::File::create(staging).with_context(|| format!("creating {}", staging.display()))?;
     let mut out = BufWriter::with_capacity(1 << 20, file);
     out.write_all(MAGIC)?;
     out.write_all(&version.to_le_bytes())?;
@@ -98,7 +124,6 @@ pub fn write<'a>(path: &Path, version: u32, entries: &[(i64, &'a str, &'a Track)
     }
     let file = out.into_inner().map_err(|err| err.into_error())?;
     file.sync_all()?;
-    std::fs::rename(&staging, path).with_context(|| format!("replacing {}", path.display()))?;
     Ok(())
 }
 
@@ -130,6 +155,12 @@ mod tests {
         let json: Track = serde_json::from_str(&serde_json::to_string(&one).unwrap()).unwrap();
         assert_eq!(back.segments[0].embedding, json.segments[0].embedding);
         assert_eq!(serde_json::to_string(&back).unwrap(), serde_json::to_string(&json).unwrap());
+        // A write cut short before is cleared by the next.
+        let stale = path.with_extension("1-2.part");
+        std::fs::write(&stale, b"half").unwrap();
+        write(&path, 7, &[(42, "2026-12-20T20:00:00Z", &one)]).unwrap();
+        assert!(!stale.exists());
+        write(&path, 7, &[(42, "2026-12-20T20:00:00Z", &one), (43, "then", &one)]).unwrap();
         // Another version of the library: as if there were none.
         assert!(Snapshot::read(&path, 8).unwrap().is_none());
         assert!(Snapshot::read(&dir.join("none.bin"), 7).unwrap().is_none());

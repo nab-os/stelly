@@ -345,6 +345,7 @@ pub fn draft(
     let lean = vibe
         .filter(|closeness| doc.vibe_counts() && !closeness.is_empty())
         .map(|closeness| Lean { closeness, strength });
+    let sign = pool_sign(&pool);
     let mut drafter = Drafter {
         mix,
         energy,
@@ -361,6 +362,7 @@ pub fn draft(
         told: std::cell::Cell::new(None),
         scale: OnceCell::new(),
         band_scales: keeping.scales,
+        pool_sign: sign,
         pairs: keeping.pairs.clone(),
         rows: Vec::new(),
         ways: Vec::new(),
@@ -454,9 +456,9 @@ pub struct Kept {
     pairs: std::sync::Mutex<Option<(std::sync::Weak<Mix>, std::sync::Arc<PairCache>)>>,
 }
 
-/// How many pairs of tracks' sounds are kept at most: a few hundred
-/// megabytes, several drafts' worth.
-const PAIRS_KEPT: usize = 1_500_000;
+/// How many sounds of pairs of tracks are kept at most, a few dozen a pair:
+/// 256 MB of them, about a million pairs, a few drafts' worth.
+const PAIRS_KEPT: usize = 64 * 1024 * 1024;
 
 impl Kept {
     /// What a draft over `mix` uses of what was kept: the pairs' sounds
@@ -493,10 +495,17 @@ impl Keeping<'static> {
 pub struct BandScales(std::sync::Mutex<(usize, HashMap<BandKey, SoundScale>)>);
 
 /// A band: its ends to a twentieth of energy, its tempo to four beats a
-/// minute, whether its pool leaves out the last draft's tracks, and the
-/// pool's size to a thousand tracks, which a filter such as one on lyrics
-/// changes.
-type BandKey = (i32, i32, i32, bool, usize);
+/// minute, whether its pool leaves out the last draft's tracks, and which
+/// tracks the draft's whole pool holds, as `pool_sign` tells them: a set
+/// drafted again finds its own, and another set, with another crate or
+/// filter, its own. The whole pool, not the band's, which leaving out the
+/// last draft's tracks changes at every draft.
+type BandKey = (i32, i32, i32, bool, u64);
+
+/// The tracks of `pool`, whatever their order, in one number.
+fn pool_sign(pool: &[i64]) -> u64 {
+    pool.iter().fold(pool.len() as u64, |sum, &id| sum.wrapping_add((id as u64 ^ 0x5851_F42D_4C95_7F2D).wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left(29)))
+}
 
 impl BandScales {
     fn get(&self, library: usize, key: &BandKey) -> Option<SoundScale> {
@@ -585,6 +594,8 @@ struct Drafter<'a> {
     scale: OnceCell<SoundScale>,
     /// See `band_sound`.
     band_scales: &'a BandScales,
+    /// `pool_sign` of `pool`.
+    pool_sign: u64,
     /// See `Kept`.
     pairs: Option<std::sync::Arc<PairCache>>,
     rows: Vec<SetTrack>,
@@ -724,7 +735,7 @@ impl Drafter<'_> {
             (band.1 * 20.0).round() as i32,
             tempo.map_or(-1, |bpm| (bpm / 4.0).round() as i32),
             fresh,
-            pool.len() / 1000,
+            self.pool_sign,
         );
         if let Some(found) = self.band_scales.get(self.mix.len(), &key) {
             return found;
@@ -1117,7 +1128,8 @@ impl Drafter<'_> {
             built_vibe: doc.vibe.clone(),
             ..doc.clone()
         };
-        split_runs(&mut drafted);
+        let mix = self.mix;
+        split_runs_at(&mut drafted, Some(&|id| mix.track(id).and_then(|track| track.bpm())));
         drafted.tidy();
         drafted
     }
@@ -1184,6 +1196,15 @@ pub fn fill_dropped(mix: &Mix, scale: SoundScale, before: &SetDoc, after: &mut S
 /// where a run starts go to `seams`; the ways into them stay, for the
 /// set's clock, and `sets::render_runs` starts a run there.
 pub fn split_runs(doc: &mut SetDoc) {
+    split_runs_at(doc, None);
+}
+
+/// `split_runs`, knowing each track's tempo by `bpm`: a run after a seam is
+/// rendered at the seam's track's tempo, so a seam goes where that tempo
+/// keeps every track after it in its run within the stretch, where there is
+/// such a place. The run was planned at its first track's tempo, which a
+/// seam's can be a stretch away from.
+fn split_runs_at(doc: &mut SetDoc, bpm: Option<&dyn Fn(i64) -> Option<f64>>) {
     doc.seams.clear();
     let rows = doc.tracks.len();
     if rows <= RUN_UP_TO {
@@ -1192,10 +1213,19 @@ pub fn split_runs(doc: &mut SetDoc) {
     let starts = starts(doc);
     let total = doc.slot.as_ref().map_or(starts[rows - 1], |slot| f64::from(slot.length()) * 60.0).max(1.0);
     let calm = |row: usize| doc.curve.as_ref().map_or(0.0, |curve| curve.at((starts[row] / total).clamp(0.0, 1.0) as f32));
+    let into = |row: usize| doc.plan.ways.iter().any(|way| way.to == doc.tracks[row].id);
     let smooth = |row: usize| {
         let into = doc.tracks[row].id;
         doc.plan.ways.iter().any(|way| way.to == into && way.score >= SMOOTH_FROM)
     };
+    // Every row after `row` in its run, to the next cut, in reach of its
+    // tempo; with no tempo to go by, any row is.
+    let holds = |row: usize| {
+        let Some(bpm) = bpm else { return true };
+        let Some(at) = bpm(doc.tracks[row].id) else { return false };
+        (row + 1..rows).take_while(|&later| into(later)).all(|later| bpm(doc.tracks[later].id).is_none_or(|other| reaches(at, other)))
+    };
+    let fine = |row: usize| smooth(row) && holds(row);
     let mut from = 0;
     for left in (2..=rows.div_ceil(RUN_UP_TO)).rev() {
         // Where it may go: no run past the cap, this one or those after.
@@ -1203,10 +1233,19 @@ pub fn split_runs(doc: &mut SetDoc) {
         let middle = (from + (rows - from) / left).clamp(lowest, highest);
         let quarter = RUN_UP_TO / 4;
         let off = |row: usize| row.abs_diff(middle);
-        let calmest = (middle.saturating_sub(quarter).max(lowest)..=(middle + quarter).min(highest))
-            .filter(|&row| smooth(row))
-            .min_by(|&a, &b| calm(a).total_cmp(&calm(b)).then(off(a).cmp(&off(b))));
-        let seam = calmest.or_else(|| (lowest..=highest).filter(|&row| smooth(row)).min_by_key(|&row| off(row))).unwrap_or(middle);
+        let calmest = |ok: &dyn Fn(usize) -> bool| {
+            (middle.saturating_sub(quarter).max(lowest)..=(middle + quarter).min(highest))
+                .filter(|&row| ok(row))
+                .min_by(|&a, &b| calm(a).total_cmp(&calm(b)).then(off(a).cmp(&off(b))))
+        };
+        let nearest = |ok: &dyn Fn(usize) -> bool| (lowest..=highest).filter(|&row| ok(row)).min_by_key(|&row| off(row));
+        // In tempo and smooth, near the middle and then anywhere it may go;
+        // then smooth alone, as without tempi.
+        let seam = calmest(&fine)
+            .or_else(|| nearest(&fine))
+            .or_else(|| calmest(&smooth))
+            .or_else(|| nearest(&smooth))
+            .unwrap_or(middle);
         doc.seams.push(seam);
         from = seam;
     }
@@ -1476,8 +1515,9 @@ mod tests {
     fn every_track_plays_within_the_stretch_of_its_run() {
         let (mix, ids) = library(400);
         let bpm = |id: i64| mix.track(id).and_then(|track| track.bpm()).unwrap();
-        for shape in [Shape::Steady, Shape::WarmUpPeakClose] {
-            let mut doc = set(90, shape);
+        // A long night too, past `RUN_UP_TO` rows, for a seam.
+        for (minutes, shape) in [(90, Shape::Steady), (90, Shape::WarmUpPeakClose), (480, Shape::Steady)] {
+            let mut doc = set(minutes, shape);
             // Anchors and loose crate tracks spread over the library's tempi.
             let mut by_tempo: Vec<i64> = ids.clone();
             by_tempo.sort_by(|a, b| bpm(*a).total_cmp(&bpm(*b)));
@@ -1489,6 +1529,9 @@ mod tests {
                 CrateEntry { track: pick(5), anchor: None },
             ];
             let out = drafted(&mix, &ids, &doc);
+            if minutes > 90 {
+                assert!(!out.seams.is_empty(), "{} rows: long enough for a seam", out.tracks.len());
+            }
             let mut first = out.tracks[0].id;
             for row in 1..out.tracks.len() {
                 let id = out.tracks[row].id;
@@ -1787,6 +1830,7 @@ mod tests {
             told: std::cell::Cell::new(None),
             scale: OnceCell::new(),
         band_scales: Box::leak(Box::default()),
+            pool_sign: 0,
             pairs: None,
             rows: Vec::new(),
             ways: Vec::new(),

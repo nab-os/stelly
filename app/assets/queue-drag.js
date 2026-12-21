@@ -388,7 +388,7 @@ if (!window.stellyQueueGesturesInstalled) {
     handle.drawer.style.transform = `translateY(${handle.dy}px)`;
     // Up, from the bar or the head: taller, up to the room there is.
     if (!handle.list) {
-      handle.up = Math.min(Math.max(0, -moved), handle.room - handle.height);
+      handle.up = Math.max(0, Math.min(-moved, handle.room - handle.height));
       handle.drawer.style.maxHeight = "none";
       handle.drawer.style.height = `${handle.height + handle.up}px`;
     }
@@ -405,7 +405,7 @@ if (!window.stellyQueueGesturesInstalled) {
     if (up > 0) {
       drawer.style.transition = "";
       drawer.style.transform = "";
-      if (height + up > (height + room) / 2 || speed < -FLICK_PX_PER_MS) drawer.dataset.full = "";
+      if (height + up > (height + room) / 2 || (up > SLOP_PX && speed < -FLICK_PX_PER_MS)) drawer.dataset.full = "";
       return;
     }
     if (dy > CLOSE_PX || (dy > SLOP_PX && speed > FLICK_PX_PER_MS)) {
@@ -424,7 +424,11 @@ if (!window.stellyQueueGesturesInstalled) {
     }
   };
   document.addEventListener("touchend", handleEnd, { passive: true });
-  document.addEventListener("touchcancel", handleEnd, { passive: true });
+  // Taken from the drawer by the system, not let go: back as it was.
+  document.addEventListener("touchcancel", () => {
+    if (handle) Object.assign(handle, { dy: 0, up: 0, speed: 0 });
+    handleEnd();
+  }, { passive: true });
 
   // ------------------------------------------------------------ touchmove
   //
@@ -454,8 +458,12 @@ if (!window.stellyQueueGesturesInstalled) {
     if (drawer) {
       drawer.addEventListener("touchmove", onTouchMove, { passive: false });
       // Shut by any way, it opens again at its own height.
+      // After it has slid shut, so it does not shrink on the way down.
       new MutationObserver(() => {
-        if (!drawer.classList.contains("open")) delete drawer.dataset.full;
+        if (drawer.classList.contains("open")) return;
+        setTimeout(() => {
+          if (!drawer.classList.contains("open")) delete drawer.dataset.full;
+        }, SLIDE_MS + 60);
       }).observe(drawer, { attributes: true, attributeFilter: ["class"] });
     }
     return !!drawer;
