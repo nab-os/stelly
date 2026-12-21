@@ -150,7 +150,7 @@ fn AddOrBadge(
                         // Ahead of the next poll, so the button does not
                         // offer the same thing twice.
                         Ok(()) => pipeline.status.write().adding.push(target),
-                        Err(err) => status.set(Some(format!("{err:#}"))),
+                        Err(err) => status.set(Some(super::generate::failure(&err))),
                     }
                 });
             },
@@ -753,7 +753,7 @@ pub(super) fn use_mix_state(track_id: i64) -> Signal<Option<Result<MixState, Str
             return;
         }
         loop {
-            let fetched = backend().mix_state(track_id).await.map_err(|err| format!("{err:#}"));
+            let fetched = backend().mix_state(track_id).await.map_err(|err| super::generate::failure(&err));
             if let Ok(analysed @ MixState::Analysed { .. }) = &fetched {
                 keep_mix_state(track_id, analysed.clone());
             }
@@ -781,7 +781,7 @@ fn ForMixing(track_id: i64, mix: Signal<Option<Result<MixState, String>>>) -> El
                 Ok(()) => backend().mix_state(track_id).await,
                 Err(err) => Err(err),
             };
-            mix.set(Some(done.map_err(|err| format!("{err:#}"))));
+            mix.set(Some(done.map_err(|err| super::generate::failure(&err))));
         });
     };
     rsx! {
@@ -859,7 +859,7 @@ fn mix_facts(summary: &MixSummary) -> Element {
 fn Described(track_id: i64) -> Element {
     let mut words = use_signal(|| None::<Result<Vec<crate::api::Word>, String>>);
     use_future(move || async move {
-        words.set(Some(backend().describe(track_id).await.map_err(|err| format!("{err:#}"))));
+        words.set(Some(backend().describe(track_id).await.map_err(|err| super::generate::failure(&err))));
     });
     let mut sung = use_signal(|| None::<String>);
     use_future(move || async move {

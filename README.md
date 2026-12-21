@@ -340,6 +340,12 @@ something from it:
 While a set plays, anything that would replace it asks first, and offers to take
 the track as a request instead. Space plays and pauses; Escape shuts what is open.
 
+A set in *Ready* can be kept on the device ("keep a copy here", a few hundred
+megabytes for a night): it then plays, and can be started, with no network at all,
+and is brought up to date by itself when the set changes. With or without a copy,
+a connection lost while a set plays never stops it: once back, the server is told
+where the set has got to, not the other way round.
+
 **Settings** has the server, the stream quality (lossy, CD or hi-res, as far as the
 provider has them), how radios and mixes come out, the people and devices, and
 the pipeline, whose stages run on the server and **outlive the client** that

@@ -1191,6 +1191,8 @@ fn Shell() -> Element {
             // Last, so it paints over everything it can be opened from.
             ContextMenuView {}
 
+            crate::ui::offline_copy::OfflineKeeper {}
+
             // Before a running set is ended by whatever was pressed.
             crate::ui::set_guard::SetGuard {}
 

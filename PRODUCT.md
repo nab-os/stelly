@@ -46,7 +46,7 @@ The acoustic analysis is computed from the audio itself (tempo, key, energy, phr
 - Terminology in use: My tracks, Stelly's pick, set, run, transition, smooth / ok / risky, fine as is, Brief / Build / Check / Ready, Live, the space, the map, radio, path.
 - Must work at desktop sizes and at phone width (360px and up), with pointer and touch.
 - Old apps and servers drift apart; the app says when its server is too old for a feature.
-- Undecided: the offline copy of a set (planned, shown as "not available yet").
+- A set can be kept on a device to play with no network; the copy is optional, so a set is ready without one.
 
 ## Brand Commitments
 

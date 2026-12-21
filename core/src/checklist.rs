@@ -41,9 +41,10 @@ impl Item {
     }
 }
 
-/// Set `s`'s checklist: always five items, in `Check` order.
+/// Set `s`'s checklist: always five items, in `Check` order. The offline copy
+/// is each device's own, so the app says how its stands in place of the last.
 pub fn checklist(s: &SetSummary) -> Vec<Item> {
-    vec![fits(s), risky(s), plays(s), rendered(s), Item::new(Check::Offline, Mark::Unavailable, "offline copy: not available yet")]
+    vec![fits(s), risky(s), plays(s), rendered(s), Item::new(Check::Offline, Mark::Unavailable, "no offline copy")]
 }
 
 /// Whether every item of `items` is done, or not offered yet.
@@ -168,7 +169,7 @@ mod tests {
                 (Check::Risky, Mark::Done, "no risky transitions"),
                 (Check::CantPlay, Mark::Done, "every track plays"),
                 (Check::Rendered, Mark::Done, "rendered"),
-                (Check::Offline, Mark::Unavailable, "offline copy: not available yet"),
+                (Check::Offline, Mark::Unavailable, "no offline copy"),
             ]
         );
         assert!(all_done(&list) && ready_to_start(&summary()));
@@ -198,7 +199,7 @@ mod tests {
                 (Mark::Todo, "2 risky".into()),
                 (Mark::Todo, "2 tracks can't play".into()),
                 (Mark::Todo, "can't render".into()),
-                (Mark::Unavailable, "offline copy: not available yet".into())
+                (Mark::Unavailable, "no offline copy".into())
             ]
         );
         assert!(!ready_to_start(&s));

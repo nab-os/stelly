@@ -9,10 +9,11 @@ use super::checks::{item_step, mark_class, use_failure};
 use super::steps::{ready_done, to_check, Step, ToCheck, STEP, STEPS};
 use super::{PrepHead, Prepping};
 use crate::ui::dj_export::DjExport;
+use crate::ui::offline_copy::{with_copy, CopyButton};
 use crate::ui::sets::StartButton;
 use dioxus::prelude::*;
 use stelly_core::api::SetSummary;
-use stelly_core::checklist::{cant_play, checklist, Check};
+use stelly_core::checklist::{cant_play, Check};
 use stelly_core::sets::SetDoc;
 
 /// A step's name, as the steps bar gives it.
@@ -66,7 +67,7 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                 // Until the summary is in, the head says "checking…".
                 if let Some(summary) = summary {
                     ul { class: "ready-list",
-                        for item in checklist(&summary) {
+                        for item in with_copy(&summary) {
                             {
                                 let step = item_step(&item, &summary);
                                 let words = match (&failed, item.check) {
@@ -79,6 +80,9 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                                         span { class: "ready-words", "{words}" }
                                         if let Some(step) = step {
                                             button { class: "chip", onclick: move |_| *STEP.write() = Some(step), "go to {step_name(step)}" }
+                                        }
+                                        if item.check == Check::Offline {
+                                            CopyButton { id: doc.id, rendered: summary.render.is_some_and(|done| done >= 1.0) }
                                         }
                                     }
                                 }

@@ -7,7 +7,8 @@ use crate::backend::backend;
 use crate::ui::sets::failure_line;
 use dioxus::prelude::*;
 use stelly_core::api::{SetSummary, Unavailable};
-use stelly_core::checklist::{checklist, Check, Item, Mark};
+use crate::ui::offline_copy::with_copy;
+use stelly_core::checklist::{Check, Item, Mark};
 
 /// The class a check's mark is drawn with.
 /// Which check an item is, for the mark it wears: a ring for risky, a
@@ -91,7 +92,7 @@ pub fn use_failure(summary: Option<&SetSummary>) -> Option<String> {
 pub fn Dots(summary: SetSummary) -> Element {
     rsx! {
         span { class: "check-dots",
-            for item in checklist(&summary) {
+            for item in with_copy(&summary) {
                 span { class: "check-dot {mark_class(item.mark)} {check_class(item.check)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
             }
         }
@@ -112,7 +113,7 @@ pub(super) fn ChecklistRow(summary: Option<SetSummary>) -> Element {
     };
     rsx! {
         span { class: "checklist-row",
-            for item in checklist(&summary) {
+            for item in with_copy(&summary) {
                 {
                     let step = item_step(&item, &summary);
                     let title = match (&failed, item.check) {

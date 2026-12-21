@@ -140,7 +140,7 @@ async fn peaks_of(track_id: i64) -> Result<Arc<Vec<u8>>, String> {
                 return Ok(found);
             }
             Ok(None) => tokio::time::sleep(POLL).await,
-            Err(err) => return Err(format!("{err:#}")),
+            Err(err) => return Err(crate::ui::generate::failure(&err)),
         }
     }
 }

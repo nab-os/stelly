@@ -1002,6 +1002,31 @@ impl Remote {
         Ok(())
     }
 
+    /// The audio at `url`, from byte `from` on, handed to `piece` as it
+    /// comes with the size of the whole; that size. A render's stream or a
+    /// provider's file: the address is all either wants. No overall timeout:
+    /// it is hours of music.
+    pub async fn download(&self, url: &str, from: u64, mut piece: impl FnMut(&[u8], u64) -> Result<()>) -> Result<u64> {
+        let mut request = self.http.get(url);
+        if from > 0 {
+            request = request.header("Range", format!("bytes={from}-"));
+        }
+        // Not said where: the address carries its own secret.
+        let response = request.send().await.map_err(|err| err.without_url()).context("fetching the audio")?;
+        // Nothing past where it is: it was whole already.
+        if response.status().as_u16() == 416 {
+            return Ok(from);
+        }
+        anyhow::ensure!(response.status().is_success(), "the audio is not there: {}", response.status());
+        anyhow::ensure!(from == 0 || response.status().as_u16() == 206, "the audio can't be gone on with");
+        let total = from + response.content_length().context("the audio's size is not known")?;
+        let mut body = response.bytes_stream();
+        while let Some(bytes) = body.next().await {
+            piece(&bytes.map_err(|err| err.without_url()).context("fetching the audio")?, total)?;
+        }
+        Ok(total)
+    }
+
     /// File `n` of a written export, handed to `piece` as it comes: a track
     /// is tens of megabytes, never held whole. No overall timeout, which a
     /// slow connection would run out of on a big file.
