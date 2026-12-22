@@ -22,6 +22,7 @@ use stelly_core::api::{
     VIBE_UNAVAILABLE,
 };
 use stelly_core::session::{Command, Session};
+use stelly_core::styles::SetStyles;
 use stelly_core::sets::{SetDoc, SetEdit};
 use stelly_core::catalogue::{Capabilities, Quality, RemoteAlbum, RemoteArtist, RemotePlaylist, RemoteTrack};
 use serde::Deserialize;
@@ -128,6 +129,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets/{id}/summary", get(get_set_summary))
         .route("/api/sets/{id}/edit", post(edit_set))
         .route("/api/sets/{id}/vibe", get(get_set_vibe))
+        .route("/api/sets/{id}/styles", get(get_set_styles))
         .route("/api/sets/{id}/renders", get(get_set_renders))
         .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
@@ -1663,14 +1665,16 @@ async fn start_draft(
         id,
         None,
         move |cancel, progress| {
-            let (mix, space, energies, closeness, sourced) = handle
+            let (mix, space, energies, closeness, sourced, styles) = handle
                 .block_on(draft_inputs(&job_state, &doc))
                 .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
             if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
                 job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
             }
             let energy = |track: i64| energies.get(&track).copied();
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), &sourced, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
+            let (kept_to, by_track) = &styles;
+            let styled = crate::draft::Styled { styles: &kept_to.styles, tracks: by_track };
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &sourced, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;
@@ -1681,13 +1685,18 @@ async fn start_draft(
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
 }
 
-/// What a draft of `doc` works from: the mix library, the space's tracks,
-/// the energy of every track it may pick or holds, and how close each sounds
-/// to the set's vibe when the vibe counts and the server can hear it.
 /// What a draft works from: the mix library, the space's tracks it may pick
-/// from, their energies, their closeness to the vibe, and the tracks of the
-/// set's artists and albums.
-type DraftInputs = (std::sync::Arc<stelly_mix::mix::Mix>, Vec<i64>, HashMap<i64, f32>, Option<HashMap<i64, f32>>, Vec<(u8, Vec<i64>)>);
+/// from, their energies, their closeness to the vibe when it counts and the
+/// server can hear it, the tracks of the set's artists and albums, and the
+/// styles it keeps to with those of every track.
+type DraftInputs = (
+    std::sync::Arc<stelly_mix::mix::Mix>,
+    Vec<i64>,
+    HashMap<i64, f32>,
+    Option<HashMap<i64, f32>>,
+    Vec<(u8, Vec<i64>)>,
+    (SetStyles, std::sync::Arc<HashMap<i64, stelly_core::styles::Mask>>),
+);
 
 async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInputs> {
     let mix = state.hub.mix().clone().mix().await?;
@@ -1707,13 +1716,16 @@ async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInp
     let sung = if doc.no_lyrics { state.hub.sung().await? } else { HashSet::new() };
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
-    let sources = doc.sources.clone();
-    let (space, energies, closeness, sourced) = on_space(state, move |space| {
+    let doc = doc.clone();
+    let (space, energies, closeness, sourced, styles) = on_space(state, move |space| {
         let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id)).collect();
         // An album asked for is taken as it is, sung or not; an artist's
         // tracks keep to the set's filter, as there are many to choose from.
-        let mut sourced = space.source_tracks(&sources)?;
-        for ((_, ids), source) in sourced.iter_mut().zip(&sources) {
+        let mut sourced = space.source_tracks(&doc.sources)?;
+        let by_track = space.styles()?;
+        let energies_of = || space.energies(&space_ids, || handle.block_on(energy_axes(&axes_state))).unwrap_or_default();
+        let styles = crate::styles::choose(&doc, &by_track, &sourced, &energies_of);
+        for ((_, ids), source) in sourced.iter_mut().zip(&doc.sources) {
             if source.kind != stelly_core::sets::SourceKind::Album {
                 ids.retain(|id| !sung.contains(id));
             }
@@ -1722,11 +1734,11 @@ async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInp
         asked.extend(sourced.iter().flat_map(|(_, ids)| ids.iter().copied()));
         let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
         let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
-        Some((space_ids, energies, closeness, sourced))
+        Some((space_ids, energies, closeness, sourced, (styles, by_track)))
     })
     .await
     .map_err(|err| anyhow::anyhow!("{}", err.message()))?;
-    Ok((mix, space, energies, closeness, sourced))
+    Ok((mix, space, energies, closeness, sourced, styles))
 }
 
 /// The most tracks one ask of a set's vibe may name.
@@ -1778,6 +1790,24 @@ async fn get_set_vibe(
         Ok(closeness) => Json(SetVibe { closeness, said: None }),
         Err(_) => unavailable(),
     })
+}
+
+/// The styles a build of the set would keep to now, and what says so.
+async fn get_set_styles(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetStyles> {
+    let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    let handle = tokio::runtime::Handle::current();
+    let axes_state = state.clone();
+    let styles = on_space(&state, move |space| {
+        let sourced = space.source_tracks(&doc.sources)?;
+        let by_track = space.styles()?;
+        let energies = || {
+            let ids: Vec<i64> = by_track.keys().copied().collect();
+            space.energies(&ids, || handle.block_on(energy_axes(&axes_state))).unwrap_or_default()
+        };
+        Some(crate::styles::choose(&doc, &by_track, &sourced, &energies))
+    })
+    .await?;
+    Ok(Json(styles))
 }
 
 /// A set's runs, where each plays in the set, and the render of each as the

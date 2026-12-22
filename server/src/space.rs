@@ -64,6 +64,8 @@ struct Loaded {
     /// `/api/mix/phrases`, once an explorer has asked, for the stamp and mix
     /// library it was built from.
     phrases: Mutex<Option<Arc<Prepared>>>,
+    /// The styles of every track, see `styles`, once a set has asked.
+    styles: OnceLock<Arc<HashMap<i64, stelly_core::styles::Mask>>>,
 }
 
 /// The words a track can be described with, and their CLAP text embeddings,
@@ -163,6 +165,7 @@ impl SpaceService {
             baseline: OnceLock::new(),
             vectors: Mutex::new(None),
             phrases: Mutex::new(None),
+            styles: OnceLock::new(),
         };
         let loaded = Arc::new(loaded);
         // Under the lock `set_vocabulary` reads the load through, so
@@ -527,6 +530,18 @@ impl SpaceService {
             return None;
         }
         Some(loaded.engine.navigator(&HashMap::new()).closeness(ids, direction))
+    }
+
+    /// The styles of every track with a CLAP vector, hidden ones too; none
+    /// while no space is built, empty when it has none to hear them by.
+    pub fn styles(&self) -> Option<Arc<HashMap<i64, stelly_core::styles::Mask>>> {
+        let loaded = self.loaded()?;
+        let styles = loaded.styles.get_or_init(|| {
+            let catalog = loaded.engine.catalog();
+            let ids: Vec<i64> = catalog.tracks.iter().map(|track| track.track_id).collect();
+            Arc::new(crate::styles::of_all(&ids, catalog.clap.as_deref().map_or(&[], Vec::as_slice), catalog.clap_dims))
+        });
+        Some(styles.clone())
     }
 
     pub fn order(&self, request: &OrderRequest) -> Option<Vec<i64>> {

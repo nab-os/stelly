@@ -14,6 +14,7 @@ pub mod recording;
 pub mod phrases;
 pub mod session;
 pub mod sets;
+pub mod styles;
 pub mod vectors;
 
 #[cfg(feature = "engine")]

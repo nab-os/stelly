@@ -399,6 +399,14 @@ pub struct SetDoc {
     /// Stelly picks no track known to have lyrics; the person's own stay.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub no_lyrics: bool,
+    /// The styles Stelly's picks keep to, the person's own staying whatever
+    /// they are. Left to Stelly when none, which goes by the rest of the set;
+    /// anything goes with an empty list.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub styles: Option<Vec<crate::styles::Style>>,
+    /// `styles` as they were at the last draft.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub built_styles: Option<Vec<crate::styles::Style>>,
     /// Artists and albums to take a few tracks from.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
@@ -420,6 +428,9 @@ pub enum SetEdit {
     CrateOnly { on: bool },
     /// Stelly's picks keep to tracks not known to have lyrics, or not.
     NoLyrics { on: bool },
+    /// The styles to keep to, none to leave them to Stelly, see
+    /// `SetDoc::styles`.
+    Styles { styles: Option<Vec<crate::styles::Style>> },
     /// Takes a few tracks from an artist or album, or changes how many.
     SourceAdd { source: Source },
     SourceRemove { kind: SourceKind, id: String },
@@ -521,6 +532,9 @@ impl SetDoc {
             }
             SetEdit::CrateOnly { on } => self.crate_only = on,
             SetEdit::NoLyrics { on } => self.no_lyrics = on,
+            SetEdit::Styles { styles } => {
+                self.styles = styles.map(|styles| crate::styles::of_mask(crate::styles::mask(&styles)));
+            }
             SetEdit::SourceAdd { mut source } => {
                 source.count = source.count.clamp(1, SOURCE_MOST);
                 let full = self.sources.len() >= SOURCES_MOST;
@@ -639,6 +653,7 @@ impl SetDoc {
                 let (revision, vibe, built_vibe, notes) =
                     (self.revision, self.vibe.take(), self.built_vibe.take(), std::mem::take(&mut self.notes));
                 let (no_lyrics, sources) = (self.no_lyrics, std::mem::take(&mut self.sources));
+                let (styles, built_styles) = (self.styles.take(), self.built_styles.take());
                 *self = *doc;
                 self.revision = revision;
                 if !whole {
@@ -646,6 +661,8 @@ impl SetDoc {
                     self.built_vibe = built_vibe;
                     self.notes = notes;
                     self.no_lyrics = no_lyrics;
+                    self.styles = styles;
+                    self.built_styles = built_styles;
                     self.sources = sources;
                 }
             }

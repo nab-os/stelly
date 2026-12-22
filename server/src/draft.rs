@@ -19,6 +19,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use stelly_core::api::{MixFillRequest, MixPlan, MixWay, SET_STRETCH, VIBE_UNAVAILABLE};
 use stelly_core::mixing::{level_of_score, OK_FROM, RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
 use stelly_core::sets::{starts, Curve, SetDoc, SetTrack};
+use stelly_core::styles::{groups, mask, Mask, Style};
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
 use stelly_mix::set;
@@ -158,6 +159,85 @@ fn check(cancel: &AtomicBool) -> Result<(), Drafted> {
     } else {
         Ok(())
     }
+}
+
+/// The styles a draft keeps to, none for anything, and every track's.
+pub struct Styled<'a> {
+    pub styles: &'a [Style],
+    pub tracks: &'a HashMap<i64, Mask>,
+}
+
+/// A part of the night in styles that go together, to minute `until`.
+#[derive(Clone, Debug, PartialEq)]
+struct Block {
+    until: f64,
+    styles: Mask,
+}
+
+/// The least part of the night a block is, whatever the others weigh.
+const BLOCK_LEAST: f64 = 0.15;
+/// Within so many minutes of where two blocks meet, tracks of either play
+/// where those of the one alone don't mix.
+const CROSSING: f64 = 8.0;
+/// The fewest minutes worth filling up to where two blocks meet.
+const TO_CROSSING: f64 = 4.0;
+/// Up to how many blocks every order of them is tried.
+const ORDERED: usize = 6;
+
+/// The night in blocks, one for each of `groups`: as long as the person has
+/// `own` tracks for it, in the order that has their tracks set at a time in
+/// a block of their style, then the energies of each block's tracks nearest
+/// the curve. `own` are the person's tracks' styles and the minute each is
+/// set at, `near` how well a group's tracks do at a minute, 0..1.
+fn blocks(groups: &[Mask], own: &[(Mask, Option<f64>)], minutes: f64, near: &dyn Fn(Mask, f64) -> f64) -> Vec<Block> {
+    if groups.is_empty() {
+        return Vec::new();
+    }
+    let weights: Vec<f64> = groups.iter().map(|group| 1.0 + own.iter().filter(|(styles, _)| styles & group != 0).count() as f64).collect();
+    let sum: f64 = weights.iter().sum();
+    let least = BLOCK_LEAST.min(1.0 / groups.len() as f64);
+    let spare = 1.0 - least * groups.len() as f64;
+    let shares: Vec<f64> = weights.iter().map(|weight| least + spare * weight / sum).collect();
+    // How well each group does at each minute, worked out once.
+    let steps = minutes.max(1.0).round() as usize;
+    let near: Vec<Vec<f64>> = groups.iter().map(|&group| (0..steps).map(|m| near(group, m as f64 + 0.5)).collect()).collect();
+    let laid = |order: &[usize]| -> Vec<Block> {
+        let mut until = 0.0;
+        let mut night: Vec<Block> = order
+            .iter()
+            .map(|&i| {
+                until += shares[i] * minutes;
+                Block { until, styles: groups[i] }
+            })
+            .collect();
+        if let Some(last) = night.last_mut() {
+            last.until = f64::INFINITY;
+        }
+        night
+    };
+    let does = |order: &[usize]| -> f64 {
+        let night = laid(order);
+        let at = |minute: f64| night.iter().position(|block| minute < block.until).unwrap_or(night.len() - 1);
+        let placed = own.iter().filter(|(styles, minute)| minute.is_some_and(|minute| night[at(minute)].styles & styles != 0)).count();
+        let along: f64 = (0..steps).map(|m| near[order[at(m as f64 + 0.5)]][m]).sum();
+        placed as f64 + along / steps as f64
+    };
+    let given: Vec<usize> = (0..groups.len()).collect();
+    if groups.len() > ORDERED {
+        return laid(&given);
+    }
+    let mut best = (does(&given), given.clone());
+    let mut orders = vec![Vec::new()];
+    for _ in 0..groups.len() {
+        orders = orders.iter().flat_map(|order: &Vec<usize>| given.iter().filter(|i| !order.contains(i)).map(|&i| [&order[..], &[i]].concat()).collect::<Vec<_>>()).collect();
+    }
+    for order in orders {
+        let does = does(&order);
+        if does > best.0 + 1e-9 {
+            best = (does, order);
+        }
+    }
+    laid(&best.1)
 }
 
 /// Rows the draft keeps together, from where the first is asked to play,
@@ -307,7 +387,10 @@ fn band(energy: &dyn Fn(i64) -> Option<f32>, pool: &[i64], centre: f32, used: &H
 /// drafted before is drawn again: the tracks its last draft chose and
 /// nobody kept are used only where nothing else mixes. Stelly's picks lean
 /// towards the set's vibe by `vibe`, each track's closeness to it, among
-/// those that fit the curve and mix ok; the person's never do. `progress`
+/// those that fit the curve and mix ok; the person's never do. They keep to
+/// `styled`'s styles, the person's tracks and those of `sources` not, and
+/// styles that don't go together each have a part of the night, see
+/// `blocks`, so it goes from one to the other once. `progress`
 /// hears how much of the slot is planned, 0..1, as each chunk of it is.
 #[allow(clippy::too_many_arguments)]
 pub fn draft(
@@ -316,6 +399,7 @@ pub fn draft(
     space: &[i64],
     doc: &SetDoc,
     vibe: Option<&HashMap<i64, f32>>,
+    styled: Option<&Styled>,
     sources: &[(u8, Vec<i64>)],
     keeping: &Keeping,
     cancel: &AtomicBool,
@@ -336,11 +420,42 @@ pub fn draft(
     // The rest of theirs stays out, so the set takes as many as asked: else
     // the bridges, near what was placed, bring in more of the same artist.
     let theirs: HashSet<i64> = sources.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+    // From the crate alone, there is no style to keep to.
+    let styled = styled.filter(|styled| !doc.crate_only && !styled.styles.is_empty() && !styled.tracks.is_empty());
+    let asked = styled.map_or(0, |styled| mask(styled.styles));
+    let of_styles = |id: &i64| styled.is_none_or(|styled| styled.tracks.get(id).is_some_and(|styles| styles & asked != 0));
     let pool: Vec<i64> = if doc.crate_only {
         loose.iter().chain(&sourced).copied().filter(|id| !used.contains(id)).collect()
     } else {
-        space.iter().copied().filter(|id| !used.contains(id) && !loose.contains(id) && !theirs.contains(id)).collect()
+        space.iter().copied().filter(|id| !used.contains(id) && !loose.contains(id) && !theirs.contains(id) && of_styles(id)).collect()
     };
+    let minutes = f64::from(slot.length());
+    let night = styled.map_or_else(Vec::new, |styled| {
+        let styles_of = |id: i64| styled.tracks.get(&id).copied().unwrap_or(0);
+        let own: Vec<(Mask, Option<f64>)> = pieces
+            .iter()
+            .flat_map(|piece| piece.rows.iter().map(|row| (styles_of(row.id), Some(piece.at))))
+            .chain(loose.iter().filter(|id| !used.contains(id)).map(|&id| (styles_of(id), None)))
+            .collect();
+        // The energies of each style's tracks, to a hundredth.
+        let mut energies: HashMap<Mask, Vec<f64>> = HashMap::new();
+        let groups = groups(styled.styles);
+        for &group in &groups {
+            let counts = energies.entry(group).or_insert_with(|| vec![0.0; 101]);
+            let mut count = 0.0;
+            for e in pool.iter().filter(|&&id| styles_of(id) & group != 0).filter_map(|&id| energy(id)) {
+                counts[(e.clamp(0.0, 1.0) * 100.0).round() as usize] += 1.0;
+                count += 1.0;
+            }
+            counts.iter_mut().for_each(|c| *c /= f64::max(count, 1.0));
+        }
+        let near = |group: Mask, minute: f64| {
+            let at = curve.at((minute / minutes.max(1.0)) as f32);
+            let (low, high) = (((at - BAND) * 100.0).round().max(0.0) as usize, ((at + BAND) * 100.0).round().clamp(0.0, 100.0) as usize);
+            energies[&group][low.min(high)..=high].iter().sum()
+        };
+        blocks(&groups, &own, minutes, &near)
+    });
     let strength = doc.vibe.as_ref().map_or(0.0, |vibe| vibe.strength);
     let lean = vibe
         .filter(|closeness| doc.vibe_counts() && !closeness.is_empty())
@@ -350,7 +465,9 @@ pub fn draft(
         mix,
         energy,
         curve,
-        minutes: f64::from(slot.length()),
+        minutes,
+        styles: styled.map(|styled| styled.tracks),
+        night,
         pool,
         stale,
         loose: &loose,
@@ -495,12 +612,13 @@ impl Keeping<'static> {
 pub struct BandScales(std::sync::Mutex<(usize, HashMap<BandKey, SoundScale>)>);
 
 /// A band: its ends to a twentieth of energy, its tempo to four beats a
-/// minute, whether its pool leaves out the last draft's tracks, and which
+/// minute, whether its pool leaves out the last draft's tracks, the styles
+/// it keeps to, and which
 /// tracks the draft's whole pool holds, as `pool_sign` tells them: a set
 /// drafted again finds its own, and another set, with another crate or
 /// filter, its own. The whole pool, not the band's, which leaving out the
 /// last draft's tracks changes at every draft.
-type BandKey = (i32, i32, i32, bool, u64);
+type BandKey = (i32, i32, i32, bool, Mask, u64);
 
 /// The tracks of `pool`, whatever their order, in one number.
 fn pool_sign(pool: &[i64]) -> u64 {
@@ -576,6 +694,10 @@ struct Drafter<'a> {
     curve: &'a Curve,
     /// The slot's length.
     minutes: f64,
+    /// Every track's styles, none where the night keeps to none.
+    styles: Option<&'a HashMap<i64, Mask>>,
+    /// The night's parts by style, none where it keeps to none.
+    night: Vec<Block>,
     /// What stretches are filled from.
     pool: Vec<i64>,
     /// The tracks the last draft chose and nobody kept.
@@ -644,6 +766,32 @@ impl Drafter<'_> {
         self.used.iter().filter_map(|&other| self.mix.track(other)).any(|other| same_song(track, other) || same_recording(track, other))
     }
 
+    /// The styles of the night at `minute`, all of them where it keeps to
+    /// none; and with those of the block next to it near where they meet.
+    fn styles_at(&self, minute: f64) -> (Mask, Mask) {
+        let at = |minute: f64| self.night.iter().find(|block| minute < block.until).map_or(Mask::MAX, |block| block.styles);
+        (at(minute), at(minute - CROSSING) | at(minute) | at(minute + CROSSING))
+    }
+
+    /// Whether `id` is of one of `styles`: any track is, of all of them.
+    fn is_of(&self, id: i64, styles: Mask) -> bool {
+        styles == Mask::MAX || self.styles.is_none_or(|of| of.get(&id).is_some_and(|its| its & styles != 0))
+    }
+
+    /// `minutes` on from minute `now`, or up to where the next block starts,
+    /// so what plays there is of one block.
+    fn within_block(&self, now: f64, minutes: f64) -> f64 {
+        let ends = self.night.iter().map(|block| block.until - now).find(|&left| left > TO_CROSSING);
+        ends.map_or(minutes, |left| minutes.min(left))
+    }
+
+    /// Of `minutes` to choose from, those in a part of the night of `id`'s
+    /// style; all of them for one of none of the night's.
+    fn in_style(&self, id: i64, minutes: &[f64]) -> Vec<f64> {
+        let of: Vec<f64> = minutes.iter().copied().filter(|&minute| self.is_of(id, self.styles_at(minute).0)).collect();
+        if of.is_empty() { minutes.to_vec() } else { of }
+    }
+
     /// Minutes a track has played for in the night so far, `MINUTES_A_TRACK`
     /// until a few have.
     fn per_track(&self) -> f64 {
@@ -665,30 +813,42 @@ impl Drafter<'_> {
             None => self.pool.clone(),
         };
         let avoid: Vec<i64> = self.used.iter().copied().collect();
+        let (styles, crossing) = self.styles_at(centre);
         let centre = self.curve_at(centre);
         let vibe_like = |id: i64| self.lean.as_ref().map_or(bridges::LIKE_FLOOR, |lean| like_of(lean.of(id), lean.strength));
         let like: Option<&dyn Fn(i64) -> f64> = if self.lean.is_some() { Some(&vibe_like) } else { None };
-        let plan = |pool: &[i64], fresh: bool| {
+        let plan = |pool: &[i64], fresh: bool, styles: Mask| {
             let band = band(self.energy, pool, centre, &self.used);
-            let sound = self.band_sound(pool, band, tempo, fresh);
+            let sound = self.band_sound(pool, band, tempo, fresh, styles);
             in_band(self.mix, self.energy, pool, from, to, minutes, band, &avoid, like, self.per_track(), Some(sound), tempo, self.pairs.as_ref(), self.cancel)
         };
-        if !self.stale.is_empty() {
-            let fresh: Vec<i64> = pool.iter().copied().filter(|id| !self.stale.contains(id)).collect();
-            if let Some(found) = plan(&fresh, true)? {
+        // Of the block's styles, then, near where it meets another, of both.
+        for styles in [Some(styles), (crossing != styles).then_some(crossing)].into_iter().flatten() {
+            let pool: Vec<i64> = pool.iter().copied().filter(|&id| self.is_of(id, styles)).collect();
+            if !self.stale.is_empty() {
+                let fresh: Vec<i64> = pool.iter().copied().filter(|id| !self.stale.contains(id)).collect();
+                if let Some(found) = plan(&fresh, true, styles)? {
+                    return Ok(Some(found));
+                }
+            }
+            if let Some(found) = plan(&pool, false, styles)? {
                 return Ok(Some(found));
             }
         }
-        plan(&pool, false)
+        Ok(None)
     }
 
     /// The pool track not yet used, nor another edit of one, nearest the
     /// curve at `minute` in energy that a run can start from: one within
     /// reach of `toward` first, then one the last draft did not choose, then
-    /// one within `BAND`, where the vibe leans.
+    /// one within `BAND`, where the vibe leans; of the night's styles there
+    /// before any of that.
     fn fresh(&self, minute: f64, toward: Option<f64>) -> Option<i64> {
         let at = self.curve_at(minute);
-        let mut candidates: Vec<(bool, bool, bool, f32, i64)> = self
+        // Of the block that goes on from there, not of one just ending: a
+        // cut into that would be followed by another.
+        let (styles, _) = self.styles_at(minute + TO_CROSSING);
+        let mut candidates: Vec<([bool; 4], f32, i64)> = self
             .pool
             .iter()
             .copied()
@@ -702,11 +862,11 @@ impl Drafter<'_> {
                     Some(lean) if off <= BAND => leaned_off(off, lean.of(id), lean.strength),
                     _ => off,
                 };
-                Some((!toward.is_none_or(|tempo| reaches(tempo, bpm)), self.stale.contains(&id), off > BAND, leaned, id))
+                Some(([!self.is_of(id, styles), !toward.is_none_or(|tempo| reaches(tempo, bpm)), self.stale.contains(&id), off > BAND], leaned, id))
             })
             .collect();
-        candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.cmp(&b.1)).then(a.2.cmp(&b.2)).then(a.3.total_cmp(&b.3)));
-        candidates.into_iter().map(|(_, _, _, _, id)| id).find(|&id| !self.clashes(id))
+        candidates.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        candidates.into_iter().map(|(_, _, id)| id).find(|&id| !self.clashes(id))
     }
 
     /// Cuts to a fresh track nearest the curve at `minute`, one within
@@ -729,12 +889,13 @@ impl Drafter<'_> {
     /// to each other mostly share one. Keyed to a twentieth of energy and
     /// four beats a minute, near enough that the scale does not move, and to
     /// whether the pool leaves out the last draft's tracks.
-    fn band_sound(&self, pool: &[i64], band: (f32, f32), tempo: Option<f64>, fresh: bool) -> SoundScale {
+    fn band_sound(&self, pool: &[i64], band: (f32, f32), tempo: Option<f64>, fresh: bool, styles: Mask) -> SoundScale {
         let key = (
             (band.0 * 20.0).round() as i32,
             (band.1 * 20.0).round() as i32,
             tempo.map_or(-1, |bpm| (bpm / 4.0).round() as i32),
             fresh,
+            styles,
             self.pool_sign,
         );
         if let Some(found) = self.band_scales.get(self.mix.len(), &key) {
@@ -828,9 +989,14 @@ impl Drafter<'_> {
                 let aim = self.minutes * (f64::from(stretch) + 0.5) / f64::from(*count);
                 let wanted = self.curve_at(aim);
                 let mut nearest: Vec<&(f32, i64)> = candidates.iter().filter(|(_, id)| !self.used.contains(id)).collect();
-                nearest.sort_by(|a, b| (a.0 - wanted).abs().total_cmp(&(b.0 - wanted).abs()).then(a.1.cmp(&b.1)));
+                let (styles, _) = self.styles_at(aim);
+                nearest.sort_by(|a, b| {
+                    let off_style = |id: i64| !self.is_of(id, styles);
+                    off_style(a.1).cmp(&off_style(b.1)).then((a.0 - wanted).abs().total_cmp(&(b.0 - wanted).abs())).then(a.1.cmp(&b.1))
+                });
                 let Some(&(_, track)) = nearest.into_iter().find(|(_, id)| !self.clashes(*id) && self.fits(*id)) else { break };
                 let room = |m: f64| taken.iter().map(|t| (t - m).abs()).fold(f64::INFINITY, f64::min);
+                let minutes = self.in_style(track, &minutes);
                 let spaced: Vec<f64> = minutes.iter().copied().filter(|&m| room(m) >= CRATE_SPACING).collect();
                 let among = if spaced.is_empty() { &minutes } else { &spaced };
                 let at = among.iter().copied().min_by(|a, b| (a - aim).abs().total_cmp(&(b - aim).abs())).expect("minutes to choose from");
@@ -860,6 +1026,7 @@ impl Drafter<'_> {
             }
             let off = |m: f64| if energy < 0.0 { 0 } else { ((self.curve_at(m) - energy).abs() * 100.0).round() as i64 };
             let room = |m: f64| taken.iter().map(|t| (t - m).abs()).fold(f64::INFINITY, f64::min);
+            let minutes = self.in_style(track, &minutes);
             let spaced: Vec<f64> = minutes.iter().copied().filter(|&m| room(m) >= CRATE_SPACING).collect();
             let among = if spaced.is_empty() { &minutes } else { &spaced };
             let at = among.iter().copied().min_by(|&a, &b| off(a).cmp(&off(b)).then(room(b).total_cmp(&room(a)))).expect("minutes to choose from");
@@ -963,7 +1130,9 @@ impl Drafter<'_> {
                     return Ok(None);
                 }
                 let ends = left <= ONE_GO_MINUTES;
-                let chunk = if ends { left * OVERSHOOT } else { CHUNK_MINUTES };
+                let whole = if ends { left * OVERSHOOT } else { CHUNK_MINUTES };
+                let chunk = self.within_block(now, whole);
+                let ends = ends && chunk >= whole;
                 match self.bridge(from, None, chunk, now + chunk / 2.0, tempo)? {
                     Some(plan) => {
                         let plan = if ends { ended(plan, left * 60.0) } else { plan };
@@ -975,8 +1144,12 @@ impl Drafter<'_> {
                 }
                 continue;
             };
-            if left > HAND_OVER_MINUTES {
-                match self.bridge(from, None, CHUNK_MINUTES, now + CHUNK_MINUTES / 2.0, tempo)? {
+            // Up to where the next block starts first, unless `to` is near it.
+            let chunk = self.within_block(now, CHUNK_MINUTES.max(left - CHUNK_MINUTES));
+            let crosses = chunk < left - CHUNK_MINUTES;
+            if left > HAND_OVER_MINUTES || crosses {
+                let chunk = chunk.min(CHUNK_MINUTES);
+                match self.bridge(from, None, chunk, now + chunk / 2.0, tempo)? {
                     Some(plan) => {
                         self.take(plan, false);
                     }
@@ -1034,9 +1207,10 @@ impl Drafter<'_> {
     /// only where nothing else mixes; among the rest, the best way in first,
     /// leaned by the vibe.
     fn ways_into_kept(&self, to: i64, until: f64) -> Vec<(i64, MixWay)> {
-        let band = band(self.energy, &self.pool, self.curve_at(until), &self.used);
-        let found: Vec<(i64, MixWay)> = self
-            .pool
+        let (styles, _) = self.styles_at(until - CROSSING);
+        let pool: Vec<i64> = self.pool.iter().copied().filter(|&id| self.is_of(id, styles)).collect();
+        let band = band(self.energy, &pool, self.curve_at(until), &self.used);
+        let found: Vec<(i64, MixWay)> = pool
             .iter()
             .copied()
             .filter(|id| !self.used.contains(id) && (self.energy)(*id).is_some_and(|e| e >= band.0 && e <= band.1))
@@ -1126,6 +1300,7 @@ impl Drafter<'_> {
             seams: Vec::new(),
             built_curve: doc.curve.clone(),
             built_vibe: doc.vibe.clone(),
+            built_styles: doc.styles.clone(),
             ..doc.clone()
         };
         let mix = self.mix;
@@ -1285,6 +1460,68 @@ mod tests {
         }
     }
 
+    const RAP: Mask = 1 << Style::HipHop as u16;
+    const TECHNO: Mask = 1 << Style::Techno as u16;
+
+    /// Every third track of `ids` rap, the others techno.
+    fn styles(ids: &[i64]) -> HashMap<i64, Mask> {
+        ids.iter().map(|&id| (id, if id % 3 == 0 { RAP } else { TECHNO })).collect()
+    }
+
+    fn drafted_in(mix: &Mix, space: &[i64], doc: &SetDoc, styles: &[Style], tracks: &HashMap<i64, Mask>) -> SetDoc {
+        let styled = Styled { styles, tracks };
+        draft(mix, &energy, space, doc, None, Some(&styled), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap()
+    }
+
+    #[test]
+    fn a_draft_keeps_to_its_style_and_the_persons_tracks_stay() {
+        let (mix, ids) = library(600);
+        let of = styles(&ids);
+        let mut doc = set(60, Shape::Steady);
+        let rap = *ids.iter().find(|id| *id % 3 == 0 && energy(**id).is_some_and(|e| (e - 0.6).abs() < 0.1)).unwrap();
+        doc.crate_tracks = vec![CrateEntry { track: rap, anchor: Some(30) }];
+        doc.styles = Some(vec![Style::Techno]);
+        let out = drafted_in(&mix, &ids, &doc, &[Style::Techno], &of);
+        assert!(out.tracks.len() > 8, "{}", out.tracks.len());
+        let rapped: Vec<i64> = out.tracks.iter().map(|row| row.id).filter(|id| of[id] == RAP).collect();
+        assert_eq!(rapped, [rap]);
+        assert_eq!(out.built_styles, doc.styles);
+        // Anything goes: both come in.
+        let any = drafted_in(&mix, &ids, &set(60, Shape::Steady), &[], &of);
+        assert!(any.tracks.iter().any(|row| of[&row.id] == RAP) && any.tracks.iter().any(|row| of[&row.id] == TECHNO));
+        // A space with nothing to hear tracks by keeps to none.
+        assert!(!drafted_in(&mix, &ids, &set(60, Shape::Steady), &[Style::Techno], &HashMap::new()).tracks.is_empty());
+    }
+
+    #[test]
+    fn two_styles_have_a_part_of_the_night_each() {
+        let (mix, ids) = library(900);
+        let of = styles(&ids);
+        let mut doc = set(120, Shape::Steady);
+        // The one the person set late is techno, so that comes second.
+        let late = *ids.iter().find(|id| *id % 3 != 0 && energy(**id).is_some_and(|e| (e - 0.6).abs() < 0.1)).unwrap();
+        doc.crate_tracks = vec![CrateEntry { track: late, anchor: Some(100) }];
+        let out = drafted_in(&mix, &ids, &doc, &[Style::Techno, Style::HipHop], &of);
+        let kinds: Vec<Mask> = out.tracks.iter().map(|row| of[&row.id]).collect();
+        let turns = kinds.windows(2).filter(|pair| pair[0] != pair[1]).count();
+        assert_eq!((kinds[0], *kinds.last().unwrap()), (RAP, TECHNO), "{kinds:?}");
+        assert!(turns <= 3, "turns over once, near where they meet: {kinds:?}");
+    }
+
+    #[test]
+    fn blocks_are_as_long_as_the_persons_tracks_ask_and_follow_the_curve() {
+        let even = |_: Mask, _: f64| 0.5;
+        assert_eq!(blocks(&[], &[], 60.0, &even), []);
+        assert_eq!(blocks(&[RAP], &[], 60.0, &even), [Block { until: f64::INFINITY, styles: RAP }]);
+        let night = blocks(&[TECHNO, RAP], &[(TECHNO, None), (TECHNO, None)], 100.0, &even);
+        assert_eq!((night[0].styles, night[0].until.round()), (TECHNO, 68.0));
+        // Techno is where the night ends, so it comes last.
+        let rises = |group: Mask, minute: f64| if (group == TECHNO) == (minute > 50.0) { 1.0 } else { 0.0 };
+        assert_eq!(blocks(&[TECHNO, RAP], &[], 100.0, &rises)[0].styles, RAP);
+        // But the person set one early, which goes first.
+        assert_eq!(blocks(&[TECHNO, RAP], &[(TECHNO, Some(5.0)), (RAP, Some(90.0))], 100.0, &rises)[0].styles, TECHNO);
+    }
+
     #[test]
     fn a_closer_track_wins_where_the_mix_is_as_good() {
         assert!(leaned_score(0.5, Some(0.9), 0.5) > leaned_score(0.5, Some(0.2), 0.5));
@@ -1332,7 +1569,7 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
-        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let leaned = draft(&mix, &energy, &ids, &doc, Some(&closeness), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         let close = |out: &SetDoc| out.tracks.iter().map(|row| closeness[&row.id]).sum::<f32>() / out.tracks.len() as f32;
         assert!(close(&leaned) > close(&plain), "{} against {}", close(&leaned), close(&plain));
         for row in &leaned.tracks {
@@ -1357,7 +1594,7 @@ mod tests {
             let picked: HashSet<i64> = plain.tracks.iter().map(|row| row.id).collect();
             let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if picked.contains(&id) { 0.0 } else { 1.0 })).collect();
             doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
-            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+            let vibed = draft(&mix, &energy, &ids, &doc, Some(&closeness), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
             assert!(vibed.tracks.iter().any(|row| !picked.contains(&row.id)), "{shape:?}: the vibe leans at all");
             assert!(cuts(&vibed) <= cuts(&plain) + 1, "{shape:?}: {} cuts against {}", cuts(&vibed), cuts(&plain));
             assert!(mean(&vibed) >= mean(&plain) - 0.03, "{shape:?}: mean way {:.3} against {:.3}", mean(&vibed), mean(&plain));
@@ -1371,16 +1608,16 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 0.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, (id % 5) as f32 / 4.0)).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
         // A space with no CLAP vectors leans nothing either, at any strength.
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
-        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&HashMap::new()), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((&out.tracks, &out.plan.ways), (&plain.tracks, &plain.plan.ways));
         // Nor one every track is as close to: at full strength the leans
         // and the planner's like, the same for all, reorder nothing.
         let even: HashMap<i64, f32> = ids.iter().map(|&id| (id, 0.5)).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&even), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&even), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!((out.tracks, out.plan.ways), (plain.tracks, plain.plan.ways));
     }
 
@@ -1398,7 +1635,7 @@ mod tests {
         doc.lengths = vec![Some(300.0); 2];
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id == locked || id == mine { 0.0 } else { 1.0 })).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         let at = |id: i64| out.tracks.iter().position(|row| row.id == id).unwrap();
         assert!(at(locked) < at(mine));
         assert_eq!((&out.tracks[at(locked)], &out.tracks[at(mine)]), (&doc.tracks[0], &doc.tracks[1]));
@@ -1413,7 +1650,7 @@ mod tests {
         let plain = drafted(&mix, &ids, &doc);
         doc.vibe = Some(Vibe { words: vec!["dark".into()], strength: 1.0 });
         let closeness: HashMap<i64, f32> = ids.iter().map(|&id| (id, if id % 2 == 0 { 1.0 } else { 0.0 })).collect();
-        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, &ids, &doc, Some(&closeness), None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(out.tracks, plain.tracks);
         assert_eq!(vibe_said(&doc, None), None, "nothing to lean: nothing missed");
     }
@@ -1440,7 +1677,7 @@ mod tests {
     }
 
     fn drafted(mix: &Mix, space: &[i64], doc: &SetDoc) -> SetDoc {
-        draft(mix, &energy, space, doc, None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap()
+        draft(mix, &energy, space, doc, None, None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap()
     }
 
     /// The way into row `row`, if any.
@@ -1771,7 +2008,7 @@ mod tests {
         let cancel = AtomicBool::new(false);
         std::thread::scope(|scope| {
             let started = std::time::Instant::now();
-            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, &[], &Keeping::none(), &cancel, &|_| {}));
+            let running = scope.spawn(|| draft(&mix, &energy, &ids, &anchored, None, None, &[], &Keeping::none(), &cancel, &|_| {}));
             std::thread::sleep(std::time::Duration::from_secs(2));
             let asked = std::time::Instant::now();
             cancel.store(true, Ordering::Relaxed);
@@ -1820,6 +2057,8 @@ mod tests {
             energy: &energy,
             curve,
             minutes: 60.0,
+            styles: None,
+            night: Vec::new(),
             pool: pool.to_vec(),
             stale,
             loose: &[],
@@ -2198,7 +2437,7 @@ mod tests {
     fn progress_moves_on_chunk_by_chunk() {
         let (mix, ids) = library(400);
         let heard = std::cell::RefCell::new(Vec::new());
-        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, &[], &Keeping::none(), &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
+        draft(&mix, &energy, &ids, &set(60, Shape::Steady), None, None, &[], &Keeping::none(), &AtomicBool::new(false), &|done| heard.borrow_mut().push(done)).unwrap();
         let heard = heard.into_inner();
         assert!(heard.len() >= 4, "{heard:?}");
         assert!(heard.windows(2).all(|pair| pair[0] <= pair[1]), "{heard:?}");
@@ -2214,7 +2453,7 @@ mod tests {
         let (artist, rest) = ids.split_at(12);
         let doc = set(60, Shape::Steady);
         let sources = vec![(2u8, artist.to_vec())];
-        let out = draft(&mix, &energy, rest, &doc, None, &sources, &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let out = draft(&mix, &energy, rest, &doc, None, None, &sources, &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         let taken = out.tracks.iter().filter(|row| artist.contains(&row.id)).count();
         assert_eq!(taken, 2, "{:?}", out.tracks.iter().map(|row| row.id).collect::<Vec<_>>());
         // Spread: one in each half of the hour.
@@ -2245,10 +2484,10 @@ mod tests {
         let doc = set(60, Shape::WarmUpPeakClose);
         let scales = BandScales::default();
         let keeping = Keeping { scales: &scales, pairs: None };
-        let first = draft(&mix, &energy, &ids, &doc, None, &[], &keeping, &AtomicBool::new(false), &|_| {}).unwrap();
+        let first = draft(&mix, &energy, &ids, &doc, None, None, &[], &keeping, &AtomicBool::new(false), &|_| {}).unwrap();
         let kept = scales.0.lock().unwrap().1.len();
         assert!(kept > 0);
-        let again = draft(&mix, &energy, &ids, &doc, None, &[], &keeping, &AtomicBool::new(false), &|_| {}).unwrap();
+        let again = draft(&mix, &energy, &ids, &doc, None, None, &[], &keeping, &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(scales.0.lock().unwrap().1.len(), kept, "nothing measured again");
         assert_eq!(first.tracks, again.tracks);
     }
@@ -2262,9 +2501,9 @@ mod tests {
         let mix = std::sync::Arc::new(mix);
         let kept = Kept::default();
         let doc = set(45, Shape::Steady);
-        let plain = draft(&mix, &energy, &ids, &doc, None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        let plain = draft(&mix, &energy, &ids, &doc, None, None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         let keeping = kept.for_mix(&mix);
-        let with = draft(&mix, &energy, &ids, &doc, None, &[], &keeping, &AtomicBool::new(false), &|_| {}).unwrap();
+        let with = draft(&mix, &energy, &ids, &doc, None, None, &[], &keeping, &AtomicBool::new(false), &|_| {}).unwrap();
         assert_eq!(plain.tracks, with.tracks);
         let pairs = keeping.pairs.clone().unwrap();
         assert!(!pairs.is_empty());
@@ -2278,9 +2517,9 @@ mod tests {
     fn a_cancelled_draft_returns_cancelled() {
         let (mix, ids) = library(100);
         let doc = set(30, Shape::Steady);
-        assert_eq!(draft(&mix, &energy, &ids, &doc, None, &[], &Keeping::none(), &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
+        assert_eq!(draft(&mix, &energy, &ids, &doc, None, None, &[], &Keeping::none(), &AtomicBool::new(true), &|_| {}), Err(Drafted::Cancelled));
         // A set with no slot has nothing to draft towards.
         let unslotted = SetDoc { slot: None, ..doc };
-        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}), Ok(unslotted));
+        assert_eq!(draft(&mix, &energy, &ids, &unslotted, None, None, &[], &Keeping::none(), &AtomicBool::new(false), &|_| {}), Ok(unslotted));
     }
 }

@@ -2515,6 +2515,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .brief-part p { margin: 0; }
 .brief-part .new-set { margin: 0; }
 .brief-shapes { display: flex; flex-wrap: wrap; gap: 6px; }
+.brief-split { flex: 0 0 1px; align-self: stretch; margin: 2px 4px; background: var(--row); }
 .brief-part .prep-scroll { background: var(--row); }
 .brief-hint { font-size: 12px; }
 .brief-vibe-words { width: 100%; box-sizing: border-box; }
