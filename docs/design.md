@@ -1,6 +1,6 @@
 # Design notes
 
-Why things are the way they are. The [README](../README.md) covers how to run
+Why things are the way they are. [server.md](server.md) covers how to run
 it; this covers the reasoning and the measurements behind it.
 
 ## Why the audio has to be analysed

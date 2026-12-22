@@ -1,0 +1,394 @@
+# Running the server
+
+Everything about the server: what it is made of, where the music comes from,
+the analysis, people and devices, Docker and updates. The
+[README](../README.md) has the short version, [design.md](design.md) the why.
+
+- [Shape of the system](#shape-of-the-system)
+- [Providers](#providers)
+- [Running the pipeline](#running-the-pipeline)
+- [Hiding an artist](#hiding-an-artist)
+- [Devices and the network](#devices-and-the-network)
+- [Docker](#docker), [updating, and going back](#updating-and-going-back)
+
+The commands are written as `cargo run --release --` from `server/`, or
+`stelly-server` for an installed one: they are the same program.
+
+## Shape of the system
+
+Two programs, one of each side of a socket, and the music behind a third: a
+**provider**, a small service in front of a catalogue that answers the
+[provider protocol](https://github.com/nab-os/stelly-provider): search, a
+track, an album, an artist and their discography, and where a track's audio
+is. Stelly asks those and never learns what is behind them. A provider holds
+whatever account its catalogue needs, and rations requests to it for
+everything on the machine.
+
+```
+  stelly-server                                stelly (desktop, Android)
+  ─────────────                                ─────────────────────────────
+  the music through a provider                 neighbours · radio · path · drift
+  crawl       likes → similar artists            → asked of the server
+  analyse     middle 90s of each track         map, library, playback
+                → CLAP (ONNX) + descriptors    caches the index, the map and
+  build-space features → space.bin/json          the likes, opens on them
+  layout      UMAP → map coordinates                     │
+  space       loaded once, navigated per request         │
+  embed       CLAP text tower                  plays the signed stream URL
+         │                                               ▲
+         └── /api/… + SSE for stage output ──────────────┘
+                     audio never proxies
+```
+
+The server is one Rust binary: the API, the crawl and the whole analysis
+pipeline, with CLAP running in ONNX Runtime. The apps are clients of it and
+nothing else, there is no local mode, so a desktop on its own runs the server
+beside it and pairs with it like any other device.
+
+The part of the analysis that needs neither the network nor the database,
+decoding, the descriptors and CLAP's audio tower, is a crate of its own,
+[`stelly-audio`](https://github.com/nab-os/stelly-audio), open source and
+shared with stelly-mix.
+
+The space is queried, not synced: the server loads it once and answers every
+walk, so a phone downloads nothing before it can generate, and opens straight
+onto the app. A walk is a few milliseconds on the server, one round trip for
+the client, with the weight sliders sent along with it. What a client keeps is
+small and only a head start: the space's index, the map's points and the
+likes, shown from the disk while the server is asked again.
+
+Design notes, measurements and the space layout are in
+[docs/design.md](design.md).
+
+## Providers
+
+The server asks a catalogue for nothing itself: its providers do, for every
+program on the machine. `STELLY_PROVIDERS` lists them, most preferred
+first, a token where one is wanted as the URL's user:
+
+```sh
+STELLY_PROVIDERS=http://127.0.0.1:7711,http://secret@127.0.0.1:7710
+```
+
+or `STELLY_PROVIDER_URL` (default `http://127.0.0.1:7710`) and
+`STELLY_PROVIDER_TOKEN` for just one, from the environment or `.env`.
+`stelly-server whoami` says what it found. `compose.yaml` runs one beside
+the server.
+
+Three exist: [stelly-qobuz](https://hub.docker.com/r/stellymusic/stelly-qobuz),
+in front of a Qobuz account, stelly-ytmusic, in front of a YouTube Music
+one, and [stelly-local](https://github.com/nab-os/stelly-local), in front of
+a folder of music files:
+
+```sh
+stelly-local serve ~/Music          # http://127.0.0.1:7710
+```
+
+Stelly speaks in ids of its own, and keeps which providers' items each
+stands for. One recording on two providers is one track, analysed once and
+one point on the map, when their ISRCs agree; albums are matched by artist
+and title, artists by name. What else is one recording, the dedupe stage
+hears.
+It plays and analyses from the first provider in the list that has it, the
+next if that fails. Search, artist pages and playlists gather from all of
+them; a search can be narrowed to one, from the list beside the search box
+("in your space", "in all providers", "in Qobuz"...) or with
+`/api/search?providers=local`. A provider that does not answer is
+left out, asked again half a minute later, so one down holds nothing up: a
+search waits six seconds for each at most.
+
+A provider says what it can do: similar artists, which the crawl expands
+through, the account's own likes and playlists, writing a playlist back,
+following new releases. What none can, Stelly does without, and the app
+does not offer.
+
+An account's own likes on a provider become someone's in Stelly with:
+
+```sh
+stelly-server import --provider qobuz --user sasha            # tracks, albums, artists
+stelly-server import --provider ytmusic --user lou --kinds tracks --dry-run
+```
+
+A database from before providers kept items in Qobuz's own shapes, keyed by
+Qobuz's ids: the server has the provider that can convert them, the Qobuz
+gateway, do so at start, once (`stelly-server convert-legacy` by hand), and
+credits those ids to it. Keep it among the providers: without it, that
+catalogue is nobody's, and only plays again once it is back.
+
+## Running the pipeline
+
+Every stage is a subcommand of the server, and also a button in the app's
+**Pipeline** view, which runs the same code in the server's process.
+
+```sh
+cd server
+cargo run --release -- whoami                   # each provider, and who it is signed in as
+cargo run --release -- crawl --max-tracks 2000  # likes, then similar artists
+cargo run --release -- analyse                  # fetch excerpts, extract features
+cargo run --release -- dedupe                   # merge tracks that sound the same
+cargo run --release -- build-space              # assemble vectors
+cargo run --release -- layout                   # UMAP projection for the map
+cargo run --release -- evaluate                 # space sanity check
+cargo run --release -- status                   # what is done, what is due
+```
+
+Every stage is resumable: the crawl frontier lives in SQLite and analysis skips
+what it has already done, so Ctrl-C and rerun is always safe.
+
+To skip the queue for one thing, `analyse --track ID`, `--album ID` or
+`--artist ID` catalogues it first if need be and analyses only that. In the
+app, **Add to space** on a track, album or artist page does the same, then
+rebuilds the space and the map. A backlog `analyse` already running pauses
+for it and picks up where it was afterwards.
+
+`analyse` stores the CLAP embedding and the descriptors and nothing derived, so
+the mood and style scores, the weights and the PCA are all rebuilt by
+`build-space` in seconds, change a label in `server/src/pipeline/labels.rs`
+and rebuild, no re-analysis.
+
+### Crawling
+
+Seeds from everyone's likes, then expands outward through the provider's
+similar artists. The likes keep the items they were made from, so seeding costs no requests; the app's crawl button seeds too, so a
+like made since the last crawl is in it.
+
+```sh
+stelly-server crawl --max-tracks 5000   # likes, then similar
+stelly-server crawl --no-seed           # resume the frontier only
+stelly-server crawl --artist 43840      # one discography, queued
+stelly-server crawl --album 0634904077969
+```
+
+Requests are limited to 2/s with retry-and-backoff on 429s, at the gateway:
+one account pays for every call, and the crawl, `analyse`, every client's
+browsing and whatever else uses the gateway share that one budget. The crawl
+and `analyse` queue as bulk, so browsing goes ahead of them rather than
+waiting its turn behind a backlog.
+
+### Mixing
+
+Beside the space's 90s excerpts, the server holds what
+[stelly-mix](https://github.com/nab-os/stelly-mix) makes of whole tracks:
+their beats, bars, eight-bar phrases, drops and each phrase's CLAP
+embedding, which is what mixing from one track into another is chosen and
+rendered from. A
+whole track is ten times an excerpt's download and CPU, so it is analysed on
+what is asked, never the whole catalogue:
+
+```sh
+stelly-server mix-analyse --album <id>                   # catalogued first if need be
+stelly-server mix-analyse --artist <id>                  # or --track <id>
+stelly-server mix-analyse --playlist <id>                # a provider playlist's tracks
+stelly-server mix-analyse --favourites                   # the family's liked tracks and albums
+stelly-server mix-analyse --mood "dark rolling techno" --count 200
+stelly-server mix-analyse --around <track id> --count 50 # a track and its nearest in the space
+stelly-server mix-analyse --artist-name "Lun"            # an artist's tracks in the space, and theirs
+stelly-server mix-analyse --genre techno,house --limit 5000
+```
+
+An admin device can start the same with `POST /api/mix/analyse`
+(`{"pick": "artist-name", "name": "Lun", "count": 20}`, `stelly_mix::api::Selection`;
+`stelly-mix server-analyse "artist-name/Lun"` sends it), follow it with
+`GET /api/mix/analyse` and stop it with `POST /api/mix/analyse/stop`. The
+whole track comes as MP3 320 through the gateway and is dropped once
+analysed; the analysis goes in the `mix` table. A track analysed before
+drops, or by an older way of finding them, counts as not done: selected,
+liked or played through, it is queued again, and only its drops are found,
+from the audio and the beats it has. A download each, no CLAP.
+
+Clients read it with `play` devices: `/api/mix/library`, `/api/mix/tracks`
+(several at once, for a client mirroring the library), `/api/mix/next/<id>`,
+`POST /api/mix/set` and `/api/mix/find?q=`, in `stelly_mix::api`'s shapes.
+`stelly-mix sync` mirrors the library into stelly-mix's own, and its app does
+at start, given `STELLY_SERVER` and `STELLY_TOKEN`.
+
+The server builds stelly-mix's renderer, Signalsmith Stretch, from C++: the
+build wants `clang` and `libclang-dev` besides the rest.
+
+### Languages
+
+While it runs, `serve` asks [LRCLIB](https://lrclib.net), an open lyrics
+database, for each analysed track's lyrics by its title and artist, and its
+album and duration where it has them, the user's own library first, and
+keeps the language they are in, as `whatlang` tells it, never the lyrics:
+one request at a time, about 80 a minute, and as long a pause as LRCLIB asks
+for while it is busy, so a big library takes days. LRCLIB also says when a
+track is instrumental. A track it has nothing for is asked again after 90
+days. `serve --no-lyrics` turns it off, and sends nothing to lrclib.net.
+
+A key registered as a server-side application in LRCLIB's
+[developer portal](https://lrclib.net/developers), set as `STELLY_LRCLIB_KEY`
+in the environment or the `.env` beside the provider settings, raises that to
+a few a second, hours for a big library. A key LRCLIB refuses is dropped, with
+a line in the log, and the lookups go on without it.
+
+A whole library is quicker from a dump of LRCLIB's database, from
+[lrclib.net/db-dumps](https://lrclib.net/db-dumps): about 48 GB gzipped, and
+several times that unpacked, which `lyrics-import` does next to the download
+first. It then matches every analysed track without a language the way the
+API would, in minutes, and the requests are left to what is analysed after:
+
+```sh
+curl -C - -O https://db-dumps.lrclib.net/lrclib-db-dump-20261012T090639Z.sqlite3.gz
+stelly-server lyrics-import lrclib-db-dump-20261012T090639Z.sqlite3.gz
+stelly-server build-space
+```
+
+Run again, it uses what it unpacked and only tries the tracks that found
+nothing. With Docker, the dump goes in a directory of its own, mounted:
+`docker compose run --rm -v /big/disk:/dump server lyrics-import /dump/lrclib-db-dump-….sqlite3.gz`.
+
+`build-space` makes a `language` block of it: a column for each language at
+least 20 tracks are sung in, so two tracks in one language are closer than
+two in different ones, while an instrumental, a track without lyrics or one
+in a rarer language is no nearer or further from any. Its slider starts at
+0.6. The app's track page says the language, and `/api/lyrics/<id>` does for
+any client.
+
+### Deduplicating
+
+Catalogues file one recording under several entries, a single and its
+album, compilations, reissues, clean and explicit editions, and providers
+give it different ids and sometimes no ISRC. `dedupe` merges the tracks
+that are one by their CLAP embeddings: cosine similarity 0.995 or more and
+lengths within two seconds, or 0.999 between tracks whose ISRCs differ,
+which only the same master reaches. A track merges with the one it is kept
+as, never through a chain of others, so an audiobook's chapters in one voice
+stay chapters. The one kept is the closest to a like; the others' providers'
+items and likes become its, and `track_merges` remembers each merge, so an
+id a device still holds keeps playing. Each run compares only what was
+analysed since the last; on the production catalogue, the first merged
+52,887 tracks of 192,410 in under a minute. `--dry-run` says what it would
+merge.
+
+## Hiding an artist
+
+`blocked_artists` is a table everything honours: the pipeline will not crawl
+them, follow them to their similar artists, analyse their tracks or place them
+in the space, and the app hides what is already stored and refuses to play it.
+
+```sh
+stelly-server block "artist name"       # or an artist id
+stelly-server block 224109 --reason "why"
+stelly-server blocked                   # list
+stelly-server unblock 224109
+```
+
+Or click **hide** on any artist or track in the app, from an `admin` device:
+the space is the whole family's, so a `play` device sees the list but cannot
+change it. The **Hidden artists** row in settings lists them with a way back.
+
+Hiding filters rather than deletes, which is what lets a block take effect
+immediately and be undone. `block --purge` deletes the tracks, features and
+albums instead; re-run `build-space` and `layout` afterwards.
+
+The match is on `artists.id`, so a featured credit that the provider files under a
+different artist id can still surface, block those ids too. An ambiguous name
+refuses to act rather than guessing.
+
+## Devices and the network
+
+Two scopes, both authenticated: `play` is browsing, navigating and minting a stream
+URL, and **Add to space**, which is bounded; `admin` is crawling and
+analysing the whole backlog, hiding artists, and pairing devices and adding people. A
+`play` device can still pair more `play` devices for its own person, and revoke them. Each device gets its own token, stored
+only as a SHA-256 hash, so one phone can be revoked without re-pairing the rest.
+
+A person's devices share one queue. The speaker button in the player bar lists
+the ones connected, under the name they were paired with, and picks which one
+plays; the others become remotes for it.
+
+```sh
+stelly-server pair --name phone --scope play
+stelly-server devices
+stelly-server revoke 3
+```
+
+### A family
+
+One server is sized for a family: a few people who trust each other, sharing
+the one music account. It is not meant to be a public server, and nothing in
+it tries to be.
+
+Each person has their own devices, their own queue and their own likes. The
+speaker in the living room only answers to the queue it was picked from, and
+nobody sees anyone else's likes. What is shared is the music account and its
+2 requests a second, though browsing goes ahead of a crawl in its queue,
+its playlists, and the space, which the crawl grows from the whole
+family's likes. Playlists exported from the app are named after whoever
+exported them.
+
+Likes are kept by Stelly and never written to the provider, and start empty: the
+account's own favourites are not brought in.
+
+```sh
+stelly-server user add sam
+stelly-server pair --name phone --user sam
+stelly-server user list
+stelly-server user rename sam samuel
+stelly-server user remove samuel              # once their devices are revoked
+```
+
+An `admin` device can do the same from the app's settings: add someone
+under **People**, then pair them a device. A `play` device sees and can revoke
+only its own person's devices. A server from before users puts the devices it
+already has under `owner`; rename that to whoever it is.
+
+This speaks plain HTTP and binds to loopback. Anything beyond loopback belongs
+behind WireGuard/Tailscale or a TLS proxy.
+
+## Docker
+
+The server ships as one image, so the machine that hosts it needs no Rust
+toolchain.
+
+```sh
+docker run -d --init --name stelly -p 127.0.0.1:7700:7700 \
+  -v stelly-data:/data --env-file .env stellymusic/stelly:<version>
+
+docker exec stelly stelly-server pair --name phone --scope play
+```
+
+[`compose.yaml`](../compose.yaml) is the worked version, pairing, the volumes and
+the loopback-only port mapping.
+
+The image carries the API and the whole pipeline; the CLAP weights are fetched
+into the `/data` volume on first use (`docker exec stelly stelly-server
+models` to do it up front). It is published to Docker Hub and GHCR with a
+version tag and `:latest`, but everything here pins a version, so that pulling
+never silently changes the server underneath a corpus that took hours to build.
+`docker build .` reproduces it when you need to run uncommitted changes.
+
+The container binds `0.0.0.0` and publishes to `127.0.0.1`, which keeps the
+loopback property above: the bind has to be `0.0.0.0` to be reachable across
+the container boundary at all, so it is the *published* port that is
+restricted.
+
+Catalogue credentials are not this image's at all: the provider holds them,
+in an image of its own, and [`compose.yaml`](../compose.yaml) runs the two side by
+side. The corpus, the space, the device tokens and the model weights all live
+in the `/data` volume, which is the only thing here worth a backup, with the
+provider's own.
+
+### Updating, and going back
+
+The database is brought up to a new version when the server starts, and an older
+server is not promised to read it after. So before moving to a new version, stop
+the server and copy the database, both files of it:
+
+```sh
+docker compose stop server
+docker compose run --rm --entrypoint sh server -c \
+  'mkdir -p /data/before && cp /data/stelly.db* /data/before/'
+# the new version in compose.yaml, then:
+docker compose pull server && docker compose up -d server
+curl -s http://127.0.0.1:7700/api/health      # {"ok":true,"ready":false,…}
+```
+
+`ok` is the server answering, which is what the container's health check goes by;
+`ready` is the mix library read, before which music plays but nothing builds or
+mixes. The first start on a new version can take minutes longer than later ones.
+
+`stelly.db` cannot be made again without weeks of analysis, and `stelly.mix.bin`
+beside it can, from the database: leave that one out of a backup. Keep a copy
+somewhere other than the disks it lives on, with the providers' own sign-ins.

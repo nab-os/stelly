@@ -31,7 +31,7 @@ default = ["desktop"]
 gui = ["dep:dioxus"]
 desktop = ["gui", "dioxus/desktop", "dep:rfd"]
 mobile = ["gui", "dioxus/mobile"]
-# Exploratory; see the wasm notes in README.
+# Exploratory; see "Web" in docs/design.md.
 web = ["gui", "dioxus/web"]
 
 [dependencies]
