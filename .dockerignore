@@ -21,7 +21,7 @@ qobuz.env
 data
 cache
 
-# Android leftovers; see the README.
+# Android leftovers; see docs/building.md.
 app/gen
 app/mobile.toml
 app/android-env.sh

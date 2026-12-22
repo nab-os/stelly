@@ -1,0 +1,50 @@
+# Using the app
+
+The first launch opens a short tour. The places are down the left side, along the
+bottom on a phone:
+
+| place | what it is for |
+|---|---|
+| Library | what you have liked: tracks with their tempo and key, albums, artists, playlists |
+| Sets | the sets you prepare; **Work on this** makes one the set every **+** in the app adds to |
+| Live | what plays now and next, the set's steering, requests |
+| Map | the whole space; **Liked** and **Played** light up yours |
+| New releases | from the artists you like |
+
+![The map: every analysed track, coloured by genre](map.png)
+
+The app is the same on a phone, where it is also a remote for whichever of your
+devices plays.
+
+<img src="phone.png" alt="The library on a phone" width="300">
+
+## From a track
+
+A track's page, or a right click on any row (a long press on a phone), starts
+something from it:
+
+| | |
+|---|---|
+| **More like this** | a radio: a walk to the nearest track not played yet |
+| **Take me somewhere** | away from it, towards words you give or somewhere new |
+| **Make a mix** | tracks mixed into each other as one continuous stream |
+
+## While a set plays
+
+While a set plays, anything that would replace it asks first, and offers to take
+the track as a request instead. Space plays and pauses; Escape shuts what is open.
+
+## Without a network
+
+A set in *Ready* can be kept on the device ("keep a copy here", a few hundred
+megabytes for a night): it then plays, and can be started, with no network at all,
+and is brought up to date by itself when the set changes. With or without a copy,
+a connection lost while a set plays never stops it: once back, the server is told
+where the set has got to, not the other way round.
+
+## Settings
+
+**Settings** has the server, the stream quality (lossy, CD or hi-res, as far as the
+provider has them), how radios and mixes come out, the people and devices, and
+the pipeline, whose stages run on the server and **outlive the client** that
+started them: start `analyse` from a phone and walk away.
