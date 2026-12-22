@@ -14,9 +14,11 @@ use super::layout::{clock, shape_of};
 use super::timeline::Timeline;
 use super::{shape_words, slot_edits, use_night, NightScroll, PrepHead, Prepping, SHAPES};
 use crate::api::TrackMeta;
+use crate::backend::backend;
 use crate::ui::sets::{slot_from_form, DayField, SlotForm};
 use dioxus::prelude::*;
 use std::collections::HashMap;
+use stelly_core::styles::{SetStyles, Style, StylesFrom};
 use stelly_core::sets::{outside_the_slot, Curve, SetDoc, SetEdit, Shape, Slot, Vibe, VIBE_STRENGTH};
 
 /// A slot as its form's fields show it: its day or "", its start and its
@@ -52,6 +54,40 @@ pub fn preset_edit(shape: Shape) -> SetEdit {
 
 /// What Brief says of changing the energy.
 const ENERGY_HINT: &str = "Changing the energy only saves it: Rebuild in Build to follow it.";
+
+/// What Brief says of changing the styles.
+const STYLE_HINT: &str = "Stelly's picks keep to these; your own tracks stay whatever they are. Styles that don't go together each get a part of the night. Rebuild in Build to follow a change.";
+
+/// What Stelly goes by for a set's styles left to it, in words.
+pub fn styles_words(kept: &SetStyles) -> String {
+    let named = kept.styles.iter().map(|style| style.label()).collect::<Vec<_>>().join(", ");
+    if named.is_empty() {
+        return "Nothing to go by yet: any style goes.".into();
+    }
+    let from = match kept.from {
+        StylesFrom::Vibe => "from your vibe",
+        StylesFrom::Tracks => "from your tracks",
+        StylesFrom::Built => "from what the set plays now",
+        StylesFrom::Library => "what your library has most of, until you add tracks",
+        StylesFrom::Picked | StylesFrom::Unknown => return named,
+    };
+    format!("{named} — {from}")
+}
+
+/// The edit a style's chip sends, made from set `doc` as it is when sent:
+/// `style` added to those picked, or taken out. From styles left to Stelly,
+/// that starts from the ones it `chose`, which the chips show; the last one
+/// taken out leaves them to Stelly again.
+pub fn style_edit(doc: &SetDoc, chose: &[Style], style: Style) -> SetEdit {
+    let mut styles = doc.styles.clone().unwrap_or_else(|| chose.to_vec());
+    match styles.iter().position(|each| *each == style) {
+        Some(at) => {
+            styles.remove(at);
+        }
+        None => styles.push(style),
+    }
+    SetEdit::Styles { styles: (!styles.is_empty()).then_some(styles) }
+}
 
 /// The words offered as chips for the vibe.
 pub const VIBE_SUGGESTIONS: [&str; 7] = ["dark", "hypnotic", "warm", "groovy", "euphoric", "melancholic", "deep"];
@@ -211,6 +247,9 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                         }
                         p { class: "muted brief-hint", "{ENERGY_HINT}" }
                     }
+                    if !doc.crate_only {
+                        StylePart { doc: doc.clone() }
+                    }
                     section { class: "brief-part brief-vibe",
                         h4 { class: "muted", "Vibe" }
                         div { class: "brief-shapes",
@@ -285,6 +324,77 @@ pub(super) fn BriefStep(doc: SetDoc) -> Element {
                     MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone() }
                 }
             }
+        }
+    }
+}
+
+/// The styles a set keeps to: left to Stelly, which says what it goes by,
+/// anything, or those picked.
+#[component]
+fn StylePart(doc: SetDoc) -> Element {
+    let prepping = use_context::<Prepping>();
+    let (id, revision) = (doc.id, doc.revision);
+    let kept = use_resource(use_reactive!(|id, revision| async move {
+        let _ = revision;
+        backend().set_styles(id).await
+    }));
+    let auto = doc.styles.is_none();
+    let anything = doc.styles.as_ref().is_some_and(Vec::is_empty);
+    // What Stelly chose, while it is left to it: an older answer, while the
+    // new one comes, is better than chips going out and on again.
+    let (chose, said) = match kept.read().as_ref() {
+        _ if !auto => (Vec::new(), None),
+        Some(Ok(kept)) => (kept.styles.clone(), Some(styles_words(kept))),
+        Some(Err(_)) => (Vec::new(), Some("The server can't say which yet.".to_string())),
+        None => (Vec::new(), None),
+    };
+    let on = doc.styles.clone().unwrap_or_else(|| chose.clone());
+    rsx! {
+        section { class: "brief-part brief-style",
+            h4 { class: "muted", "Style" }
+            div { class: "brief-shapes",
+                button {
+                    class: if auto { "chip active" } else { "chip" },
+                    aria_pressed: auto,
+                    title: "let Stelly go by your vibe, your tracks, then what the set plays",
+                    onclick: move |_| prepping.edit_with(|doc| doc.styles.is_some().then_some(SetEdit::Styles { styles: None })),
+                    "auto"
+                }
+                button {
+                    class: if anything { "chip active" } else { "chip" },
+                    aria_pressed: anything,
+                    title: "mix every style, wherever the transitions are best",
+                    onclick: move |_| prepping.edit_with(|doc| (doc.styles != Some(Vec::new())).then_some(SetEdit::Styles { styles: Some(Vec::new()) })),
+                    "anything"
+                }
+                span { class: "brief-split", aria_hidden: true }
+                for style in Style::ALL {
+                    {
+                        let picked = on.contains(&style);
+                        let chose = chose.clone();
+                        let class = match (picked, auto) {
+                            (true, true) => "chip lit",
+                            (true, false) => "chip active",
+                            _ => "chip",
+                        };
+                        rsx! {
+                            button {
+                                class,
+                                aria_pressed: picked,
+                                onclick: move |_| {
+                                    let chose = chose.clone();
+                                    prepping.edit_with(move |doc| Some(style_edit(doc, &chose, style)));
+                                },
+                                "{style.label()}"
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(said) = said {
+                p { "{said}" }
+            }
+            p { class: "muted brief-hint", "{STYLE_HINT}" }
         }
     }
 }
@@ -395,6 +505,21 @@ mod tests {
         let (doc, said) = edit_with_undo(&store, &mut PrepUndo::default(), &super::super::tests::set(), vec![preset_edit(Shape::Closing)]).await;
         assert_eq!((doc.curve, said), (Some(Curve::preset(Shape::Closing)), None));
         assert_eq!(*store.asked.borrow(), ["edit at 5"], "no build");
+    }
+
+    #[test]
+    fn a_style_chip_starts_from_what_stelly_chose() {
+        let mut doc = super::super::tests::set();
+        let picked = |styles: &[Style]| SetEdit::Styles { styles: Some(styles.to_vec()) };
+        assert_eq!(style_edit(&doc, &[Style::Trance], Style::Techno), picked(&[Style::Trance, Style::Techno]));
+        assert_eq!(style_edit(&doc, &[Style::Trance, Style::Dance], Style::Dance), picked(&[Style::Trance]));
+        doc.styles = Some(vec![Style::Metal]);
+        assert_eq!(style_edit(&doc, &[], Style::Metal), SetEdit::Styles { styles: None }, "none left: Stelly's again");
+        doc.styles = Some(vec![]);
+        assert_eq!(style_edit(&doc, &[], Style::Metal), picked(&[Style::Metal]));
+        let kept = |from| SetStyles { styles: vec![Style::Trance, Style::HipHop], from };
+        assert_eq!(styles_words(&kept(StylesFrom::Tracks)), "trance, hip-hop — from your tracks");
+        assert_eq!(styles_words(&SetStyles::default()), "Nothing to go by yet: any style goes.");
     }
 
     #[test]

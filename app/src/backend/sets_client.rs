@@ -133,6 +133,11 @@ impl Remote {
         self.get(&path).await
     }
 
+    /// The styles a build of the set would keep to, and what says so.
+    pub async fn set_styles(&self, id: i64) -> Result<stelly_core::styles::SetStyles> {
+        self.get(&format!("/api/sets/{id}/styles")).await
+    }
+
     /// The set's runs as the server renders them; `None` from a server too
     /// old to say (no such route). A set the server does not know is an error.
     pub async fn set_renders(&self, id: i64) -> Result<Option<SetRenders>> {

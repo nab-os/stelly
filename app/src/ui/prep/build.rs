@@ -73,14 +73,19 @@ pub fn vibe_changed(doc: &SetDoc) -> bool {
     !doc.crate_only && doc.built_curve.is_some() && doc.built_vibe != doc.vibe
 }
 
+/// Whether the styles asked for were changed since the last build, as
+/// `vibe_changed`.
+pub fn styles_changed(doc: &SetDoc) -> bool {
+    !doc.crate_only && doc.built_curve.is_some() && doc.built_styles != doc.styles
+}
+
 /// What was changed since the last build, in words, if anything.
-pub fn since_words(doc: &SetDoc) -> Option<&'static str> {
-    match (curve_changed(doc), vibe_changed(doc)) {
-        (true, true) => Some("curve and vibe changed since the last build"),
-        (true, false) => Some("curve changed since the last build"),
-        (false, true) => Some("vibe changed since the last build"),
-        (false, false) => None,
-    }
+pub fn since_words(doc: &SetDoc) -> Option<String> {
+    let changed: Vec<&str> =
+        [(curve_changed(doc), "curve"), (styles_changed(doc), "style"), (vibe_changed(doc), "vibe")].into_iter().filter(|(changed, _)| *changed).map(|(_, what)| what).collect();
+    let (last, before) = changed.split_last()?;
+    let what = if before.is_empty() { last.to_string() } else { format!("{} and {last}", before.join(", ")) };
+    Some(format!("{what} changed since the last build"))
 }
 
 /// The last build that ended with the night built: the set, its revision
@@ -218,15 +223,17 @@ mod tests {
         doc.vibe = Some(Vibe { words: vec!["deep".into()], strength: 0.5 });
         assert_eq!(since_words(&doc), None, "never built");
         doc.built_curve = doc.curve.clone();
-        assert_eq!(since_words(&doc), Some("vibe changed since the last build"));
+        assert_eq!(since_words(&doc).as_deref(), Some("vibe changed since the last build"));
         doc.built_vibe = doc.vibe.clone();
         assert_eq!(since_words(&doc), None);
         doc.vibe = Some(Vibe { strength: 1.0, ..doc.vibe.clone().unwrap() });
         assert!(vibe_changed(&doc));
         doc.built_curve = Some(Curve::preset(Shape::Steady));
-        assert_eq!(since_words(&doc), Some("curve and vibe changed since the last build"));
+        assert_eq!(since_words(&doc).as_deref(), Some("curve and vibe changed since the last build"));
+        let styled = SetDoc { styles: Some(vec![stelly_core::styles::Style::Techno]), ..doc.clone() };
+        assert_eq!(since_words(&styled).as_deref(), Some("curve, style and vibe changed since the last build"));
         doc.vibe = doc.built_vibe.clone();
-        assert_eq!(since_words(&doc), Some("curve changed since the last build"));
+        assert_eq!(since_words(&doc).as_deref(), Some("curve changed since the last build"));
         let crate_only = SetDoc { crate_only: true, built_curve: doc.curve.clone(), vibe: Some(Vibe::default()), ..doc.clone() };
         assert_eq!(since_words(&crate_only), None, "no vibe leans My tracks only");
         let before_vibes = SetDoc { built_curve: doc.curve.clone(), vibe: None, built_vibe: None, ..doc };

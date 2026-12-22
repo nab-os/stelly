@@ -16,7 +16,7 @@ next transition is. Take a request and it goes in where it mixes best.
 ![Prep: a set's slot, energy curve, vibe and tracks](docs/prep.png)
 
 **Sets** are prepared in four steps. *Brief* says when, how the energy goes, the
-vibe, and the tracks that must be in it; *Build* fills the rest around them;
+style, vibe, and the tracks that must be in it; *Build* fills the rest around them;
 *Check* rates every transition smooth, ok or risky; *Ready* says whether it can
 be trusted, and starts it.
 

@@ -53,6 +53,7 @@ mod space;
 use stelly_core::schema;
 mod stages;
 mod steer;
+mod styles;
 mod text;
 mod tuning;
 
