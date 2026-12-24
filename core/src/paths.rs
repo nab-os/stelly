@@ -100,6 +100,25 @@ const WAVE_LOCAL: usize = 500;
 /// back, in percentile.
 const HOLD_BAND: f32 = 0.05;
 
+/// How far a station's energy slider moves what it aims at, either way.
+const STATION_ENERGY: f32 = 0.25;
+/// How far from its aim a station's tracks may be at no cost: all but the
+/// extremes until the slider is touched, and a band once it is at an end.
+const STATION_BAND: (f32, f32) = (0.3, HOLD_BAND);
+/// How many tracks a station may open on when none of it is known.
+const STATION_OPENERS: usize = 64;
+
+/// What a station plays, see `Navigator::station`.
+pub struct StationOf<'a> {
+    /// Per row, what is taken off its similarity for how little it is the
+    /// station's; infinite for one it does not play.
+    pub costs: &'a [f32],
+    /// The part of it to be unknown to the listener, 0 to 1.
+    pub new: f32,
+    /// Calmer to more energy, -1 to 1.
+    pub energy: f32,
+}
+
 /// How many of the tracks nearest its start a wave may open on.
 const WAVE_OPENERS: usize = 64;
 
@@ -293,6 +312,112 @@ impl Navigator {
             self.walk_on(&mut walk, steps, artist_penalty, &pulls, Some(&within), None, &relaxed);
         }
         walk.steps(self)
+    }
+
+    /// A station: radio's walk over the rows it may play, tracks known to the
+    /// listener and tracks that are not taking turns in the proportion asked
+    /// for, so that a slider half way is half and half however few they know
+    /// of it. Known is a favourite or anything that has played for them. At
+    /// either end there is only the one kind, and it stops when that runs
+    /// out; between them the other goes on alone.
+    ///
+    /// Opens on one of their likes, or something played, `skip` passing over
+    /// that many; on one of its most typical tracks when they know none. A
+    /// seed, or with nothing known wanted the like it would open on, is only
+    /// where the walk leaves from, and is not in the list.
+    ///
+    /// Its energy is aimed at the middle of its known tracks', moved by the
+    /// slider: measured from the station and not from the seed, so carrying
+    /// on never climbs.
+    #[allow(clippy::too_many_arguments)]
+    pub fn station(&self, of: &StationOf, seed: Option<i64>, skip: u32, count: usize, artist_penalty: f32, history: &History, energy: &[f32], c: &Constraints) -> Vec<Step> {
+        let _request = Request::start();
+        let n = self.space.n_tracks;
+        if of.costs.len() != n || energy.len() != n || count == 0 {
+            return Vec::new();
+        }
+        let mut knows = self.favourites(history);
+        for row in history.heard.keys().filter_map(|id| self.index_of.get(id)) {
+            knows[*row] = true;
+        }
+        // A song is known, whichever release of it was heard.
+        for row in (0..n).filter(|&row| knows[row]).collect::<Vec<_>>() {
+            for &twin in self.catalog.twins(row) {
+                knows[twin] = true;
+            }
+        }
+        let within: Vec<bool> = of.costs.iter().map(|cost| cost.is_finite()).collect();
+        let known: Vec<bool> = within.iter().zip(&knows).map(|(&inside, &knows)| inside && knows).collect();
+        let fresh: Vec<bool> = within.iter().zip(&knows).map(|(&inside, &knows)| inside && !knows).collect();
+
+        let mut openers: Vec<usize> = self.favourite_openers(history, c).into_iter().filter(|&row| known[row]).collect();
+        if openers.is_empty() {
+            let mut heard: Vec<(u32, usize)> = history.heard.iter().filter_map(|(id, &times)| Some((times, *self.index_of.get(id)?))).filter(|&(_, row)| known[row] && self.allowed(row, &[], c)).collect();
+            heard.sort_unstable_by(|a, b| b.0.cmp(&a.0).then(a.1.cmp(&b.1)));
+            openers = heard.into_iter().map(|(_, row)| row).collect();
+        }
+        // On what is the station's beyond doubt, when there is any.
+        if openers.iter().any(|&row| of.costs[row] <= 0.0) {
+            openers.retain(|&row| of.costs[row] <= 0.0);
+        }
+        let only_new = of.new >= 1.0;
+        let (start, played) = match seed {
+            Some(id) => match self.index_of.get(&id) {
+                Some(&row) if !self.catalog.is_blocked(row) => (row, false),
+                _ => return Vec::new(),
+            },
+            None if !openers.is_empty() => (openers[skip as usize % openers.len()], !only_new),
+            None if of.new <= 0.0 => return Vec::new(),
+            None => {
+                let middle = |row: usize| self.atlas.as_ref().and_then(|atlas| atlas.crowding.get(row)).copied().unwrap_or(0.0) - of.costs[row];
+                let mut typical: Vec<usize> = (0..n).filter(|&row| fresh[row] && self.allowed(row, &[], c)).collect();
+                typical.sort_unstable_by(|&a, &b| middle(b).total_cmp(&middle(a)).then(a.cmp(&b)));
+                typical.truncate(STATION_OPENERS);
+                match typical.get(skip as usize % typical.len().max(1)) {
+                    Some(&row) => (row, true),
+                    None => return Vec::new(),
+                }
+            }
+        };
+
+        let middle = |rows: &[bool]| {
+            let mut of: Vec<f32> = rows.iter().zip(energy).filter(|(&inside, energy)| inside && energy.is_finite()).map(|(_, &energy)| energy).collect();
+            of.sort_unstable_by(f32::total_cmp);
+            (of.len() >= FAVOURITES_MIN).then(|| of[of.len() / 2])
+        };
+        let centre = middle(&known).or_else(|| middle(&within)).unwrap_or(0.5);
+        let moved = of.energy.clamp(-1.0, 1.0);
+        let targets = vec![(centre + STATION_ENERGY * moved).clamp(0.0, 1.0); count + 2];
+        let slack = STATION_BAND.0 + (STATION_BAND.1 - STATION_BAND.0) * moved.abs();
+        let aim = Aim { energy, targets: &targets, strength: WAVE_PULL, slack };
+
+        let mut pulls = self.pulls(history);
+        for (pull, cost) in pulls.iter_mut().zip(of.costs).filter(|(_, cost)| cost.is_finite()) {
+            *pull += cost;
+        }
+        let mut walk = Walk::new(self, &[start]);
+        let before = usize::from(!played);
+        let relaxed = Constraints { artist_cooldown: 0, allow_same_album_consecutive: true, ..c.clone() };
+        while walk.chosen.len() < count + before {
+            let at = (walk.chosen.len() - before) as f32;
+            let wants_new = ((at + 1.0) * of.new).floor() > (at * of.new).floor();
+            let (one, other) = if wants_new { (&fresh, &known) } else { (&known, &fresh) };
+            let had = walk.chosen.len();
+            let either = of.new > 0.0 && !only_new;
+            for (rows, c) in [(one, c), (other, c), (one, &relaxed), (other, &relaxed)] {
+                if std::ptr::eq(rows, other) && !either {
+                    continue;
+                }
+                self.walk_on(&mut walk, had + 1, artist_penalty, &pulls, Some(rows), Some(&aim), c);
+                if walk.chosen.len() > had {
+                    break;
+                }
+            }
+            if walk.chosen.len() == had {
+                break;
+            }
+        }
+        walk.steps(self).into_iter().skip(before).collect()
     }
 
     /// Per row, whether it is one of the listener's favourites: a track they
@@ -2109,6 +2234,57 @@ mod tests {
         let mut ids = walked(&nav.favourites_radio(None, 0, 12, 0.1, &Constraints::default(), &liked()));
         ids.sort();
         assert_eq!(ids, vec![100, 102, 104, 106, 108, 110, 120, 121, 122, 123]);
+    }
+
+    /// Forty tracks round the circle, the even ones known, energy rising
+    /// with the row.
+    fn station_of(new: f32, energy: f32, seed: Option<i64>, count: usize) -> Vec<i64> {
+        let nav = circle(|id| id, |_| "", &[]);
+        let n = nav.space.n_tracks;
+        let history = History { liked_tracks: (100..100 + n as i64).filter(|id| id % 2 == 0).collect(), ..History::default() };
+        let energies: Vec<f32> = (0..n).map(|row| row as f32 / n as f32).collect();
+        walked(&nav.station(&StationOf { costs: &vec![0.0; n], new, energy }, seed, 0, count, 0.0, &history, &energies, &loose()))
+    }
+
+    #[test]
+    fn a_station_plays_what_is_known_and_what_is_not_in_the_part_asked() {
+        let known = |ids: &[i64]| ids.iter().filter(|id| *id % 2 == 0).count();
+        assert_eq!(known(&station_of(0.0, 0.0, None, 8)), 8);
+        let new = station_of(1.0, 0.0, None, 8);
+        assert_eq!((new.len(), known(&new)), (8, 0));
+        assert_eq!(known(&station_of(0.5, 0.0, None, 8)), 4);
+        assert_eq!(known(&station_of(0.25, 0.0, None, 8)), 6);
+        // The seed is where it leaves from, and has played.
+        let on = station_of(0.5, 0.0, Some(102), 6);
+        assert!(on.len() == 6 && !on.contains(&102), "{on:?}");
+        // Only what is known, it ends with it.
+        let all = station_of(0.0, 0.0, None, 1_000);
+        assert!(known(&all) == all.len() && all.len() < 1_000);
+    }
+
+    #[test]
+    fn a_station_nobody_knows_opens_on_its_own_tracks() {
+        let nav = circle(|id| id, |_| "", &[]);
+        let n = nav.space.n_tracks;
+        let costs: Vec<f32> = (0..n).map(|row| if row >= n / 2 { 0.0 } else { f32::INFINITY }).collect();
+        let of = |new| StationOf { costs: &costs, new, energy: 0.0 };
+        let play = |new| walked(&nav.station(&of(new), None, 1, 5, 0.0, &History::default(), &vec![0.5; n], &loose()));
+        let ids = play(0.5);
+        assert!(ids.len() == 5 && ids.iter().all(|id| *id >= 100 + n as i64 / 2), "{ids:?}");
+        assert!(play(0.0).is_empty());
+    }
+
+    #[test]
+    fn more_energy_does_not_climb_from_one_part_of_a_station_to_the_next() {
+        let mean = |ids: &[i64]| ids.iter().sum::<i64>() as f32 / ids.len() as f32;
+        let (calm, high) = (station_of(0.5, -1.0, None, 6), station_of(0.5, 1.0, None, 6));
+        assert!(mean(&calm) < mean(&high), "{calm:?} {high:?}");
+        let mut last = high;
+        for _ in 0..4 {
+            let next = station_of(0.5, 1.0, last.last().copied(), 6);
+            assert!((mean(&next) - mean(&last)).abs() < 5.0, "{last:?} {next:?}");
+            last = next;
+        }
     }
 
     #[test]

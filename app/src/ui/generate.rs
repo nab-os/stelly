@@ -156,7 +156,7 @@ pub const ARTIST_PENALTY: f32 = 0.10;
 #[derive(Clone, Copy)]
 pub struct Generator {
     /// Where results go: the queue, as a group of their own.
-    player: Player,
+    pub(super) player: Player,
     pub mode: Signal<Mode>,
     /// The tracks the map traces: the last result, or the group whose header
     /// asked for its map.
@@ -420,6 +420,7 @@ impl Generator {
                 &Recipe::Wave { seed: *seed, shape: *shape, reach: *reach, skip: skip + 1 },
                 Some(group),
             ),
+            Recipe::Station { .. } => super::station::replace(self, group, recipe.clone(), true),
             _ => self.rerun(recipe, Some(group)),
         }
     }
@@ -646,7 +647,8 @@ impl Generator {
                 generator.produce(*seed, replace);
             }
             // Made by a newer Stelly, in a mode this one cannot make again.
-            Recipe::Other | Recipe::Steer { .. } => {
+            // A station is made again by its sliders' way, see `station`.
+            Recipe::Other | Recipe::Steer { .. } | Recipe::Station { .. } => {
                 generator.status.set(Some("made by a newer version of Stelly: update to make it again".into()));
                 generator.failed.set(true);
             }
@@ -855,6 +857,7 @@ pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -
             format!("Drift from {} towards “{phrase}”", label(Some(*seed)))
         }
         Recipe::Mood { phrase } => format!("Sounds like “{phrase}”"),
+        Recipe::Station { name, .. } => format!("{name}, a station"),
         Recipe::Excursion { seed: Some(seed), .. } => format!("Somewhere new from {}", label(Some(*seed))),
         Recipe::Excursion { seed: None, .. } => "Somewhere new".into(),
         Recipe::Wave { seed: Some(seed), shape, .. } => format!("Wave ({}) from {}", shape_label(*shape), label(Some(*seed))),

@@ -3511,12 +3511,41 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .discover h2 { margin: 0; font-size: 20px; font-weight: 600; }
 .discover h3 + p { margin: -8px 0 0; }
 .discover p { margin: 0; }
-.stations { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
-.station { display: flex; align-items: center; justify-content: flex-start; gap: 14px; min-height: 60px; padding: 8px 14px; border-radius: 10px; background: var(--row); text-align: left; }
-.station-mark { display: flex; color: var(--muted); }
-.station-mark .icon { width: 24px; height: 24px; }
+.put-on-head { display: flex; align-items: baseline; gap: 14px; }
+.put-on-head .link { min-height: 28px; font-size: 13px; }
+.discover .put-on-head + p { margin-top: -10px; }
+.stations { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.put-on:not(.all) .station.fifth { display: none; }
+.station { position: relative; display: flex; min-width: 0; border-radius: 10px; background: var(--row); }
+.station:hover { background: var(--row-hover); }
+.station-play { display: flex; align-items: center; justify-content: flex-start; gap: 14px; flex: 1; min-width: 0; min-height: 64px; padding: 8px 14px; border-radius: 10px; background: none; text-align: left; }
+.station-play:hover:not(:disabled) { background: none; }
+.station-mark { display: flex; flex: none; color: var(--muted); }
+.station-mark .icon { width: 32px; height: 32px; }
+.station.on .station-mark, .station.on .station-name { color: var(--accent); }
 .station-text { display: flex; flex-direction: column; min-width: 0; }
-.station-name { font-size: 15px; font-weight: 600; }
+.station-text .muted { line-height: 1.35; }
+.station-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.station-remove { align-self: center; flex: none; margin-right: 6px; }
+.station-words { display: flex; gap: 8px; max-width: 480px; }
+.station-words input { flex: 1; min-width: 0; min-height: 40px; }
+.station-words button { min-height: 40px; }
+/* A station's sliders, each with its two ends named under it. */
+.tuner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; max-width: 600px; }
+.tuner label { display: flex; flex-wrap: wrap; justify-content: space-between; color: var(--muted); font-size: 12px; }
+.tuner input { flex: 1 0 100%; width: 100%; min-width: 0; margin: 0; height: 28px; cursor: pointer; }
+.stations .tuner { grid-column: 1 / -1; }
+.queue-card .tuner { gap: 2px 16px; padding: 0 10px 8px; }
+@media (max-width: 1200px) { .stations { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 900px) {
+  .stations { grid-template-columns: minmax(0, 1fr); }
+  .put-on:not(.all) .station.third { display: none; }
+  .put-on-head .link { min-height: 44px; }
+  .station-words input, .station-words button { min-height: 44px; }
+  .discover .tuner { grid-template-columns: minmax(0, 1fr); }
+  .tuner input { height: 44px; }
+  .station-remove { width: 44px; height: 44px; }
+}
 .dig-sources { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .dig-sources.wrap { flex-wrap: wrap; }
 .dig-sources .chip { flex: none; min-height: 34px; padding: 0 14px; font-size: 13px; }

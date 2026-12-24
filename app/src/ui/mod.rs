@@ -35,6 +35,7 @@ pub mod dig;
 pub mod discover;
 pub mod place;
 pub mod sky;
+pub mod station;
 pub mod player;
 pub mod prefs;
 pub mod queue;

@@ -404,9 +404,23 @@ impl Remote {
         Ok(())
     }
 
-    /// What Discover shows now; `playing`, for what is near it.
-    pub async fn discover(&self, playing: Option<i64>) -> Result<crate::api::Discover> {
-        self.get(&playing.map_or("/api/discover".to_string(), |track| format!("/api/discover?playing={track}"))).await
+    /// What Discover shows now; `playing`, for what is near it, and `offset`,
+    /// the minutes this device's clock is ahead of UTC.
+    pub async fn discover(&self, playing: Option<i64>, offset: i64) -> Result<crate::api::Discover> {
+        let near = playing.map(|track| format!("&playing={track}")).unwrap_or_default();
+        self.get(&format!("/api/discover?offset={offset}{near}")).await
+    }
+
+    /// Keep a station made from words.
+    pub async fn make_station(&self, phrase: &str) -> Result<()> {
+        let _: serde_json::Value = self.post("/api/stations", &serde_json::json!({ "phrase": phrase })).await?;
+        Ok(())
+    }
+
+    pub async fn drop_station(&self, id: i64) -> Result<()> {
+        let path = format!("/api/stations/{id}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
     }
 
     /// The styles to start from, for someone new.

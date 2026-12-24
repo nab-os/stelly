@@ -31,6 +31,14 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    stations (id) {
+        id -> BigInt,
+        user_id -> BigInt,
+        phrase -> Text,
+    }
+}
+
 const TABLE: &str = "CREATE TABLE IF NOT EXISTS tastes (
     user_id     INTEGER PRIMARY KEY,
     -- The styles picked for a start, as a JSON array.
@@ -44,6 +52,13 @@ CREATE TABLE IF NOT EXISTS dug (
     -- Unix seconds.
     at       INTEGER NOT NULL,
     PRIMARY KEY (user_id, track_id)
+);
+-- The stations each made from words.
+CREATE TABLE IF NOT EXISTS stations (
+    id      INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id INTEGER NOT NULL,
+    phrase  TEXT NOT NULL,
+    UNIQUE (user_id, phrase)
 );";
 
 pub fn ensure_schema(conn: &mut SqliteConnection) -> Result<()> {
@@ -103,7 +118,25 @@ pub fn pick_styles(conn: &mut SqliteConnection, user: i64, styles: &[Style]) -> 
     Ok(())
 }
 
+/// Keep a station of `user`'s made from `phrase`, by its number; the one
+/// there is when they made it before.
+pub fn add_station(conn: &mut SqliteConnection, user: i64, phrase: &str) -> Result<i64> {
+    diesel::insert_or_ignore_into(stations::table).values((stations::user_id.eq(user), stations::phrase.eq(phrase))).execute(conn)?;
+    Ok(stations::table.filter(stations::user_id.eq(user)).filter(stations::phrase.eq(phrase)).select(stations::id).first(conn)?)
+}
+
+/// The stations `user` made, the last first.
+pub fn stations_of(conn: &mut SqliteConnection, user: i64) -> Result<Vec<(i64, String)>> {
+    Ok(stations::table.filter(stations::user_id.eq(user)).order(stations::id.desc()).select((stations::id, stations::phrase)).load(conn)?)
+}
+
+pub fn remove_station(conn: &mut SqliteConnection, user: i64, id: i64) -> Result<()> {
+    diesel::delete(stations::table.find(id).filter(stations::user_id.eq(user))).execute(conn)?;
+    Ok(())
+}
+
 pub fn forget(conn: &mut SqliteConnection, user: i64) -> Result<()> {
+    diesel::delete(stations::table.filter(stations::user_id.eq(user))).execute(conn)?;
     diesel::delete(tastes::table.find(user)).execute(conn)?;
     diesel::delete(dug::table.filter(dug::user_id.eq(user))).execute(conn)?;
     Ok(())
@@ -134,7 +167,16 @@ mod tests {
         assert!(refused(&mut conn, 1).unwrap().is_empty());
         pick_styles(&mut conn, 2, &[Style::Techno, Style::Trance]).unwrap();
         assert_eq!((styles(&mut conn, 2).unwrap(), styles(&mut conn, 1).unwrap()), (vec![Style::Techno, Style::Trance], vec![]));
+        let jazz = add_station(&mut conn, 2, "rainy jazz").unwrap();
+        let loud = add_station(&mut conn, 2, "loud").unwrap();
+        assert_eq!(add_station(&mut conn, 2, "rainy jazz").unwrap(), jazz);
+        assert_eq!(stations_of(&mut conn, 2).unwrap(), [(loud, "loud".to_string()), (jazz, "rainy jazz".to_string())]);
+        remove_station(&mut conn, 1, loud).unwrap();
+        assert_eq!(stations_of(&mut conn, 2).unwrap().len(), 2, "not theirs to remove");
+        remove_station(&mut conn, 2, loud).unwrap();
+        assert_eq!(stations_of(&mut conn, 2).unwrap().len(), 1);
         forget(&mut conn, 2).unwrap();
+        assert!(stations_of(&mut conn, 2).unwrap().is_empty());
         assert!(styles(&mut conn, 2).unwrap().is_empty());
         assert!(refused(&mut conn, 2).unwrap().is_empty());
     }

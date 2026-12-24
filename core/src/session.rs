@@ -450,6 +450,15 @@ impl Recipe {
             Recipe::Artist { artist, name, .. } => {
                 Recipe::Artist { artist: *artist, name: name.clone(), seed: Some(last), skip: 0 }
             }
+            Recipe::Station { name, styles, phrase, new, energy, .. } => Recipe::Station {
+                name: name.clone(),
+                styles: styles.clone(),
+                phrase: phrase.clone(),
+                new: *new,
+                energy: *energy,
+                seed: Some(last),
+                skip: 0,
+            },
             Recipe::Neighbours { .. } => Recipe::Neighbours { seed: last },
             Recipe::Steer { steer, .. } => Recipe::Steer { seed: last, steer: *steer, from_energy: None },
             // A mode this build cannot make goes on as radio, as one with
@@ -3511,6 +3520,10 @@ mod tests {
         assert_eq!(generate(&session, 8), Some(Carry::Generate(Recipe::Radio { seed: 9 })));
         let mood = Recipe::Mood { phrase: "rain".into() };
         assert_eq!(mood.carried_on(4), mood);
+        // A station as it was tuned, and as the same one.
+        let station = |seed, skip| Recipe::Station { name: "Trance".into(), styles: vec![crate::styles::Style::Trance], phrase: None, new: 0.8, energy: -0.5, seed, skip };
+        assert_eq!(station(None, 3).carried_on(4), station(Some(4), 0));
+        assert!(station(None, 3).same_station(&station(Some(4), 0)) && !station(None, 0).same_station(&mood));
         // Favourites go on as favourites from the last track, opening on it
         // rather than on another like.
         let favourites = Recipe::Favourites { seed: None, skip: 3 };

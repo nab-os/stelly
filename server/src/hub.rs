@@ -661,6 +661,19 @@ impl Hub {
         self.db.write(move |conn| crate::taste::pick_styles(conn, user_id, &styles)).await
     }
 
+    /// Each time a track was listened to, and the stations made from words.
+    pub async fn plays_and_words(&self, user_id: i64) -> Result<(Vec<(i64, i64)>, Vec<(i64, String)>)> {
+        self.db.read(move |conn| Ok((crate::listens::plays(conn, user_id)?, crate::taste::stations_of(conn, user_id)?))).await
+    }
+
+    pub async fn add_station(&self, user_id: i64, phrase: String) -> Result<i64> {
+        self.db.write(move |conn| crate::taste::add_station(conn, user_id, &phrase)).await
+    }
+
+    pub async fn remove_station(&self, user_id: i64, id: i64) -> Result<()> {
+        self.db.write(move |conn| crate::taste::remove_station(conn, user_id, id)).await
+    }
+
     /// The tracks that are not for `user_id`, see `taste`.
     pub async fn refused(&self, user_id: i64) -> Result<std::collections::HashSet<i64>> {
         self.db.read(move |conn| Ok(crate::taste::refused(conn, user_id)?.into_iter().collect())).await

@@ -206,6 +206,13 @@ pub fn last(conn: &mut SqliteConnection, user_id: i64) -> Result<std::collection
     Ok(rows.into_iter().map(|row| (row.track_id, row.times)).collect())
 }
 
+/// Each time a track was listened to by `user_id`, half a minute or more:
+/// which, and when, Unix seconds.
+pub fn plays(conn: &mut SqliteConnection, user_id: i64) -> Result<Vec<(i64, i64)>> {
+    let rows: Vec<Heard> = diesel::sql_query("SELECT track_id, started_at AS times FROM listens WHERE user_id = ? AND listened_seconds >= 30").bind::<BigInt, _>(user_id).load(conn)?;
+    Ok(rows.into_iter().map(|row| (row.track_id, row.times)).collect())
+}
+
 pub fn unix_now() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs() as i64)
 }

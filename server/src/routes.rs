@@ -71,6 +71,8 @@ pub fn router(state: AppState) -> Router {
         // -------------------------------------------------------- discover
         .route("/api/discover", get(discover_routes::discover))
         .route("/api/discover/styles", post(discover_routes::pick_styles))
+        .route("/api/stations", post(discover_routes::make_station))
+        .route("/api/stations/{id}", delete(discover_routes::drop_station))
         .route("/api/dig", post(discover_routes::dig))
         .route("/api/dig/answer", post(discover_routes::answer))
         .route("/api/dig/never", get(discover_routes::never))
@@ -983,14 +985,16 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
     body.count = body.count.min(GENERATE_CAP);
     // Embedded here rather than by the client, which saves a phone one round
     // trip and 512 floats each way.
-    let embedding = match &body.recipe {
-        Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } => Some(state.hub.embed(phrase).await?),
-        Recipe::Wave { .. } | Recipe::Steer { .. } => energy_axes(state).await.map(std::sync::Arc::new),
-        _ => None,
-    };
+    let mut embedded = crate::space::Embedded::default();
+    if let Recipe::Drift { phrase, .. } | Recipe::Mood { phrase } | Recipe::Station { phrase: Some(phrase), .. } = &body.recipe {
+        embedded.phrase = Some(state.hub.embed(phrase).await?);
+    }
+    if matches!(body.recipe, Recipe::Wave { .. } | Recipe::Steer { .. } | Recipe::Station { .. }) {
+        embedded.axes = energy_axes(state).await.map(std::sync::Arc::new);
+    }
     let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
     let refused = state.hub.refused(user_id).await?;
-    on_space(state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history, &refused)).await
+    on_space(state, move |space| space.generate(&body, &embedded, &history, &refused)).await
 }
 
 /// Whether a recipe is for someone's ears: radio steers away from what they
@@ -1006,6 +1010,7 @@ fn wants_history(recipe: &Recipe) -> bool {
             | Recipe::Steer { .. }
             | Recipe::Favourites { .. }
             | Recipe::Artist { .. }
+            | Recipe::Station { .. }
     )
 }
 

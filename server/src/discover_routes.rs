@@ -3,15 +3,16 @@
 
 use std::sync::Arc;
 
-use axum::extract::{Query, State};
+use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
-use stelly_core::api::{DigAnswer, DigRequest, Discover, Source, SourceNow, Suggestion, TrackMeta};
+use stelly_core::api::{DigAnswer, DigRequest, Discover, Source, SourceNow, Station, Suggestion, TrackMeta};
 use stelly_core::styles::Style;
 use stelly_mix::mix::Mix;
 
 use crate::auth::PlayAuth;
-use crate::discover::{excerpt, Ask, Picked};
+use crate::discover::{excerpt, Ask, Person, Picked};
+use crate::stations::{Asked, Made};
 use crate::routes::{on_space, Reply};
 use crate::{AppState, Failure};
 
@@ -76,6 +77,19 @@ async fn with_part(state: &AppState, mix: Option<&Arc<Mix>>, picked: Picked) -> 
 pub struct Playing {
     /// The track the asker hears, in a room or not, for what is near it.
     playing: Option<i64>,
+    /// Minutes their clock is ahead of UTC, for what is of a time of day.
+    #[serde(default)]
+    offset: i64,
+}
+
+/// The stations of one person, see `stations`.
+async fn stations(state: &AppState, person: Person, picked: Vec<Style>, offset: i64) -> Result<Vec<Station>, Failure> {
+    let (plays, words) = state.hub.plays_and_words(person.id).await?;
+    let mut made = Vec::new();
+    for (id, phrase) in words {
+        made.push(Made { id, embedding: state.hub.embed(&phrase).await.ok(), phrase });
+    }
+    on_space(state, move |space| space.stations(&person, &Asked { plays: &plays, picked: &picked, made: &made, now: crate::likes::now(), offset })).await
 }
 
 pub async fn discover(State(state): State<AppState>, PlayAuth(device): PlayAuth, Query(query): Query<Playing>) -> Reply<Discover> {
@@ -88,11 +102,13 @@ pub async fn discover(State(state): State<AppState>, PlayAuth(device): PlayAuth,
     let styles = state.hub.picked_styles(user).await?;
     if person.is_new() {
         let sources = if styles.is_empty() { Vec::new() } else { opened(&state, user, vec![Source::Styles { styles: styles.clone() }]).await? };
-        return Ok(Json(Discover { ready: true, fresh: true, styles, sources, ..Discover::default() }));
+        let stations = stations(&state, person, styles.clone(), query.offset).await?;
+        return Ok(Json(Discover { ready: true, fresh: true, styles, sources, stations, ..Discover::default() }));
     }
     let mut sources = vec![Source::New, Source::Out, Source::Forgotten];
     sources.extend(query.playing.map(|track| Source::Near { track }));
-    Ok(Json(Discover { ready: true, styles, sources: opened(&state, user, sources).await?, ..Discover::default() }))
+    let stations = stations(&state, person, styles.clone(), query.offset).await?;
+    Ok(Json(Discover { ready: true, styles, sources: opened(&state, user, sources).await?, stations, ..Discover::default() }))
 }
 
 /// Each source with what it opens on.
@@ -136,6 +152,30 @@ pub struct Styles {
 
 pub async fn pick_styles(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(picked): Json<Styles>) -> Reply<serde_json::Value> {
     state.hub.pick_styles(device.user_id, picked.styles).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+/// The longest a station's words may be: the tower reads no further.
+const WORDS: usize = 80;
+
+#[derive(Deserialize)]
+pub struct Words {
+    phrase: String,
+}
+
+/// Keep a station made from words, for as long as they can be read.
+pub async fn make_station(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(words): Json<Words>) -> Reply<serde_json::Value> {
+    let phrase = words.phrase.split_whitespace().collect::<Vec<_>>().join(" ");
+    if phrase.is_empty() || phrase.chars().count() > WORDS {
+        return Err(Failure::unprocessable(format!("a station takes 1 to {WORDS} letters")));
+    }
+    state.hub.embed(&phrase).await?;
+    let id = state.hub.add_station(device.user_id, phrase).await?;
+    Ok(Json(serde_json::json!({ "id": id })))
+}
+
+pub async fn drop_station(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<serde_json::Value> {
+    state.hub.remove_station(device.user_id, id).await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

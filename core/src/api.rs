@@ -500,6 +500,30 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// A station, see `Navigator::station`: tracks of its styles, or near its
+    /// words, or of anything with neither, some known to the listener and
+    /// some not. `name` is what it is called. From `seed`, which it does not
+    /// play again, or else opening on one of their likes, `skip` passing over
+    /// that many.
+    Station {
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        styles: Vec<crate::styles::Style>,
+        #[serde(default)]
+        phrase: Option<String>,
+        /// The part of it they do not know: from 0, only what they know, to
+        /// 1, nothing of it.
+        #[serde(default = "even")]
+        new: f32,
+        /// From -1, calmer than its tracks are, to 1, more energy.
+        #[serde(default)]
+        energy: f32,
+        #[serde(default)]
+        seed: Option<i64>,
+        #[serde(default)]
+        skip: u32,
+    },
     /// A mode this build does not know, from a newer app or server. Read as
     /// one rather than failing the list, and with it the whole session, as
     /// every new mode did to the apps from before it: such a list shows,
@@ -514,8 +538,16 @@ impl Recipe {
         match self {
             Recipe::Neighbours { seed } | Recipe::Radio { seed } | Recipe::Drift { seed, .. } | Recipe::Steer { seed, .. } => vec![*seed],
             Recipe::Path { a, b, .. } => vec![*a, *b],
-            Recipe::Excursion { seed, .. } | Recipe::Wave { seed, .. } | Recipe::Favourites { seed, .. } | Recipe::Artist { seed, .. } => seed.iter().copied().collect(),
+            Recipe::Excursion { seed, .. } | Recipe::Wave { seed, .. } | Recipe::Favourites { seed, .. } | Recipe::Artist { seed, .. } | Recipe::Station { seed, .. } => seed.iter().copied().collect(),
             Recipe::Mood { .. } | Recipe::Other => Vec::new(),
+        }
+    }
+
+    /// Whether the two are one station, however each is tuned.
+    pub fn same_station(&self, other: &Recipe) -> bool {
+        match (self, other) {
+            (Recipe::Station { name, styles, phrase, .. }, Recipe::Station { name: theirs, styles: of, phrase: words, .. }) => (name, styles, phrase) == (theirs, of, words),
+            _ => false,
         }
     }
 }
@@ -534,6 +566,10 @@ pub enum Shape {
 /// How far a wave measures energy by default: mostly against what is
 /// around it, so it stays somewhere near its start.
 pub const DEFAULT_REACH: f32 = 0.3;
+
+fn even() -> f32 {
+    0.5
+}
 
 fn default_reach() -> f32 {
     DEFAULT_REACH
@@ -1401,6 +1437,22 @@ pub struct Discover {
     /// The styles they picked for a start.
     pub styles: Vec<crate::styles::Style>,
     pub sources: Vec<SourceNow>,
+    pub stations: Vec<Station>,
+}
+
+/// Something to put on, found in what one likes and plays or made from words.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Station {
+    pub name: String,
+    /// Why it is there.
+    pub why: String,
+    pub recipe: Recipe,
+    /// Where a few of its tracks are on the map, to draw it by.
+    #[serde(default)]
+    pub marks: Vec<(f32, f32)>,
+    /// One made from words, by the number it is removed by.
+    #[serde(default)]
+    pub made: Option<i64>,
 }
 
 /// One of Dig's sources, with what it would open on; nothing when it is

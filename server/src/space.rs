@@ -22,7 +22,7 @@ use stelly_core::api::{
 use stelly_core::db::Catalog;
 use stelly_core::engine::Engine;
 use stelly_core::map;
-use stelly_core::paths::{Constraints, History};
+use stelly_core::paths::{Constraints, History, StationOf};
 use stelly_core::phrases::{self, Phrases, PhrasesHead};
 use stelly_core::vectors::{quantise, Key, VectorBlock, Vectors, VectorsHead};
 use stelly_mix::mix::Mix;
@@ -127,6 +127,15 @@ impl Prepared {
             zstd: Bytes::from(zstd),
         }
     }
+}
+
+/// What a recipe's words were embedded as, those that have any: its phrase,
+/// and CLAP's energy and danceability directions, one after the other, when
+/// the text tower is there to give them.
+#[derive(Clone, Default)]
+pub struct Embedded {
+    pub phrase: Option<Arc<Vec<f32>>>,
+    pub axes: Option<Arc<Vec<f32>>>,
 }
 
 impl SpaceService {
@@ -425,7 +434,8 @@ impl SpaceService {
     /// the caller's to do: it is async, and this blocks. `history` is the
     /// asker's, for radio and excursions, and `refused` what is not for them,
     /// which no recipe picks.
-    pub fn generate(&self, request: &GenerateRequest, embedding: Option<&[f32]>, history: &History, refused: &HashSet<i64>) -> Option<Vec<Step>> {
+    pub fn generate(&self, request: &GenerateRequest, embedded: &Embedded, history: &History, refused: &HashSet<i64>) -> Option<Vec<Step>> {
+        let (embedding, axes) = (embedded.phrase.as_deref().map(Vec::as_slice), embedded.axes.as_deref().map(Vec::as_slice));
         let loaded = self.loaded()?;
         let navigator = loaded.engine.navigator(&request.weights).without(refused, &request.recipe.seeds());
         let count = request.count;
@@ -469,17 +479,25 @@ impl SpaceService {
             }
             (Recipe::Mood { .. }, Some(embedding)) => navigator.mood(embedding, count, request.penalty, &constraints),
             (Recipe::Drift { .. } | Recipe::Mood { .. }, None) => Vec::new(),
+            (Recipe::Station { styles, phrase, new, energy, seed, skip, .. }, embedding) => {
+                let known = self.styles()?;
+                let words = phrase.as_deref().zip(embedding);
+                if phrase.is_some() && words.is_none() {
+                    return Some(Vec::new());
+                }
+                let costs = crate::stations::costs(&navigator, &known, styles, words);
+                let energies = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
+                navigator.station(&StationOf { costs: &costs, new: *new, energy: *energy }, *seed, *skip, count, request.penalty, history, &energies, &constraints)
+            }
             (Recipe::Excursion { seed, skip }, _) => {
                 let atlas = navigator.atlas.clone().unwrap_or_else(|| loaded.engine.atlas_or_build());
                 navigator.excursion(*seed, *skip, count, request.penalty, history, &atlas, &constraints, PATH_BUDGET)
             }
-            // `embedding` holds CLAP's energy and danceability directions,
-            // one after the other, when the text tower gave them.
-            (Recipe::Steer { seed, steer, from_energy }, axes) => {
+            (Recipe::Steer { seed, steer, from_energy }, _) => {
                 let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.steered(*seed, *steer, *from_energy, count, request.penalty, history, &energy, &constraints)
             }
-            (Recipe::Wave { seed, shape, reach, skip }, axes) => {
+            (Recipe::Wave { seed, shape, reach, skip }, _) => {
                 let energy = loaded.engine.energy(axes.map(|axes| axes.split_at(axes.len() / 2)));
                 navigator.wave(*seed, *shape, *reach, *skip, count, request.penalty, history, &energy, &constraints)
             }
@@ -556,6 +574,12 @@ impl SpaceService {
         let nav = loaded.engine.navigator(&HashMap::new());
         let close = loaded.closes.of(&nav, person);
         Some(asks.iter().map(|ask| crate::discover::pick(&nav, person, &close, &styles, ask)).collect())
+    }
+
+    /// The stations `person` is offered; none while no space is built.
+    pub fn stations(&self, person: &crate::discover::Person, asked: &crate::stations::Asked) -> Option<Vec<stelly_core::api::Station>> {
+        let nav = self.loaded()?.engine.navigator(&HashMap::new()).without(&person.refused, &[]);
+        Some(crate::stations::offered(&nav, person, &*self.styles()?, asked))
     }
 
     pub fn order(&self, request: &OrderRequest) -> Option<Vec<i64>> {

@@ -3,9 +3,11 @@
 //! `discover`. Last time's page stands in while the new one comes.
 
 use super::dig::{may_dig, source_name, used_up};
-use super::player::{play_station, Player};
+use super::player::Player;
+use super::station::{StationTile, Tuner};
 use super::{icons, Cover, Library, View};
-use crate::api::{Discover, GenerateRequest, Recipe, Source, TrackMeta};
+use crate::api::{Discover, Source, Station, TrackMeta};
+use crate::session::GroupKind;
 use crate::backend::{backend, is_no_route};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -16,16 +18,14 @@ static PAGE: GlobalSignal<Option<Discover>> = Signal::global(|| None);
 /// Whether the server has Discover. Taken to, until it says otherwise.
 static OFFERED: GlobalSignal<bool> = Signal::global(|| true);
 
-/// How many tracks a station starts with; it plays on from there.
-const STATION: usize = 20;
-
 pub fn offered() -> bool {
     OFFERED()
 }
 
 /// Read the page again. `playing` is what plays, for "near what plays".
 async fn read(playing: Option<i64>) -> Result<(), String> {
-    match backend().discover(playing).await {
+    let ahead = document::eval("return -new Date().getTimezoneOffset();").join::<i64>().await.unwrap_or_default();
+    match backend().discover(playing, ahead).await {
         Ok(page) => {
             *OFFERED.write() = true;
             *PAGE.write() = Some(page);
@@ -55,26 +55,6 @@ pub fn DiscoverKeeper() -> Element {
     rsx! {}
 }
 
-/// A station, for now the two that need no finding.
-fn stations() -> [(&'static str, &'static str, Recipe); 2] {
-    [
-        ("Your favourites", "only what you like", Recipe::Favourites { seed: None, skip: 0 }),
-        ("Somewhere new", "next to what you know, never heard", Recipe::Excursion { seed: None, skip: 0 }),
-    ]
-}
-
-/// `recipe` started somewhere else each time: the same track first every
-/// time is a playlist.
-fn opened_anywhere(recipe: Recipe) -> Recipe {
-    let any = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.subsec_micros());
-    match recipe {
-        Recipe::Favourites { seed, .. } => Recipe::Favourites { seed, skip: any },
-        // Among the nearest unknown places: further ones are too far.
-        Recipe::Excursion { seed, .. } => Recipe::Excursion { seed, skip: any % 6 },
-        other => other,
-    }
-}
-
 /// The place a source opens on, in the order shown; the one picked if it is
 /// still there, else the first with anything in it.
 fn opens_on(page: &Discover, picked: Option<&Source>) -> Option<usize> {
@@ -91,13 +71,15 @@ pub fn DiscoverScreen() -> Element {
     let library = use_context::<Library>();
     let mut failed = use_signal(|| None::<String>);
     let mut picked = use_signal(|| None::<Source>);
-    let mut starting = use_signal(|| None::<&'static str>);
+    // Bumped to read the page again, once a station is made or removed.
+    let mut again = use_signal(|| 0u32);
     // Read again as another track plays: "near what plays" is about it.
     let playing = use_memo(move || {
         let index = *player.index.read();
         player.queue.read().get(index).map(|track| track.id).filter(|_| *player.playing.read())
     });
     use_effect(move || {
+        let _ = again();
         let playing = playing();
         spawn(async move { failed.set(read(playing).await.err()) });
     });
@@ -122,44 +104,14 @@ pub fn DiscoverScreen() -> Element {
         };
     }
     if page.fresh {
-        return rsx! { Fresh { page } };
+        return rsx! { Fresh { page, again: move |_| again += 1 } };
     }
 
     let here = may_dig(player.room.read().as_ref(), player.me.read().unwrap_or_default());
     let on = opens_on(&page, picked.read().as_ref());
     rsx! {
         div { class: "discover",
-            section {
-                h3 { "Put something on" }
-                p { class: "muted", "One tap, and it plays" }
-                div { class: "stations",
-                    for (name, why, recipe) in stations() {
-                        button {
-                            key: "{name}",
-                            class: "station",
-                            disabled: starting().is_some(),
-                            onclick: move |_| {
-                                let recipe = opened_anywhere(recipe.clone());
-                                starting.set(Some(name));
-                                spawn(async move {
-                                    let asked = GenerateRequest { recipe: recipe.clone(), count: STATION, penalty: super::generate::ARTIST_PENALTY, weights: Default::default(), exclude: Vec::new() };
-                                    match backend().generate(&asked).await {
-                                        Ok(steps) if steps.is_empty() => failed.set(Some(format!("“{name}” has nothing to play yet: like a few more tracks."))),
-                                        Ok(steps) => play_station(player, steps.iter().map(|step| step.track.as_remote()).collect(), recipe),
-                                        Err(err) => failed.set(Some(super::generate::failure(&err))),
-                                    }
-                                    starting.set(None);
-                                });
-                            },
-                            span { class: "station-mark", if matches!(recipe, Recipe::Excursion { .. }) { {icons::excursion()} } else { {icons::heart(true)} } }
-                            span { class: "station-text",
-                                span { class: "station-name", "{name}" }
-                                span { class: "muted", if starting() == Some(name) { "starting…" } else { "{why}" } }
-                            }
-                        }
-                    }
-                }
-            }
+            Stations { stations: page.stations.clone(), again: move |_| again += 1 }
             section {
                 h3 { "Dig" }
                 p { class: "muted", "The best 30 seconds of each, one after the other" }
@@ -217,9 +169,86 @@ pub fn DiscoverScreen() -> Element {
     }
 }
 
+/// What to put on: a few, and all of them once asked for, with a field to
+/// make one from words. The one playing has its sliders under them.
+#[component]
+fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
+    let player = use_context::<Player>();
+    let mut all = use_signal(|| false);
+    let mut words = use_signal(String::new);
+    let mut making = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
+    // The station the track playing is of.
+    let on = use_memo(move || {
+        let index = *player.index.read();
+        let id = player.queue.read().get(index).map(|track| track.id)?;
+        player.groups.read().iter().find(|group| group.tracks.contains(&id)).and_then(|group| match &group.kind {
+            GroupKind::Generated { recipe } if recipe.same_station(recipe) => Some((group.id, recipe.clone())),
+            _ => None,
+        })
+    });
+    let playing = on();
+    let make = move |event: Event<FormData>| {
+        event.prevent_default();
+        let phrase = words.peek().trim().to_string();
+        if phrase.is_empty() || *making.peek() {
+            return;
+        }
+        making.set(true);
+        failed.set(None);
+        spawn(async move {
+            match backend().make_station(&phrase).await {
+                Ok(()) => {
+                    words.set(String::new());
+                    again.call(());
+                }
+                Err(err) => failed.set(Some(super::generate::failure(&err))),
+            }
+            making.set(false);
+        });
+    };
+    rsx! {
+        section { class: if all() { "put-on all" } else { "put-on" },
+            div { class: "put-on-head",
+                h3 { "Put something on" }
+                button { class: "link", aria_expanded: all(), onclick: move |_| all.toggle(), if all() { "Fewer" } else { "All stations" } }
+            }
+            p { class: "muted", "One tap, and it plays until you stop it" }
+            if all() {
+                form { class: "station-words", onsubmit: make,
+                    input {
+                        r#type: "text",
+                        maxlength: 80,
+                        "aria-label": "words for a new station",
+                        placeholder: "a station from words, like “rainy Sunday jazz”",
+                        value: "{words}",
+                        oninput: move |event| words.set(event.value()),
+                    }
+                    button { r#type: "submit", disabled: making() || words.read().trim().is_empty(), if making() { "Making…" } else { "Make it" } }
+                }
+                if let Some(message) = failed() { p { class: "error", role: "alert", "{message}" } }
+            }
+            div { class: "stations",
+                for (place, station) in stations.into_iter().enumerate() {
+                    {
+                        let tuned = playing.clone().filter(|(_, recipe)| recipe.same_station(&station.recipe));
+                        rsx! {
+                            StationTile { key: "{station.made:?} {station.name}", place, on: tuned.is_some(), removable: all(), station, again }
+                            // Right under it, whatever else is in its row.
+                            if let Some((group, recipe)) = tuned {
+                                Tuner { group, recipe }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The first time: nothing known yet but what they say they play.
 #[component]
-fn Fresh(page: Discover) -> Element {
+fn Fresh(page: Discover, again: EventHandler<()>) -> Element {
     let library = use_context::<Library>();
     let mut styles = use_signal(|| page.styles.clone());
     let named = styles.read().iter().map(|style| style.label()).collect::<Vec<_>>();
@@ -265,6 +294,9 @@ fn Fresh(page: Discover) -> Element {
                     if !styles.read().is_empty() { {icons::play()} }
                     "{label}"
                 }
+            }
+            if !page.stations.is_empty() {
+                Stations { stations: page.stations.clone(), again }
             }
         }
     }

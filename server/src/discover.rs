@@ -176,7 +176,7 @@ pub fn pick(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i6
     }
     let favourites = nav.favourites(&person.history);
     let known = |row: usize| favourites[row] || person.history.heard.contains_key(&id(row));
-    let fresh = |row: usize| !catalog.is_blocked(row) && !karaoke(&catalog.get(row).genre) && !out.contains(&row) && !known(row) && !catalog.twins(row).iter().any(|&twin| known(twin));
+    let fresh = |row: usize| !catalog.is_blocked(row) && !karaoke(catalog.get(row)) && !out.contains(&row) && !known(row) && !catalog.twins(row).iter().any(|&twin| known(twin));
     let draw = |row: usize| drawn(id(row), person.id, ask.day);
     let best = |mut rows: Vec<(f32, usize)>| -> Vec<usize> {
         rows.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -309,7 +309,7 @@ fn in_turns(nav: &Navigator, person: &Person, close: &Close, rows: Vec<(f32, usi
 /// What the label's `genre` adds to what the model hears of `wanted`: the
 /// two agreeing is the surest, and a genre far from it, metal heard as
 /// techno, the least. More than any crowd's middle, which is a similarity.
-fn said(genre: &str, wanted: &[Style]) -> f32 {
+pub fn said(genre: &str, wanted: &[Style]) -> f32 {
     let named = stelly_core::styles::named(&[genre.to_string()]);
     match () {
         _ if named.iter().any(|style| wanted.contains(style)) => 1.0,
@@ -319,8 +319,8 @@ fn said(genre: &str, wanted: &[Style]) -> f32 {
 }
 
 /// The songs without their singers: nobody's find.
-fn karaoke(genre: &str) -> bool {
-    genre.to_lowercase().starts_with("karao")
+pub fn karaoke(track: &TrackMeta) -> bool {
+    [&track.genre, &track.artist, &track.title].iter().any(|said| said.to_lowercase().contains("karaok"))
 }
 
 /// `a` and `b` in turns, the rest of the longer after.
@@ -554,7 +554,8 @@ mod tests {
         assert_eq!(said("Hip-Hop/Rap", &[HipHop, Jazz]), 1.0);
         assert_eq!((said("Trance", &[Techno]), said("Divers", &[Techno]), said("", &[Techno])), (0.0, 0.0, 0.0));
         assert_eq!(said("Metal", &[Techno]), -1.0);
-        assert!(karaoke("Karaoké") && !karaoke("Pop"));
+        let by = |genre: &str, artist: &str| TrackMeta { genre: genre.into(), artist: artist.into(), ..TrackMeta::default() };
+        assert!(karaoke(&by("Karaoké", "")) && karaoke(&by("Classique", "ZZang KARAOKE")) && !karaoke(&by("Pop", "Karin")));
     }
 
     #[test]
