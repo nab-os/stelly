@@ -16,6 +16,11 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.UPDATE_PACKAGES_WITHOUT_USER_ACTION" />
 
+    <!-- For a home screen or the like that shows what plays. Android asks the person before an app gets it. -->
+    <permission android:name="fr.glargh.stelly.permission.NOW_PLAYING"
+        android:label="see and control what plays in Stelly"
+        android:protectionLevel="dangerous" />
+
     <application android:hasCode="true" android:icon="@mipmap/ic_launcher"
         android:extractNativeLibs="true"
         android:allowNativeHeapPointerTagging="false"
@@ -39,5 +44,11 @@
             android:foregroundServiceType="mediaPlayback"
             android:stopWithTask="true"
             android:exported="false" />
+
+        <provider
+            android:name="dev.dioxus.main.NowPlaying"
+            android:authorities="fr.glargh.stelly.nowplaying"
+            android:permission="fr.glargh.stelly.permission.NOW_PLAYING"
+            android:exported="true" />
     </application>
 </manifest>
