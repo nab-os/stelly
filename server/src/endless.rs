@@ -92,7 +92,7 @@ impl Hands for Server {
     }
 
     async fn plan(&self, request: MixSetRequest) -> Result<MixPlan, String> {
-        let planned = plan_set(&self.state, recast(&request)?).await.map_err(|err| err.message().to_string())?;
+        let planned = plan_set(&self.state, self.playback.acts_for(), recast(&request)?).await.map_err(|err| err.message().to_string())?;
         recast(&planned)
     }
 

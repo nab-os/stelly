@@ -977,7 +977,8 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
         _ => None,
     };
     let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
-    on_space(state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history)).await
+    let refused = state.hub.refused(user_id).await?;
+    on_space(state, move |space| space.generate(&body, embedding.as_deref().map(Vec::as_slice), &history, &refused)).await
 }
 
 /// Whether a recipe is for someone's ears: radio steers away from what they
@@ -1304,18 +1305,20 @@ fn ids(list: &str) -> Vec<i64> {
 /// the start or the end of a mix.
 async fn mix_between(
     State(state): State<AppState>,
-    _: PlayAuth,
+    PlayAuth(device): PlayAuth,
     Query(query): Query<BetweenQuery>,
 ) -> Reply<Vec<stelly_core::api::MixBridge>> {
     let service = state.hub.mix().clone();
     let mix = service.mix().await?;
+    // Not in a ranking; in what they searched for themselves, as found.
+    let refused = if query.only.is_none() { state.hub.refused(device.user_id).await? } else { HashSet::new() };
     let ask = crate::bridges::Ask {
         from: query.from,
         to: query.to,
         stretch: query.stretch,
         tempo: query.tempo.filter(|tempo| tempo.is_finite() && *tempo > 0.0),
         limit: query.limit.min(200),
-        except: ids(&query.except).into_iter().collect(),
+        except: ids(&query.except).into_iter().chain(refused).collect(),
         only: query.only.as_deref().map(ids),
     };
     let found = tokio::task::spawn_blocking(move || {
@@ -1455,15 +1458,15 @@ async fn mix_onward(
 /// A set, its description, if any, embedded by the server's own text tower.
 async fn mix_set(
     State(state): State<AppState>,
-    _: PlayAuth,
+    PlayAuth(device): PlayAuth,
     Json(request): Json<stelly_mix::api::SetRequest>,
 ) -> Reply<stelly_mix::api::SetPlan> {
-    Ok(Json(plan_set(&state, request).await?))
+    Ok(Json(plan_set(&state, device.user_id, request).await?))
 }
 
-/// Plan a set: what `/api/mix/set` does, and an endless queue carrying a mix
-/// on, see `endless`.
-pub(crate) async fn plan_set(state: &AppState, request: stelly_mix::api::SetRequest) -> Result<stelly_mix::api::SetPlan, Failure> {
+/// Plan a set for one listener, of nothing that is not for them: what
+/// `/api/mix/set` does, and an endless queue carrying a mix on, see `endless`.
+pub(crate) async fn plan_set(state: &AppState, user_id: i64, request: stelly_mix::api::SetRequest) -> Result<stelly_mix::api::SetPlan, Failure> {
     let mix = state.hub.mix().mix().await?;
     let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {
         Some(description) => {
@@ -1472,10 +1475,11 @@ pub(crate) async fn plan_set(state: &AppState, request: stelly_mix::api::SetRequ
         }
         None => None,
     };
+    let refused = state.hub.refused(user_id).await?;
     let plan = tokio::task::spawn_blocking(move || {
         // Scored against every phrase, so on this side too.
         let like = embedded.map(|(query, baseline)| mix.likeness(&query, &baseline));
-        mix.set(&request, like)
+        mix.set(&request, crate::bridges::leaving_out(&mix, &refused, like))
     })
         .await
         .map_err(anyhow::Error::from)??;
@@ -1694,7 +1698,7 @@ async fn start_draft(
         None,
         move |cancel, progress| {
             let (mix, space, energies, closeness, sourced, styles) = handle
-                .block_on(draft_inputs(&job_state, &doc))
+                .block_on(draft_inputs(&job_state, user, &doc))
                 .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
             if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
                 job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
@@ -1726,7 +1730,7 @@ type DraftInputs = (
     (SetStyles, std::sync::Arc<HashMap<i64, stelly_core::styles::Mask>>),
 );
 
-async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInputs> {
+async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Result<DraftInputs> {
     let mix = state.hub.mix().clone().mix().await?;
     // The energy of what the draft may pick from, as a wave reads it: the
     // space's tracks, the account's blocked artists already out, and the
@@ -1742,11 +1746,14 @@ async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInp
     // Tracks known to be sung, when the set skips them: never Stelly's pick,
     // though one the DJ put in stays.
     let sung = if doc.no_lyrics { state.hub.sung().await? } else { HashSet::new() };
+    // What is not for them is never its pick either, not even off an album
+    // they asked for a few tracks of.
+    let refused = state.hub.refused(user).await?;
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
     let doc = doc.clone();
     let (space, energies, closeness, sourced, styles) = on_space(state, move |space| {
-        let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id)).collect();
+        let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id) && !refused.contains(id)).collect();
         // An album asked for is taken as it is, sung or not; an artist's
         // tracks keep to the set's filter, as there are many to choose from.
         let mut sourced = space.source_tracks(&doc.sources)?;
@@ -1754,6 +1761,7 @@ async fn draft_inputs(state: &AppState, doc: &SetDoc) -> anyhow::Result<DraftInp
         let energies_of = || space.energies(&space_ids, || handle.block_on(energy_axes(&axes_state))).unwrap_or_default();
         let styles = crate::styles::choose(&doc, &by_track, &sourced, &energies_of);
         for ((_, ids), source) in sourced.iter_mut().zip(&doc.sources) {
+            ids.retain(|id| !refused.contains(id));
             if source.kind != stelly_core::sets::SourceKind::Album {
                 ids.retain(|id| !sung.contains(id));
             }

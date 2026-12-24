@@ -499,6 +499,18 @@ pub enum Recipe {
     Other,
 }
 
+impl Recipe {
+    /// The tracks it names itself.
+    pub fn seeds(&self) -> Vec<i64> {
+        match self {
+            Recipe::Neighbours { seed } | Recipe::Radio { seed } | Recipe::Drift { seed, .. } | Recipe::Steer { seed, .. } => vec![*seed],
+            Recipe::Path { a, b, .. } => vec![*a, *b],
+            Recipe::Excursion { seed, .. } | Recipe::Wave { seed, .. } | Recipe::Favourites { seed, .. } | Recipe::Artist { seed, .. } => seed.iter().copied().collect(),
+            Recipe::Mood { .. } | Recipe::Other => Vec::new(),
+        }
+    }
+}
+
 /// How a wave's energy moves.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -1271,6 +1283,16 @@ pub struct RoomNow {
 pub struct Requested {
     pub at: Option<usize>,
     pub mixes: bool,
+}
+
+/// What a person says of a track in Dig; taken back with none.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DigAnswer {
+    /// Heard, and passed over or liked: not brought back for a while.
+    Heard,
+    /// Not for them: never picked for them again.
+    Never,
 }
 
 /// What makes or changes a room; what is left out stays as it is.

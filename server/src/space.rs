@@ -420,10 +420,11 @@ impl SpaceService {
 
     /// Run a recipe. Drift and mood need the phrase embedded first, which is
     /// the caller's to do: it is async, and this blocks. `history` is the
-    /// asker's, for radio and excursions.
-    pub fn generate(&self, request: &GenerateRequest, embedding: Option<&[f32]>, history: &History) -> Option<Vec<Step>> {
+    /// asker's, for radio and excursions, and `refused` what is not for them,
+    /// which no recipe picks.
+    pub fn generate(&self, request: &GenerateRequest, embedding: Option<&[f32]>, history: &History, refused: &HashSet<i64>) -> Option<Vec<Step>> {
         let loaded = self.loaded()?;
-        let navigator = loaded.engine.navigator(&request.weights);
+        let navigator = loaded.engine.navigator(&request.weights).without(refused, &request.recipe.seeds());
         let count = request.count;
         let exclude: std::collections::HashSet<i64> = request.exclude.iter().copied().collect();
         let constraints = Constraints { exclude: exclude.clone(), ..Constraints::default() };

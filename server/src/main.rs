@@ -56,6 +56,7 @@ use stelly_core::schema;
 mod stages;
 mod steer;
 mod styles;
+mod taste;
 mod text;
 mod tuning;
 

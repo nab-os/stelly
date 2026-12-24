@@ -604,6 +604,11 @@ impl Hub {
         self.db.write(move |conn| likes::forget(conn, user_id, &kind, &id)).await
     }
 
+    /// The tracks that are not for `user_id`, see `taste`.
+    pub async fn refused(&self, user_id: i64) -> Result<std::collections::HashSet<i64>> {
+        self.db.read(move |conn| Ok(crate::taste::refused(conn, user_id)?.into_iter().collect())).await
+    }
+
     /// A person's "tune the space" weights, see `tuning`.
     pub async fn tuning(&self, user_id: i64) -> Result<std::collections::HashMap<String, f32>> {
         self.db.read(move |conn| crate::tuning::load(conn, user_id)).await

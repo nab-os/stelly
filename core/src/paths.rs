@@ -129,10 +129,20 @@ pub struct Navigator {
 }
 
 impl Navigator {
+    /// The same view without `refused`, what is not for whoever asks, but
+    /// for `seeds`, which the asker names themselves: every walk leaves them
+    /// out as it does a hidden artist's.
+    pub fn without(self, refused: &HashSet<i64>, seeds: &[i64]) -> Self {
+        if refused.is_empty() {
+            return self;
+        }
+        Navigator { catalog: Arc::new(self.catalog.without(refused, seeds, &self.index_of)), ..self }
+    }
+
     /// Push blocked rows out of reach of any argsort over similarities.
     /// Cheaper than filtering afterwards, and matches `exclude_same_artist`.
     fn mask_blocked(&self, sims: &mut [f32]) {
-        if self.catalog.blocked_artists().is_empty() {
+        if !self.catalog.hides() {
             return;
         }
         for (s, &blocked) in sims.iter_mut().zip(self.catalog.blocked_rows()) {
@@ -2037,6 +2047,28 @@ mod tests {
 
     /// From a seed that is not one of them, into them, and no further than
     /// them: ten favourites, so the seed and ten, though twenty were asked.
+    /// What is not for someone is in none of their walks, nor is another
+    /// release of it; one they start from themselves still opens the list.
+    #[test]
+    fn what_is_refused_is_in_no_walk() {
+        let everyone = Constraints::default();
+        let refused = HashSet::from([11]);
+        let nav = || fixture().without(&refused, &[]);
+        assert!(ids(&fixture().neighbours(10, 3, false)).contains(&11), "it would be the nearest");
+        assert!(!ids(&nav().neighbours(10, 3, false)).contains(&11));
+        assert!(!ids(&nav().radio_nearest(10, 5, 0.0, &everyone, &History::default())).contains(&11));
+        assert!(!ids(&nav().interpolate(10, 13, 4, &everyone)).contains(&11));
+        assert!(!ids(&nav().graph_path(10, 13, 3, 4, Duration::from_secs(1))).contains(&11));
+        let liked = History { liked_tracks: vec![10, 11, 12], ..History::default() };
+        assert!(!nav().favourites(&liked).iter().zip(nav().catalog.tracks.iter()).any(|(on, track)| *on && track.track_id == 11));
+        let seeded = fixture().without(&refused, &[11]);
+        assert_eq!(seeded.radio_nearest(11, 3, 0.0, &everyone, &History::default())[0].track.track_id, 11);
+        assert!(!fixture().catalog.hides() && nav().catalog.hides());
+
+        let scores = scored(&[(1, 0.0, 0.9, 1), (2, 10.0, 0.8, 2), (3, 20.0, 0.7, 3)]);
+        assert_eq!(ids(&scores.without(&HashSet::from([1]), &[]).mood(&[1.0], 3, 0.0, &everyone)), [2, 3]);
+    }
+
     #[test]
     fn a_favourites_radio_keeps_to_them_and_ends_when_they_run_out() {
         let nav = circle(|id| id, fav_album, &[]);

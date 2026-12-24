@@ -109,13 +109,14 @@ impl Server {
         let among = only.is_some();
         let service = self.state.hub.mix().clone();
         let mix = service.mix().await.ok()?;
+        let refused = self.state.hub.refused(self.playback.acts_for()).await.unwrap_or_default();
         let ask = crate::bridges::Ask {
             from: Some(before),
             to: after,
             stretch: STRETCH,
             tempo: None,
             limit: BRIDGES,
-            except: exclude.into_iter().collect(),
+            except: exclude.into_iter().chain(refused).collect(),
             only,
         };
         let found = tokio::task::spawn_blocking(move || {
