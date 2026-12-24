@@ -1750,7 +1750,7 @@ pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Re
     // against the queue its gaps were weighed on.
     let session = mirror().session().clone();
     let position = player.position.peek().0;
-    let rows = super::live::request_rows(&session, position);
+    let rows = crate::session::request_rows(&session, position);
     let spots: Vec<MixSpot> = rows
         .iter()
         .map(|&row| MixSpot { from: session.queue.get(row - 1).map(|before| before.id), to: session.queue.get(row).map(|after| after.id) })

@@ -24,6 +24,7 @@
 //! mix at the run's tempo, see `lay_out`.
 
 use crate::playback::Playback;
+use std::sync::Arc;
 use crate::AppState;
 use std::future::Future;
 use stelly_core::api::{MixPlan, MixRender, MixWay};
@@ -87,10 +88,9 @@ impl Hands for Server {
     }
 }
 
-/// Keep `user_id`'s queue mixed for as long as it is, unless a mixer already
+/// Keep `playback`'s queue mixed for as long as it is, unless a mixer already
 /// does.
-pub fn keep(state: AppState, user_id: i64) {
-    let playback = state.playback.of(user_id);
+pub fn keep(state: AppState, playback: Arc<Playback>) {
     if !playback.claim_mixer() {
         return;
     }

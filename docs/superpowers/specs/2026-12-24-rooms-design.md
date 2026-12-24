@@ -66,7 +66,7 @@ How B is built, my call: a room is one more play session on the server, the same
    The last address of a speaker is remembered while it is away, so its wifi dropping puts nobody out. A person who leaves the network keeps the room for ten minutes, then is back on their own queue, and the app says why.
    On the user's server (checked on 2026-12-24) this works without the setting: from home the proxy sees 192.168.1.x, from outside a public address.
 5. **The room's speaker** can always follow the room, report what it plays, and control it, set or no set, whoever its owner is: it is in the room, and anyone at it could pull the plug. It leaves the room only from Settings.
-6. **Requests** are an op of their own, `Request { track }`, and the server finds the place, as the app does today: it is how the server can allow them and nothing else. In a set that is not a mixed queue, a request never turns mixing on: it goes to the tracks set aside, where the person running the set can place it.
+6. **Requests** are asked of the server, `POST /api/session/request`, which finds the place, as the app does today: it is how the server can allow them and nothing else. In a set that is not a mixed queue, a request never turns mixing on: it goes to the tracks set aside, where the person running the set can place it.
 7. **Whose music it is**: each track of a room's queue carries who added it. A listen counts for that person. What Stelly adds itself (endless, Auto, steering) counts for whoever started the list or the set, whose likes and history it goes by.
 8. **Undo** covers the edits it covers today, whoever made them, and says whose it undoes. During a set, someone who can only request can undo only their own request, while it is the last change.
 9. Rooms, their speakers and people, and who started the set a room is playing, are kept in the database. A room's queue is held in memory and comes back after a restart as a person's does today, from the speaker's own copy. When a speaker's app is too old to say who added what, those tracks are nobody's, and who started the set is still known from the database.
@@ -77,7 +77,7 @@ How B is built, my call: a room is one more play session on the server, the same
 - **server/routes.rs**: the three session routes take an optional `?room=ID`. Without it, a device goes to its own place: the room it is a speaker of, else its person's. New routes to list, make, change and remove rooms; the list says for each what plays, who is in it, and whether it can be controlled now.
 - **server keepers** (`endless`, `mixer`, `auto`, `steer`) take the place, and the person they act for.
 - **server/auth.rs**: tables for rooms, their people, and a device's room.
-- **core/session.rs**: additive fields for who added each track and who started the list; the `Request` op; one function saying which ops a person may send while a set plays, used by both sides.
+- **core/session.rs**: additive fields for who added each track and who started the list; one function saying which ops a person may send while a set plays, used by both sides.
 - **app/player.rs**: which place is followed, switching the event stream, and the two moves (my music to the room, the room's to me). Each device's own queue mirror is kept apart from the room's.
 - **app**: the speaker menu, the player bar's room name, names on queue rows, the requests-only state, Settings.
 

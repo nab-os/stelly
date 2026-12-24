@@ -6,6 +6,8 @@
 //! Bounded gestures are `play`, unbounded jobs are `pipeline`.
 
 use crate::auth::{AdminAuth, PlayAuth};
+use crate::room_routes::{self, InRoom};
+use crate::rooms::Origin;
 use crate::provider::{self, Timings};
 use crate::space::Prepared;
 use crate::{AppState, Failure};
@@ -41,7 +43,7 @@ const GENERATE_CAP: usize = 500;
 /// with where its time went.
 const SLOW_BROWSE: Duration = Duration::from_secs(2);
 
-type Reply<T> = Result<Json<T>, Failure>;
+pub(crate) type Reply<T> = Result<Json<T>, Failure>;
 
 pub fn router(state: AppState) -> Router {
     Router::new()
@@ -63,6 +65,11 @@ pub fn router(state: AppState) -> Router {
         .route("/api/tracks/{id}/url", get(file_url))
         .route("/api/session", get(session).post(session_command))
         .route("/api/session/events", get(session_events))
+        .route("/api/session/request", post(room_routes::request))
+        .route("/api/rooms", get(room_routes::rooms).post(room_routes::new_room))
+        .route("/api/rooms/{id}", post(room_routes::change_room).delete(room_routes::remove_room))
+        .route("/api/rooms/{id}/bring", post(room_routes::bring))
+        .route("/api/rooms/{id}/take", post(room_routes::take))
         // ---------------------------------------------------- text steering
         .route("/api/embed", post(embed))
         .route("/api/embed/available", get(embed_available))
@@ -385,8 +392,10 @@ async fn capabilities(State(state): State<AppState>, _: PlayAuth) -> Reply<Capab
 
 // ------------------------------------------------------------------ session
 
-async fn session(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Session> {
-    Ok(Json(state.playback.of(device.user_id).snapshot()))
+/// The session of the device's own place, or of the room it asks for, see
+/// `room_routes::place`.
+async fn session(State(state): State<AppState>, PlayAuth(device): PlayAuth, origin: Origin, Query(query): Query<InRoom>) -> Reply<Session> {
+    Ok(Json(room_routes::place(&state, &device, query.room, origin)?.snapshot()))
 }
 
 /// What a device's command does: an edit sent with its undo is the edit,
@@ -401,15 +410,15 @@ fn sent(op: &stelly_core::session::Op) -> &stelly_core::session::Op {
 async fn session_command(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
+    origin: Origin,
+    Query(query): Query<InRoom>,
     Json(command): Json<Command>,
 ) -> Reply<serde_json::Value> {
     use stelly_core::session::Op;
     let op = sent(&command.op);
-    // Auto makes the queue endless too.
-    let endless = matches!(op, Op::Endless { on: true } | Op::Auto { on: true });
-    let mixed = matches!(op, Op::Mixed { on: true });
-    let auto = matches!(op, Op::Auto { on: true });
-    let steer = matches!(op, Op::Steer { steer: Some(_) });
+    // Reports come every few seconds and turn nothing on.
+    let turns_on = !matches!(op, Op::Report { .. });
+    let starts_set = matches!(op, Op::StartSet { .. });
     // The server's own, which no device sends.
     if matches!(op, Op::Steered { .. }) {
         return Err(Failure::unprocessable("how far steering has got is the server's to say"));
@@ -417,22 +426,13 @@ async fn session_command(
     if matches!(op, Op::Mixing { .. }) {
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
-    state
-        .playback
-        .of(device.user_id)
-        .command(&device, command)
-        .map_err(|_| Failure::conflict("the session changed before this reached it"))?;
-    if endless {
-        crate::endless::keep(state.clone(), device.user_id);
+    let playback = room_routes::place(&state, &device, query.room, origin)?;
+    playback.command(&device, command).map_err(room_routes::refusal)?;
+    if turns_on {
+        room_routes::keep_going(&state, &playback);
     }
-    if mixed {
-        crate::mixer::keep(state.clone(), device.user_id);
-    }
-    if auto {
-        crate::auto::keep(state.clone(), device.user_id);
-    }
-    if steer {
-        crate::steer::keep(state.clone(), device.user_id);
+    if starts_set {
+        room_routes::keep_host(&state, &playback).await;
     }
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -459,14 +459,19 @@ where
 async fn session_events(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
+    origin: Origin,
     Query(query): Query<EventsQuery>,
-) -> impl IntoResponse {
+) -> Result<impl IntoResponse, Failure> {
+    let playback = room_routes::place(&state, &device, query.room, origin)?;
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(16);
-    let (mut published, listening) = state.playback.of(device.user_id).connect(&device);
+    let (mut published, listening) = playback.connect(&device);
+    let mut rooms = state.playback.watch_rooms();
 
     tokio::spawn(async move {
         let _listening = listening;
         let mut sent_queue: Option<u64> = None;
+        let mut sent_may = None;
+        let mut check = tokio::time::interval(ROOM_CHECK);
         loop {
             tokio::select! {
                 changed = published.changed() => {
@@ -477,10 +482,28 @@ async fn session_events(
                 // Without this a closed stream would only be noticed on the
                 // next change, and the device would stay listed until then.
                 _ = sender.closed() => return,
+                // Still its place, and what it may do there. The stream is
+                // ended when it is not: the device asks again, and is told.
+                moved = async {
+                    tokio::select! {
+                        changed = rooms.changed() => changed.is_ok(),
+                        _ = check.tick() => false,
+                    }
+                } => {
+                    let now = room_routes::place(&state, &device, query.room, origin);
+                    if !now.is_ok_and(|now| std::sync::Arc::ptr_eq(&now, &playback)) {
+                        return;
+                    }
+                    if !moved && sent_may == Some(playback.may(&device)) {
+                        continue;
+                    }
+                }
             }
 
             let session = published.borrow_and_update().clone();
-            let update = session.update(device.id, sent_queue, query.splices);
+            let may = playback.may(&device);
+            let update = session.update(device.id, may, sent_queue, query.splices);
+            sent_may = Some(may);
             sent_queue = Some(session.queue_version());
             if sender.send(Ok(Event::default().data(update))).await.is_err() {
                 return;
@@ -488,11 +511,16 @@ async fn session_events(
         }
     });
 
-    unbuffered(Sse::new(ReceiverStream::new(receiver)).keep_alive(KeepAlive::default()))
+    Ok(unbuffered(Sse::new(ReceiverStream::new(receiver)).keep_alive(KeepAlive::default())))
 }
+
+/// How often a stream looks again at whether its device may still follow.
+const ROOM_CHECK: Duration = Duration::from_secs(60);
 
 #[derive(Deserialize)]
 struct EventsQuery {
+    /// The room to follow; none for the device's own place.
+    room: Option<i64>,
     /// Whether the app applies `Update::splice`. Apps from before it do not
     /// ask, and get the whole queue on every change as they always did.
     #[serde(default)]
@@ -1008,7 +1036,7 @@ fn owned_by(device: &Device) -> Option<i64> {
 
 /// Run something against the devices and users off the async threads: it
 /// reads and writes the database, and a write can wait on a stage's lock.
-async fn on_auth<T: Send + 'static>(
+pub(crate) async fn on_auth<T: Send + 'static>(
     state: &AppState,
     work: impl FnOnce(&crate::auth::AuthStore) -> anyhow::Result<T> + Send + 'static,
 ) -> Result<T, Failure> {
@@ -1222,7 +1250,7 @@ struct NextQuery {
     limit: usize,
 }
 
-fn default_stretch() -> f64 {
+pub(crate) fn default_stretch() -> f64 {
     6.0
 }
 

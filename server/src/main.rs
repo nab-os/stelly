@@ -48,6 +48,8 @@ mod provider;
 mod refs;
 mod render;
 mod set_renders;
+mod room_routes;
+mod rooms;
 mod routes;
 mod space;
 use stelly_core::schema;
@@ -544,7 +546,7 @@ fn serve(args: Serve, paths: Paths, store: AuthStore) -> Result<()> {
         });
         println!("stelly-server listening on http://{address}");
 
-        axum::serve(listener, routes::router(state))
+        axum::serve(listener, routes::router(state).into_make_service_with_connect_info::<SocketAddr>())
             .with_graceful_shutdown(shutdown())
             .await?;
         Ok::<(), anyhow::Error>(())

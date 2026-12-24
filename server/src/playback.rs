@@ -1,10 +1,11 @@
 //! The play sessions: one queue and one output per member of the family,
-//! shared by all of their devices.
+//! shared by all of their devices, and one per room, shared by everyone who
+//! may control it.
 //!
 //! The rules live in `stelly_core::session`, which the app runs too. This only
 //! holds the real copies, knows which devices are listening to each, and
 //! pushes every change to them. Someone else's devices are not in your output
-//! picker, so nobody takes over the living room from another queue.
+//! picker: a speaker several people play on is a room.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -13,43 +14,106 @@ use std::time::{Duration, Instant};
 use stelly_core::session::Op;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
-use stelly_core::api::Device;
+use crate::auth::KeptRoom;
+use stelly_core::api::{Device, Scope};
 use stelly_core::catalogue::RemoteTrack;
-use stelly_core::session::{Clocked, Command, Output, Session, Splice, Stale};
+use stelly_core::session::{Clocked, Command, InRoom, May, Output, Session, Splice, Stale};
 
 /// How long an output may be gone before the session stops waiting for it.
 /// Long enough to ride out a phone switching networks, short enough that
 /// another device can pick up the sound without a trip to the picker.
 const GRACE: Duration = Duration::from_secs(10);
 
+/// How long a set in a room may be paused and still be only its host's to
+/// run: past it, nobody is coming back to it.
+const GUARDED: Duration = Duration::from_secs(60 * 60);
+
+/// Whose session it is.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum Place {
+    Person(i64),
+    Room(i64),
+}
+
+/// Why a command was not taken.
+#[derive(Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The session changed before it reached it.
+    Stale,
+    /// A set of this name plays, and it is someone else's to run.
+    Guarded(String),
+}
+
+impl From<Stale> for Refused {
+    fn from(_: Stale) -> Self {
+        Refused::Stale
+    }
+}
+
 /// Everyone's session, each made the first time its user asks for it. Held
 /// for as long as the server runs, which for a family is a handful.
 #[derive(Default)]
 pub struct Sessions {
-    all: Mutex<HashMap<i64, Arc<Playback>>>,
+    all: Mutex<HashMap<Place, Arc<Playback>>>,
+    /// Where the speakers and the people around them are.
+    pub presence: crate::rooms::Presence,
+    /// Told when a room is made, changed or removed: who may follow it may
+    /// have changed.
+    changed: watch::Sender<()>,
     /// Where the sessions send each listen as it ends; none, not kept.
     listens: Option<UnboundedSender<Listen>>,
 }
 
 impl Sessions {
     pub fn recording(listens: UnboundedSender<Listen>) -> Self {
-        Sessions { all: Mutex::default(), listens: Some(listens) }
+        Sessions { listens: Some(listens), ..Sessions::default() }
     }
 
     pub fn of(&self, user_id: i64) -> Arc<Playback> {
+        self.at(Place::Person(user_id))
+    }
+
+    fn at(&self, place: Place) -> Arc<Playback> {
         self.all
             .lock()
             .unwrap()
-            .entry(user_id)
-            .or_insert_with(|| Playback::listened(user_id, self.listens.clone()))
+            .entry(place)
+            .or_insert_with(|| Playback::listened(place, self.listens.clone()))
             .clone()
     }
+
+    /// The session of a room, knowing the room as it is kept now.
+    pub fn room(&self, kept: &KeptRoom) -> Arc<Playback> {
+        let playback = self.at(Place::Room(kept.room.id));
+        playback.know(kept);
+        playback
+    }
+
+    /// A room was made, changed or, with its `gone` id, removed.
+    pub fn rooms_changed(&self, gone: Option<i64>) {
+        if let Some(id) = gone {
+            self.all.lock().unwrap().remove(&Place::Room(id));
+        }
+        self.changed.send_replace(());
+    }
+
+    pub fn watch_rooms(&self) -> watch::Receiver<()> {
+        self.changed.subscribe()
+    }
+}
+
+/// What `Playback::wants`.
+pub struct Wants {
+    pub endless: bool,
+    pub mixed: bool,
+    pub auto: bool,
+    pub steer: bool,
 }
 
 pub struct Playback {
     inner: Mutex<Inner>,
     published: watch::Sender<Arc<Published>>,
-    user_id: i64,
+    place: Place,
     listens: Option<UnboundedSender<Listen>>,
 }
 
@@ -62,8 +126,12 @@ struct Inner {
     /// Open event streams per device, with the name it was paired under.
     /// Counted rather than flagged: a device reconnecting opens its new
     /// stream before the old one is noticed closed.
-    connected: HashMap<i64, (String, usize)>,
+    connected: HashMap<i64, Following>,
     tracker: Tracker,
+    /// Since when nothing plays, see `GUARDED`.
+    paused: Option<Instant>,
+    /// The last request put in and who asked: what they may undo.
+    asked: Option<(stelly_core::session::Undo, i64)>,
     /// An endless queue's keeper is running for this session, see
     /// `endless`, so a second one is not started.
     kept: bool,
@@ -75,14 +143,67 @@ struct Inner {
     steered: bool,
 }
 
+/// A device following a session.
+struct Following {
+    name: String,
+    user: (i64, String),
+    streams: usize,
+}
+
 impl Inner {
+    /// The set playing in a room that only its host runs: until it has ended
+    /// or been paused for long.
+    fn guarded(&self) -> Option<&str> {
+        let session = &self.clocked.session;
+        session.room.as_ref()?;
+        let set = session.set.as_ref().filter(|set| !set.ended)?;
+        let left = !session.playing && self.paused.is_some_and(|since| since.elapsed() >= GUARDED);
+        (!left).then_some(set.name.as_str())
+    }
+
+    fn may(&self, device: &Device) -> May {
+        let Some(room) = &self.clocked.session.room else { return May::All };
+        let runs = room.host == Some(device.user_id) || room.speakers.contains(&device.id) || device.scope == Scope::Admin;
+        if runs || self.guarded().is_none() {
+            May::All
+        } else {
+            May::Request
+        }
+    }
+
+    /// Note, after an op by `who`, or by the server itself, whose what is new
+    /// in a room is: what the server adds is its host's.
+    fn attribute(&mut self, who: Option<(i64, &str)>, hosts: bool) {
+        let session = &mut self.clocked.session;
+        let Some(room) = &mut session.room else { return };
+        if let Some((user, _)) = who.filter(|_| hosts) {
+            room.host = Some(user);
+        }
+        let here: std::collections::HashSet<i64> = session.queue.iter().chain(&session.crate_tracks).map(|track| track.id).collect();
+        room.added.retain(|(track, _)| here.contains(track));
+        if let Some(user) = who.map(|(user, _)| user).or(room.host) {
+            let known: std::collections::HashSet<i64> = room.added.iter().map(|(track, _)| *track).collect();
+            let mut new: Vec<i64> = here.into_iter().filter(|track| !known.contains(track)).collect();
+            new.sort_unstable();
+            room.added.extend(new.into_iter().map(|track| (track, user)));
+        }
+        if let Some((user, name)) = who {
+            match room.people.iter_mut().find(|(id, _)| *id == user) {
+                Some(known) => known.1 = name.to_string(),
+                None => room.people.push((user, name.to_string())),
+            }
+        }
+        let (added, host) = (&room.added, room.host);
+        room.people.retain(|(id, _)| host == Some(*id) || added.iter().any(|(_, user)| user == id));
+    }
+
     fn devices(&self) -> Vec<Output> {
         let mut devices: Vec<Output> = self
             .connected
             .iter()
-            .map(|(&device_id, (name, _))| Output {
+            .map(|(&device_id, following)| Output {
                 device_id,
-                name: name.clone(),
+                name: following.name.clone(),
             })
             .collect();
         devices.sort_by(|a, b| a.name.cmp(&b.name).then(a.device_id.cmp(&b.device_id)));
@@ -143,7 +264,7 @@ impl Published {
     /// The update for a stream that last sent the queue at `sent`, as JSON.
     /// The queue goes only when it changed since; as a splice when the app
     /// reads them and has the queue it applies to, whole otherwise.
-    pub fn update(&self, you: i64, sent: Option<u64>, splices: bool) -> String {
+    pub fn update(&self, you: i64, may: May, sent: Option<u64>, splices: bool) -> String {
         let (head, tail) = self.halves.get_or_init(|| {
             let json = serde_json::to_string(&self.session).unwrap_or_default();
             // The first match is the field itself: no field before it holds
@@ -164,29 +285,182 @@ impl Published {
             }
         };
         let splice = splice.map(|json| format!(r#""splice":{json},"#)).unwrap_or_default();
-        format!(r#"{{"you":{you},"same_queue":{same_queue},{splice}"session":{head}{queue}{tail}}}"#)
+        let may = if may == May::Request { r#""may":"request","# } else { "" };
+        format!(r#"{{"you":{you},"same_queue":{same_queue},{may}{splice}"session":{head}{queue}{tail}}}"#)
     }
 }
 
 impl Playback {
     #[cfg(test)]
     pub fn new() -> Arc<Self> {
-        Self::listened(0, None)
+        Self::listened(Place::Person(0), None)
     }
 
-    fn listened(user_id: i64, listens: Option<UnboundedSender<Listen>>) -> Arc<Self> {
+    fn listened(place: Place, listens: Option<UnboundedSender<Listen>>) -> Arc<Self> {
         let (published, _) = watch::channel(Arc::new(Published::new(Session::default(), Arc::default(), None)));
         Arc::new(Self {
             inner: Mutex::new(Inner::default()),
             published,
-            user_id,
+            place,
             listens,
         })
     }
 
+    /// Take the room as it is kept now: its name and speakers, and on a
+    /// server just started who had started the set it was playing.
+    fn know(&self, kept: &KeptRoom) {
+        let mut inner = self.inner.lock().unwrap();
+        let room = &kept.room;
+        match &mut inner.clocked.session.room {
+            Some(known) if known.name == room.name && known.speakers == room.speakers => return,
+            Some(known) => {
+                known.name = room.name.clone();
+                known.speakers = room.speakers.clone();
+            }
+            none => *none = Some(InRoom { id: room.id, name: room.name.clone(), speakers: room.speakers.clone(), host: kept.host, ..InRoom::default() }),
+        }
+        // A device no longer its speaker falls silent.
+        if inner.clocked.session.output.is_some_and(|output| !room.speakers.contains(&output)) {
+            let version = inner.clocked.session.queue_version;
+            let _ = self.apply(&mut inner, Op::Output { device_id: None }, version, 0, None);
+        }
+        self.publish(&mut inner);
+    }
+
+    /// Who the session is played on behalf of, whose likes and history what
+    /// Stelly adds goes by: the person's, or a room's host's.
+    pub fn acts_for(&self) -> i64 {
+        match self.place {
+            Place::Person(user) => user,
+            Place::Room(_) => self.inner.lock().unwrap().clocked.session.room.as_ref().and_then(|room| room.host).unwrap_or(0),
+        }
+    }
+
+    /// Which keepers the session wants running.
+    pub fn wants(&self) -> Wants {
+        let inner = self.inner.lock().unwrap();
+        let session = &inner.clocked.session;
+        Wants { endless: session.endless, mixed: session.mixed, auto: session.auto, steer: session.steer.is_some() }
+    }
+
+    /// The room, and who started the set it plays, while one does.
+    pub fn host(&self) -> Option<(i64, i64)> {
+        let inner = self.inner.lock().unwrap();
+        let session = &inner.clocked.session;
+        let room = session.room.as_ref().filter(|_| session.set.as_ref().is_some_and(|set| !set.ended))?;
+        Some((room.id, room.host?))
+    }
+
+    pub fn may(&self, device: &Device) -> May {
+        self.inner.lock().unwrap().may(device)
+    }
+
+    /// The set someone else runs, as `device` sees it.
+    pub fn guarded(&self, device: &Device) -> Option<String> {
+        let inner = self.inner.lock().unwrap();
+        inner.guarded().filter(|_| inner.may(device) == May::Request).map(str::to_string)
+    }
+
+    /// Whether a speaker of this room is connected.
+    pub fn is_ready(&self) -> bool {
+        let inner = self.inner.lock().unwrap();
+        inner.connected.keys().any(|&id| inner.clocked.session.may_sound(id))
+    }
+
+    /// The people following a room, its speakers aside, by name.
+    pub fn with(&self) -> Vec<String> {
+        let inner = self.inner.lock().unwrap();
+        let mut names: Vec<String> =
+            inner.connected.iter().filter(|(&id, _)| !inner.clocked.session.may_sound(id)).map(|(_, following)| following.user.1.clone()).collect();
+        names.sort();
+        names.dedup();
+        names
+    }
+
+    /// Play `music`, another session's as it is now, here instead, brought by
+    /// `device`: from where it was, on `output`. What was here is replaced.
+    pub fn bring(&self, device: &Device, music: Session, output: Option<i64>) -> Result<(), Refused> {
+        let mut inner = self.inner.lock().unwrap();
+        if inner.may(device) == May::Request {
+            return Err(Refused::Guarded(inner.guarded().unwrap_or_default().to_string()));
+        }
+        // Closes the listen there was as a clear does.
+        let version = inner.clocked.session.queue_version;
+        self.apply(&mut inner, Op::Clear, version, device.id, None)?;
+        let here = &inner.clocked.session;
+        let output = output.or(here.output).filter(|&id| here.may_sound(id)).or_else(|| here.claimant(device.id));
+        let was = music.room.clone();
+        let session = Session {
+            version: here.version + 1,
+            queue_version: here.queue_version.max(music.queue_version) + 1,
+            cue: here.cue + 1,
+            devices: here.devices.clone(),
+            volume: here.volume.filter(|_| output == here.output),
+            playing: music.playing && output.is_some(),
+            output,
+            undo: Vec::new(),
+            undo_top: None,
+            undo_len: 0,
+            undone: None,
+            room: here.room.clone().map(|room| InRoom { added: Vec::new(), people: Vec::new(), ..room }),
+            ..music
+        };
+        inner.clocked = Clocked::new(session);
+        inner.asked = None;
+        inner.paused = None;
+        // From one room to another, who added what goes along.
+        if let (Some(room), Some(was)) = (&mut inner.clocked.session.room, was) {
+            (room.added, room.people) = (was.added, was.people);
+        }
+        inner.attribute(Some((device.user_id, &device.user)), true);
+        self.publish(&mut inner);
+        Ok(())
+    }
+
+    /// Fall silent, the queue and the place in it kept.
+    pub fn hush(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        let version = inner.clocked.session.queue_version;
+        if self.apply(&mut inner, Op::Output { device_id: None }, version, 0, None).is_ok() {
+            self.publish(&mut inner);
+        }
+    }
+
+    /// Put `op`, what `device` asked for, in as an edit called `label`,
+    /// whatever else it may do here: a request the server placed.
+    pub fn request(&self, device: &Device, op: Op, label: String, queue_version: u64) -> Result<(), Stale> {
+        let mut inner = self.inner.lock().unwrap();
+        let who = Some((device.user_id, device.user.as_str()));
+        if matches!(op, Op::Crate { .. }) {
+            self.apply(&mut inner, op, queue_version, device.id, who)?;
+            self.publish(&mut inner);
+            return Ok(());
+        }
+        let session = inner.clocked.snapshot();
+        let undo = stelly_core::mix_edit::undo_of(&session, &op, label).ok_or(Stale)?;
+        let edits = session.undo_len;
+        self.apply(&mut inner, Op::Edit { edit: Box::new(op), undo }, queue_version, device.id, who)?;
+        let undo = inner.clocked.session.undo.last().cloned();
+        // At the most it keeps, one more leaves as many.
+        if inner.clocked.session.undo_len > edits || edits == stelly_core::session::UNDO_KEPT {
+            inner.asked = undo.map(|undo| (undo, device.user_id));
+        }
+        self.publish(&mut inner);
+        Ok(())
+    }
+
     /// Apply `op`, telling the tracker what it did to the listen.
-    fn apply(&self, inner: &mut Inner, op: Op, queue_version: u64, from: i64) -> Result<(), Stale> {
+    fn apply(&self, inner: &mut Inner, mut op: Op, queue_version: u64, from: i64, who: Option<(i64, &str)>) -> Result<(), Stale> {
         let before = Moment::of(&inner.clocked);
+        let in_room = inner.clocked.session.room.is_some();
+        // What an undo in a room would undo says whose it was.
+        if let (true, Some((_, name)), Op::Edit { undo, .. }) = (in_room, who, &mut op) {
+            undo.label = format!("{} ({name})", undo.label);
+        }
+        let empty = inner.clocked.session.queue.is_empty();
+        let restored = matches!(op, Op::Restore { .. });
+        let hosts = matches!(op, Op::Load { .. } | Op::StartSet { .. });
+        let was = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
         // An edit sent with its undo is the edit, to the tracker too.
         let watched = self.listens.as_ref().map(|_| match &op {
             Op::Edit { edit, .. } => (**edit).clone(),
@@ -195,9 +469,22 @@ impl Playback {
         inner.clocked.apply(op, queue_version, from)?;
         if let (Some(op), Some(listens)) = (watched, &self.listens) {
             let after = Moment::of(&inner.clocked);
-            if let Some(listen) = inner.tracker.observe(self.user_id, &op, &before, &after, Instant::now(), unix_now()) {
-                let _ = listens.send(listen);
+            if let Some(mut listen) = inner.tracker.observe(0, &op, &before, &after, Instant::now(), unix_now()) {
+                // In a room, whoever put the track in listened to it.
+                let whose = match (self.place, &inner.clocked.session.room) {
+                    (Place::Person(user), _) => Some(user),
+                    (Place::Room(_), room) => room.as_ref().and_then(|room| room.added.iter().find(|(track, _)| *track == listen.track_id)).map(|(_, user)| *user),
+                };
+                if let Some(user) = whose {
+                    listen.user_id = user;
+                    let _ = listens.send(listen);
+                }
             }
+        }
+        inner.paused = if inner.clocked.session.playing { None } else { inner.paused.or_else(|| Some(Instant::now())) };
+        let now = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
+        if in_room && !restored && (hosts || was != now) {
+            inner.attribute(who, hosts || (empty && !inner.clocked.session.queue.is_empty()));
         }
         Ok(())
     }
@@ -256,7 +543,7 @@ impl Playback {
         if inner.clocked.session.steer != Some(steer) {
             return;
         }
-        if self.apply(&mut inner, Op::Steered { to }, before, 0).is_ok() {
+        if self.apply(&mut inner, Op::Steered { to }, before, 0, None).is_ok() {
             self.publish(&mut inner);
         }
     }
@@ -298,7 +585,7 @@ impl Playback {
         if same && session.laid_for == queue_version {
             return true;
         }
-        if self.apply(&mut inner, Op::Mixing { runs, cuts, why, unfit }, queue_version, 0).is_err() {
+        if self.apply(&mut inner, Op::Mixing { runs, cuts, why, unfit }, queue_version, 0, None).is_err() {
             return false;
         }
         self.publish(&mut inner);
@@ -312,7 +599,7 @@ impl Playback {
         let mut inner = self.inner.lock().unwrap();
         let before = inner.clocked.session.queue_version;
         // No device made it: the server's own, `0`, is never one's id.
-        if self.apply(&mut inner, Op::Carry { tracks, kind }, before, 0).is_err() {
+        if self.apply(&mut inner, Op::Carry { tracks, kind }, before, 0, None).is_err() {
             return false;
         }
         let changed = inner.clocked.session.queue_version != before;
@@ -340,7 +627,7 @@ impl Playback {
         }
         let Some(undo) = stelly_core::mix_edit::undo_of(&session, &op, label) else { return false };
         let before = session.queue_version;
-        if self.apply(&mut inner, Op::Edit { edit: Box::new(op), undo }, queue_version, 0).is_err() {
+        if self.apply(&mut inner, Op::Edit { edit: Box::new(op), undo }, queue_version, 0, None).is_err() {
             return false;
         }
         let changed = inner.clocked.session.queue_version != before;
@@ -371,7 +658,7 @@ impl Playback {
         let tracks = tracks.into_iter().filter(|track| !played.contains(&track.id)).collect();
         let before = session.queue_version;
         let op = Op::Section { tracks, kind: GroupKind::Mix(mix), replace: Some(group) };
-        if self.apply(&mut inner, op, before, 0).is_err() {
+        if self.apply(&mut inner, op, before, 0, None).is_err() {
             return false;
         }
         self.publish(&mut inner);
@@ -382,8 +669,17 @@ impl Playback {
         self.inner.lock().unwrap().clocked.snapshot()
     }
 
-    pub fn command(&self, device: &Device, command: Command) -> Result<(), Stale> {
+    pub fn command(&self, device: &Device, command: Command) -> Result<(), Refused> {
         let mut inner = self.inner.lock().unwrap();
+
+        // Someone else's set: one's own request may be undone while it is
+        // the last change, and that is all.
+        if inner.may(device) == May::Request {
+            let theirs = inner.asked.as_ref().is_some_and(|(undo, user)| *user == device.user_id && inner.clocked.session.undo.last() == Some(undo));
+            if !(command.op.within(May::Request) && theirs) {
+                return Err(Refused::Guarded(inner.guarded().unwrap_or_default().to_string()));
+            }
+        }
 
         // The picker only offers connected devices, but it can be out of date
         // by the time the choice lands. Refused rather than ignored, so the
@@ -393,12 +689,13 @@ impl Playback {
             device_id: Some(target),
         } = command.op
         {
-            if !inner.connected.contains_key(&target) {
-                return Err(Stale);
+            if !inner.connected.contains_key(&target) || !inner.clocked.session.may_sound(target) {
+                return Err(Refused::Stale);
             }
         }
 
-        self.apply(&mut inner, command.op, command.queue_version, device.id)?;
+        let who = Some((device.user_id, device.user.as_str()));
+        self.apply(&mut inner, command.op, command.queue_version, device.id, who)?;
         self.publish(&mut inner);
         Ok(())
     }
@@ -409,8 +706,8 @@ impl Playback {
         inner
             .connected
             .entry(device.id)
-            .or_insert_with(|| (device.name.clone(), 0))
-            .1 += 1;
+            .or_insert_with(|| Following { name: device.name.clone(), user: (device.user_id, device.user.clone()), streams: 0 })
+            .streams += 1;
         self.publish(&mut inner);
 
         let mut receiver = self.published.subscribe();
@@ -427,9 +724,9 @@ impl Playback {
 
     fn disconnect(self: &Arc<Self>, device_id: i64) {
         let mut inner = self.inner.lock().unwrap();
-        if let Some((_, count)) = inner.connected.get_mut(&device_id) {
-            *count -= 1;
-            if *count == 0 {
+        if let Some(following) = inner.connected.get_mut(&device_id) {
+            following.streams -= 1;
+            if following.streams == 0 {
                 inner.connected.remove(&device_id);
             }
         }
@@ -454,7 +751,7 @@ impl Playback {
             return;
         }
         let queue_version = inner.clocked.session.queue_version;
-        let released = self.apply(&mut inner, Op::Output { device_id: None }, queue_version, device_id);
+        let released = self.apply(&mut inner, Op::Output { device_id: None }, queue_version, device_id, None);
         if released.is_ok() {
             self.publish(&mut inner);
         }
@@ -519,9 +816,123 @@ mod tests {
     /// What a stream sends next, read the way the app reads it.
     fn next(receiver: &mut watch::Receiver<Arc<Published>>, sent: &mut Option<u64>, splices: bool) -> Update {
         let published = receiver.borrow_and_update().clone();
-        let update = published.update(1, *sent, splices);
+        let update = published.update(1, May::All, *sent, splices);
         *sent = Some(published.queue_version());
         serde_json::from_str(&update).unwrap()
+    }
+
+    fn person(id: i64, user_id: i64, user: &str) -> Device {
+        Device { user_id, user: user.into(), ..device(id) }
+    }
+
+    const SPEAKER: i64 = 9;
+
+    /// The living room, its speaker and two phones following it.
+    fn room(sessions: &Sessions) -> (Arc<Playback>, Device, Device, Vec<Listening>) {
+        let kept = KeptRoom { room: stelly_core::api::Room { id: 1, name: "Living room".into(), speakers: vec![SPEAKER], people: vec![], home: true }, host: None };
+        let playback = sessions.room(&kept);
+        let (sam, lou) = (person(1, 1, "Sam"), person(2, 2, "Lou"));
+        let speaker = person(SPEAKER, 3, "House");
+        let streams = [&sam, &lou, &speaker].map(|device| playback.connect(device).1).into();
+        (playback, sam, lou, streams)
+    }
+
+    fn send(playback: &Playback, device: &Device, op: Op) -> Result<(), Refused> {
+        let queue_version = playback.snapshot().queue_version;
+        playback.command(device, Command { queue_version, op })
+    }
+
+    fn set() -> Op {
+        let pieces = vec![stelly_core::session::SetPiece { tracks: tracks(0..4), kind: None }];
+        let playing = stelly_core::session::Playing { name: "Friday".into(), ..Default::default() };
+        Op::StartSet { playing, pieces, at: 0, locked: vec![] }
+    }
+
+    #[tokio::test]
+    async fn a_room_is_everyones_and_says_who_added_what() {
+        let sessions = Sessions::default();
+        let (room, sam, lou, _streams) = room(&sessions);
+        send(&room, &sam, Op::Load { tracks: tracks(0..2), index: 0, group: None }).unwrap();
+        send(&room, &lou, Op::Append { tracks: tracks(2..3), group: None }).unwrap();
+        let session = room.snapshot();
+        assert_eq!((session.output, session.playing), (Some(SPEAKER), true));
+        let of = session.room.clone().unwrap();
+        assert_eq!([0, 1, 2].map(|track| of.adder(track).unwrap().to_string()), ["Sam", "Sam", "Lou"]);
+        assert_eq!((of.host, room.acts_for(), room.with()), (Some(1), 1, vec!["Lou".to_string(), "Sam".into()]));
+        // What Stelly adds is on behalf of who started the list.
+        assert!(room.carry(tracks(5..6), stelly_core::session::GroupKind::Added));
+        assert_eq!(room.snapshot().room.unwrap().adder(5), Some("Sam"));
+        send(&room, &lou, Op::Step { delta: 1 }).unwrap();
+        assert!(sessions.of(1).snapshot().queue.is_empty(), "their own queues are not touched");
+    }
+
+    #[tokio::test]
+    async fn someone_elses_set_takes_requests_and_nothing_else() {
+        let sessions = Sessions::default();
+        let (room, sam, lou, _streams) = room(&sessions);
+        send(&room, &sam, set()).unwrap();
+        assert_eq!((room.may(&lou), room.may(&sam), room.host()), (May::Request, May::All, Some((1, 1))));
+        let guarded = Err(Refused::Guarded("Friday".into()));
+        for op in [Op::Pause, Op::Clear, Op::Step { delta: 1 }, Op::Volume { level: 0.1 }, Op::EndSet, Op::Undo, Op::Load { tracks: tracks(7..8), index: 0, group: None }] {
+            assert_eq!(send(&room, &lou, op.clone()), guarded, "{op:?}");
+        }
+        assert!(room.bring(&lou, Session { queue: tracks(7..8), ..Session::default() }, None).is_err());
+        // The speaker and an admin device run it too.
+        assert_eq!(room.may(&person(SPEAKER, 3, "House")), May::All);
+        assert_eq!(room.may(&Device { scope: Scope::Admin, ..lou.clone() }), May::All);
+        // Lou's request goes in, and only Lou's is Lou's to undo.
+        let version = room.snapshot().queue_version;
+        let place = |id| Op::Place { track: tracks(id..id + 1).remove(0), at: 2, replace: false };
+        room.request(&lou, place(8), "request 8".into(), version).unwrap();
+        assert!(room.snapshot().holds(8));
+        assert_eq!(room.snapshot().undo_top.as_deref(), Some("request 8 (Lou)"));
+        send(&room, &lou, Op::Undo).unwrap();
+        assert!(!room.snapshot().holds(8));
+        assert_eq!(send(&room, &lou, Op::Undo), guarded);
+        // Paused, it is still Sam's; ended, anyone's.
+        send(&room, &sam, Op::Pause).unwrap();
+        assert_eq!(room.may(&lou), May::Request);
+        room.inner.lock().unwrap().paused = Instant::now().checked_sub(GUARDED);
+        assert_eq!(room.may(&lou), May::All, "left paused for an hour");
+        send(&room, &sam, Op::Play).unwrap();
+        assert_eq!(room.may(&lou), May::Request);
+        send(&room, &sam, Op::EndSet).unwrap();
+        send(&room, &lou, Op::Clear).unwrap();
+    }
+
+    #[tokio::test]
+    async fn music_brought_to_a_room_goes_on_there_and_stays_in_ones_queue() {
+        let sessions = Sessions::default();
+        let (room, sam, _, _streams) = room(&sessions);
+        let own = sessions.of(1);
+        send(&own, &sam, Op::Load { tracks: tracks(0..3), index: 1, group: None }).unwrap();
+        send(&own, &sam, Op::Seek { position: 42.0 }).unwrap();
+        room.bring(&sam, own.snapshot(), None).unwrap();
+        own.hush();
+        let (there, here) = (room.snapshot(), own.snapshot());
+        assert_eq!((there.index, there.playing, there.output), (1, true, Some(SPEAKER)));
+        assert!((there.position - 42.0).abs() < 1.0);
+        assert_eq!(there.room.unwrap().adder(2), Some("Sam"));
+        assert_eq!((here.queue.len(), here.index, here.playing, here.output, here.room), (3, 1, false, None, None));
+        // And back: the room's name does not come along.
+        own.bring(&sam, room.snapshot(), Some(sam.id)).unwrap();
+        let back = own.snapshot();
+        assert_eq!((back.output, back.playing, back.room), (Some(sam.id), true, None));
+    }
+
+    #[tokio::test]
+    async fn a_room_whose_speaker_changes_falls_silent_and_keeps_its_queue() {
+        let sessions = Sessions::default();
+        let (room, sam, _, _streams) = room(&sessions);
+        send(&room, &sam, Op::Load { tracks: tracks(0..3), index: 0, group: None }).unwrap();
+        let kept = KeptRoom { room: stelly_core::api::Room { id: 1, name: "Salon".into(), speakers: vec![10], ..Default::default() }, host: None };
+        assert!(Arc::ptr_eq(&sessions.room(&kept), &room));
+        let session = room.snapshot();
+        assert_eq!((session.output, session.playing, session.queue.len()), (None, false, 3));
+        assert_eq!((session.room.unwrap().name.as_str(), room.is_ready()), ("Salon", false));
+        // A server started again in the middle of a set knows whose it was.
+        let again = Sessions::default().room(&KeptRoom { host: Some(1), ..kept });
+        assert_eq!(again.acts_for(), 1);
     }
 
     #[tokio::test]
@@ -633,8 +1044,8 @@ mod tests {
             if same_queue {
                 session.queue = Vec::new();
             }
-            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, session }).unwrap();
-            assert_eq!(published.update(1, sent, false), old);
+            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, session }).unwrap();
+            assert_eq!(published.update(1, May::All, sent, false), old);
             sent = Some(published.queue_version());
         }
     }
@@ -649,7 +1060,7 @@ mod tests {
         let undo = Undo { label: "drop three".into(), ops: back, expect: vec![(3, 4)] };
         command(&playback, Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo });
         let published = receiver.borrow_and_update().clone();
-        let json: serde_json::Value = serde_json::from_str(&published.update(1, None, true)).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&published.update(1, May::All, None, true)).unwrap();
         let session = &json["session"];
         assert!(session.get("undo").is_none(), "the entries stay on the server");
         assert_eq!((session["undo_top"].as_str(), session["undo_len"].as_u64()), (Some("drop three"), Some(1)));

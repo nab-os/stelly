@@ -13,7 +13,7 @@
 use crate::api::{MixCue, MixWay, Recipe};
 use crate::catalogue::{RemoteAlbum, RemoteTrack, TrackIdentity};
 use crate::mix_edit::first_change;
-use crate::mixing::{CutWhy, UNKNOWN_LENGTH};
+use crate::mixing::{CutWhy, OK_FROM, UNKNOWN_LENGTH};
 use crate::sets::{Curve, SetDoc, Slot};
 use serde::{Deserialize, Serialize};
 use std::collections::HashSet;
@@ -175,6 +175,55 @@ pub struct Session {
     /// older than it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<Playing>,
+    /// The room this is the session of; none for a person's own. After the
+    /// queue, as it holds text. Absent from servers older than rooms.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room: Option<InRoom>,
+}
+
+/// What a room's session says of the room. The server's own.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct InRoom {
+    pub id: i64,
+    pub name: String,
+    /// The devices that make its sound, connected or not. No other ever is
+    /// its output.
+    pub speakers: Vec<i64>,
+    /// Who started the list or the set playing, by user id: what Stelly adds
+    /// is on their behalf, and while a set plays it is theirs to run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<i64>,
+    /// Who put each track in, by track and user id: the queue's and the
+    /// crate's. A track nobody is known to have added is not here.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub added: Vec<(i64, i64)>,
+    /// The names of the people in `host` and `added`.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub people: Vec<(i64, String)>,
+}
+
+impl InRoom {
+    pub fn name_of(&self, user: i64) -> Option<&str> {
+        self.people.iter().find(|(id, _)| *id == user).map(|(_, name)| name.as_str())
+    }
+
+    /// Who put `track` in.
+    pub fn adder(&self, track: i64) -> Option<&str> {
+        let (_, user) = self.added.iter().find(|(id, _)| *id == track)?;
+        self.name_of(*user)
+    }
+}
+
+/// What a device may do with the session it follows.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum May {
+    /// Everything: always, with one's own.
+    #[default]
+    All,
+    /// Request tracks, while someone else's set plays in a room.
+    Request,
 }
 
 /// A saved set as started in Live: which one, its slot and curve, and the
@@ -903,6 +952,13 @@ pub enum Op {
 }
 
 impl Op {
+    /// Whether a device that may do `may` may send it: a request is asked of
+    /// the server, not sent as an op, and an undo it looks at further, as
+    /// only one's own request may be undone.
+    pub fn within(&self, may: May) -> bool {
+        may == May::All || matches!(self, Op::Undo)
+    }
+
     /// Whether the op names a row by index, and so only means what it meant
     /// against the queue it was made from.
     fn addresses_rows(&self) -> bool {
@@ -1013,7 +1069,15 @@ pub struct Update {
     /// from servers older than it, and from updates to apps that did not ask.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub splice: Option<Splice>,
+    /// What this stream's device may do. Absent from servers older than
+    /// rooms, where that is everything.
+    #[serde(default, skip_serializing_if = "is_all")]
+    pub may: May,
     pub session: Session,
+}
+
+fn is_all(may: &May) -> bool {
+    *may == May::All
 }
 
 /// A queue as a change to an earlier one: `removed` entries at `at` replaced
@@ -1313,13 +1377,13 @@ impl Session {
             }
             Op::Play => {
                 if !self.queue.is_empty() {
-                    self.playing = true;
                     if self.output.is_none() {
                         // Nothing was sounding anywhere, so this device starts
                         // where the session left off.
-                        self.output = Some(from);
+                        self.output = self.claimant(from);
                         self.cue += 1;
                     }
+                    self.playing = self.output.is_some();
                 }
             }
             Op::Pause => self.playing = false,
@@ -1341,7 +1405,7 @@ impl Session {
                 // Unless another device took the sound meanwhile, or the
                 // track is no longer queued.
                 let free = self.output.is_none_or(|output| output == from);
-                if let Some(at) = self.nearest(track, index).filter(|_| free) {
+                if let Some(at) = self.nearest(track, index).filter(|_| free && self.may_sound(from)) {
                     self.output = Some(from);
                     self.index = at;
                     self.position = position.max(0.0);
@@ -1350,7 +1414,7 @@ impl Session {
             }
             Op::Restore { session, over } => {
                 let free = self.output.is_none_or(|output| output == from);
-                if (self.is_fresh() || (over && free)) && !session.queue.is_empty() {
+                if (self.is_fresh() || (over && free)) && !session.queue.is_empty() && self.may_sound(from) {
                     let queue_version = self.queue_version.max(session.queue_version) + 1;
                     *self = Session {
                         version: self.version,
@@ -1361,12 +1425,20 @@ impl Session {
                         undo: Vec::new(),
                         undo_top: None,
                         undo_len: 0,
+                        // The room as it is now, but who added what, which
+                        // only the copy knows.
+                        room: self.room.take().map(|room| match session.room {
+                            Some(ref copy) if copy.id == room.id => {
+                                InRoom { host: copy.host.or(room.host), added: copy.added.clone(), people: copy.people.clone(), ..room }
+                            }
+                            _ => room,
+                        }),
                         ..*session
                     };
                 }
             }
             Op::Output { device_id } => {
-                if device_id != self.output {
+                if device_id != self.output && device_id.is_none_or(|id| self.may_sound(id)) {
                     self.output = device_id;
                     // The new output has a level of its own, and says so.
                     self.volume = None;
@@ -2326,11 +2398,37 @@ impl Session {
         }
         self.index = index;
         self.position = 0.0;
-        self.playing = true;
         self.cue += 1;
         if self.output.is_none() {
-            self.output = Some(from);
+            self.output = self.claimant(from);
         }
+        self.playing = self.output.is_some();
+    }
+
+    /// Whether anything is left to play: a queue there is, not one that
+    /// stopped at its end.
+    pub fn is_busy(&self) -> bool {
+        let at_end = || {
+            let length = self.length(self.index).unwrap_or(f64::INFINITY);
+            self.index + 1 >= self.queue.len() && self.position >= length - 5.0
+        };
+        !self.queue.is_empty() && (self.playing || !at_end())
+    }
+
+    /// Whether device `id` may make this session's sound: in a room, only
+    /// its speakers.
+    pub fn may_sound(&self, id: i64) -> bool {
+        self.room.as_ref().is_none_or(|room| room.speakers.contains(&id))
+    }
+
+    /// The device that takes the sound when `from` presses play and nothing
+    /// has it: `from` itself, or in a room one of its speakers that is
+    /// connected, if any is.
+    pub fn claimant(&self, from: i64) -> Option<i64> {
+        if self.may_sound(from) {
+            return Some(from);
+        }
+        self.devices.iter().map(|device| device.device_id).find(|&id| self.may_sound(id))
     }
 
     fn stop(&mut self) {
@@ -2480,6 +2578,36 @@ impl Clocked {
         session.position = self.position();
         session
     }
+}
+
+/// Where a request goes: of `fits`, each candidate row with how well the
+/// track would mix in there, the best after the lock row, and whether it
+/// mixes there, its score at least `OK_FROM`; when none does, the row after
+/// the lock row, cut in.
+pub fn request_spot(session: &Session, position: f64, fits: &[(usize, f64)]) -> (usize, bool) {
+    let lock_row = session.lock_row(position);
+    let mut best: Option<(usize, f64)> = None;
+    for &(row, score) in fits.iter().filter(|(row, _)| *row > lock_row) {
+        if best.is_none_or(|(_, best)| score > best) {
+            best = Some((row, score));
+        }
+    }
+    match best {
+        Some((row, score)) if score >= OK_FROM => (row, true),
+        _ => ((lock_row + 1).min(session.queue.len()), false),
+    }
+}
+
+/// The rows a request may go in at, before each: those of the gaps after
+/// the lock row that start within `STEER_AHEAD` seconds, the queue's end
+/// included, measured as the keepers measure their window, see
+/// `Session::row_starts`.
+pub fn request_rows(session: &Session, position: f64) -> Vec<usize> {
+    let starts = session.row_starts(position);
+    let lock_row = session.lock_row(position);
+    (lock_row + 1..=session.queue.len())
+        .take_while(|row| starts.get(row - session.index).is_some_and(|start| *start <= STEER_AHEAD))
+        .collect()
 }
 
 #[cfg(test)]
@@ -2692,6 +2820,63 @@ mod tests {
         assert_eq!(session.output, Some(PHONE));
         assert_eq!(session.position, 30.0);
         assert!(session.cue > cue);
+    }
+
+    const SPEAKER: i64 = 90;
+
+    /// A room's session, `connected` following it.
+    fn room(connected: &[i64]) -> Session {
+        Session {
+            room: Some(InRoom { id: 1, name: "Living room".into(), speakers: vec![SPEAKER], ..InRoom::default() }),
+            devices: connected.iter().map(|&device_id| Output { device_id, name: String::new() }).collect(),
+            ..Session::default()
+        }
+    }
+
+    #[test]
+    fn in_a_room_a_phone_never_takes_the_sound() {
+        let mut session = room(&[PHONE, SPEAKER]);
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None });
+        assert_eq!((session.output, session.playing), (Some(SPEAKER), true));
+        apply(&mut session, Op::Output { device_id: Some(PHONE) });
+        assert_eq!(session.output, Some(SPEAKER));
+        apply(&mut session, Op::Output { device_id: None });
+        apply(&mut session, Op::Play);
+        assert_eq!((session.output, session.playing), (Some(SPEAKER), true));
+    }
+
+    #[test]
+    fn a_room_with_no_speaker_connected_does_not_play() {
+        let mut session = room(&[PHONE]);
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 1, group: None });
+        assert_eq!((session.output, session.playing, session.index), (None, false, 1));
+        apply(&mut session, Op::Play);
+        assert_eq!((session.output, session.playing), (None, false));
+    }
+
+    #[test]
+    fn a_room_taken_back_from_its_speakers_copy_stays_the_room() {
+        let mut copy = room(&[SPEAKER]);
+        apply(&mut copy, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None });
+        let kept = copy.room.as_mut().unwrap();
+        (kept.name, kept.host, kept.added) = ("Old name".into(), Some(5), vec![(1, 5)]);
+        let mut session = room(&[SPEAKER]);
+        let restore = Op::Restore { session: Box::new(copy), over: false };
+        session.apply(restore.clone(), 0, PHONE).unwrap();
+        assert!(session.queue.is_empty(), "only a speaker's copy counts");
+        session.apply(restore, 0, SPEAKER).unwrap();
+        let after = session.room.unwrap();
+        assert_eq!((after.name.as_str(), after.host, after.added), ("Living room", Some(5), vec![(1, 5)]));
+    }
+
+    #[test]
+    fn who_may_only_request_sends_nothing_else() {
+        assert!(Op::Undo.within(May::Request));
+        for op in [Op::Play, Op::Pause, Op::Clear, Op::EndSet, Op::Volume { level: 0.1 }, Op::Step { delta: 1 }, Op::Place { track: track(1), at: 1, replace: false }] {
+            assert!(!op.within(May::Request) && op.within(May::All), "{op:?}");
+        }
+        let old: Update = serde_json::from_str(&format!(r#"{{"you":1,"same_queue":false,"session":{}}}"#, serde_json::to_string(&Session::default()).unwrap())).unwrap();
+        assert_eq!((old.may, old.session.room), (May::All, None));
     }
 
     #[test]

@@ -27,10 +27,10 @@ use super::{icons, Cover};
 use crate::api::SpaceSort;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Command, Gap, Op, Playing, Session, Steer, STEER_AHEAD};
+use crate::session::{request_spot, Command, Gap, Op, Playing, Session, Steer};
 use dioxus::prelude::*;
 use super::mix_next::level_words;
-use stelly_core::mixing::{level, level_why, Level, OK_FROM};
+use stelly_core::mixing::{level, level_why, Level};
 
 /// How many transitions *Coming up* shows.
 const COMING: usize = 3;
@@ -183,36 +183,6 @@ pub fn lit(auto: bool, steer: Option<Steer>) -> Vec<(&'static str, Op)> {
     let auto = auto.then_some(("Auto", Op::Auto { on: false }));
     let steer = steer.map(|steer| (steer_name(steer), Op::Steer { steer: None }));
     auto.into_iter().chain(steer).collect()
-}
-
-/// Where a request goes: of `fits`, each candidate row with how well the
-/// track would mix in there, the best after the lock row, and whether it
-/// mixes there, its score at least `OK_FROM`; when none does, the row after
-/// the lock row, cut in.
-pub fn request_spot(session: &Session, position: f64, fits: &[(usize, f64)]) -> (usize, bool) {
-    let lock_row = session.lock_row(position);
-    let mut best: Option<(usize, f64)> = None;
-    for &(row, score) in fits.iter().filter(|(row, _)| *row > lock_row) {
-        if best.is_none_or(|(_, best)| score > best) {
-            best = Some((row, score));
-        }
-    }
-    match best {
-        Some((row, score)) if score >= OK_FROM => (row, true),
-        _ => ((lock_row + 1).min(session.queue.len()), false),
-    }
-}
-
-/// The rows a request may go in at, before each: those of the gaps after
-/// the lock row that start within `STEER_AHEAD` seconds, the queue's end
-/// included, measured as the keepers measure their window, see
-/// `Session::row_starts`.
-pub fn request_rows(session: &Session, position: f64) -> Vec<usize> {
-    let starts = session.row_starts(position);
-    let lock_row = session.lock_row(position);
-    (lock_row + 1..=session.queue.len())
-        .take_while(|row| starts.get(row - session.index).is_some_and(|start| *start <= STEER_AHEAD))
-        .collect()
 }
 
 /// The place to send for a request of `track`, weighed by `fits` on
