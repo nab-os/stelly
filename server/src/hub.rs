@@ -357,6 +357,20 @@ impl Hub {
             .collect())
     }
 
+    /// All of one person's likes, by id.
+    pub async fn favourite_ids(&self, user_id: i64) -> Result<stelly_core::api::LikedIds> {
+        self.db
+            .read(move |conn| {
+                let numbers = |ids: Vec<String>| ids.iter().filter_map(|id| id.parse().ok()).collect();
+                Ok(stelly_core::api::LikedIds {
+                    tracks: numbers(likes::known_as(conn, user_id, "track")?),
+                    albums: likes::known_as(conn, user_id, "album")?,
+                    artists: numbers(likes::known_as(conn, user_id, "artist")?),
+                })
+            })
+            .await
+    }
+
     pub async fn favourite_albums(&self, user_id: i64, cap: usize) -> Result<Vec<RemoteAlbum>> {
         Ok(self
             .db

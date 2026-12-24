@@ -52,6 +52,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/search", get(search))
         .route("/api/capabilities", get(capabilities))
         .route("/api/providers", get(providers))
+        .route("/api/favourites/ids", get(favourite_ids))
         .route("/api/favourites/tracks", get(favourite_tracks))
         .route("/api/favourites/albums", get(favourite_albums))
         .route("/api/favourites/artists", get(favourite_artists))
@@ -265,6 +266,10 @@ async fn timed<T: serde::Serialize>(
         eprintln!("{what} took {:.1}s: {took}", started.elapsed().as_secs_f64());
     }
     Ok(([(header::HeaderName::from_static("server-timing"), took)], Json(answer?)).into_response())
+}
+
+async fn favourite_ids(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<stelly_core::api::LikedIds> {
+    Ok(Json(state.hub.favourite_ids(device.user_id).await?))
 }
 
 /// The asking device's user's likes, nobody else's.

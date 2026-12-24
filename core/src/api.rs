@@ -371,6 +371,15 @@ pub fn is_binary_map_meta(bytes: &[u8]) -> bool {
     bytes.starts_with(&MAP_META_MAGIC)
 }
 
+/// Everything one person likes, by id, for the hearts: the lists of likes
+/// stop at a cap.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct LikedIds {
+    pub tracks: Vec<i64>,
+    pub albums: Vec<String>,
+    pub artists: Vec<i64>,
+}
+
 /// What the map can light up for one listener: the space's tracks they
 /// like, or that are off an album they like, and those that have played for
 /// them. Track ids, in no order.
