@@ -31,6 +31,7 @@ mod now_playing;
 pub(crate) mod pace;
 pub mod pipeline;
 pub mod prep;
+pub mod place;
 pub mod player;
 pub mod prefs;
 pub mod queue;

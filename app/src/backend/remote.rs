@@ -356,20 +356,60 @@ impl Remote {
 
     // --------------------------------------------------------------- session
 
-    pub async fn session(&self) -> Result<Session> {
-        self.get("/api/session").await
+    /// The session of `room`, or of this device's own place.
+    pub async fn session(&self, room: Option<i64>) -> Result<Session> {
+        self.get(&in_room("/api/session", room)).await
     }
 
-    /// Send one change to the shared session.
+    /// The rooms this device may play in from where it is; none from a
+    /// server older than rooms.
+    pub async fn rooms(&self) -> Result<Vec<crate::api::RoomNow>> {
+        match self.get("/api/rooms").await {
+            Err(err) if err.downcast_ref::<NoRoute>().is_some() => Ok(Vec::new()),
+            rooms => rooms,
+        }
+    }
+
+    /// Make a room, or with `id` change it.
+    pub async fn keep_room(&self, id: Option<i64>, edit: &crate::api::RoomEdit) -> Result<crate::api::Room> {
+        self.post(&id.map_or("/api/rooms".to_string(), |id| format!("/api/rooms/{id}")), edit).await
+    }
+
+    pub async fn remove_room(&self, id: i64) -> Result<()> {
+        let path = format!("/api/rooms/{id}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
+    }
+
+    /// Move one's own music to the room, over what is queued there only if
+    /// `over`.
+    pub async fn bring_to_room(&self, id: i64, over: bool) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/api/rooms/{id}/bring"), &serde_json::json!({ "over": over })).await?;
+        Ok(())
+    }
+
+    /// Move the room's music to one's own queue, on this device.
+    pub async fn take_from_room(&self, id: i64) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/api/rooms/{id}/take"), &serde_json::json!({})).await?;
+        Ok(())
+    }
+
+    /// Ask for a track where someone else runs what plays.
+    pub async fn request_track(&self, room: Option<i64>, track: &RemoteTrack) -> Result<crate::api::Requested> {
+        self.post(&in_room("/api/session/request", room), &serde_json::json!({ "track": track })).await
+    }
+
+    /// Send one change to the shared session, `room`'s or this device's own
+    /// place's.
     ///
     /// Commands go out one at a time, so one that hangs holds up every play
     /// and skip behind it: hence a short timeout, and the caller catching up
     /// once it runs out.
-    pub async fn session_command(&self, command: &Command) -> Result<Sent> {
+    pub async fn session_command(&self, room: Option<i64>, command: &Command) -> Result<Sent> {
         let started = crate::timings::clock();
         let send = || {
             self.http
-                .post(self.url("/api/session"))
+                .post(self.url(&in_room("/api/session", room)))
                 .bearer_auth(&self.token)
                 .json(command)
                 .timeout(SESSION_TIMEOUT)
@@ -395,12 +435,15 @@ impl Remote {
     /// Reconnects on its own when the stream drops, saying so with `Lost`.
     /// Sends `Unsupported` and stops when the server is older than the
     /// session, and the app then plays on its own as it used to.
-    pub fn follow_session(&self) -> tokio::sync::mpsc::UnboundedReceiver<SessionFeed> {
+    pub fn follow_session(&self, room: Option<i64>) -> tokio::sync::mpsc::UnboundedReceiver<SessionFeed> {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let http = self.http.clone();
         // Splices of the queue rather than all of it on every change. A
         // server from before them ignores the parameter and sends it whole.
-        let url = self.url("/api/session/events?splices=true");
+        let mut url = self.url("/api/session/events?splices=true");
+        if let Some(room) = room {
+            url.push_str(&format!("&room={room}"));
+        }
         let token = self.token.clone();
 
         tokio::spawn(async move {
@@ -420,6 +463,10 @@ impl Remote {
                     finished = read_session(&http, &url, &token, &sender) => match finished {
                         Followed::Unsupported => {
                             let _ = sender.send(SessionFeed::Unsupported);
+                            return;
+                        }
+                        Followed::Refused(why) => {
+                            let _ = sender.send(SessionFeed::Refused(why));
                             return;
                         }
                         Followed::Dropped { heard } => heard,
@@ -1104,9 +1151,21 @@ pub enum SessionFeed {
     Lost,
     /// The server has no session to follow.
     Unsupported,
+    /// The room is not this device's to follow, or no longer: why.
+    Refused(String),
 }
 
+/// `path`, about `room` when there is one.
+fn in_room(path: &str, room: Option<i64>) -> String {
+    room.map_or(path.to_string(), |room| format!("{path}?room={room}"))
+}
+
+/// The code the server refuses a room with.
+const NO_ROOM: &str = "no-room";
+
 enum Followed {
+    /// The room was refused, for good: why.
+    Refused(String),
     /// Whether the server was heard from first: a connection that worked
     /// and then dropped, rather than one that never opened.
     Dropped { heard: bool },
@@ -1164,6 +1223,13 @@ async fn read_session(
     };
     if response.status() == reqwest::StatusCode::NOT_FOUND {
         return Followed::Unsupported;
+    }
+    if response.status() == reqwest::StatusCode::FORBIDDEN {
+        let refusal = response.json::<ApiError>().await.ok();
+        if let Some(refusal) = refusal.filter(|refusal| refusal.code.as_deref() == Some(NO_ROOM)) {
+            return Followed::Refused(refusal.message);
+        }
+        return Followed::Dropped { heard: false };
     }
     if !response.status().is_success() {
         eprintln!("session stream refused: {}", response.status());

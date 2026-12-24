@@ -27,10 +27,10 @@ use super::{icons, Cover};
 use crate::api::SpaceSort;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Command, Gap, Op, Playing, Session, Steer, STEER_AHEAD};
+use crate::session::{request_spot, Command, Gap, Op, Playing, Session, Steer};
 use dioxus::prelude::*;
 use super::mix_next::level_words;
-use stelly_core::mixing::{level, level_why, Level, OK_FROM};
+use stelly_core::mixing::{level, level_why, Level};
 
 /// How many transitions *Coming up* shows.
 const COMING: usize = 3;
@@ -185,36 +185,6 @@ pub fn lit(auto: bool, steer: Option<Steer>) -> Vec<(&'static str, Op)> {
     auto.into_iter().chain(steer).collect()
 }
 
-/// Where a request goes: of `fits`, each candidate row with how well the
-/// track would mix in there, the best after the lock row, and whether it
-/// mixes there, its score at least `OK_FROM`; when none does, the row after
-/// the lock row, cut in.
-pub fn request_spot(session: &Session, position: f64, fits: &[(usize, f64)]) -> (usize, bool) {
-    let lock_row = session.lock_row(position);
-    let mut best: Option<(usize, f64)> = None;
-    for &(row, score) in fits.iter().filter(|(row, _)| *row > lock_row) {
-        if best.is_none_or(|(_, best)| score > best) {
-            best = Some((row, score));
-        }
-    }
-    match best {
-        Some((row, score)) if score >= OK_FROM => (row, true),
-        _ => ((lock_row + 1).min(session.queue.len()), false),
-    }
-}
-
-/// The rows a request may go in at, before each: those of the gaps after
-/// the lock row that start within `STEER_AHEAD` seconds, the queue's end
-/// included, measured as the keepers measure their window, see
-/// `Session::row_starts`.
-pub fn request_rows(session: &Session, position: f64) -> Vec<usize> {
-    let starts = session.row_starts(position);
-    let lock_row = session.lock_row(position);
-    (lock_row + 1..=session.queue.len())
-        .take_while(|row| starts.get(row - session.index).is_some_and(|start| *start <= STEER_AHEAD))
-        .collect()
-}
-
 /// The place to send for a request of `track`, weighed by `fits` on
 /// `scored`, the session as the gaps were asked of, and whether it mixes
 /// there. Stamped with that session's queue version, so that a queue
@@ -300,6 +270,7 @@ pub fn Live() -> Element {
                     NextDeck { key: "{track.id}", track }
                 }
             }
+            AskedFor {}
             if unmixed {
                 div { class: "live-unmixed",
                     p { class: "muted", "Nothing mixes this queue yet: it plays each track whole, then the next." }
@@ -619,6 +590,71 @@ fn ComingUpList() -> Element {
     }
 }
 
+/// In a room, the tracks asked for and set aside, as the queue is not mixed:
+/// whoever runs it puts each in, or not. Everyone sees that they are there.
+#[component]
+fn AskedFor() -> Element {
+    let player = use_context::<Player>();
+    let mut said = use_signal(|| None::<Result<String, String>>);
+    let mut asking = use_signal(|| None::<i64>);
+    let Some(room) = player.room.read().clone() else {
+        return rsx! {};
+    };
+    let asked = player.crate_tracks.read().clone();
+    let runs = *player.may.read() == crate::session::May::All;
+    rsx! {
+        if !asked.is_empty() {
+            section { class: "live-coming live-asked",
+                span { class: "card-label", "requests" }
+                ul {
+                    for track in asked {
+                        li { key: "{track.id}", class: "live-asked-line",
+                            Cover { url: track.image.clone(), class: "thumb" }
+                            div { class: "live-asked-text",
+                                span { class: "title ellipsis", "{track.title}" }
+                                span { class: "muted ellipsis",
+                                    "{track.artist}"
+                                    if let Some(who) = room.adder(track.id) { " · asked by {who}" }
+                                }
+                            }
+                            if runs {
+                                button {
+                                    class: "live-btn",
+                                    disabled: asking().is_some(),
+                                    onclick: {
+                                        let track = track.clone();
+                                        move |_| {
+                                            let track = track.clone();
+                                            asking.set(Some(track.id));
+                                            spawn(async move {
+                                                let now = local_seconds().await;
+                                                said.set(Some(request(player, track, now).await));
+                                                asking.set(None);
+                                            });
+                                        }
+                                    },
+                                    if asking() == Some(track.id) { "Finding its place…" } else { "Put it in" }
+                                }
+                                button {
+                                    class: "live-btn",
+                                    title: "take “{track.title}” off the list",
+                                    onclick: move |_| super::player::uncrate(player, track.id),
+                                    "No"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match said() {
+            Some(Ok(words)) => rsx! { p { class: "live-said notice", "{words}" } },
+            Some(Err(err)) => rsx! { p { class: "live-said error", "{err}" } },
+            None => rsx! {},
+        }
+    }
+}
+
 /// Auto, the steer buttons, *mix now*, *request…* and *undo*.
 #[component]
 fn LiveControls() -> Element {
@@ -767,6 +803,7 @@ fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::request_rows;
 
     /// Live offers to start the set open in Prep unless it is the one
     /// started and still playing; an ended one can be started again.

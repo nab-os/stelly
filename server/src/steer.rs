@@ -25,6 +25,7 @@
 //! back, and steering it out again would make the undo for nothing.
 
 use crate::playback::Playback;
+use std::sync::Arc;
 use crate::AppState;
 use std::collections::HashSet;
 use std::future::Future;
@@ -45,12 +46,12 @@ pub(crate) trait SteerHands: Sync {
 /// The server's own hands, for one listener.
 struct Server {
     state: AppState,
-    user_id: i64,
+    playback: Arc<Playback>,
 }
 
 impl SteerHands for Server {
     async fn walk(&self, recipe: Recipe, count: usize, exclude: Vec<i64>) -> Vec<RemoteTrack> {
-        let (state, user_id) = (&self.state, self.user_id);
+        let (state, user_id) = (&self.state, self.playback.acts_for());
         // The walk starts on its seed, which is queued, so one more.
         let request = GenerateRequest {
             recipe,
@@ -69,15 +70,14 @@ impl SteerHands for Server {
     }
 }
 
-/// Keep steering `user_id`'s queue for as long as a steer is lit, unless a
+/// Keep steering `playback`'s queue for as long as a steer is lit, unless a
 /// keeper already does.
-pub fn keep(state: AppState, user_id: i64) {
-    let playback = state.playback.of(user_id);
+pub fn keep(state: AppState, playback: Arc<Playback>) {
     if !playback.claim_steer() {
         return;
     }
     tokio::spawn(async move {
-        run(&playback, &Server { state, user_id }).await;
+        run(&playback, &Server { state, playback: playback.clone() }).await;
         playback.release_steer();
     });
 }

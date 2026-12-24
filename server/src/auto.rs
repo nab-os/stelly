@@ -32,6 +32,7 @@
 //! between its neighbours is it found among all.
 
 use crate::playback::Playback;
+use std::sync::Arc;
 use crate::AppState;
 use std::collections::HashSet;
 use std::future::Future;
@@ -77,7 +78,7 @@ pub(crate) trait AutoHands: Sync {
 /// The server's own hands, for one listener.
 struct Server {
     state: AppState,
-    user_id: i64,
+    playback: Arc<Playback>,
 }
 
 impl AutoHands for Server {
@@ -87,10 +88,10 @@ impl AutoHands for Server {
                 recipe,
                 count: NEAR_THE_CURVE,
                 penalty: PENALTY,
-                weights: self.state.hub.tuning(self.user_id).await.unwrap_or_default(),
+                weights: self.state.hub.tuning(self.playback.acts_for()).await.unwrap_or_default(),
                 exclude: exclude.clone(),
             };
-            let walked = crate::routes::generate_for(&self.state, self.user_id, request).await;
+            let walked = crate::routes::generate_for(&self.state, self.playback.acts_for(), request).await;
             let only: Vec<i64> = walked.map(|steps| steps.iter().map(|step| step.track.track_id).collect()).unwrap_or_default();
             if !only.is_empty() {
                 if let Some(found) = self.bridged(before, after, exclude.clone(), Some(only)).await {
@@ -145,15 +146,14 @@ impl Server {
     }
 }
 
-/// Keep `user_id`'s queue on Auto for as long as it is, unless a keeper
+/// Keep `playback`'s queue on Auto for as long as it is, unless a keeper
 /// already does.
-pub fn keep(state: AppState, user_id: i64) {
-    let playback = state.playback.of(user_id);
+pub fn keep(state: AppState, playback: Arc<Playback>) {
     if !playback.claim_auto() {
         return;
     }
     tokio::spawn(async move {
-        run(&playback, &Server { state, user_id }).await;
+        run(&playback, &Server { state, playback: playback.clone() }).await;
         playback.release_auto();
     });
 }

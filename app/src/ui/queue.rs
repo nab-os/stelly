@@ -690,6 +690,10 @@ fn SegmentCard(run: Run, tracks: Vec<RemoteTrack>, index: usize, joins: Vec<Opti
                                         {album_link(library, &track, "muted")}
                                     }
                                 }
+                                // In a room, whose it is.
+                                if let Some(who) = player.room.read().as_ref().and_then(|room| room.adder(track.id).map(str::to_string)) {
+                                    span { class: "muted queue-who", "added by {who}" }
+                                }
                             }
                             span { class: "muted duration", "{length}" }
                             if row > index || pinned {
@@ -781,7 +785,7 @@ fn CardHead(
         // What was queued by hand.
         GroupKind::Added => (
             rsx! { span { class: "section-icon", {icons::added()} } },
-            "Added by you".to_string(),
+            player.room.read().as_ref().map_or_else(|| "Added by you".to_string(), |room| super::place::added_words(room, &group.tracks)),
             "queued by hand, a play next or an add to queue".to_string(),
             None,
         ),

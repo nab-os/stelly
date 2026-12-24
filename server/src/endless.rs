@@ -23,6 +23,7 @@
 //! will play; a lit steer leads instead. A mix still goes on mixing first.
 
 use crate::playback::Playback;
+use std::sync::Arc;
 use crate::routes::{generate_for, on_space, plan_set, render_plan};
 use crate::AppState;
 use serde::de::DeserializeOwned;
@@ -68,7 +69,7 @@ pub(crate) trait Hands: Sync {
 /// The server's own hands, for one listener.
 struct Server {
     state: AppState,
-    user_id: i64,
+    playback: Arc<Playback>,
 }
 
 /// One type as another that has the same fields, by their JSON: core's mix
@@ -79,7 +80,7 @@ pub(crate) fn recast<A: Serialize, B: DeserializeOwned>(value: &A) -> Result<B, 
 
 impl Hands for Server {
     async fn generate(&self, request: GenerateRequest) -> Vec<RemoteTrack> {
-        let (state, user_id) = (&self.state, self.user_id);
+        let (state, user_id) = (&self.state, self.playback.acts_for());
         let request = GenerateRequest { weights: state.hub.tuning(user_id).await.unwrap_or_default(), ..request };
         match generate_for(state, user_id, request).await {
             Ok(steps) => steps.iter().map(|step| step.track.as_remote()).collect(),
@@ -107,15 +108,14 @@ impl Hands for Server {
     }
 }
 
-/// Keep `user_id`'s queue going for as long as it is endless, unless a
+/// Keep `playback`'s queue going for as long as it is endless, unless a
 /// keeper already does.
-pub fn keep(state: AppState, user_id: i64) {
-    let playback = state.playback.of(user_id);
+pub fn keep(state: AppState, playback: Arc<Playback>) {
     if !playback.claim_keeper() {
         return;
     }
     tokio::spawn(async move {
-        run(&playback, &Server { state, user_id }).await;
+        run(&playback, &Server { state, playback: playback.clone() }).await;
         playback.release_keeper();
     });
 }

@@ -1223,6 +1223,70 @@ pub struct User {
     pub created_at: String,
 }
 
+/// A room: a queue of its own, played by its speakers and controlled by
+/// several people.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Room {
+    pub id: i64,
+    pub name: String,
+    /// The devices that make its sound.
+    pub speakers: Vec<i64>,
+    /// The people, by user id, who control it from anywhere.
+    pub people: Vec<i64>,
+    /// Whoever is on the same network as a speaker controls it too.
+    pub home: bool,
+}
+
+/// A room as one device sees it now, for the menu that picks where to play.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomNow {
+    #[serde(flatten)]
+    pub room: Room,
+    /// Whether this device may control it, from where it is.
+    pub yours: bool,
+    /// Whether this device is one of its speakers.
+    pub here: bool,
+    /// Whether a speaker is connected.
+    pub ready: bool,
+    pub playing: bool,
+    /// Whether its queue holds anything still to play, paused or not.
+    pub busy: bool,
+    /// The set playing that is someone else's to run, by name.
+    pub guarded: Option<String>,
+    /// Who started what plays.
+    pub host: Option<String>,
+    pub title: Option<String>,
+    pub artist: Option<String>,
+    /// The names of the people following it, its speakers aside.
+    pub with: Vec<String>,
+}
+
+/// What asking for a track came to, see `POST /api/session/request`: the
+/// row it went in at, and whether it mixes there; no row when it was set
+/// aside for whoever runs the set, as the queue is not mixed.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Requested {
+    pub at: Option<usize>,
+    pub mixes: bool,
+}
+
+/// What makes or changes a room; what is left out stays as it is.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct RoomEdit {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub speakers: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub people: Option<Vec<i64>>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub home: Option<bool>,
+}
+
 /// The one time a token is ever transmitted.
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PairingGrant {

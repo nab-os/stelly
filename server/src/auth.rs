@@ -10,13 +10,13 @@
 //! after the server. `play` still needs a token: a stream URL is minted
 //! against the account, so handing those out is sharing it.
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use axum::extract::FromRequestParts;
 use axum::http::request::Parts;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use diesel::sql_types::BigInt;
-use stelly_core::api::{Device, PairingGrant, Scope, User};
+use stelly_core::api::{Device, PairingGrant, Room, RoomEdit, Scope, User};
 use rand::Rng;
 use sha2::{Digest, Sha256};
 use std::collections::HashMap;
@@ -53,6 +53,36 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    rooms (id) {
+        id -> BigInt,
+        name -> Text,
+        home -> Bool,
+        host -> Nullable<BigInt>,
+    }
+}
+
+diesel::table! {
+    room_people (room_id, user_id) {
+        room_id -> BigInt,
+        user_id -> BigInt,
+    }
+}
+
+diesel::table! {
+    room_speakers (device_id) {
+        device_id -> BigInt,
+        room_id -> BigInt,
+    }
+}
+
+diesel::table! {
+    speaker_addresses (device_id) {
+        device_id -> BigInt,
+        address -> Text,
+    }
+}
+
 diesel::joinable!(devices -> users (user_id));
 diesel::allow_tables_to_appear_in_same_query!(devices, users);
 
@@ -74,6 +104,20 @@ pub struct AuthStore {
     verified: Mutex<Verified>,
     /// When each device's `last_seen` was last written, by device id.
     seen: Mutex<HashMap<i64, Instant>>,
+    /// The rooms as last read or changed, which every session request asks.
+    rooms: Mutex<Option<Arc<Vec<KeptRoom>>>>,
+}
+
+/// A room as it is kept.
+#[derive(Clone, Debug, PartialEq)]
+pub struct KeptRoom {
+    pub room: Room,
+    /// Who started the set it last played, for a server started again in the
+    /// middle of one.
+    pub host: Option<i64>,
+    /// Where each speaker was last seen, for a server just started: people at
+    /// home may be back before the speaker is.
+    pub addresses: Vec<(i64, String)>,
 }
 
 /// Devices already found, by token hash.
@@ -157,6 +201,7 @@ impl AuthStore {
             trusted_for: TRUSTED_FOR,
             verified: Mutex::default(),
             seen: Mutex::default(),
+            rooms: Mutex::default(),
         };
         store.ensure_schema()?;
         Ok(store)
@@ -193,7 +238,26 @@ impl AuthStore {
                  created_at TEXT NOT NULL,
                  last_seen  TEXT
              );
-             CREATE INDEX IF NOT EXISTS devices_token ON devices(token_hash);",
+             CREATE INDEX IF NOT EXISTS devices_token ON devices(token_hash);
+             CREATE TABLE IF NOT EXISTS rooms (
+                 id   INTEGER PRIMARY KEY AUTOINCREMENT,
+                 name TEXT NOT NULL UNIQUE,
+                 home BOOLEAN NOT NULL,
+                 host INTEGER
+             );
+             CREATE TABLE IF NOT EXISTS room_people (
+                 room_id INTEGER NOT NULL,
+                 user_id INTEGER NOT NULL,
+                 PRIMARY KEY (room_id, user_id)
+             );
+             CREATE TABLE IF NOT EXISTS room_speakers (
+                 device_id INTEGER PRIMARY KEY,
+                 room_id   INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS speaker_addresses (
+                 device_id INTEGER PRIMARY KEY,
+                 address   TEXT NOT NULL
+             );",
         )?;
         crate::likes::ensure_schema(conn)?;
         crate::tuning::ensure_schema(conn)?;
@@ -330,9 +394,11 @@ impl AuthStore {
                 bail!("“{name}” still has {paired} paired device(s); revoke them first");
             }
             crate::tuning::forget(conn, user.id)?;
+            diesel::delete(room_people::table.filter(room_people::user_id.eq(user.id))).execute(conn)?;
             diesel::delete(users::table.find(user.id)).execute(conn)?;
             Ok(())
         })?;
+        self.rooms.lock().unwrap().take();
         self.forget();
         Ok(())
     }
@@ -475,7 +541,124 @@ impl AuthStore {
         if self.db.write_here(|conn| Ok(target.execute(conn)?))? == 0 {
             bail!("no device with id {device_id}");
         }
+        self.db.write_here(|conn| {
+            diesel::delete(speaker_addresses::table.find(device_id)).execute(conn)?;
+            Ok(diesel::delete(room_speakers::table.find(device_id)).execute(conn)?)
+        })?;
+        self.rooms.lock().unwrap().take();
         self.forget();
+        Ok(())
+    }
+
+    // ------------------------------------------------------------- rooms
+
+    /// Every room, by name.
+    pub fn rooms(&self) -> Result<Arc<Vec<KeptRoom>>> {
+        let mut held = self.rooms.lock().unwrap();
+        if let Some(rooms) = held.as_ref() {
+            return Ok(rooms.clone());
+        }
+        let rooms = Arc::new(self.db.read_here(|conn| {
+            let people: Vec<(i64, i64)> = room_people::table.order(room_people::user_id).load(conn)?;
+            let speakers: Vec<(i64, i64)> = room_speakers::table.order(room_speakers::device_id).load(conn)?;
+            let addresses: Vec<(i64, String)> = speaker_addresses::table.load(conn)?;
+            let rows: Vec<(i64, String, bool, Option<i64>)> = rooms::table.order(rooms::name).load(conn)?;
+            Ok(rows
+                .into_iter()
+                .map(|(id, name, home, host)| KeptRoom {
+                    room: Room {
+                        id,
+                        name,
+                        home,
+                        people: people.iter().filter(|(room, _)| *room == id).map(|(_, user)| *user).collect(),
+                        speakers: speakers.iter().filter(|(_, room)| *room == id).map(|(device, _)| *device).collect(),
+                    },
+                    host,
+                    addresses: addresses.iter().filter(|(device, _)| speakers.contains(&(*device, id))).cloned().collect(),
+                })
+                .collect::<Vec<_>>())
+        })?);
+        *held = Some(rooms.clone());
+        Ok(rooms)
+    }
+
+    /// Make a room, or with `id` change it: what `edit` leaves out stays. A
+    /// device made a speaker leaves the room it was one of.
+    pub fn keep_room(&self, id: Option<i64>, edit: &RoomEdit) -> Result<Room> {
+        let name = edit.name.as_deref().map(str::trim);
+        if name.is_some_and(str::is_empty) || (id.is_none() && name.is_none()) {
+            bail!("a room needs a name");
+        }
+        let id = self.db.write_here(|conn| {
+            conn.transaction(|conn| -> Result<i64> {
+                if let Some(name) = name {
+                    let taken: i64 = rooms::table.filter(rooms::name.eq(name)).filter(rooms::id.ne(id.unwrap_or(-1))).count().get_result(conn)?;
+                    if taken > 0 {
+                        bail!("there is already a room called “{name}”");
+                    }
+                }
+                let id = match id {
+                    Some(id) => id,
+                    None => diesel::insert_into(rooms::table).values((rooms::name.eq(name.unwrap_or_default()), rooms::home.eq(edit.home.unwrap_or(true)))).returning(rooms::id).get_result(conn)?,
+                };
+                if rooms::table.find(id).count().get_result::<i64>(conn)? == 0 {
+                    bail!("no room with id {id}");
+                }
+                if let Some(name) = name {
+                    diesel::update(rooms::table.find(id)).set(rooms::name.eq(name)).execute(conn)?;
+                }
+                if let Some(home) = edit.home {
+                    diesel::update(rooms::table.find(id)).set(rooms::home.eq(home)).execute(conn)?;
+                }
+                if let Some(people) = &edit.people {
+                    diesel::delete(room_people::table.filter(room_people::room_id.eq(id))).execute(conn)?;
+                    for user in people {
+                        diesel::insert_or_ignore_into(room_people::table).values((room_people::room_id.eq(id), room_people::user_id.eq(user))).execute(conn)?;
+                    }
+                }
+                if let Some(speakers) = &edit.speakers {
+                    diesel::delete(room_speakers::table.filter(room_speakers::room_id.eq(id))).execute(conn)?;
+                    for device in speakers {
+                        if devices::table.find(device).count().get_result::<i64>(conn)? == 0 {
+                            bail!("no device with id {device}");
+                        }
+                        diesel::replace_into(room_speakers::table).values((room_speakers::device_id.eq(device), room_speakers::room_id.eq(id))).execute(conn)?;
+                    }
+                }
+                Ok(id)
+            })
+        })?;
+        self.rooms.lock().unwrap().take();
+        self.rooms()?.iter().find(|kept| kept.room.id == id).map(|kept| kept.room.clone()).context("the room just kept is gone")
+    }
+
+    pub fn remove_room(&self, id: i64) -> Result<()> {
+        self.db.write_here(|conn| {
+            conn.transaction(|conn| -> Result<()> {
+                diesel::delete(room_people::table.filter(room_people::room_id.eq(id))).execute(conn)?;
+                diesel::delete(room_speakers::table.filter(room_speakers::room_id.eq(id))).execute(conn)?;
+                if diesel::delete(rooms::table.find(id)).execute(conn)? == 0 {
+                    bail!("no room with id {id}");
+                }
+                Ok(())
+            })
+        })?;
+        self.rooms.lock().unwrap().take();
+        Ok(())
+    }
+
+    /// Note where a speaker is. Only read on a start: what is in memory knows.
+    pub fn set_address(&self, device: i64, address: &str) -> Result<()> {
+        self.db.write_here(|conn| {
+            Ok(diesel::replace_into(speaker_addresses::table).values((speaker_addresses::device_id.eq(device), speaker_addresses::address.eq(address))).execute(conn)?)
+        })?;
+        Ok(())
+    }
+
+    /// Note who started the set room `id` plays.
+    pub fn set_host(&self, id: i64, user: i64) -> Result<()> {
+        self.db.write_here(|conn| Ok(diesel::update(rooms::table.find(id)).set(rooms::host.eq(user)).execute(conn)?))?;
+        self.rooms.lock().unwrap().take();
         Ok(())
     }
 
@@ -589,6 +772,30 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         dir.join("stelly.db")
+    }
+
+    #[test]
+    fn a_room_is_kept_changed_and_removed() {
+        let (path, store, speaker) = paired("rooms");
+        let user = speaker.device.user_id;
+        assert!(store.rooms().unwrap().is_empty());
+        let edit = RoomEdit { name: Some(" Living room ".into()), speakers: Some(vec![speaker.device.id]), people: Some(vec![user]), home: None };
+        let room = store.keep_room(None, &edit).unwrap();
+        assert_eq!((room.name.as_str(), room.home, &room.speakers, &room.people), ("Living room", true, &vec![speaker.device.id], &vec![user]));
+        assert!(store.keep_room(None, &edit).is_err(), "a name is one room's");
+        let kitchen = store.keep_room(None, &RoomEdit { name: Some("Kitchen".into()), speakers: Some(vec![speaker.device.id]), ..RoomEdit::default() }).unwrap();
+        let changed = store.keep_room(Some(room.id), &RoomEdit { home: Some(false), ..RoomEdit::default() }).unwrap();
+        assert_eq!((changed.name.as_str(), changed.home, changed.speakers.len()), ("Living room", false, 0), "the speaker went to the kitchen");
+        store.set_host(kitchen.id, user).unwrap();
+        store.set_address(speaker.device.id, "192.168.1.2").unwrap();
+        let again = AuthStore::new(&path).unwrap();
+        assert_eq!((again.rooms().unwrap()[0].host, &again.rooms().unwrap()[0].addresses), (Some(user), &vec![(speaker.device.id, "192.168.1.2".to_string())]));
+        store.revoke(speaker.device.id, None).unwrap();
+        assert!(store.rooms().unwrap().iter().all(|kept| kept.room.speakers.is_empty()));
+        store.remove_room(kitchen.id).unwrap();
+        assert!(store.remove_room(kitchen.id).is_err());
+        assert!(store.keep_room(Some(kitchen.id), &RoomEdit::default()).is_err());
+        assert_eq!(store.rooms().unwrap().len(), 1);
     }
 
     fn paired(name: &str) -> (PathBuf, Arc<AuthStore>, PairingGrant) {
