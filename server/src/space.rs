@@ -576,6 +576,12 @@ impl SpaceService {
         Some(asks.iter().map(|ask| crate::discover::pick(&nav, person, &close, &styles, ask)).collect())
     }
 
+    /// What would go in a set of `person`'s, see `fitting`.
+    pub fn fitting(&self, person: &crate::discover::Person, mix: &Mix, scale: stelly_mix::transitions::SoundScale, set: &crate::fitting::Wanted, ask: &crate::discover::Ask) -> Option<Vec<crate::discover::Picked>> {
+        let nav = self.loaded()?.engine.navigator(&HashMap::new());
+        Some(crate::fitting::pick(&nav, person, &*self.styles()?, mix, scale, set, ask))
+    }
+
     /// The stations `person` is offered; none while no space is built.
     pub fn stations(&self, person: &crate::discover::Person, asked: &crate::stations::Asked) -> Option<Vec<stelly_core::api::Station>> {
         let nav = self.loaded()?.engine.navigator(&HashMap::new()).without(&person.refused, &[]);

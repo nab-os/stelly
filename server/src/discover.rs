@@ -26,7 +26,7 @@ const APART: usize = 9;
 /// weeks of digging, and still near.
 const DRAWN_FROM: usize = 4_000;
 /// How far a day's draw may lift a track over a nearer one, as similarity.
-const DRAW: f32 = 0.08;
+pub const DRAW: f32 = 0.08;
 /// The most played tracks that count with the likes as what they know best.
 const PLAYED_MOST: usize = 100;
 /// How many of the map's tracks go behind a suggestion, as its sky.
@@ -133,7 +133,7 @@ impl Close {
     }
 }
 
-fn neighbour(track: &TrackMeta, liked: &dyn Fn(i64) -> bool) -> Neighbour {
+pub fn neighbour(track: &TrackMeta, liked: &dyn Fn(i64) -> bool) -> Neighbour {
     Neighbour { id: track.track_id, title: track.title.clone(), at: track.x.zip(track.y), liked: liked(track.track_id) }
 }
 
@@ -158,7 +158,7 @@ pub struct Ask<'a> {
 }
 
 /// A track's place in the day's draw, 0 to 1.
-fn drawn(track: i64, person: i64, day: i64) -> f32 {
+pub fn drawn(track: i64, person: i64, day: i64) -> f32 {
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     (track, person, day).hash(&mut hasher);
     (hasher.finish() >> 40) as f32 / (1u64 << 24) as f32
@@ -235,7 +235,8 @@ pub fn pick(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i6
             let score = |row: usize| middle(row) + said(&catalog.get(row).genre, &wanted);
             (best((0..catalog.len()).filter(|&row| fresh(row) && of(row)).map(|row| (score(row), row)).collect()), false)
         }
-        Source::Other => (Vec::new(), false),
+        // A set's is `fitting`'s.
+        Source::Set { .. } | Source::Other => (Vec::new(), false),
     };
 
     let mut picked = Vec::new();
@@ -343,7 +344,7 @@ fn told(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i64, M
     let mut near = close.near(nav, person, row);
     let why = match source {
         Source::New if person.history.liked_artists.contains(&track.artist_id) => Why::ArtistYouLike { artist: track.artist.clone() },
-        Source::New | Source::Other => Why::Sounds,
+        Source::New | Source::Set { .. } | Source::Other => Why::Sounds,
         Source::Out => Why::Released { on: person.released.iter().find(|(album, _)| *album == track.album_id).map(|(_, on)| on.clone()).unwrap_or_default() },
         Source::Forgotten => Why::Liked { since: person.liked_at.get(&track.track_id).copied() },
         Source::Near { track: seed } | Source::Like { track: seed } => match nav.index_of.get(seed) {
@@ -366,7 +367,7 @@ fn told(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i64, M
 
 /// Some of the map's tracks around a suggestion and those it is near, the
 /// same each time it is asked.
-fn around(places: &[(f32, f32)], picked: &Picked) -> Vec<(f32, f32)> {
+pub fn around(places: &[(f32, f32)], picked: &Picked) -> Vec<(f32, f32)> {
     let named: Vec<(f32, f32)> = picked.track.x.zip(picked.track.y).into_iter().chain(picked.near.iter().filter_map(|near| near.at)).collect();
     if named.is_empty() {
         return Vec::new();
@@ -439,7 +440,7 @@ impl Closes {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use stelly_core::db::Catalog;
     use stelly_core::space::WeightedSpace;
@@ -448,7 +449,7 @@ mod tests {
 
     /// Tracks 1 to `count` a degree apart on a circle, by `artist(id)`, each
     /// on album "a<id>".
-    fn space(count: i64, artist: impl Fn(i64) -> i64) -> Navigator {
+    pub(crate) fn space(count: i64, artist: impl Fn(i64) -> i64) -> Navigator {
         let tracks: Vec<TrackMeta> = (1..=count)
             .map(|id| TrackMeta {
                 track_id: id,

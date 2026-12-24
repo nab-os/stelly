@@ -6,7 +6,8 @@ use super::dig::{may_dig, source_name, used_up};
 use super::player::Player;
 use super::station::{StationTile, Tuner};
 use super::{icons, Cover, Library, View};
-use crate::api::{Discover, Source, Station, TrackMeta};
+use super::working::{AddToWorking, WorkingSet};
+use crate::api::{DigRequest, Discover, Source, Station, TrackMeta};
 use crate::session::GroupKind;
 use crate::backend::{backend, is_no_route};
 use dioxus::core::spawn_forever;
@@ -165,6 +166,7 @@ pub fn DiscoverScreen() -> Element {
                     }
                 }
             }
+            ForSet { here }
         }
     }
 }
@@ -241,6 +243,68 @@ fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
                         }
                     }
                 }
+            }
+        }
+    }
+}
+
+/// How many tracks for the set are shown.
+const FOR_SET: usize = 6;
+
+/// What would go in the set being worked on, each with the track of it that
+/// it mixes with. One added stays, said to be in, until the page is read
+/// again.
+#[component]
+fn ForSet(here: bool) -> Element {
+    let library = use_context::<Library>();
+    let working = use_context::<WorkingSet>();
+    let found = use_resource(move || async move {
+        let set = (*working.id.read())?;
+        let asked = DigRequest { source: Source::Set { set }, count: FOR_SET, before: Vec::new() };
+        Some((set, backend().dig(&asked).await.map_err(|err| super::generate::failure(&err))))
+    });
+    let Some(set) = *working.id.read() else {
+        return rsx! {
+            section {
+                h3 { "For your set" }
+                p { class: "muted", "Work on a set to get tracks that mix with it." }
+                button { class: "for-set-pick", onclick: move |_| library.go(View::Sets), "Pick a set" }
+            }
+        };
+    };
+    let name = working.summary.read().as_ref().map(|set| set.name.clone());
+    let empty = working.holds.read().is_empty();
+    rsx! {
+        section {
+            h3 { match name { Some(name) => format!("For the set “{name}”"), None => "For your set".to_string() } }
+            p { class: "muted", "Of its styles, and each mixes with one of its tracks" }
+            match found.read().as_ref().and_then(|found| found.as_ref()).filter(|(of, _)| *of == set) {
+                None => rsx! { p { class: "muted", "Looking for what mixes…" } },
+                Some((_, Err(message))) => rsx! { p { class: "error", "{message}" } },
+                Some((_, Ok(tracks))) if tracks.is_empty() => rsx! {
+                    p { if empty { "Put a first track in it, and what mixes with it shows here." } else { "Nothing else mixes with it for now." } }
+                },
+                Some((_, Ok(tracks))) => rsx! {
+                    ul { class: "for-set",
+                        for each in tracks.clone() {
+                            li { key: "{each.track.track_id}",
+                                Cover { url: each.track.image.clone(), class: "for-set-cover" }
+                                div { class: "for-set-text",
+                                    span { class: "for-set-title ellipsis", "{each.track.title}" }
+                                    span { class: "muted ellipsis", "{each.track.artist}" }
+                                    span { "{each.words()}" }
+                                }
+                                AddToWorking { track: each.track.track_id, title: each.track.title.clone() }
+                            }
+                        }
+                    }
+                    if here {
+                        button { class: "for-set-pick", onclick: move |_| library.go(View::Dig { source: Source::Set { set } }),
+                            {icons::play()}
+                            "Hear them"
+                        }
+                    }
+                },
             }
         }
     }

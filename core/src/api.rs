@@ -1347,6 +1347,8 @@ pub enum Source {
     Like { track: i64 },
     /// Of these styles, for someone Stelly knows nothing of yet.
     Styles { styles: Vec<crate::styles::Style> },
+    /// What mixes with a track of one of their sets.
+    Set { set: i64 },
     #[serde(other)]
     Other,
 }
@@ -1365,6 +1367,8 @@ pub enum Why {
     /// Close to a track named: the one playing, or the one asked for.
     CloseTo { title: String },
     Style { style: crate::styles::Style },
+    /// It mixes with a track of the set, after it or before it.
+    Mixes { with: String, after: bool, smooth: bool, liked: bool },
     #[serde(other)]
     Other,
 }
@@ -1418,6 +1422,12 @@ impl Suggestion {
             (Why::Released { on }, _) => format!("{} released it on {on}.", self.track.artist),
             (Why::Liked { .. }, _) => "You like it, and have not played it for a month or more.".into(),
             (Why::CloseTo { title }, _) => format!("It sounds close to {title}."),
+            (Why::Mixes { with, after, smooth, liked }, _) => format!(
+                "{} {} “{with}”{}.",
+                if *smooth { "Smooth" } else { "Ok" },
+                if *after { "after" } else { "before" },
+                if *liked { ", and you like it" } else { "" }
+            ),
             (Why::Style { style }, _) => format!("It is {}.", style.label()),
             (Why::Sounds | Why::Other, _) => String::new(),
         }

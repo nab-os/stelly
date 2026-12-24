@@ -3546,6 +3546,17 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
   .tuner input { height: 44px; }
   .station-remove { width: 44px; height: 44px; }
 }
+.for-set { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
+.for-set li { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 64px; padding: 6px 8px; border-radius: 8px; background: var(--row); }
+.for-set-cover { width: 48px; height: 48px; flex: none; border-radius: 4px; }
+.for-set-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
+.for-set-title { font-size: 15px; font-weight: 600; }
+.for-set-pick { display: inline-flex; align-items: center; gap: 8px; align-self: flex-start; min-height: 40px; padding: 0 16px; }
+@media (max-width: 900px) {
+  .for-set { grid-template-columns: minmax(0, 1fr); }
+  .for-set-pick { min-height: 44px; }
+  .for-set .add-working { min-width: 44px; min-height: 44px; }
+}
 .dig-sources { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
 .dig-sources.wrap { flex-wrap: wrap; }
 .dig-sources .chip { flex: none; min-height: 34px; padding: 0 14px; font-size: 13px; }

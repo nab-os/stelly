@@ -13,7 +13,8 @@ use stelly_mix::mix::Mix;
 use crate::auth::PlayAuth;
 use crate::discover::{excerpt, Ask, Person, Picked};
 use crate::stations::{Asked, Made};
-use crate::routes::{on_space, Reply};
+use crate::fitting::set_of;
+use crate::routes::{on_space, wanted_by_set, Reply};
 use crate::{AppState, Failure};
 
 /// The most Dig may ask for at once.
@@ -25,6 +26,12 @@ const UNKNOWN_LENGTH: f64 = 180.0;
 async fn suggest(state: &AppState, user: i64, asks: Vec<(Source, usize, Vec<i64>)>) -> Result<Vec<Vec<Suggestion>>, Failure> {
     let now = crate::likes::now();
     let person = state.hub.person(user, now).await?;
+    if let [(source, count, before)] = asks.as_slice() {
+        if let Some(set) = set_of(source) {
+            let ask = (source.clone(), *count, before.clone());
+            return Ok(vec![for_set(state, person, set, ask, now).await?]);
+        }
+    }
     let picked = on_space(state, move |space| {
         let asks: Vec<Ask> = asks.iter().map(|(source, count, before)| Ask { source, count: *count, before, day: now / 86_400, now }).collect();
         space.suggest(&person, &asks)
@@ -41,6 +48,28 @@ async fn suggest(state: &AppState, user: i64, asks: Vec<(Source, usize, Vec<i64>
             each.push(with_part(state, mix.as_ref(), one).await);
         }
         suggested.push(each);
+    }
+    Ok(suggested)
+}
+
+/// What goes in a set. Not before the mix library is read: nothing else can
+/// say what mixes.
+async fn for_set(state: &AppState, person: Person, set: i64, (source, count, before): (Source, usize, Vec<i64>), now: i64) -> Result<Vec<Suggestion>, Failure> {
+    let wanted = wanted_by_set(state, person.id, set).await?;
+    let service = state.hub.mix().clone();
+    if let Some(why) = service.not_ready() {
+        return Err(Failure::unavailable(format!("not yet: {why}")));
+    }
+    let mix = service.mix().await?;
+    let of = mix.clone();
+    let picked = on_space(state, move |space| {
+        let scale = service.scale(&of);
+        space.fitting(&person, &of, scale, &wanted, &Ask { source: &source, count, before: &before, day: now / 86_400, now })
+    })
+    .await?;
+    let mut suggested = Vec::new();
+    for one in picked {
+        suggested.push(with_part(state, Some(&mix), one).await);
     }
     Ok(suggested)
 }

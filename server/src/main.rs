@@ -30,6 +30,7 @@ mod dedupe;
 mod draft;
 mod discover;
 mod discover_routes;
+mod fitting;
 mod stations;
 mod drafts;
 mod db;

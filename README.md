@@ -13,6 +13,8 @@ Stelly listens to your music to learn what sounds alike and what mixes well.
   in. Stelly fills the rest and mixes it all together.
 - **Live.** See what plays, what comes next and how good the transition is. Take
   a request, and it goes in where it mixes best.
+- **Discover.** Hear the best 30 seconds of tracks you don't know, one after the
+  other, or put on a station that fits your taste.
 - **Map.** See your whole library, with similar tracks close to each other.
 - **Radio.** Start from any track and keep going with what sounds like it.
 - **Rooms.** Make a speaker a room, and everyone at home can change its queue.

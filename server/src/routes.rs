@@ -1848,9 +1848,14 @@ async fn get_set_vibe(
 /// The styles a build of the set would keep to now, and what says so.
 async fn get_set_styles(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(id): Path<i64>) -> Reply<SetStyles> {
     let doc = state.hub.set(device.user_id, id).await?.ok_or_else(|| no_set(id))?;
+    Ok(Json(styles_of_set(&state, doc).await?))
+}
+
+/// What a set keeps to, see `styles::choose`.
+async fn styles_of_set(state: &AppState, doc: SetDoc) -> Result<SetStyles, Failure> {
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
-    let styles = on_space(&state, move |space| {
+    on_space(state, move |space| {
         let sourced = space.source_tracks(&doc.sources)?;
         let by_track = space.styles()?;
         let energies = || {
@@ -1859,8 +1864,15 @@ async fn get_set_styles(State(state): State<AppState>, PlayAuth(device): PlayAut
         };
         Some(crate::styles::choose(&doc, &by_track, &sourced, &energies))
     })
-    .await?;
-    Ok(Json(styles))
+    .await
+}
+
+/// Set `id` of `user`'s, as far as what would go in it depends on it.
+pub(crate) async fn wanted_by_set(state: &AppState, user: i64, id: i64) -> Result<crate::fitting::Wanted, Failure> {
+    let doc = state.hub.set(user, id).await?.ok_or_else(|| no_set(id))?;
+    let sung = if doc.no_lyrics { state.hub.sung().await? } else { HashSet::new() };
+    let tracks = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
+    Ok(crate::fitting::Wanted { tracks, styles: styles_of_set(state, doc).await?.styles, sung })
 }
 
 /// A set's runs, where each plays in the set, and the render of each as the

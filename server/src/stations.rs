@@ -55,7 +55,7 @@ fn cost(styles: &HashMap<i64, Mask>, wanted: Mask, track: &TrackMeta) -> f32 {
 
 /// Whether a station of `wanted` plays `track`: both the model and the label
 /// have to say so, or the label nothing.
-fn plays(styles: &HashMap<i64, Mask>, wanted: Mask, track: &TrackMeta) -> bool {
+pub fn plays(styles: &HashMap<i64, Mask>, wanted: Mask, track: &TrackMeta) -> bool {
     styles.get(&track.track_id).is_some_and(|its| its & wanted != 0) && said(&track.genre, &of_mask(wanted)) >= 0.0 && !karaoke(track)
 }
 

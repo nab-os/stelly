@@ -12,7 +12,7 @@ use super::screens::toggle_like;
 use super::sky::Sky;
 use super::working::WorkingSet;
 use super::{icons, Cover, Library};
-use crate::api::{DigAnswer, DigRequest, MixSpot, Source, Suggestion};
+use crate::api::{DigAnswer, DigRequest, MixSpot, Source, Suggestion, Why};
 use crate::backend::backend;
 use crate::session::{InRoom, May};
 use dioxus::core::spawn_forever;
@@ -165,6 +165,7 @@ pub fn source_name(source: &Source) -> String {
         Source::Forgotten => "liked, forgotten".into(),
         Source::Near { .. } => "near what plays".into(),
         Source::Styles { styles } => styles.iter().map(|style| style.label()).collect::<Vec<_>>().join(", "),
+        Source::Set { .. } => "mixes with the set".into(),
         Source::Like { .. } | Source::Other => "more".into(),
     }
 }
@@ -175,6 +176,7 @@ pub fn used_up(source: &Source) -> &'static str {
         Source::New => "You have been through everything new for now. There is more tomorrow.",
         Source::Out => "Nothing else has come out this month by the artists you like.",
         Source::Forgotten => "You have played everything you like this month.",
+        Source::Set { .. } => "Nothing else mixes with the set for now.",
         _ => "That is all there is here.",
     }
 }
@@ -344,7 +346,9 @@ pub fn DigScreen(source: Source) -> Element {
     let id = track.track_id;
     let liked = library.is_liked("track", &id.to_string());
     let held = working.holds_track(id);
-    let level = (*fits.read()).flatten().filter(|(of, _)| *of == id).and_then(|(_, level)| level);
+    // Suggested for the set, why it is says how it mixes there.
+    let mixes = matches!(now.why, Why::Mixes { .. });
+    let level = (*fits.read()).flatten().filter(|(of, _)| *of == id && !mixes).and_then(|(_, level)| level);
     let facts: Vec<String> = [now.bpm.map(|bpm| format!("{} BPM", bpm.round())), now.camelot.clone()].into_iter().flatten().collect();
     let (progress, paused) = match sound() {
         Sound::Playing(at) => (at, false),
