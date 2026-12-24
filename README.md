@@ -15,6 +15,7 @@ Stelly listens to your music to learn what sounds alike and what mixes well.
   a request, and it goes in where it mixes best.
 - **Map.** See your whole library, with similar tracks close to each other.
 - **Radio.** Start from any track and keep going with what sounds like it.
+- **Rooms.** Make a speaker a room, and everyone at home can change its queue.
 
 It runs on Linux, Windows and Android. Your devices share one queue, so your
 phone can be the remote for your computer.
