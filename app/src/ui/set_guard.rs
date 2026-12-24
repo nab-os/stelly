@@ -17,6 +17,8 @@ use dioxus::prelude::*;
 pub struct Held {
     pub set: String,
     pub op: Op,
+    /// What goes with it, once it is made.
+    pub then: Vec<Op>,
 }
 
 /// The gesture waiting for its answer, one at a time: the last one.
@@ -124,8 +126,8 @@ pub fn SetGuard() -> Element {
                         class: "danger",
                         disabled: asking(),
                         onclick: move |_| {
-                            let op = HELD.write().take().map(|held| held.op);
-                            if let Some(op) = op {
+                            let held = HELD.write().take();
+                            for op in held.into_iter().flat_map(|held| std::iter::once(held.op).chain(held.then)) {
                                 replace_queue(player, op);
                             }
                         },

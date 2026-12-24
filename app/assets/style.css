@@ -3503,3 +3503,89 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .live-asked-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* Centred by its left edge, it had only half the screen to be wide in. */
 .added-line { width: max-content; }
+
+/* ------------------------------------------------------------- discover */
+.discover { display: flex; flex-direction: column; gap: 26px; max-width: 900px; }
+.discover section { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
+.discover h3 { margin: 0; font-size: 17px; font-weight: 600; }
+.discover h2 { margin: 0; font-size: 20px; font-weight: 600; }
+.discover h3 + p { margin: -8px 0 0; }
+.discover p { margin: 0; }
+.stations { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 10px; }
+.station { display: flex; align-items: center; justify-content: flex-start; gap: 14px; min-height: 60px; padding: 8px 14px; border-radius: 10px; background: var(--row); text-align: left; }
+.station-mark { display: flex; color: var(--muted); }
+.station-mark .icon { width: 24px; height: 24px; }
+.station-text { display: flex; flex-direction: column; min-width: 0; }
+.station-name { font-size: 15px; font-weight: 600; }
+.dig-sources { display: flex; gap: 6px; overflow-x: auto; scrollbar-width: none; }
+.dig-sources.wrap { flex-wrap: wrap; }
+.dig-sources .chip { flex: none; min-height: 34px; padding: 0 14px; font-size: 13px; }
+.dig-card { display: flex; flex-direction: column; gap: 14px; max-width: 480px; padding: 14px; border-radius: 10px; background: var(--row); }
+.dig-card-top { display: flex; align-items: center; gap: 14px; }
+.dig-card-cover { width: 72px; height: 72px; flex: none; border-radius: 8px; }
+.dig-card-title { font-size: 17px; font-weight: 600; }
+.dig-card .link { align-self: flex-start; }
+.discover .primary { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 44px; font-size: 15px; }
+.discover .fresh .primary { align-self: flex-start; }
+
+/* ------------------------------------------------------------------ dig
+   One track at a time: why, on the sky; what; and the three answers. */
+.dig { display: flex; flex-direction: column; gap: 16px; min-height: 100%; }
+.dig-top { display: flex; align-items: center; font-size: 13px; }
+/* As tall as leaves the answers on the screen. */
+.dig-sky { position: relative; flex: 1 1 calc(100vh - 660px); min-height: 160px; max-height: 460px; border-radius: 10px; border: 1px solid #2c3a78; background: #131d42; overflow: hidden; }
+.dig-sky svg { position: absolute; inset: 0; width: 100%; height: 100%; }
+.dig-sky line { stroke: #c9d0e6; stroke-opacity: 0.5; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.sky-dust { position: absolute; width: 2px; height: 2px; border-radius: 50%; background: var(--muted); opacity: 0.55; }
+.sky-star { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; background: #c9d0e6; }
+.sky-star.me { width: 16px; height: 16px; margin: -8px 0 0 -8px; background: var(--accent); box-shadow: 0 0 0 5px #131d42, 0 0 0 6.5px var(--accent); }
+.sky-name { position: absolute; left: 50%; bottom: calc(100% + 5px); transform: translateX(-50%); max-width: 130px; padding: 0 4px; border-radius: 4px; background: #131d42; font-size: 13px; line-height: 1.3; color: var(--text); }
+.sky-star.below .sky-name { bottom: auto; top: calc(100% + 6px); }
+.sky-star.me .sky-name { bottom: calc(100% + 10px); max-width: 200px; font-weight: 600; }
+.sky-star.me.below .sky-name { bottom: auto; top: calc(100% + 10px); }
+.dig-now { display: flex; align-items: center; gap: 16px; }
+.dig-cover { width: 88px; height: 88px; flex: none; border-radius: 8px; }
+.dig-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.dig-text h2 { margin: 0; font-size: 26px; font-weight: 600; line-height: 1.2; overflow-wrap: anywhere; }
+.dig-text p { margin: 0; }
+.dig-why { font-size: 13px; }
+.dig-part { display: flex; align-items: center; gap: 12px; }
+.dig-line { flex: 1; height: 4px; border-radius: 2px; background: var(--row-hover); overflow: hidden; }
+.dig-line div { height: 100%; background: var(--text); transform-origin: left; }
+.dig-left { font-size: 13px; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.dig-answers { display: flex; align-items: center; gap: 8px; }
+.dig-answer { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; font-size: 15px; font-weight: 600; }
+.dig-answer.like { background: var(--accent); color: var(--on-accent); }
+.dig-answer.like.on { background: var(--row); color: var(--accent); box-shadow: none; }
+.dig-round { display: inline-flex; }
+.dig-word { display: inline-flex; align-items: center; gap: 8px; }
+.dig-key { min-width: 20px; padding: 1px 5px; border-radius: 4px; background: rgba(11, 17, 36, 0.35); font: inherit; font-size: 11px; font-weight: 600; text-align: center; }
+.dig-more { display: flex; flex-wrap: wrap; gap: 8px; }
+.dig-more button { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; padding: 0 16px; }
+.dig-undo { margin: 0; font-size: 13px; }
+.dig-undo .link { margin-left: 8px; font-weight: 600; }
+.dig-empty { display: flex; flex-direction: column; align-items: flex-start; gap: 14px; }
+@media (max-width: 900px) {
+  /* All of the screen: what plays is Dig's, and the way out is Back. */
+  .app:has(.dig) :is(.tab-bar, .player, .room-line) { display: none; }
+  .dig-key { display: none; }
+  .dig-sources .chip { min-height: 44px; }
+  .dig-sky { min-height: 140px; }
+  .sky-name, .sky-star.me .sky-name { max-width: 112px; }
+  .dig-cover { width: 72px; height: 72px; }
+  .dig-text h2 { font-size: 22px; }
+  .dig-part { flex-wrap: wrap; row-gap: 0; }
+  .dig-part .link { margin-left: auto; min-height: 44px; }
+  .dig-line { flex-basis: 60%; }
+  .dig-answers { justify-content: space-around; }
+  .dig-answer, .dig-answer:hover:not(:disabled), .dig-answer.like, .dig-answer.like:hover:not(:disabled), .dig-answer.like.on, .dig-answer.like.on:hover:not(:disabled) { flex-direction: column; gap: 6px; padding: 0; border-color: transparent; background: none; color: var(--muted); font-size: 13px; font-weight: 400; }
+  .dig-round { width: 60px; height: 60px; align-items: center; justify-content: center; border-radius: 50%; background: var(--row); color: var(--text); }
+  .dig-answer.like .dig-round { width: 72px; height: 72px; background: var(--accent); color: var(--on-accent); }
+  .dig-answer.like.on .dig-round { background: var(--row); color: var(--accent); }
+  .dig-round .icon { width: 26px; height: 26px; }
+  .dig-more button { flex: 1; justify-content: center; }
+}
+/* A small phone: its own name is right under the plate, in large. */
+@media (max-width: 900px) and (max-height: 720px) {
+  .sky-star.me .sky-name { display: none; }
+}

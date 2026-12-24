@@ -150,6 +150,9 @@ impl Pending {
     }
 }
 
+/// How much a list is held from giving one artist twice, unless changed.
+pub const ARTIST_PENALTY: f32 = 0.10;
+
 #[derive(Clone, Copy)]
 pub struct Generator {
     /// Where results go: the queue, as a group of their own.
@@ -220,7 +223,7 @@ impl Generator {
             count: Signal::new(20),
             // 0.10 measured out as 19.4 distinct artists per 20 tracks
             // against 14.8 unpenalised, for 0.786 similarity against 0.796.
-            artist_penalty: Signal::new(0.10),
+            artist_penalty: Signal::new(ARTIST_PENALTY),
             phrase: Signal::new(String::new()),
             from: Signal::new(None),
             to: Signal::new(None),

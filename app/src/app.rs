@@ -1195,6 +1195,7 @@ fn Shell() -> Element {
             ContextMenuView {}
 
             crate::ui::offline_copy::OfflineKeeper {}
+            crate::ui::discover::DiscoverKeeper {}
 
             // Before a running set is ended by whatever was pressed.
             crate::ui::set_guard::SetGuard {}

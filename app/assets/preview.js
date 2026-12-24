@@ -96,7 +96,13 @@
     session.addEventListener("play", mark);
     window.stellyHeld = hold;
   };
-  const preview = { id, stop };
+  // Held where it is, and on again: Dig's own play and pause.
+  const toggle = () => {
+    if (over) return;
+    if (audio.paused) audio.play().catch(() => stop("failed", "the preview could not go on"));
+    else audio.pause();
+  };
+  const preview = { id, stop, toggle };
   window.stellyPreview = preview;
   if (session) session.addEventListener("play", taken);
 
@@ -115,6 +121,9 @@
   });
   audio.addEventListener("playing", () => {
     if (!over) dioxus.send({ type: "started" });
+  });
+  audio.addEventListener("pause", () => {
+    if (!over && !audio.ended) dioxus.send({ type: "paused" });
   });
   audio.addEventListener("ended", () => stop("ended"));
   audio.addEventListener("error", () => stop("failed", "the stream could not be played"));

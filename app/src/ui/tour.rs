@@ -26,8 +26,9 @@ const STEPS: &[Step] = &[
         targets: &[],
     },
     Step {
-        title: "Four places",
-        body: "Library is everything you have liked, Sets is where you prepare a night, \
+        title: "Five places",
+        body: "Library is everything you have liked, Discover plays you what you have not \
+               heard, Sets is where you prepare a night, \
                Live is what plays now and next, and the Map is the whole space as a night \
                sky. Search sits above them and searches the catalogue or your space.",
         targets: &[".side-nav", ".tab-bar"],

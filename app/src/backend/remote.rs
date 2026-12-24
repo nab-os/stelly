@@ -31,6 +31,11 @@ impl std::fmt::Display for Unauthorised {
 
 impl std::error::Error for Unauthorised {}
 
+/// The server has no such route: it is older than what was asked of it.
+pub fn is_no_route(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<NoRoute>().is_some()
+}
+
 pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
@@ -289,6 +294,11 @@ impl Remote {
         self.get("/api/providers").await
     }
 
+    /// All that this person likes, by id.
+    pub async fn favourite_ids(&self) -> Result<crate::api::LikedIds> {
+        self.get("/api/favourites/ids").await
+    }
+
     pub async fn favourite_tracks(&self, cap: usize) -> Result<Vec<RemoteTrack>> {
         self.get(&format!("/api/favourites/tracks?cap={cap}")).await
     }
@@ -392,6 +402,32 @@ impl Remote {
     pub async fn take_from_room(&self, id: i64) -> Result<()> {
         let _: serde_json::Value = self.post(&format!("/api/rooms/{id}/take"), &serde_json::json!({})).await?;
         Ok(())
+    }
+
+    /// What Discover shows now; `playing`, for what is near it.
+    pub async fn discover(&self, playing: Option<i64>) -> Result<crate::api::Discover> {
+        self.get(&playing.map_or("/api/discover".to_string(), |track| format!("/api/discover?playing={track}"))).await
+    }
+
+    /// The styles to start from, for someone new.
+    pub async fn pick_styles(&self, styles: &[stelly_core::styles::Style]) -> Result<()> {
+        let _: serde_json::Value = self.post("/api/discover/styles", &serde_json::json!({ "styles": styles })).await?;
+        Ok(())
+    }
+
+    pub async fn dig(&self, asked: &crate::api::DigRequest) -> Result<Vec<crate::api::Suggestion>> {
+        self.post("/api/dig", asked).await
+    }
+
+    /// What one says of a track in Dig; `None` takes it back.
+    pub async fn dig_answer(&self, track: i64, answer: Option<crate::api::DigAnswer>) -> Result<()> {
+        let _: serde_json::Value = self.post("/api/dig/answer", &serde_json::json!({ "track": track, "answer": answer })).await?;
+        Ok(())
+    }
+
+    /// The tracks that are not for this person.
+    pub async fn dig_never(&self) -> Result<Vec<crate::api::TrackMeta>> {
+        self.get("/api/dig/never").await
     }
 
     /// Ask for a track where someone else runs what plays.

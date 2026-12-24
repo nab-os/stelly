@@ -24,6 +24,24 @@
     open.click();
   }, { capture: true });
 
+  // A page whose buttons have keys of their own, Dig's: each carries its
+  // key, and is pressed by it.
+  window.addEventListener("keydown", (event) => {
+    if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
+    const at = event.target;
+    if (at && (at.isContentEditable || TYPING.includes(at.tagName))) return;
+    // Space on a button come to by the keyboard presses that one; on one
+    // clicked before, it would answer for the next track.
+    if (event.key === " " && at && PRESSABLE.includes(at.tagName) && at.matches(":focus-visible")) return;
+    if (backdrop() || document.querySelector(".guard, .tour")) return;
+    const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
+    const button = [...document.querySelectorAll(".dig [data-key]")].find((each) => each.dataset.key === key);
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    // Once per press, however long.
+    if (!event.repeat) button.click();
+  });
+
   // On the window, after the document's own listeners, so that Prep, which
   // plays the set it has open with space, has had it.
   window.addEventListener("keydown", (event) => {
