@@ -176,7 +176,7 @@ pub fn pick(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i6
     }
     let favourites = nav.favourites(&person.history);
     let known = |row: usize| favourites[row] || person.history.heard.contains_key(&id(row));
-    let fresh = |row: usize| !catalog.is_blocked(row) && !out.contains(&row) && !known(row) && !catalog.twins(row).iter().any(|&twin| known(twin));
+    let fresh = |row: usize| !catalog.is_blocked(row) && !karaoke(&catalog.get(row).genre) && !out.contains(&row) && !known(row) && !catalog.twins(row).iter().any(|&twin| known(twin));
     let draw = |row: usize| drawn(id(row), person.id, ask.day);
     let best = |mut rows: Vec<(f32, usize)>| -> Vec<usize> {
         rows.sort_unstable_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
@@ -229,9 +229,11 @@ pub fn pick(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i6
         Source::Styles { styles: wanted } => {
             let wanted = stelly_core::styles::mask(wanted);
             let of = |row: usize| styles.get(&id(row)).is_some_and(|styles| styles & wanted != 0);
+            let wanted = stelly_core::styles::of_mask(wanted);
             // A crowd's middle is what a style mostly sounds like: a start.
             let middle = |row: usize| nav.atlas.as_ref().and_then(|atlas| atlas.crowding.get(row)).copied().unwrap_or(0.0);
-            (best((0..catalog.len()).filter(|&row| fresh(row) && of(row)).map(|row| (middle(row), row)).collect()), false)
+            let score = |row: usize| middle(row) + said(&catalog.get(row).genre, &wanted);
+            (best((0..catalog.len()).filter(|&row| fresh(row) && of(row)).map(|row| (score(row), row)).collect()), false)
         }
         Source::Other => (Vec::new(), false),
     };
@@ -302,6 +304,23 @@ fn in_turns(nav: &Navigator, person: &Person, close: &Close, rows: Vec<(f32, usi
     turns.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.cmp(&b.1)));
     let most = turns.iter().map(|(_, rows)| rows.len()).max().unwrap_or(0);
     (0..most).flat_map(|turn| turns.iter().filter_map(move |(_, rows)| rows.get(turn)).copied()).take(DRAWN_FROM).collect()
+}
+
+/// What the label's `genre` adds to what the model hears of `wanted`: the
+/// two agreeing is the surest, and a genre far from it, metal heard as
+/// techno, the least. More than any crowd's middle, which is a similarity.
+fn said(genre: &str, wanted: &[Style]) -> f32 {
+    let named = stelly_core::styles::named(&[genre.to_string()]);
+    match () {
+        _ if named.iter().any(|style| wanted.contains(style)) => 1.0,
+        _ if named.is_empty() || named.iter().any(|style| wanted.iter().any(|one| one.kin(*style))) => 0.0,
+        _ => -1.0,
+    }
+}
+
+/// The songs without their singers: nobody's find.
+fn karaoke(genre: &str) -> bool {
+    genre.to_lowercase().starts_with("karao")
 }
 
 /// `a` and `b` in turns, the rest of the longer after.
@@ -526,6 +545,16 @@ mod tests {
         let day = |day| ids(&picked(&nav, &person, Source::New, 10, &[], day));
         assert_eq!(day(1), day(1));
         assert_ne!(day(1), day(2));
+    }
+
+    #[test]
+    fn a_style_is_what_the_label_says_too() {
+        use Style::*;
+        assert_eq!((said("Techno", &[Techno]), said("Drum & Bass", &[DrumAndBass])), (1.0, 1.0));
+        assert_eq!(said("Hip-Hop/Rap", &[HipHop, Jazz]), 1.0);
+        assert_eq!((said("Trance", &[Techno]), said("Divers", &[Techno]), said("", &[Techno])), (0.0, 0.0, 0.0));
+        assert_eq!(said("Metal", &[Techno]), -1.0);
+        assert!(karaoke("Karaoké") && !karaoke("Pop"));
     }
 
     #[test]

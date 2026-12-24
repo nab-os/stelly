@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use axum::extract::State;
+use axum::extract::{Query, State};
 use axum::Json;
 use serde::Deserialize;
 use stelly_core::api::{DigAnswer, DigRequest, Discover, Source, SourceNow, Suggestion, TrackMeta};
@@ -72,7 +72,13 @@ async fn with_part(state: &AppState, mix: Option<&Arc<Mix>>, picked: Picked) -> 
     }
 }
 
-pub async fn discover(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Discover> {
+#[derive(Deserialize)]
+pub struct Playing {
+    /// The track the asker hears, in a room or not, for what is near it.
+    playing: Option<i64>,
+}
+
+pub async fn discover(State(state): State<AppState>, PlayAuth(device): PlayAuth, Query(query): Query<Playing>) -> Reply<Discover> {
     let user = device.user_id;
     if state.hub.space().derived().is_none() {
         let corpus = state.hub.corpus().await?;
@@ -85,12 +91,7 @@ pub async fn discover(State(state): State<AppState>, PlayAuth(device): PlayAuth)
         return Ok(Json(Discover { ready: true, fresh: true, styles, sources, ..Discover::default() }));
     }
     let mut sources = vec![Source::New, Source::Out, Source::Forgotten];
-    // What plays for them, in a room or not, is theirs to say from the app;
-    // here, their own queue.
-    let session = state.playback.of(user).snapshot();
-    if let Some(track) = session.current().filter(|_| session.playing) {
-        sources.push(Source::Near { track: track.id });
-    }
+    sources.extend(query.playing.map(|track| Source::Near { track }));
     Ok(Json(Discover { ready: true, styles, sources: opened(&state, user, sources).await?, ..Discover::default() }))
 }
 
