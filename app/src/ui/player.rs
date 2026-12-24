@@ -606,7 +606,10 @@ fn receive(player: Player, update: Update) {
 
         // Back after the connection was gone: this device is what is heard,
         // and says where it is rather than going where the server was.
-        if std::mem::take(&mut mirror.outage) {
+        // Not when it is another place now: made a room's speaker, or no
+        // longer one, what it played is not what plays there.
+        let place = |session: &Session| session.room.as_ref().map(|room| room.id);
+        if std::mem::take(&mut mirror.outage) && place(mirror.session()) == place(&session) {
             resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here);
         }
         if let Some(resume) = resumed {
@@ -2594,9 +2597,13 @@ pub fn use_session(player: Player) {
         let last = tokio::task::spawn_blocking(|| crate::cache::read::<Option<i64>>(ROOM_CACHE)).await.ok().flatten().flatten();
         if let Some(last) = last {
             let rooms = tokio::time::timeout(Duration::from_secs(3), backend().rooms()).await;
-            let there = rooms.ok().and_then(Result::ok).and_then(|rooms| rooms.into_iter().find(|room| room.room.id == last && room.playing && !room.here));
-            if let Some(there) = there {
-                enter(&mut mirror(), Some((there.room.id, there.room.name)));
+            if let Some(rooms) = rooms.ok().and_then(Result::ok) {
+                match rooms.into_iter().find(|room| room.room.id == last && room.playing && !room.here) {
+                    Some(there) => enter(&mut mirror(), Some((there.room.id, there.room.name))),
+                    // Left for good: music there another day is not a reason
+                    // to go back.
+                    None => crate::cache::write_soon(ROOM_CACHE, None::<i64>),
+                }
             }
         }
         let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();

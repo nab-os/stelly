@@ -32,7 +32,9 @@ impl<S: Send + Sync> FromRequestParts<S> for Origin {
 
     async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, Self::Rejection> {
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>().map(|ConnectInfo(address)| address.ip());
-        let forwarded = parts.headers.get("x-forwarded-for").and_then(|value| value.to_str().ok());
+        // The last line, when a proxy adds its own rather than to the one the
+        // client sent.
+        let forwarded = parts.headers.get_all("x-forwarded-for").iter().next_back().and_then(|value| value.to_str().ok());
         Ok(Origin(peer.map(|peer| origin(peer, forwarded))))
     }
 }
@@ -132,10 +134,20 @@ impl Presence {
         Self { homes, speakers: Mutex::default(), seen: Mutex::default() }
     }
 
-    /// Note where a speaker is.
-    pub fn speaker_at(&self, device: i64, origin: Origin) {
-        if let Some(address) = origin.0 {
-            self.speakers.lock().unwrap().insert(device, address);
+    /// Note where a speaker is; the address when it is a new one, to keep.
+    pub fn speaker_at(&self, device: i64, origin: Origin) -> Option<IpAddr> {
+        let address = origin.0?;
+        (self.speakers.lock().unwrap().insert(device, address) != Some(address)).then_some(address)
+    }
+
+    /// Take where speakers were last seen before this server started, for
+    /// those not seen since.
+    pub fn recall(&self, addresses: &[(i64, String)]) {
+        let mut speakers = self.speakers.lock().unwrap();
+        for (device, address) in addresses {
+            if let (None, Ok(address)) = (speakers.get(device), address.parse()) {
+                speakers.insert(*device, address);
+            }
         }
     }
 
@@ -214,7 +226,12 @@ mod tests {
         assert!(presence.may_enter(&room, &device(9, 7, Scope::Play), Origin(None)), "its speaker, whatever");
         assert!(presence.may_enter(&room, &device(3, 7, Scope::Admin), away));
         assert!(!presence.may_enter(&room, &other, at("192.168.1.10")), "nobody knows where the speaker is");
-        presence.speaker_at(9, at("192.168.1.2"));
+        // Kept from before a restart, then as it is seen.
+        presence.recall(&[(9, "192.168.1.2".into())]);
+        assert!(presence.at_home(&room, 77, at("192.168.1.10"), Instant::now()));
+        assert_eq!(presence.speaker_at(9, at("192.168.1.2")), None, "nothing new to keep");
+        assert_eq!(presence.speaker_at(9, at("192.168.1.3")), Some(ip("192.168.1.3")));
+        presence.recall(&[(9, "10.0.0.2".into())]);
         assert!(!presence.may_enter(&room, &other, away));
         assert!(presence.may_enter(&room, &other, at("192.168.1.10")));
         assert!(presence.may_enter(&room, &other, away), "for ten minutes yet");

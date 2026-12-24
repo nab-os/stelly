@@ -36,7 +36,14 @@ pub fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Orig
     let rooms = state.auth.rooms()?;
     let own = rooms.iter().find(|kept| kept.room.speakers.contains(&device.id));
     if let Some(own) = own {
-        state.playback.presence.speaker_at(device.id, origin);
+        if let Some(address) = state.playback.presence.speaker_at(device.id, origin) {
+            let (auth, id) = (state.auth.clone(), device.id);
+            tokio::task::spawn_blocking(move || {
+                if let Err(err) = auth.set_address(id, &address.to_string()) {
+                    eprintln!("keeping where speaker {id} is failed: {err:#}");
+                }
+            });
+        }
         if asked.is_some_and(|id| id != own.room.id) {
             return Err(Failure::forbidden(format!("this device is a speaker of {}", own.room.name)).with_code(NO_ROOM));
         }
@@ -46,6 +53,7 @@ pub fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Orig
         return Ok(state.playback.of(device.user_id));
     };
     let kept = rooms.iter().find(|kept| kept.room.id == id).ok_or_else(|| Failure::forbidden("this room is gone").with_code(NO_ROOM))?;
+    state.playback.presence.recall(&kept.addresses);
     if !state.playback.presence.may_enter(&kept.room, device, origin) {
         let why = if kept.room.home { "you are not at home any more" } else { "you are not one of its people" };
         return Err(Failure::forbidden(format!("{}: {why}", kept.room.name)).with_code(NO_ROOM));
@@ -56,6 +64,7 @@ pub fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Orig
 pub fn refusal(refused: Refused) -> Failure {
     match refused {
         Refused::Stale => Failure::conflict("the session changed before this reached it"),
+        Refused::Busy => Failure::conflict("something is already queued there"),
         Refused::Guarded(set) => Failure::forbidden(format!("“{set}” is playing: you can request tracks")).with_code(GUARDED),
     }
 }
@@ -88,6 +97,7 @@ pub async fn keep_host(state: &AppState, playback: &Playback) {
 
 fn now(state: &AppState, kept: &KeptRoom, device: &Device, origin: Origin) -> Option<RoomNow> {
     let here = kept.room.speakers.contains(&device.id);
+    state.playback.presence.recall(&kept.addresses);
     if !state.playback.presence.may_enter(&kept.room, device, origin) {
         return None;
     }
@@ -162,17 +172,16 @@ pub struct Bring {
 /// Refused over anything still to play there unless they say so.
 pub async fn bring(State(state): State<AppState>, PlayAuth(device): PlayAuth, origin: Origin, Path(id): Path<i64>, Json(body): Json<Bring>) -> Reply<serde_json::Value> {
     let (room, own) = both(&state, &device, id, origin)?;
-    let music = own.snapshot();
+    let mut music = own.snapshot();
     if music.queue.is_empty() {
         return Err(Failure::unprocessable("your queue is empty"));
     }
-    if !body.over && room.snapshot().is_busy() {
-        return Err(Failure::conflict("something is already queued there"));
-    }
+    // Asked for in so many words, it plays, however it was left.
+    music.playing |= body.over;
     if !room.is_ready() {
         return Err(Failure::unprocessable("the room's speaker is not connected"));
     }
-    room.bring(&device, music, None).map_err(refusal)?;
+    room.bring(&device, music, None, body.over).map_err(refusal)?;
     own.hush();
     keep_going(&state, &room);
     keep_host(&state, &room).await;
@@ -190,7 +199,7 @@ pub async fn take(State(state): State<AppState>, PlayAuth(device): PlayAuth, ori
     // Emptied first, which a set someone else runs refuses.
     let clear = stelly_core::session::Command { queue_version: music.queue_version, op: Op::Clear };
     room.command(&device, clear).map_err(refusal)?;
-    own.bring(&device, music, Some(device.id)).map_err(refusal)?;
+    own.bring(&device, music, Some(device.id), true).map_err(refusal)?;
     keep_going(&state, &own);
     Ok(Json(serde_json::json!({ "ok": true })))
 }
@@ -219,8 +228,12 @@ pub async fn request(
     let label = format!("request {}", track.title);
     for _ in 0..TRIES {
         let session = playback.snapshot();
-        if session.to_come(track.id) {
-            return Err(Failure::unprocessable("it is already coming up"));
+        // A queue holds each track once, played or not.
+        if session.holds(track.id) {
+            return Err(Failure::unprocessable(if session.to_come(track.id) { "it is already coming up" } else { "it has already played" }));
+        }
+        if session.crate_tracks.iter().any(|kept| kept.id == track.id) {
+            return Err(Failure::unprocessable("it is already requested"));
         }
         if !session.mixed {
             let aside = Op::Crate { track: track.clone() };
@@ -384,6 +397,10 @@ mod tests {
         // A request on a queue that is not mixed is set aside.
         let (status, asked) = server.ask("POST", &format!("/api/session/request?room={id}"), p, HOME, serde_json::json!({ "track": tracks(&[7])[0] })).await;
         assert_eq!((status, &asked["at"]), (StatusCode::OK, &none));
+        for again in [7, 1] {
+            let (status, why) = server.ask("POST", &format!("/api/session/request?room={id}"), p, HOME, serde_json::json!({ "track": tracks(&[again])[0] })).await;
+            assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
+        }
 
         // Taken along, the room is left with nothing.
         assert_eq!(server.ask("POST", &format!("/api/rooms/{id}/take"), p, HOME, none.clone()).await.0, StatusCode::OK);

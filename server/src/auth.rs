@@ -76,6 +76,13 @@ diesel::table! {
     }
 }
 
+diesel::table! {
+    speaker_addresses (device_id) {
+        device_id -> BigInt,
+        address -> Text,
+    }
+}
+
 diesel::joinable!(devices -> users (user_id));
 diesel::allow_tables_to_appear_in_same_query!(devices, users);
 
@@ -108,6 +115,9 @@ pub struct KeptRoom {
     /// Who started the set it last played, for a server started again in the
     /// middle of one.
     pub host: Option<i64>,
+    /// Where each speaker was last seen, for a server just started: people at
+    /// home may be back before the speaker is.
+    pub addresses: Vec<(i64, String)>,
 }
 
 /// Devices already found, by token hash.
@@ -243,6 +253,10 @@ impl AuthStore {
              CREATE TABLE IF NOT EXISTS room_speakers (
                  device_id INTEGER PRIMARY KEY,
                  room_id   INTEGER NOT NULL
+             );
+             CREATE TABLE IF NOT EXISTS speaker_addresses (
+                 device_id INTEGER PRIMARY KEY,
+                 address   TEXT NOT NULL
              );",
         )?;
         crate::likes::ensure_schema(conn)?;
@@ -527,7 +541,10 @@ impl AuthStore {
         if self.db.write_here(|conn| Ok(target.execute(conn)?))? == 0 {
             bail!("no device with id {device_id}");
         }
-        self.db.write_here(|conn| Ok(diesel::delete(room_speakers::table.find(device_id)).execute(conn)?))?;
+        self.db.write_here(|conn| {
+            diesel::delete(speaker_addresses::table.find(device_id)).execute(conn)?;
+            Ok(diesel::delete(room_speakers::table.find(device_id)).execute(conn)?)
+        })?;
         self.rooms.lock().unwrap().take();
         self.forget();
         Ok(())
@@ -544,6 +561,7 @@ impl AuthStore {
         let rooms = Arc::new(self.db.read_here(|conn| {
             let people: Vec<(i64, i64)> = room_people::table.order(room_people::user_id).load(conn)?;
             let speakers: Vec<(i64, i64)> = room_speakers::table.order(room_speakers::device_id).load(conn)?;
+            let addresses: Vec<(i64, String)> = speaker_addresses::table.load(conn)?;
             let rows: Vec<(i64, String, bool, Option<i64>)> = rooms::table.order(rooms::name).load(conn)?;
             Ok(rows
                 .into_iter()
@@ -556,6 +574,7 @@ impl AuthStore {
                         speakers: speakers.iter().filter(|(_, room)| *room == id).map(|(device, _)| *device).collect(),
                     },
                     host,
+                    addresses: addresses.iter().filter(|(device, _)| speakers.contains(&(*device, id))).cloned().collect(),
                 })
                 .collect::<Vec<_>>())
         })?);
@@ -625,6 +644,14 @@ impl AuthStore {
             })
         })?;
         self.rooms.lock().unwrap().take();
+        Ok(())
+    }
+
+    /// Note where a speaker is. Only read on a start: what is in memory knows.
+    pub fn set_address(&self, device: i64, address: &str) -> Result<()> {
+        self.db.write_here(|conn| {
+            Ok(diesel::replace_into(speaker_addresses::table).values((speaker_addresses::device_id.eq(device), speaker_addresses::address.eq(address))).execute(conn)?)
+        })?;
         Ok(())
     }
 
@@ -760,8 +787,9 @@ mod tests {
         let changed = store.keep_room(Some(room.id), &RoomEdit { home: Some(false), ..RoomEdit::default() }).unwrap();
         assert_eq!((changed.name.as_str(), changed.home, changed.speakers.len()), ("Living room", false, 0), "the speaker went to the kitchen");
         store.set_host(kitchen.id, user).unwrap();
+        store.set_address(speaker.device.id, "192.168.1.2").unwrap();
         let again = AuthStore::new(&path).unwrap();
-        assert_eq!(again.rooms().unwrap()[0].host, Some(user));
+        assert_eq!((again.rooms().unwrap()[0].host, &again.rooms().unwrap()[0].addresses), (Some(user), &vec![(speaker.device.id, "192.168.1.2".to_string())]));
         store.revoke(speaker.device.id, None).unwrap();
         assert!(store.rooms().unwrap().iter().all(|kept| kept.room.speakers.is_empty()));
         store.remove_room(kitchen.id).unwrap();

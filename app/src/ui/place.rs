@@ -102,6 +102,7 @@ enum Asks {
 /// Move one's own music to the room and follow it there.
 async fn bring(player: Player, id: i64, name: String, over: bool) {
     match backend().bring_to_room(id, over).await {
+        // Already there, it has only changed what plays.
         Ok(()) => go(player, Some((id, name))),
         Err(err) => say(player, format!("Your music stayed here: {}", super::generate::failure(&err))),
     }
@@ -120,7 +121,8 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
     let player = use_context::<Player>();
     let mut rooms = use_signal(Vec::<RoomNow>::new);
     let mut asks = use_signal(|| None::<Asks>);
-    let mut own = use_signal(|| 0usize);
+    // How much one's own queue holds, once the server has said.
+    let mut own = use_signal(|| None::<usize>);
     use_future(move || async move {
         loop {
             if let Ok(found) = backend().rooms().await {
@@ -152,7 +154,7 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
         if here.is_some() {
             spawn(async move {
                 if let Ok(session) = backend().session(None).await {
-                    own.set(session.queue.len());
+                    own.set(Some(session.queue.len()));
                 }
             });
         }
@@ -163,7 +165,7 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
             Asks::Over(_, name) => (format!("Play your music in {name} instead of what is queued there?"), "Play mine"),
             Asks::Take(_, name) => {
                 let theirs = format!("{name} will stop.");
-                let mine = if own() > 0 { " It replaces your own queue." } else { "" };
+                let mine = if own() == Some(0) { "" } else { " It replaces your own queue." };
                 (format!("Bring this music with you? {theirs}{mine}"), "Bring it")
             }
         };
@@ -210,8 +212,9 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
                 button {
                     class: "menu-item",
                     onclick: move |_| {
-                        let others = rooms.peek().iter().find(|now| now.room.id == room.id).is_some_and(|now| now.with.len() > 1);
-                        if others || *own.peek() > 0 {
+                        // Asked unless it is known to disturb nothing.
+                        let alone = rooms.peek().iter().find(|now| now.room.id == room.id).is_some_and(|now| now.with.len() <= 1);
+                        if !alone || *own.peek() != Some(0) {
                             asks.set(Some(Asks::Take(room.id, room.name.clone())));
                         } else {
                             let id = room.id;
@@ -247,7 +250,9 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
                     let current = here == Some(now.room.id);
                     let words = room_words(&now);
                     let (id, name) = (now.room.id, now.room.name.clone());
-                    let mine = !current && now.busy && now.guarded.is_none() && now.ready && playing && here.is_none();
+                    // One's own music: playing here, or left when coming in.
+                    let has = if here.is_none() { playing } else { own().is_some_and(|tracks| tracks > 0) };
+                    let mine = now.busy && now.guarded.is_none() && now.ready && has;
                     let over = name.clone();
                     let picks = picked(&now, playing && here.is_none());
                     rsx! {
@@ -315,7 +320,10 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
 /// What a room does not let one do now, if anything: its speaker is away, or
 /// someone else's set plays.
 pub fn line_words(room: &InRoom, connected: &[i64], may: May, set: Option<&str>) -> Option<String> {
-    if !room.speakers.is_empty() && !connected.iter().any(|id| room.speakers.contains(id)) {
+    if room.speakers.is_empty() {
+        return Some(format!("{} has no speaker yet: choose one in Settings", room.name));
+    }
+    if !connected.iter().any(|id| room.speakers.contains(id)) {
         return Some(format!("{}'s speaker is not connected: nothing can play there", room.name));
     }
     if may == May::All {
@@ -323,8 +331,8 @@ pub fn line_words(room: &InRoom, connected: &[i64], may: May, set: Option<&str>)
     }
     let set = set.unwrap_or("A set");
     Some(match room.host.and_then(|host| room.name_of(host)) {
-        Some(host) => format!("“{set}” is {host}'s to run: you can request tracks"),
-        None => format!("“{set}” is playing: you can request tracks"),
+        Some(host) => format!("{} · “{set}” is {host}'s to run: you can request tracks", room.name),
+        None => format!("{} · “{set}” is playing: you can request tracks", room.name),
     })
 }
 
@@ -363,7 +371,7 @@ pub fn RoomLine() -> Element {
     // What a guest cannot use is taken off the screen by it, see `.guest` in
     // the stylesheet.
     let guest = *player.may.read() == May::Request;
-    let waiting = if player.room.read().is_some() { player.crate_tracks.read().len() } else { 0 };
+    let waiting = player.room.read().as_ref().map(|room| (room.name.clone(), player.crate_tracks.read().len())).filter(|(_, waiting)| *waiting > 0);
     rsx! {
         if let Some(line) = line {
             div { class: if guest { "room-line guest" } else { "room-line" }, role: "status",
@@ -372,9 +380,9 @@ pub fn RoomLine() -> Element {
                     button { class: "link", onclick: move |_| super::player::undo_edit(player), "Undo my request" }
                 }
             }
-        } else if waiting > 0 {
+        } else if let Some((name, waiting)) = waiting {
             div { class: "room-line", role: "status",
-                if waiting == 1 { "1 request to look at" } else { "{waiting} requests to look at" }
+                if waiting == 1 { "{name} · 1 request to look at" } else { "{name} · {waiting} requests to look at" }
                 button { class: "link", onclick: move |_| super::dj::open_dj(library, player), "Open Live" }
             }
         } else if let Some(room) = player.room.read().as_ref() {
@@ -603,7 +611,9 @@ mod tests {
         let room = InRoom { name: "Living room".into(), speakers: vec![9], host: Some(1), people: vec![(1, "Sam".into())], ..InRoom::default() };
         assert_eq!(line_words(&room, &[9, 2], May::All, None), None);
         assert_eq!(line_words(&room, &[2], May::All, None).as_deref(), Some("Living room's speaker is not connected: nothing can play there"));
-        assert_eq!(line_words(&room, &[9], May::Request, Some("Friday")).as_deref(), Some("“Friday” is Sam's to run: you can request tracks"));
+        assert_eq!(line_words(&room, &[9], May::Request, Some("Friday")).as_deref(), Some("Living room · “Friday” is Sam's to run: you can request tracks"));
+        let new = InRoom { speakers: vec![], ..room };
+        assert_eq!(line_words(&new, &[2], May::All, None).as_deref(), Some("Living room has no speaker yet: choose one in Settings"));
     }
 
     #[test]
