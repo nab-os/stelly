@@ -6,11 +6,14 @@ import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
 import android.content.BroadcastReceiver
+import android.content.ContentProvider
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageInstaller
 import android.content.pm.ServiceInfo
+import android.database.Cursor
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.drawable.Icon
@@ -93,6 +96,8 @@ object Playback {
 
     lateinit var context: Context
     private val main = Handler(Looper.getMainLooper())
+    // Read by NowPlaying, on a thread of its own.
+    @Volatile
     private var session: MediaSession? = null
     private var track: Track? = null
     private var playing = false
@@ -114,6 +119,9 @@ object Playback {
     // Bound from Rust with RegisterNatives. A button here becomes the same
     // session op as the one on screen, so every device sees it.
     external fun transport(action: String, position: Double)
+
+    // Null while nothing plays or waits to go on.
+    fun token(): MediaSession.Token? = session?.sessionToken
 
     @JvmStatic
     fun show(
@@ -302,6 +310,7 @@ object Playback {
         remote = null
         session?.release()
         session = null
+        NowPlaying.changed(context)
         if (running) {
             running = false
             context.stopService(Intent(context, PlaybackService::class.java))
@@ -321,6 +330,7 @@ object Playback {
         })
         session.isActive = true
         this.session = session
+        NowPlaying.changed(context)
         return session
     }
 
@@ -540,4 +550,29 @@ object Updater {
             context.registerReceiver(receiver, filter)
         }
     }
+}
+
+// Hands the player to an app the person gave the NOW_PLAYING permission, which
+// can then show and steer it like Android's own controls do. Without a player
+// the answer is empty, and observers of the address hear when that changes.
+class NowPlaying : ContentProvider() {
+    companion object {
+        private val ADDRESS = Uri.parse("content://fr.glargh.stelly.nowplaying")
+
+        fun changed(context: Context) = context.contentResolver.notifyChange(ADDRESS, null)
+    }
+
+    override fun onCreate() = true
+
+    // Android checks a provider's permission for everything but this.
+    override fun call(method: String, arg: String?, extras: Bundle?): Bundle {
+        context!!.enforceCallingPermission("fr.glargh.stelly.permission.NOW_PLAYING", null)
+        return Bundle().apply { if (method == "player") putParcelable("token", Playback.token()) }
+    }
+
+    override fun query(uri: Uri, projection: Array<String>?, selection: String?, args: Array<String>?, order: String?): Cursor? = null
+    override fun getType(uri: Uri): String? = null
+    override fun insert(uri: Uri, values: ContentValues?): Uri? = null
+    override fun delete(uri: Uri, selection: String?, args: Array<String>?) = 0
+    override fun update(uri: Uri, values: ContentValues?, selection: String?, args: Array<String>?) = 0
 }
