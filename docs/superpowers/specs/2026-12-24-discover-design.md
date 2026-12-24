@@ -68,17 +68,18 @@ With fewer than 20 likes and no listens to go by: "What do you play?", the 14 st
 
 ## Rules
 1. **Where the 30 seconds start.** Four bars before the first drop that has 26 seconds left after it. With no drop known, the loudest stretch by its peaks; with none, from a third in.
-2. **Dig plays on this device only.** Music playing on this device is paused, and goes on when Dig is left, as for transition previews today. Music in a room or on another device is not touched.
+2. **Dig plays on this device only.** Music playing on this device is paused, and goes on when Dig is left, as for transition previews today. Music in a room or on another device is not touched. On a device that is itself a room's speaker, Dig does not play: "This device is Living room's speaker: dig on another one".
 3. **Hearing in Dig is not listening**: it does not count as a play. It is remembered, and Dig does not bring the track back for 90 days.
-4. **Not for me**: Stelly never picks the track again for that person: not in Dig, stations, radios, endless queues, nor new builds of their sets. It stays in search and albums, and playing it is still possible. Undo is offered for as long as Dig is open, and Settings lists them beside Hidden artists.
+4. **Not for me**: Stelly never picks the track again for that person: not in Dig, stations, radios, endless queues, nor new builds of their sets, whether Stelly picks it from the space or from the mix library, and also out of an artist or album a set takes a few tracks from. It stays in search and albums, and playing it is still possible. Undo is offered for as long as Dig is open, and Settings lists them beside Hidden artists.
 5. **More like this**: the next five come from the nearest to that track not heard yet, then the source goes on.
 6. **Variety**: in any ten tracks of Dig, no artist twice, but for *just out* and *near what plays* when there is nothing else. The order is the same all day for one source and person, and new the next day.
 7. **Stations come from what is there**:
    - a style makes a station from 20 likes in it (measured on 21 December: dance 198, rock 133, electro 106, hip-hop 100, pop 87, techno 70, trance 55, metal 50, house 35, soul 23, reggae 22). Ordered by how much it was played in the last 30 days, at most eight;
-   - a time of day only names a station when the style is played at least 1.5 times as often then as overall, on ten different days or more: on the real data that is morning hip-hop (1.7) and nothing else, not "late techno" (1.13);
-   - *your favourites* and *somewhere new* are always there;
+   - a time of day only names a station when the style is played at least 1.5 times as often then as overall, on ten different days or more. The times are morning 5 to 12, afternoon 12 to 18, evening 18 to 22 and night 22 to 5, where the listener is. It renames the style's station, all day long, and never adds a second one. On the real data that is morning hip-hop (1.7) and nothing else, not "late techno" (1.13);
+   - *your favourites* (only what one knows) and *somewhere new* (only what one does not) are stations like the others, with no style of their own. They show once they can play: from 8 likes, and from one like or listen;
    - one made from words is kept until removed.
-8. **What a station plays**: tracks of its style, or close to its words, chosen by how they mix with the last as radio does. *What I know* at one end is only likes and what was played; *new to me* at the other, only what was not. Energy moves where it aims by at most a quarter of the scale either way.
+8. **What a station plays**: tracks of its style, or close to its words, chosen by how they mix with the last as radio does. *What I know* at one end is only likes and what was played; *new to me* at the other, only what was not. Energy: a station aims at the middle energy of its own tracks, and the slider moves that aim by at most a quarter of the scale either way. The aim holds for as long as the station plays: "more energy" does not climb without end.
+   Tuning replaces everything the station still has queued. Starting a station puts out a steer lit in Live, which would otherwise take over from it. Where someone else's set plays in a room, a station cannot be started, and is not turned into a request.
 9. Everything is one person's: their likes, listens, answers and stations.
 10. An app without Discover keeps working, and shows a station in the queue as a list it cannot make again. A server without it: the app does not show the place.
 
