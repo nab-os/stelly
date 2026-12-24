@@ -34,6 +34,8 @@ import android.os.Looper
 import android.provider.Settings
 import android.view.KeyEvent
 import android.view.View
+import android.view.ViewGroup
+import android.webkit.WebView
 import android.widget.FrameLayout
 import android.widget.Toast
 import java.io.File
@@ -73,6 +75,13 @@ class MainActivity : WryActivity() {
 private class OnScreen(context: Context) : FrameLayout(context) {
     override fun dispatchWindowVisibilityChanged(visibility: Int) {
         super.dispatchWindowVisibilityChanged(View.VISIBLE)
+        if (visibility != View.VISIBLE) webview(this)?.evaluateJavascript("window.stellyAway && window.stellyAway()", null)
+    }
+
+    private fun webview(view: View): WebView? = when (view) {
+        is WebView -> view
+        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { webview(view.getChildAt(it)) }
+        else -> null
     }
 }
 

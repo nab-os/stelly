@@ -8,7 +8,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use stelly_core::api::{Neighbour, Source, Why};
 use stelly_core::db::TrackMeta;
@@ -29,6 +29,11 @@ const DRAWN_FROM: usize = 4_000;
 pub const DRAW: f32 = 0.08;
 /// The most played tracks that count with the likes as what they know best.
 const PLAYED_MOST: usize = 100;
+/// The likes and plays from which there is something to go by.
+const ENOUGH: usize = 20;
+/// How many tracks no longer among the most played are still gone by, before
+/// all is weighed again: which those are changes with every listen.
+const STALE: usize = 100;
 /// How many of the map's tracks go behind a suggestion, as its sky.
 const SKY: usize = 160;
 
@@ -50,13 +55,33 @@ pub struct Person {
 }
 
 impl Person {
-    /// Whether there is nothing to go by: a person who has just come.
+    /// Whether there is too little to go by: a person who has just come, a
+    /// track or two played or not.
     pub fn is_new(&self) -> bool {
-        self.history.liked_tracks.len() < 20 && self.history.liked_albums.is_empty() && self.history.heard.is_empty()
+        self.history.liked_albums.is_empty() && self.history.liked_tracks.len() + self.history.heard.len() < ENOUGH
     }
 
-    /// The tracks they know best: those liked, then those most played.
-    fn anchors(&self) -> Vec<i64> {
+    /// The rows of the tracks they know best: those liked, then those most
+    /// played; with few of either, those of the albums they like and those
+    /// played once.
+    fn anchors(&self, nav: &Navigator) -> Vec<usize> {
+        let mut rows: Vec<usize> = self.best().iter().filter_map(|id| nav.index_of.get(id)).copied().collect();
+        if rows.len() < ENOUGH {
+            let mut seen: HashSet<usize> = rows.iter().copied().collect();
+            let albums = nav.favourites(&self.history).into_iter().enumerate().filter(|(_, liked)| *liked).map(|(row, _)| row);
+            let mut once: Vec<usize> = self.history.heard.keys().filter(|id| !self.refused.contains(id)).filter_map(|id| nav.index_of.get(id)).copied().collect();
+            once.sort_unstable();
+            rows.extend(albums.chain(once).filter(|row| seen.insert(*row)).take(PLAYED_MOST));
+        }
+        rows
+    }
+
+    /// Whether they like `track`, itself or as one of an album.
+    fn likes(&self, track: &TrackMeta) -> bool {
+        self.history.liked_tracks.contains(&track.track_id) || (!track.album_id.is_empty() && self.history.liked_albums.contains(&track.album_id))
+    }
+
+    fn best(&self) -> Vec<i64> {
         let mut played: Vec<(i64, u32)> = self.history.heard.iter().filter(|(id, &times)| times > 1 && !self.refused.contains(id)).map(|(&id, &times)| (id, times)).collect();
         played.sort_unstable_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
         let mut anchors = self.history.liked_tracks.clone();
@@ -80,11 +105,10 @@ impl Close {
     /// Worked out for `person` over `nav`, going on from `before` where it
     /// only lacks a few: a new like is one pass over the space, not hundreds.
     pub fn of(nav: &Navigator, person: &Person, before: Option<&Close>) -> Close {
-        let wanted: Vec<usize> = person.anchors().iter().filter_map(|id| nav.index_of.get(id)).copied().collect();
-        let set: HashSet<usize> = wanted.iter().copied().collect();
+        let wanted = person.anchors(nav);
         let mut close = match before {
             // One no longer liked has to go from everywhere: started again.
-            Some(before) if before.anchors.iter().all(|row| set.contains(row)) => before.clone(),
+            Some(before) if before.stands(nav, person, &wanted) => before.clone(),
             _ => Close { anchors: Vec::new(), nearest: vec![[(f32::NEG_INFINITY, u32::MAX); 3]; nav.space.n_tracks] },
         };
         let done: HashSet<usize> = close.anchors.iter().copied().collect();
@@ -117,8 +141,17 @@ impl Close {
 
     /// Whether it is what `person` likes and plays now.
     pub fn is_for(&self, nav: &Navigator, person: &Person) -> bool {
-        let wanted: HashSet<usize> = person.anchors().iter().filter_map(|id| nav.index_of.get(id)).copied().collect();
-        wanted.len() == self.anchors.len() && self.anchors.iter().all(|row| wanted.contains(row))
+        let wanted = person.anchors(nav);
+        let weighed: HashSet<usize> = self.anchors.iter().copied().collect();
+        wanted.iter().all(|row| weighed.contains(row)) && self.stands(nav, person, &wanted)
+    }
+
+    /// Whether all that was weighed still counts: wanted, or a few played
+    /// less than others by now, which they still like or play.
+    fn stands(&self, nav: &Navigator, person: &Person, wanted: &[usize]) -> bool {
+        let wanted: HashSet<usize> = wanted.iter().copied().collect();
+        let left: Vec<&TrackMeta> = self.anchors.iter().filter(|row| !wanted.contains(row)).map(|&row| nav.catalog.get(row)).collect();
+        left.len() <= STALE && left.iter().all(|track| !person.refused.contains(&track.track_id) && (person.history.heard.contains_key(&track.track_id) || person.likes(track)))
     }
 
     fn sim(&self, row: usize) -> f32 {
@@ -126,15 +159,14 @@ impl Close {
     }
 
     fn near(&self, nav: &Navigator, person: &Person, row: usize) -> Vec<Neighbour> {
-        let liked = |id: i64| person.history.liked_tracks.contains(&id);
         let nearest = self.nearest.get(row).copied().unwrap_or([(f32::NEG_INFINITY, u32::MAX); 3]);
-        let found = nearest.iter().filter(|(sim, _)| sim.is_finite()).map(|&(_, anchor)| neighbour(nav.catalog.get(anchor as usize), &liked));
+        let found = nearest.iter().filter(|(sim, _)| sim.is_finite()).map(|&(_, anchor)| nav.catalog.get(anchor as usize)).map(|track| neighbour(track, person.likes(track)));
         found.collect()
     }
 }
 
-pub fn neighbour(track: &TrackMeta, liked: &dyn Fn(i64) -> bool) -> Neighbour {
-    Neighbour { id: track.track_id, title: track.title.clone(), at: track.x.zip(track.y), liked: liked(track.track_id) }
+pub fn neighbour(track: &TrackMeta, liked: bool) -> Neighbour {
+    Neighbour { id: track.track_id, title: track.title.clone(), at: track.x.zip(track.y), liked }
 }
 
 /// A track chosen, before the part of it to hear is looked up.
@@ -351,7 +383,7 @@ fn told(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i64, M
             Some(&seed) => {
                 let seed = nav.catalog.get(seed);
                 near.retain(|each| each.id != seed.track_id);
-                near.insert(0, neighbour(seed, &|id| person.history.liked_tracks.contains(&id)));
+                near.insert(0, neighbour(seed, person.likes(seed)));
                 near.truncate(3);
                 Why::CloseTo { title: seed.title.clone() }
             }
@@ -422,19 +454,24 @@ pub fn excerpt(drops: &[f64], bars: &[f64], peaks: Option<&[u8]>, seconds: f64) 
 
 /// What is worked out for each person over one space.
 #[derive(Default)]
-pub struct Closes(std::sync::Mutex<HashMap<i64, Arc<Close>>>);
+pub struct Closes(Mutex<HashMap<i64, Theirs>>);
+
+/// One person's, once worked out.
+type Theirs = Arc<Mutex<Option<Arc<Close>>>>;
 
 impl Closes {
     /// `person`'s, brought up to date if they like or play others by now.
     /// Seconds the first time, for hundreds of likes; the caller is off the
     /// runtime.
     pub fn of(&self, nav: &Navigator, person: &Person) -> Arc<Close> {
-        let before = self.0.lock().unwrap_or_else(|e| e.into_inner()).get(&person.id).cloned();
-        if let Some(close) = before.as_ref().filter(|close| close.is_for(nav, person)) {
+        // Their own lock is held meanwhile, so two asks at once weigh once.
+        let theirs = self.0.lock().unwrap_or_else(|e| e.into_inner()).entry(person.id).or_default().clone();
+        let mut held = theirs.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(close) = held.as_ref().filter(|close| close.is_for(nav, person)) {
             return close.clone();
         }
-        let close = Arc::new(Close::of(nav, person, before.as_deref()));
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).insert(person.id, close.clone());
+        let close = Arc::new(Close::of(nav, person, held.as_deref()));
+        *held = Some(close.clone());
         close
     }
 }
@@ -549,6 +586,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn one_who_likes_only_an_album_or_has_played_little_has_something_new() {
+        let nav = space(90, |id| id);
+        let album = Person { history: History { liked_albums: vec!["a30".into()], ..History::default() }, ..Person::default() };
+        assert!(!album.is_new());
+        let found = picked(&nav, &album, Source::New, 5, &[], 1);
+        assert!(found.len() == 5 && found.iter().all(|each| each.near[0].id == 30 && each.near[0].liked));
+        let once = Person { history: History { heard: [(40, 1)].into(), ..History::default() }, ..Person::default() };
+        assert!(once.is_new(), "one track played is not something to go by");
+        assert_eq!(picked(&nav, &once, Source::New, 5, &[], 1).len(), 5);
+    }
+
+    #[test]
+    fn what_is_played_less_by_now_still_counts_and_what_is_refused_does_not() {
+        let nav = space(90, |id| id);
+        let before = Close::of(&nav, &person(), None);
+        let mut less = person();
+        less.history.heard = [(22, 1), (23, 5)].into();
+        less.history.liked_tracks = (1..=20).chain([21, 60]).collect();
+        assert!(before.stands(&nav, &less, &less.anchors(&nav)));
+        less.refused.insert(22);
+        assert!(!before.stands(&nav, &less, &less.anchors(&nav)));
+    }
+
+    #[test]
     fn a_style_is_what_the_label_says_too() {
         use Style::*;
         assert_eq!((said("Techno", &[Techno]), said("Drum & Bass", &[DrumAndBass])), (1.0, 1.0));
@@ -591,7 +652,7 @@ pub(crate) mod tests {
         let person = person();
         let close = Close::of(&nav, &person, None);
         let near = close.near(&nav, &person, 57); // Track 58.
-        assert_eq!(near.iter().map(|each| (each.id, each.liked)).collect::<Vec<_>>(), [(60, true), (22, false), (21, true)]);
+        assert_eq!(near.iter().map(|each| (each.id, each.liked)).collect::<Vec<_>>(), [(60, true), (23, false), (22, false)]);
         let found = picked(&nav, &person, Source::New, 5, &[], 1);
         assert!(found.iter().all(|each| !each.near.is_empty() && !each.around.is_empty() && each.around.len() <= SKY));
     }
@@ -614,7 +675,8 @@ pub(crate) mod tests {
     fn with_nothing_to_go_by_no_source_fails() {
         let nav = space(90, |id| id);
         let nobody = Person::default();
-        assert!(nobody.is_new() && !person().is_new());
+        let some = Person { history: History { liked_tracks: (1..=12).collect(), heard: (30..38).map(|id| (id, 1)).collect(), ..History::default() }, ..Person::default() };
+        assert!(nobody.is_new() && !some.is_new());
         for source in [Source::New, Source::Out, Source::Forgotten, Source::Other] {
             assert!(picked(&nav, &nobody, source, 5, &[], 1).is_empty());
         }

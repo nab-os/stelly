@@ -1278,7 +1278,7 @@ fn default_ways() -> usize {
 
 async fn mix_next(
     State(state): State<AppState>,
-    _: PlayAuth,
+    PlayAuth(device): PlayAuth,
     Path(id): Path<i64>,
     Query(query): Query<NextQuery>,
 ) -> Reply<Vec<stelly_mix::api::Way>> {
@@ -1286,9 +1286,15 @@ async fn mix_next(
     if mix.track(id).is_none() {
         return Err(Failure::not_found(format!("track {id} has no mix analysis")));
     }
-    let ways = tokio::task::spawn_blocking(move || mix.next(id, query.stretch, query.limit))
-        .await
-        .map_err(anyhow::Error::from)??;
+    let refused = state.hub.refused(device.user_id).await?;
+    let mut ways = tokio::task::spawn_blocking(move || {
+        let mut ways = mix.next(id, query.stretch, query.limit + refused.len())?;
+        ways.retain(|way| !refused.contains(&way.to));
+        anyhow::Ok(ways)
+    })
+    .await
+    .map_err(anyhow::Error::from)??;
+    ways.truncate(query.limit);
     Ok(Json(ways))
 }
 
@@ -1401,10 +1407,13 @@ async fn mix_ways(
 /// planner's to choose; see `bridges::fill`.
 async fn mix_fill(
     State(state): State<AppState>,
-    _: PlayAuth,
-    Json(request): Json<stelly_core::api::MixFillRequest>,
+    PlayAuth(device): PlayAuth,
+    Json(mut request): Json<stelly_core::api::MixFillRequest>,
 ) -> Reply<stelly_core::api::MixPlan> {
     crate::bridges::check_fill(&request).map_err(Failure::bad_request)?;
+    // Its two ends are the asker's, refused or not.
+    let ends = [request.from, request.to];
+    request.avoid.extend(state.hub.refused(device.user_id).await?.into_iter().filter(|id| !ends.contains(id)));
     let service = state.hub.mix().clone();
     let mix = service.mix().await?;
     let embedded = match request.like.as_deref().filter(|d| !d.trim().is_empty()) {

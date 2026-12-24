@@ -149,7 +149,7 @@ pub fn pick(nav: &Navigator, person: &Person, styles: &HashMap<i64, Mask>, mix: 
         lately.push(track.artist_id);
         let beside = catalog.get(nav.index_of[&next.beside]);
         let why = Why::Mixes { with: beside.title.clone(), after: next.after, smooth: level_of_score(next.score) == Level::Smooth, liked: liked.contains(&track.track_id) };
-        picked.push(Picked { why, near: vec![neighbour(beside, &|id| liked.contains(&id))], around: Vec::new(), track });
+        picked.push(Picked { why, near: vec![neighbour(beside, liked.contains(&beside.track_id))], around: Vec::new(), track });
     }
     let places: Vec<(f32, f32)> = catalog.visible().filter_map(|row| catalog.get(row).x.zip(catalog.get(row).y)).collect();
     for each in &mut picked {

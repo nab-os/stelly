@@ -160,6 +160,13 @@ pub struct Made {
     pub embedding: Option<Arc<Vec<f32>>>,
 }
 
+/// Where the tracks nearest some words are.
+pub type MarksOf<'a> = dyn Fn(&str, &[f32]) -> Vec<(f32, f32)> + 'a;
+
+pub fn marks_of_words(nav: &Navigator, styles: &HashMap<i64, Mask>, phrase: &str, embedding: &[f32]) -> Vec<(f32, f32)> {
+    marks(&nav.catalog, near_words(nav, styles, phrase, embedding).into_iter())
+}
+
 /// What one person is asked with, besides what they like.
 pub struct Asked<'a> {
     pub plays: &'a [(i64, i64)],
@@ -171,7 +178,7 @@ pub struct Asked<'a> {
 
 /// The stations `person` is offered: the last they made, their first style,
 /// their favourites and somewhere new, then the others.
-pub fn offered(nav: &Navigator, person: &Person, styles: &HashMap<i64, Mask>, asked: &Asked) -> Vec<Station> {
+pub fn offered(nav: &Navigator, person: &Person, styles: &HashMap<i64, Mask>, asked: &Asked, marks_of: &MarksOf) -> Vec<Station> {
     let catalog = &nav.catalog;
     let row = |id: &i64| nav.index_of.get(id).copied();
     let of = |row: usize| Style::ALL.iter().filter(|style| plays(styles, style.bit(), catalog.get(row))).fold(0, |its, style| its | style.bit());
@@ -181,8 +188,8 @@ pub fn offered(nav: &Navigator, person: &Person, styles: &HashMap<i64, Mask>, as
     let played: Vec<(Mask, i64)> = asked.plays.iter().filter_map(|(id, at)| Some((*known.entry(*id).or_insert(row(id).map(of)?), *at))).collect();
 
     let mut made = asked.made.iter().map(|made| {
-        let near = made.embedding.as_ref().map(|embedding| near_words(nav, styles, &made.phrase, embedding)).unwrap_or_default();
-        Station { marks: marks(catalog, near.into_iter()), made: Some(made.id), ..station(titled(&made.phrase), "made from your words".into(), Vec::new(), Some(made.phrase.clone()), 0.5) }
+        let marks = made.embedding.as_ref().map(|embedding| marks_of(&made.phrase, embedding)).unwrap_or_default();
+        Station { marks, made: Some(made.id), ..station(titled(&made.phrase), "made from your words".into(), Vec::new(), Some(made.phrase.clone()), 0.5) }
     });
     let mut of_styles = found(&liked, &played, asked.picked, asked.now, asked.offset).into_iter().map(|found| {
         let label = found.style.label();

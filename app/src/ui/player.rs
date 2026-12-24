@@ -1724,7 +1724,7 @@ fn replacing(player: Player, op: Op) {
 }
 
 /// Play a station: `tracks` as a list `recipe` made, in place of the queue,
-/// and on from there until stopped. A steer lit is put out, which would take
+/// and on from there until stopped, see `Session::lent`. A steer lit is put out, which would take
 /// over from it at its end. Asks first while a set plays; where someone
 /// else's does, it says only requests are taken.
 pub fn play_station(player: Player, tracks: Vec<RemoteTrack>, recipe: crate::api::Recipe) {
@@ -1732,7 +1732,7 @@ pub fn play_station(player: Player, tracks: Vec<RemoteTrack>, recipe: crate::api
         return super::place::only_requests(player);
     }
     let op = Op::Load { tracks, index: 0, group: Some(GroupKind::Generated { recipe }) };
-    let then = vec![Op::Steer { steer: None }, Op::Endless { on: true }];
+    let then = vec![Op::Steer { steer: None }];
     let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
     match ends {
         // What follows waits for the answer too: keeping the set changes

@@ -76,6 +76,11 @@ pub struct Session {
     /// Absent from servers older than it.
     #[serde(default)]
     pub endless: bool,
+    /// Endless only for the station playing, which goes on until stopped:
+    /// another list loaded, or the station taken out, it is off again.
+    /// Turned on or off by hand, it stays as it was put.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub lent: bool,
     /// Runs of the queue that came in together and are shown, moved and
     /// dropped as one: an album, a generated list. After the queue, as
     /// everything added since: the server cuts the session's JSON at the
@@ -415,6 +420,12 @@ pub enum GroupKind {
     /// every new kind did to the apps from before it.
     #[serde(other)]
     Other,
+}
+
+impl GroupKind {
+    pub fn is_station(&self) -> bool {
+        matches!(self, GroupKind::Generated { recipe: Recipe::Station { .. } })
+    }
 }
 
 /// How many tracks may be left after the current one before an endless
@@ -1215,6 +1226,11 @@ impl Session {
                     .and_then(|id| tracks.iter().position(|track| track.identity() == id))
                     .unwrap_or(0);
                 self.groups.clear();
+                self.unlend();
+                if group.as_ref().is_some_and(GroupKind::is_station) && !self.endless {
+                    self.endless = true;
+                    self.lent = true;
+                }
                 if let Some(kind) = group {
                     self.group(kind, None, ids(&tracks));
                 }
@@ -1278,12 +1294,14 @@ impl Session {
             }
             Op::Endless { on } => {
                 self.endless = on;
+                self.lent = false;
                 // Auto keeps the queue endless: stopped, Auto stops too.
                 self.auto &= on;
             }
             Op::Auto { on } => {
                 self.auto = on;
                 self.endless = on;
+                self.lent = false;
             }
             Op::Steer { steer } => {
                 self.steer = steer;
@@ -1323,8 +1341,15 @@ impl Session {
                 }
             }
             Op::MoveGroup { group, to } => self.move_group(group, to),
-            Op::DropGroup { group } => self.drop_group(group),
+            Op::DropGroup { group } => {
+                self.drop_group(group);
+                let to_come = self.queue.iter().skip(self.index + 1).any(|track| self.group_of(track.id).is_some_and(|group| group.kind.is_station()));
+                if !to_come {
+                    self.unlend();
+                }
+            }
             Op::Clear => {
+                self.unlend();
                 self.queue.clear();
                 self.set = None;
                 self.queue_changed();
@@ -1639,10 +1664,17 @@ impl Session {
         self.set.as_mut().filter(|set| !set.ended)
     }
 
+    /// See `lent`.
+    fn unlend(&mut self) {
+        self.endless &= !self.lent;
+        self.lent = false;
+    }
+
     /// See `Op::StartSet`.
     fn start_set(&mut self, mut playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>, from: i64) {
         let mut seen = HashSet::new();
         self.groups.clear();
+        self.unlend();
         let mut queue = Vec::new();
         for piece in pieces {
             let tracks = unduplicated(piece.tracks, &mut seen);
@@ -3320,6 +3352,27 @@ mod tests {
         let group: Group = serde_json::from_str(r#"{"id":4,"kind":{"kind":"generated","recipe":{"mode":"jukebox","seed":7}},"tracks":[7]}"#).unwrap();
         assert_eq!(group.kind, GroupKind::Generated { recipe: Recipe::Other });
         assert_eq!(Recipe::Other.carried_on(7), Recipe::Radio { seed: 7 });
+    }
+
+    #[test]
+    fn a_station_is_endless_only_while_it_plays() {
+        let recipe = Recipe::Station { name: "Trance".into(), styles: vec![], phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 };
+        let station = || Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(GroupKind::Generated { recipe: recipe.clone() }) };
+        let plain = || Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None };
+        let mut session = Session::default();
+        apply(&mut session, station());
+        assert!(session.endless);
+        apply(&mut session, plain());
+        assert!(!session.endless, "off again for what comes after it");
+        apply(&mut session, station());
+        let group = session.groups[0].id;
+        apply(&mut session, Op::DropGroup { group });
+        assert!(!session.endless, "stopped, nothing carries it on");
+        // On by hand, before or during, it stays on.
+        apply(&mut session, Op::Endless { on: true });
+        apply(&mut session, station());
+        apply(&mut session, plain());
+        assert!(session.endless);
     }
 
     #[test]

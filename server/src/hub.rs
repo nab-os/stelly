@@ -631,7 +631,10 @@ impl Hub {
                     liked_at: likes::since(conn, user_id)?,
                     last: crate::listens::last(conn, user_id)?,
                     dug: crate::taste::answered(conn, user_id, now - crate::discover::HEARD_FOR)?,
-                    refused: crate::taste::refused(conn, user_id)?.into_iter().collect(),
+                    refused: {
+                        let refused = crate::taste::refused(conn, user_id)?;
+                        crate::taste::merged_from(conn, &refused).into_iter().chain(refused).collect()
+                    },
                     released: likes::released(conn, user_id, &since, &until)?,
                 })
             })
@@ -674,9 +677,18 @@ impl Hub {
         self.db.write(move |conn| crate::taste::remove_station(conn, user_id, id)).await
     }
 
-    /// The tracks that are not for `user_id`, see `taste`.
+    /// The tracks that are not for `user_id`, see `taste`, every release of
+    /// each: what is refused is the song.
     pub async fn refused(&self, user_id: i64) -> Result<std::collections::HashSet<i64>> {
-        self.db.read(move |conn| Ok(crate::taste::refused(conn, user_id)?.into_iter().collect())).await
+        let refused = self
+            .db
+            .read(move |conn| {
+                let mut refused = crate::taste::refused(conn, user_id)?;
+                refused.extend(crate::taste::merged_from(conn, &refused));
+                Ok(refused)
+            })
+            .await?;
+        Ok(self.space.with_twins(refused))
     }
 
     /// A person's "tune the space" weights, see `tuning`.

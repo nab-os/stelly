@@ -11,7 +11,7 @@ use super::player::{play_next, sign_ahead, step, stream_of, Player};
 use super::screens::toggle_like;
 use super::sky::Sky;
 use super::working::WorkingSet;
-use super::{icons, Cover, Library};
+use super::{icons, Cover, Library, MapView};
 use crate::api::{DigAnswer, DigRequest, MixSpot, Source, Suggestion, Why};
 use crate::backend::backend;
 use crate::session::{InRoom, May};
@@ -77,16 +77,14 @@ impl Deck {
         if self.now.is_some() {
             self.heard += 1;
             self.failed = 0;
-            self.refused = None;
             self.advance();
         }
     }
 
     /// On to the next, the one playing never to come back.
     pub fn never(&mut self) {
-        let refused = self.now.clone();
+        self.refused = self.now.clone().or(self.refused.take());
         self.next();
-        self.refused = refused;
     }
 
     /// Back to the last one refused, the one playing after it.
@@ -101,11 +99,24 @@ impl Deck {
     }
 
     /// The one playing could not be: passed over, and not counted. Whether
-    /// to go on: after a few in a row, it is not the tracks.
+    /// to go on: after a few in a row, it is not the tracks, and nothing is
+    /// up until `retry`.
     pub fn fail(&mut self) -> bool {
         self.failed += 1;
+        if self.failed >= FAILS {
+            self.now = None;
+            return false;
+        }
         self.advance();
-        self.failed < FAILS
+        true
+    }
+
+    /// On again after too many failed.
+    pub fn retry(&mut self) {
+        self.failed = 0;
+        if self.now.is_none() {
+            self.advance();
+        }
     }
 
     /// The one playing liked here, or no longer.
@@ -175,7 +186,7 @@ pub fn used_up(source: &Source) -> &'static str {
     match source {
         Source::New => "You have been through everything new for now. There is more tomorrow.",
         Source::Out => "Nothing else has come out this month by the artists you like.",
-        Source::Forgotten => "You have played everything you like this month.",
+        Source::Forgotten => "You have been through all of them for now.",
         Source::Set { .. } => "Nothing else mixes with the set for now.",
         _ => "That is all there is here.",
     }
@@ -209,11 +220,18 @@ pub fn DigScreen(source: Source) -> Element {
     let mut failed = use_signal(|| None::<String>);
     // Bumped to play the same part again, once the music was taken up.
     let mut again = use_signal(|| 0u32);
-    let me = player.me.read().unwrap_or_default();
-    let here = may_dig(player.room.read().as_ref(), me);
+    let map = use_context::<MapView>().map_open;
+    // This device may become a room's speaker, or no longer be one, meanwhile.
+    let here = use_memo(move || may_dig(player.room.read().as_ref(), player.me.read().unwrap_or_default()));
 
     use_drop(|| {
         document::eval(LEAVE);
+    });
+    // The map goes over the page rather than in its place.
+    use_effect(move || {
+        if map() {
+            document::eval(LEAVE);
+        }
     });
     use_effect(move || library.ensure_liked_loaded());
 
@@ -242,7 +260,7 @@ pub fn DigScreen(source: Source) -> Element {
     };
     use_effect(move || {
         let _ = source.read();
-        if here {
+        if here() {
             fill();
         }
     });
@@ -251,13 +269,13 @@ pub fn DigScreen(source: Source) -> Element {
     let up = use_memo(move || deck.read().now.as_ref().map(|now| now.track.track_id));
     use_effect(move || {
         let _ = again();
-        let Some(_) = up() else {
+        turn += 1;
+        let stays = here() && !*map.peek();
+        let Some(now) = up().and_then(|_| deck.peek().now.clone()).filter(|_| stays) else {
             document::eval(LEAVE);
             sound.set(Sound::Stopped);
             return;
         };
-        let Some(now) = deck.peek().now.clone().filter(|_| here) else { return };
-        turn += 1;
         let mine = *turn.peek();
         sound.set(Sound::Starting);
         spawn(async move {
@@ -304,7 +322,7 @@ pub fn DigScreen(source: Source) -> Element {
         Some((track, best.map(level_of_score)))
     });
 
-    if !here {
+    if !here() {
         let room = player.room.read().as_ref().map(|room| room.name.clone()).unwrap_or_default();
         return rsx! {
             div { class: "dig-empty", p { "This device is {room}'s speaker: dig on another one." } }
@@ -326,18 +344,38 @@ pub fn DigScreen(source: Source) -> Element {
         fill();
     };
     let shown = deck.read().clone();
+    let undo = shown.refused.clone().map(|refused| {
+        rsx! {
+            p { class: "dig-undo", role: "status",
+                "“{refused.track.title}” won't be suggested again."
+                button {
+                    class: "link",
+                    onclick: move |_| {
+                        say(refused.track.track_id, None);
+                        deck.write().undo();
+                    },
+                    "Undo"
+                }
+            }
+        }
+    });
     let Some(now) = shown.now.clone() else {
         return rsx! {
             div { class: "dig-empty",
                 if let Some(message) = failed() {
                     p { class: "error", "{message}" }
-                    button { class: "primary", onclick: move |_| fill(), "Try again" }
+                    button { class: "primary", onclick: move |_| {
+                        failed.set(None);
+                        deck.write().retry();
+                        fill();
+                    }, "Try again" }
                 } else if asking() {
-                    p { class: "muted", "Looking for something you don't know…" }
+                    p { class: "muted", "Looking for what to play you…" }
                 } else {
                     p { "{used_up(&source.read())}" }
                     button { class: "primary", onclick: move |_| library.go(super::View::Discover), "Back to Discover" }
                 }
+                {undo}
             }
         };
     };
@@ -475,19 +513,7 @@ pub fn DigScreen(source: Source) -> Element {
                     }
                 }
             }
-            if let Some(refused) = shown.refused.clone() {
-                p { class: "dig-undo", role: "status",
-                    "“{refused.track.title}” won't be suggested again."
-                    button {
-                        class: "link",
-                        onclick: move |_| {
-                            say(refused.track.track_id, None);
-                            deck.write().undo();
-                        },
-                        "Undo"
-                    }
-                }
-            }
+            {undo}
         }
     }
 }
@@ -613,7 +639,10 @@ mod tests {
         assert_eq!(now(&deck), Some(2));
         deck.never();
         deck.next();
-        assert_eq!(deck.refused, None, "only the last one");
+        assert_eq!(deck.refused.as_ref().map(|one| one.track.track_id), Some(2), "for as long as Dig is open");
+        assert_eq!(now(&deck), None);
+        deck.undo();
+        assert_eq!(now(&deck), Some(2), "with nothing left either");
     }
 
     #[test]
@@ -626,6 +655,9 @@ mod tests {
             assert!(deck.fail());
         }
         assert!(!deck.fail(), "five in a row is not the tracks");
+        assert_eq!(now(&deck), None);
+        deck.retry();
+        assert_eq!(now(&deck), Some(8));
     }
 
     #[test]

@@ -3616,6 +3616,8 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
   .dig-text h2 { font-size: 22px; }
   .dig-part { flex-wrap: wrap; row-gap: 0; }
   .dig-part .link { margin-left: auto; min-height: 44px; }
+  .dig-play { width: 44px; height: 44px; }
+  .dig-undo .link, .dig-card .link { min-height: 44px; }
   .dig-line { flex-basis: 60%; }
   .dig-answers { justify-content: space-around; }
   .dig-answer, .dig-answer:hover:not(:disabled), .dig-answer.like, .dig-answer.like:hover:not(:disabled), .dig-answer.like.on, .dig-answer.like.on:hover:not(:disabled) { flex-direction: column; gap: 6px; padding: 0; border-color: transparent; background: none; color: var(--muted); font-size: 13px; font-weight: 400; }

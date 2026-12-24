@@ -115,6 +115,7 @@ impl Pairing {
 /// What the process keeps outside any component about the server it talks
 /// to. The disk caches are per pairing already and need nothing.
 fn forget_server_state() {
+    crate::ui::discover::forget();
     crate::ui::forget_known();
     *POINTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }

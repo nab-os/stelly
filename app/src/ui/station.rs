@@ -11,6 +11,7 @@ use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, May, Session};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// How many tracks a station has queued at a time; it plays on from there.
 const TRACKS: usize = 20;
@@ -30,13 +31,43 @@ async fn tracks_of(recipe: Recipe, exclude: Vec<i64>, weights: Weights) -> Resul
     Ok(steps.iter().map(|step| step.track.as_remote()).collect())
 }
 
+/// Which station, or change to one, is the last asked for: one still on its
+/// way when another is asked is not wanted any more.
+static ASKED: AtomicU64 = AtomicU64::new(0);
+/// The name of the station on its way, for its tile to say so.
+static STARTING: GlobalSignal<Option<String>> = Signal::global(|| None);
+/// How the sliders were left, while what they ask for is on its way: both
+/// places they show in, and the next slide, go by it.
+static WANTED: GlobalSignal<Option<Recipe>> = Signal::global(|| None);
+
+/// Put a station on. Not tied to its tile: leaving the page loses nothing.
+fn start(player: Player, weights: Weights, name: String, recipe: Recipe) {
+    let mut status = player.status;
+    let mine = ASKED.fetch_add(1, Relaxed) + 1;
+    *STARTING.write() = Some(name.clone());
+    *WANTED.write() = None;
+    spawn_forever(async move {
+        let recipe = anywhere(recipe);
+        let found = tracks_of(recipe.clone(), Vec::new(), weights).await;
+        if ASKED.load(Relaxed) != mine {
+            return;
+        }
+        *STARTING.write() = None;
+        match found {
+            Ok(tracks) if tracks.is_empty() => status.set(Some(format!("“{name}” has nothing to play yet"))),
+            Ok(tracks) => play_station(player, tracks, recipe),
+            Err(message) => status.set(Some(message)),
+        }
+    });
+}
+
 /// A station to put on, `on` while it plays, the `place`th: the first few
 /// show, and the others when all are asked for.
 #[component]
 pub fn StationTile(station: Station, place: usize, on: bool, removable: bool, again: EventHandler<()>) -> Element {
     let player = use_context::<Player>();
     let weights = use_context::<Weights>();
-    let mut starting = use_signal(|| false);
+    let starting = STARTING.read().as_ref() == Some(&station.name);
     let name = station.name.clone();
     let recipe = station.recipe.clone();
     let mark = match &station.recipe {
@@ -55,25 +86,16 @@ pub fn StationTile(station: Station, place: usize, on: bool, removable: bool, ag
             },
             button {
                 class: "station-play",
-                disabled: starting(),
                 "aria-current": on.then_some("true"),
                 onclick: move |_| {
-                    let (recipe, name) = (anywhere(recipe.clone()), name.clone());
-                    let mut status = player.status;
-                    starting.set(true);
-                    spawn(async move {
-                        match tracks_of(recipe.clone(), Vec::new(), weights).await {
-                            Ok(tracks) if tracks.is_empty() => status.set(Some(format!("“{name}” has nothing to play yet"))),
-                            Ok(tracks) => play_station(player, tracks, recipe),
-                            Err(message) => status.set(Some(message)),
-                        }
-                        starting.set(false);
-                    });
+                    if !starting {
+                        start(player, weights, name.clone(), recipe.clone());
+                    }
                 },
                 span { class: "station-mark", {mark} }
                 span { class: "station-text",
                     span { class: "station-name", "{station.name}" }
-                    span { class: "muted", if starting() { "starting…" } else if on { "playing" } else { "{station.why}" } }
+                    span { class: "muted", if starting { "starting…" } else if on { "playing" } else { "{station.why}" } }
                 }
             }
             if let Some(id) = station.made.filter(|_| removable) {
@@ -116,6 +138,7 @@ fn Mark(marks: Vec<(f32, f32)>) -> Element {
 pub fn Tuner(group: u64, recipe: Recipe) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
+    let recipe = WANTED.read().clone().filter(|wanted| wanted.same_station(&recipe)).unwrap_or(recipe);
     let Recipe::Station { new, energy, .. } = recipe.clone() else { return rsx! {} };
     if *player.may.read() == May::Request {
         return rsx! {};
@@ -188,43 +211,45 @@ fn change(session: &Session, group: u64, recipe: &Recipe, afresh: bool) -> Optio
     })
 }
 
-/// Which change is the last asked for: one still on its way when another is
-/// made is not wanted any more.
-static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
 /// Choose again what a station has still to come, as `recipe` tunes it.
 pub fn replace(generator: Generator, group: u64, recipe: Recipe, afresh: bool) {
-    use std::sync::atomic::Ordering::Relaxed;
     let mut generator = generator;
     let player = generator.player;
-    let Some(change) = change(&player.peek_session(), group, &recipe, afresh) else { return };
+    let Some(asked) = change(&player.peek_session(), group, &recipe, afresh) else { return };
     let mut recipe = recipe;
     if let Recipe::Station { seed, .. } = &mut recipe {
-        *seed = change.seed;
+        *seed = asked.seed;
     }
     let weights = Weights(generator.weights);
     let mine = ASKED.fetch_add(1, Relaxed) + 1;
-    generator.about.set(Some(change.into));
+    *STARTING.write() = None;
+    *WANTED.write() = Some(recipe.clone());
+    generator.about.set(Some(asked.into));
     generator.status.set(None);
     generator.failed.set(false);
     generator.busy.set(true);
     spawn_forever(async move {
-        let found = tracks_of(recipe.clone(), change.exclude, weights).await;
+        let found = tracks_of(recipe.clone(), asked.exclude, weights).await;
         if ASKED.load(Relaxed) != mine {
             return;
         }
         generator.busy.set(false);
         match found {
             Ok(tracks) if tracks.is_empty() => generator.status.set(Some("nothing more fits that, so what was coming stays".into())),
+            // Into the queue as it is by now: more of the station may have
+            // come meanwhile, or something else be playing.
             Ok(tracks) => {
-                queue_section(player, tracks, GroupKind::Generated { recipe }, Some(change.into));
-                change.others.iter().for_each(|&other| drop_group(player, other));
+                if let Some(now) = change(&player.peek_session(), asked.into, &recipe, afresh) {
+                    queue_section(player, tracks, GroupKind::Generated { recipe }, Some(now.into));
+                    now.others.iter().for_each(|&other| drop_group(player, other));
+                }
             }
             Err(message) => {
                 generator.status.set(Some(message));
                 generator.failed.set(true);
             }
         }
+        *WANTED.write() = None;
     });
 }
 

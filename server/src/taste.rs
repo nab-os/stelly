@@ -66,9 +66,30 @@ pub fn ensure_schema(conn: &mut SqliteConnection) -> Result<()> {
     Ok(())
 }
 
+#[derive(QueryableByName)]
+struct Id {
+    #[diesel(sql_type = diesel::sql_types::BigInt)]
+    id: i64,
+}
+
+/// The track `track` was merged into, or itself: a Dig opened before a merge
+/// still holds the old one.
+fn kept(conn: &mut SqliteConnection, track: i64) -> i64 {
+    let found = diesel::sql_query("SELECT into_id AS id FROM track_merges WHERE from_id = ?").bind::<diesel::sql_types::BigInt, _>(track).get_result::<Id>(conn);
+    found.map_or(track, |kept| kept.id)
+}
+
+/// The tracks merged into any of `tracks`, which a space from before still
+/// holds.
+pub fn merged_from(conn: &mut SqliteConnection, tracks: &[i64]) -> Vec<i64> {
+    let from = |&track: &i64| diesel::sql_query("SELECT from_id AS id FROM track_merges WHERE into_id = ?").bind::<diesel::sql_types::BigInt, _>(track).load::<Id>(conn).unwrap_or_default();
+    tracks.iter().flat_map(from).map(|from| from.id).collect()
+}
+
 /// Keep what `user` said of `track`. Heard again, one that is not for them
 /// still is not: only taking it back changes that.
 pub fn note(conn: &mut SqliteConnection, user: i64, track: i64, answer: DigAnswer, now: i64) -> Result<()> {
+    let track = kept(conn, track);
     let never = answer == DigAnswer::Never;
     if !never && dug::table.find((user, track)).select(dug::never).first::<bool>(conn).optional()?.unwrap_or(false) {
         return Ok(());
@@ -81,6 +102,7 @@ pub fn note(conn: &mut SqliteConnection, user: i64, track: i64, answer: DigAnswe
 
 /// Take back what `user` said of `track`.
 pub fn take_back(conn: &mut SqliteConnection, user: i64, track: i64) -> Result<()> {
+    let track = kept(conn, track);
     diesel::delete(dug::table.find((user, track))).execute(conn)?;
     Ok(())
 }
@@ -101,6 +123,9 @@ pub fn answered(conn: &mut SqliteConnection, user: i64, since: i64) -> Result<Ha
 pub fn merged(conn: &mut SqliteConnection, from: i64, into: i64) -> Result<()> {
     let said: Vec<(i64, bool, i64)> = dug::table.filter(dug::track_id.eq(from)).select((dug::user_id, dug::never, dug::at)).load(conn)?;
     for (user, never, at) in said {
+        // Of the same answer twice, the later.
+        let had: Option<(bool, i64)> = dug::table.find((user, into)).select((dug::never, dug::at)).first(conn).optional()?;
+        let at = had.filter(|(theirs, _)| *theirs == never).map_or(at, |(_, theirs)| theirs.max(at));
         note(conn, user, into, if never { DigAnswer::Never } else { DigAnswer::Heard }, at)?;
     }
     diesel::delete(dug::table.filter(dug::track_id.eq(from))).execute(conn)?;
@@ -151,6 +176,21 @@ mod tests {
         let mut conn = SqliteConnection::establish(":memory:").unwrap();
         ensure_schema(&mut conn).unwrap();
         conn
+    }
+
+    #[test]
+    fn a_merged_track_is_answered_for_by_either_id() {
+        let mut conn = conn();
+        conn.batch_execute("CREATE TABLE track_merges (from_id INTEGER PRIMARY KEY, into_id INTEGER, similarity REAL, merged_at TEXT); INSERT INTO track_merges VALUES (7, 8, 1.0, '');").unwrap();
+        note(&mut conn, 1, 7, Never, 100).unwrap();
+        assert_eq!(refused(&mut conn, 1).unwrap(), [8]);
+        assert_eq!(merged_from(&mut conn, &[8]), [7]);
+        take_back(&mut conn, 1, 7).unwrap();
+        assert!(refused(&mut conn, 1).unwrap().is_empty());
+        note(&mut conn, 1, 9, Heard, 500).unwrap();
+        note(&mut conn, 1, 6, Heard, 100).unwrap();
+        merged(&mut conn, 6, 9).unwrap();
+        assert_eq!(answered(&mut conn, 1, 400).unwrap(), HashSet::from([9]), "heard lately stays so");
     }
 
     #[test]

@@ -68,6 +68,8 @@ struct Loaded {
     styles: OnceLock<Arc<HashMap<i64, stelly_core::styles::Mask>>>,
     /// What is near what each person likes, once Discover has asked.
     closes: crate::discover::Closes,
+    /// Where the tracks that draw a station made from words are, by those.
+    marks: Mutex<HashMap<String, Vec<(f32, f32)>>>,
 }
 
 /// The words a track can be described with, and their CLAP text embeddings,
@@ -178,6 +180,7 @@ impl SpaceService {
             phrases: Mutex::new(None),
             styles: OnceLock::new(),
             closes: Default::default(),
+            marks: Default::default(),
         };
         let loaded = Arc::new(loaded);
         // Under the lock `set_vocabulary` reads the load through, so
@@ -582,10 +585,32 @@ impl SpaceService {
         Some(crate::fitting::pick(&nav, person, &*self.styles()?, mix, scale, set, ask))
     }
 
+    /// `ids` and every other release of each the space holds.
+    pub fn with_twins(&self, ids: Vec<i64>) -> HashSet<i64> {
+        let mut all: HashSet<i64> = ids.iter().copied().collect();
+        if let Some(loaded) = self.loaded().filter(|_| !ids.is_empty()) {
+            let nav = loaded.engine.navigator(&HashMap::new());
+            let rows = ids.iter().filter_map(|id| nav.index_of.get(id));
+            all.extend(rows.flat_map(|&row| nav.catalog.twins(row)).map(|&twin| nav.catalog.get(twin).track_id));
+        }
+        all
+    }
+
     /// The stations `person` is offered; none while no space is built.
     pub fn stations(&self, person: &crate::discover::Person, asked: &crate::stations::Asked) -> Option<Vec<stelly_core::api::Station>> {
-        let nav = self.loaded()?.engine.navigator(&HashMap::new()).without(&person.refused, &[]);
-        Some(crate::stations::offered(&nav, person, &*self.styles()?, asked))
+        let loaded = self.loaded()?;
+        let nav = loaded.engine.navigator(&HashMap::new()).without(&person.refused, &[]);
+        let styles = self.styles()?;
+        // A pass over the whole space for each, so once for each.
+        let marks = |phrase: &str, embedding: &[f32]| {
+            let known = loaded.marks.lock().unwrap_or_else(|e| e.into_inner()).get(phrase).cloned();
+            known.unwrap_or_else(|| {
+                let marks = crate::stations::marks_of_words(&nav, &styles, phrase, embedding);
+                loaded.marks.lock().unwrap_or_else(|e| e.into_inner()).insert(phrase.to_string(), marks.clone());
+                marks
+            })
+        };
+        Some(crate::stations::offered(&nav, person, &styles, asked, &marks))
     }
 
     pub fn order(&self, request: &OrderRequest) -> Option<Vec<i64>> {

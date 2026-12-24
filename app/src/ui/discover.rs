@@ -23,10 +23,26 @@ pub fn offered() -> bool {
     OFFERED()
 }
 
+/// Which reading of the page is the last asked for.
+static ASKED: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// Another person's, or another server's, from now on.
+pub fn forget() {
+    ASKED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    *PAGE.write() = None;
+    *OFFERED.write() = true;
+}
+
 /// Read the page again. `playing` is what plays, for "near what plays".
 async fn read(playing: Option<i64>) -> Result<(), String> {
+    use std::sync::atomic::Ordering::Relaxed;
+    let mine = ASKED.fetch_add(1, Relaxed) + 1;
     let ahead = document::eval("return -new Date().getTimezoneOffset();").join::<i64>().await.unwrap_or_default();
-    match backend().discover(playing, ahead).await {
+    let page = backend().discover(playing, ahead).await;
+    if ASKED.load(Relaxed) != mine {
+        return Ok(());
+    }
+    match page {
         Ok(page) => {
             *OFFERED.write() = true;
             *PAGE.write() = Some(page);
