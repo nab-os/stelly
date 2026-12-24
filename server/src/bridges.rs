@@ -321,6 +321,18 @@ pub const LIKE_FLOOR: f64 = 0.6;
 /// Source: `LIKE_WEIGHT` in stelly-mix/src/set.rs, private there; change both together.
 pub const LIKE_WEIGHT: f64 = 0.3;
 
+/// What a plan over the whole of `mix` is to be given as its likeness for
+/// `refused` to be left out of it: `like`, or else as much for every other
+/// track, which leans it nowhere, see `LIKE_FLOOR`.
+pub fn leaving_out(mix: &Mix, refused: &HashSet<i64>, like: Option<Vec<f64>>) -> Option<Vec<f64>> {
+    if refused.is_empty() {
+        return like;
+    }
+    let tracks = library(mix);
+    let like = like.unwrap_or_else(|| vec![LIKE_FLOOR; tracks.len()]);
+    Some(tracks.iter().zip(like).map(|((id, _), like)| if refused.contains(id) { 0.0 } else { like }).collect())
+}
+
 /// `like` of each of `entries`, in their order, raised to `LIKE_FLOOR` so it
 /// is a lean and never a filter.
 fn liked(entries: &[(i64, &Track)], like: &dyn Fn(i64) -> f64) -> Vec<f64> {
@@ -774,6 +786,21 @@ pub(crate) mod tests {
         let given = onward_among(&mix, 1, &among, 600.0, &[], 6.0, None, Some(SoundScale::of(&tracks)), None, None).unwrap();
         assert_eq!(given.tracks, run.tracks);
         assert_eq!(run.ways.len(), run.tracks.len() - 1);
+    }
+
+    #[test]
+    fn a_plan_leaves_the_refused_out_and_changes_nothing_else() {
+        let mix = Mix::new(synthetic(400, 2));
+        let ask = stelly_mix::api::SetRequest { first: Some(1), minutes: 40.0, ..Default::default() };
+        let plain = mix.set(&ask, leaving_out(&mix, &HashSet::new(), None)).unwrap();
+        assert!(plain.tracks.len() > 4);
+        let elsewhere = (1..=400).find(|id| !plain.tracks.contains(id)).unwrap();
+        assert_eq!(mix.set(&ask, leaving_out(&mix, &HashSet::from([elsewhere]), None)).unwrap().tracks, plain.tracks);
+        // The start is asked for by name, and stays.
+        let refused: HashSet<i64> = plain.tracks.iter().copied().take(4).collect();
+        let other = mix.set(&ask, leaving_out(&mix, &refused, None)).unwrap();
+        assert_eq!(other.tracks[0], 1);
+        assert!(other.tracks[1..].iter().all(|id| !refused.contains(id)), "{:?}", other.tracks);
     }
 
     #[test]

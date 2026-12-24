@@ -92,7 +92,7 @@ impl Hands for Server {
     }
 
     async fn plan(&self, request: MixSetRequest) -> Result<MixPlan, String> {
-        let planned = plan_set(&self.state, recast(&request)?).await.map_err(|err| err.message().to_string())?;
+        let planned = plan_set(&self.state, self.playback.acts_for(), recast(&request)?).await.map_err(|err| err.message().to_string())?;
         recast(&planned)
     }
 
@@ -161,6 +161,7 @@ async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, on
         Some(Err(why)) => eprintln!("endless: carrying a mix on from track {} failed, radio instead: {why}", onward.from),
         None => {}
     }
+    let (from, carry) = (onward.from, onward.carry.clone());
     // The set's curve where the queue now ends, which is where the new
     // tracks start.
     let ends_in = session.row_starts(session.position).last().copied().unwrap_or(0.0);
@@ -182,7 +183,11 @@ async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, on
             exclude: session.queue.iter().map(|track| track.id).collect(),
         })
         .await;
-    !tracks.is_empty() && playback.carry(tracks, GroupKind::Generated { recipe })
+    // Tuned, or the queue changed, while these were picked: they are not
+    // what it wants next any more, and it is looked at again.
+    let queue = playback.snapshot();
+    let still = queue.queue.len().checked_sub(1).and_then(|last| queue.onward(last)).is_some_and(|now| now.from == from && now.carry == carry);
+    still && !tracks.is_empty() && playback.carry(tracks, GroupKind::Generated { recipe })
 }
 
 /// A set from `from` like `like`, of about as many tracks as a segment.

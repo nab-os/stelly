@@ -34,6 +34,7 @@ use super::mix_pick::PickUnder;
 use super::menu::{open_menu, ContextMenu, MenuTarget};
 use super::player::{clear_queue, drop_group, move_group, move_to, play_at, set_endless, set_upcoming, skip_group, Player};
 use super::side::{export_group, title_for};
+use super::station::Tuner;
 use super::{album_link, artist_link, icons, Cover, Library, MapView};
 use crate::api::OrderRequest;
 use crate::backend::backend;
@@ -887,6 +888,9 @@ fn CardHead(
                 }
             }
         }
+        if let Some(recipe) = recipe.clone().filter(|recipe| !done && (playing || opened) && matches!(recipe, Recipe::Station { .. })) {
+            Tuner { group: id, recipe }
+        }
         if opened {
             div { class: "section-actions card-actions",
                 // More of the same from its last track, and on to the
@@ -1012,6 +1016,7 @@ fn heading(recipe: &Recipe) -> (Element, String) {
             let from = seed.map_or_else(|| "their catalogue".into(), title_for);
             return (Mode::Artist.icon(), format!("{} radio · {from}", super::generate::artist_name(name)));
         }
+        Recipe::Station { name, .. } => return (icons::constellation(), format!("{name} · station")),
         Recipe::Other => (Mode::Radio, "a newer Stelly's".into()),
         Recipe::Steer { seed, .. } => (Mode::Radio, title_for(*seed)),
         Recipe::Path { a, b, .. } => (Mode::Path, format!("{} → {}", title_for(*a), title_for(*b))),

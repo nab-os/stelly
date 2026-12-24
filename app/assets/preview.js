@@ -26,7 +26,7 @@
 // replaced, stopped or left) and a message if it failed, then lets its
 // channel go.
 (async (url, start, end, id, more) => {
-  const session = document.getElementById("player");
+  const session = window.stellySession ? window.stellySession() : document.getElementById("player");
 
   // The one playing stops first, and hands over what it held, so the session
   // is not played again between the two; so do a rehearsal's last one and a
@@ -96,7 +96,26 @@
     session.addEventListener("play", mark);
     window.stellyHeld = hold;
   };
-  const preview = { id, stop };
+  // Paused before it could start, or since: a play a pause cut short is no
+  // failure.
+  let halted = false;
+  let ready = false;
+  const play = () =>
+    audio.play().catch((error) => {
+      if (error.name !== "AbortError") stop("failed", "the preview could not start");
+    });
+  // Held where it is, and on again: Dig's own play and pause.
+  const toggle = () => {
+    if (over) return;
+    halted = !halted;
+    if (halted) {
+      audio.pause();
+      dioxus.send({ type: "paused" });
+    } else if (ready) {
+      play();
+    }
+  };
+  const preview = { id, stop, toggle };
   window.stellyPreview = preview;
   if (session) session.addEventListener("play", taken);
 
@@ -116,6 +135,11 @@
   audio.addEventListener("playing", () => {
     if (!over) dioxus.send({ type: "started" });
   });
+  audio.addEventListener("pause", () => {
+    if (over || audio.ended) return;
+    halted = true;
+    dioxus.send({ type: "paused" });
+  });
   audio.addEventListener("ended", () => stop("ended"));
   audio.addEventListener("error", () => stop("failed", "the stream could not be played"));
 
@@ -126,7 +150,8 @@
     () => {
       if (over) return;
       audio.currentTime = start;
-      audio.play().catch(() => stop("failed", "the preview could not start"));
+      ready = true;
+      if (!halted) play();
     },
     { once: true },
   );

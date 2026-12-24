@@ -91,7 +91,7 @@ impl Style {
 
     /// Whether a set goes back and forth between the two without it being
     /// heard as another style: what the model hears of the one in the other.
-    fn kin(self, other: Style) -> bool {
+    pub fn kin(self, other: Style) -> bool {
         use Style::*;
         const KIN: [&[Style]; 5] = [&[Techno, House, Trance, Dance, Electronic], &[Metal, Rock], &[Rock, Pop], &[Pop, Soul], &[Soul, Reggae]];
         self == other || KIN.iter().any(|kin| kin.contains(&self) && kin.contains(&other))

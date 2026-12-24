@@ -35,6 +35,7 @@ pub fn SettingsScreen() -> Element {
             div { id: "set-family", class: "settings-anchor", FamilyRow {} }
             super::place::RoomsPanel {}
             HiddenArtists {}
+            super::discover::NotForMe {}
             TourRow {}
             div { id: "set-pipeline", class: "settings-anchor",
                 PipelineControls {}

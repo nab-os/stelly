@@ -177,6 +177,10 @@ pub enum View {
     Dj,
     /// What the liked artists have released lately, newest first.
     Releases,
+    /// What Stelly suggests, see `super::discover`.
+    Discover,
+    /// Going through one of its sources by ear, see `super::dig`.
+    Dig { source: crate::api::Source },
 }
 
 /// Where a search looks: the analysed space, or the provider's whole
@@ -205,6 +209,8 @@ impl View {
             View::Settings => "settings".into(),
             View::Dj => "Live".into(),
             View::Releases => "new releases".into(),
+            View::Discover => "discover".into(),
+            View::Dig { .. } => "dig".into(),
         }
     }
 
@@ -249,7 +255,7 @@ impl View {
             View::Playlist { .. } => ViewKind::Playlist,
             View::Releases => ViewKind::Albums,
             View::Artist(_) => ViewKind::Artist,
-            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets => return None,
+            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover | View::Dig { .. } => return None,
         })
     }
 }
@@ -428,6 +434,25 @@ impl Liked {
         }
     }
 
+    /// All that this person likes.
+    async fn fetch() -> anyhow::Result<Self> {
+        match backend().favourite_ids().await {
+            Err(err) if crate::backend::is_no_route(&err) => {}
+            ids => {
+                let ids = ids?;
+                return Ok(Self { tracks: ids.tracks.into_iter().collect(), albums: ids.albums.into_iter().collect(), artists: ids.artists.into_iter().collect() });
+            }
+        }
+        // A server from before it: the lists, which stop at a cap.
+        let (tracks, albums, artists) =
+            tokio::join!(backend().favourite_tracks(LIST_CAP), backend().favourite_albums(LIST_CAP), backend().favourite_artists(LIST_CAP));
+        Ok(Self {
+            tracks: tracks?.iter().map(|track| track.id).collect(),
+            albums: albums?.iter().map(|album| album.id.clone()).collect(),
+            artists: artists?.iter().map(|artist| artist.id).collect(),
+        })
+    }
+
     /// Put one id in or out of its set. `kind` is "track", "album" or
     /// "artist".
     fn set(&mut self, kind: &str, id: &str, liked: bool) {
@@ -589,22 +614,11 @@ impl Library {
         let library = self;
         spawn(async move {
             let asked = ask_liked();
-            let (tracks, albums, artists) = tokio::join!(
-                backend().favourite_tracks(LIST_CAP),
-                backend().favourite_albums(LIST_CAP),
-                backend().favourite_artists(LIST_CAP),
-            );
-            // A failed list would read as nothing liked, over sets the home
-            // page may have filled in meanwhile.
-            let (Ok(tracks), Ok(albums), Ok(artists)) = (tracks, albums, artists) else {
-                return;
-            };
-            let loaded = Liked {
-                tracks: tracks.iter().map(|t| t.id).collect(),
-                albums: albums.iter().map(|a| a.id.clone()).collect(),
-                artists: artists.iter().map(|a| a.id).collect(),
-            };
-            library.take_liked(loaded, Some(asked));
+            // Failed, it would read as nothing liked, over sets the home page
+            // may have filled in meanwhile.
+            if let Ok(loaded) = Liked::fetch().await {
+                library.take_liked(loaded, Some(asked));
+            }
         });
     }
 
@@ -1001,10 +1015,15 @@ impl Library {
             };
             let loaded = loaded.map(|mut shelf| {
                 if let Some((scope, asked)) = favourites {
-                    // Every like, before the tiles stand in for some: what a
-                    // page opening would otherwise fetch again for its heart.
+                    // The hearts, from every like there is: the page stops at
+                    // a cap, and does for them only until those are here.
                     if scope == Scope::Everything {
-                        library.take_liked(Liked::of(&shelf), Some(asked));
+                        library.take_liked(Liked::of(&shelf), None);
+                        spawn_forever(async move {
+                            if let Ok(loaded) = Liked::fetch().await {
+                                library.take_liked(loaded, Some(asked));
+                            }
+                        });
                     }
                     // As it came, and so a copy: the tiles are about to stand
                     // in for some of its tracks.
@@ -1190,6 +1209,8 @@ fn timing_name(view: &View) -> &'static str {
         View::Settings => "settings",
         View::Dj => "dj",
         View::Releases => "releases",
+        View::Discover => "discover",
+        View::Dig { .. } => "dig",
     }
 }
 
@@ -1448,7 +1469,7 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
         View::Album(album) => shelf.tracks = backend().album_tracks(&album.id).await?,
         View::Artist(artist) => shelf = artist_page(artist.id, LIST_CAP).await?,
         // Pages that carry what they show, or fetch it themselves.
-        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets => {}
+        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover | View::Dig { .. } => {}
     }
 
     Ok(shelf)
@@ -1594,14 +1615,17 @@ pub fn MainScreen() -> Element {
                 // The places are the sidebar's and, on a phone, the tab
                 // bar's; a phone keeps these three here, and what is going.
                 super::nav::ActivityButton {}
-                button {
-                    class: if releases { "icon-btn phone-only active" } else { "icon-btn phone-only" },
-                    title: "new releases",
-                    onclick: move |_| {
-                        map.close();
-                        library.toggle_releases();
-                    },
-                    {icons::releases()}
+                // Discover's, "just out"; a server without it has them here.
+                if !super::discover::offered() {
+                    button {
+                        class: if releases { "icon-btn phone-only active" } else { "icon-btn phone-only" },
+                        title: "new releases",
+                        onclick: move |_| {
+                            map.close();
+                            library.toggle_releases();
+                        },
+                        {icons::releases()}
+                    }
                 }
                 button {
                     class: if searching { "icon-btn phone-only active" } else { "icon-btn phone-only" },
@@ -1625,7 +1649,7 @@ pub fn MainScreen() -> Element {
 
             // On a phone, the set being worked on, under the bar, where the
             // sidebar's card would be; not where it is beside the point.
-            if !sets && !matches!(view, View::Dj | View::Settings) {
+            if !sets && !matches!(view, View::Dj | View::Settings | View::Dig { .. }) {
                 super::working::WorkingPill {}
             }
             div {
@@ -1643,6 +1667,8 @@ pub fn MainScreen() -> Element {
                     View::Mixes => rsx! { super::mixes::MixesScreen {} },
                     View::SavedMix { id, .. } => rsx! { super::mixes::SavedMixScreen { key: "{id}", id } },
                     View::Sets => rsx! { super::sets::SetsScreen {} },
+                    View::Discover => rsx! { super::discover::DiscoverScreen {} },
+                    View::Dig { source } => rsx! { super::dig::DigScreen { key: "{source:?}", source } },
                     _ => rsx! { BrowseScreen {} },
                 }
             }

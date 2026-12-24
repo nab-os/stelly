@@ -118,15 +118,30 @@ pub fn record(conn: &mut SqliteConnection, user_id: i64, ref_id: &str, item: &Li
         .execute(conn)?)
 }
 
+/// The id the item itself carries: not always the like's own, which becomes
+/// another's when `dedupe` makes two copies of a track one.
+const ITEM_ID: &str = "CAST(json_extract(item_json, '$.id') AS TEXT)";
+
+/// By either id: what is listed is the item, and so is what is unliked.
 pub fn forget(conn: &mut SqliteConnection, user_id: i64, kind: &str, ref_id: &str) -> Result<()> {
-    diesel::delete(
-        likes::table
-            .filter(likes::user_id.eq(user_id))
-            .filter(likes::kind.eq(kind))
-            .filter(likes::ref_id.eq(ref_id)),
-    )
-    .execute(conn)?;
+    diesel::sql_query(format!("DELETE FROM likes WHERE user_id = ? AND kind = ? AND (ref_id = ? OR {ITEM_ID} = ?)"))
+        .bind::<diesel::sql_types::BigInt, _>(user_id)
+        .bind::<diesel::sql_types::Text, _>(kind)
+        .bind::<diesel::sql_types::Text, _>(ref_id)
+        .bind::<diesel::sql_types::Text, _>(ref_id)
+        .execute(conn)?;
     Ok(())
+}
+
+/// Every id one person's likes of one kind go by, for the hearts.
+pub fn known_as(conn: &mut SqliteConnection, user_id: i64, kind: &str) -> Result<Vec<String>> {
+    let item = diesel::dsl::sql::<diesel::sql_types::Nullable<diesel::sql_types::Text>>(ITEM_ID);
+    let rows = likes::table
+        .filter(likes::user_id.eq(user_id))
+        .filter(likes::kind.eq(kind))
+        .select((likes::ref_id, item))
+        .load::<(String, Option<String>)>(conn)?;
+    Ok(rows.into_iter().flat_map(|(own, item)| [item.filter(|item| *item != own), Some(own)]).flatten().collect())
 }
 
 /// One person's likes of one kind, newest first, with when each was liked.
@@ -154,6 +169,36 @@ pub fn ids(conn: &mut SqliteConnection, user_id: i64, kind: &str) -> Result<Vec<
         .order((likes::liked_at.desc(), likes::ref_id))
         .select(likes::ref_id)
         .load::<String>(conn)?)
+}
+
+/// When `user_id` liked each of the tracks they like, Unix seconds.
+pub fn since(conn: &mut SqliteConnection, user_id: i64) -> Result<std::collections::HashMap<i64, i64>> {
+    let rows: Vec<(String, i64)> =
+        likes::table.filter(likes::user_id.eq(user_id)).filter(likes::kind.eq("track")).select((likes::ref_id, likes::liked_at)).load(conn)?;
+    Ok(rows.into_iter().filter_map(|(id, at)| Some((id.parse().ok()?, at))).collect())
+}
+
+/// The albums of the library by artists `user_id` likes that came out from
+/// day `since` to day `until`, as `2026-12-09`, the newest first.
+pub fn released(conn: &mut SqliteConnection, user_id: i64, since: &str, until: &str) -> Result<Vec<(String, String)>> {
+    #[derive(QueryableByName)]
+    struct Album {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        id: String,
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        day: String,
+    }
+    let rows: Vec<Album> = diesel::sql_query(
+        "SELECT albums.id AS id, substr(albums.release_date, 1, 10) AS day FROM likes
+         JOIN albums ON albums.artist_id = CAST(likes.ref_id AS INTEGER)
+         WHERE likes.user_id = ? AND likes.kind = 'artist' AND albums.release_date >= ? AND substr(albums.release_date, 1, 10) <= ?
+         ORDER BY day DESC, albums.id",
+    )
+    .bind::<diesel::sql_types::BigInt, _>(user_id)
+    .bind::<diesel::sql_types::Text, _>(since)
+    .bind::<diesel::sql_types::Text, _>(until)
+    .load(conn)?;
+    Ok(rows.into_iter().map(|album| (album.id, album.day)).collect())
 }
 
 /// Everything anyone in the family likes, once each, for the crawl to seed
@@ -220,6 +265,14 @@ mod tests {
 
         // Newest first for a favourites radio's openers too.
         assert_eq!(ids(conn, sasha.id, "track").unwrap(), vec!["2", "1"]);
+
+        // One that dedupe made another's: found and forgotten by either id.
+        record(conn, sasha.id, "7", &track(3, "three"), 60).unwrap();
+        let mut known = known_as(conn, sasha.id, "track").unwrap();
+        known.sort();
+        assert_eq!(known, ["1", "2", "3", "7"]);
+        forget(conn, sasha.id, "track", "3").unwrap();
+        assert_eq!(ids(conn, sasha.id, "track").unwrap(), ["2", "1"]);
 
         forget(conn, sasha.id, "track", "1").unwrap();
         assert_eq!(list::<RemoteTrack>(conn, sasha.id, "track", 10).unwrap().len(), 1);

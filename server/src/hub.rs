@@ -357,6 +357,20 @@ impl Hub {
             .collect())
     }
 
+    /// All of one person's likes, by id.
+    pub async fn favourite_ids(&self, user_id: i64) -> Result<stelly_core::api::LikedIds> {
+        self.db
+            .read(move |conn| {
+                let numbers = |ids: Vec<String>| ids.iter().filter_map(|id| id.parse().ok()).collect();
+                Ok(stelly_core::api::LikedIds {
+                    tracks: numbers(likes::known_as(conn, user_id, "track")?),
+                    albums: likes::known_as(conn, user_id, "album")?,
+                    artists: numbers(likes::known_as(conn, user_id, "artist")?),
+                })
+            })
+            .await
+    }
+
     pub async fn favourite_albums(&self, user_id: i64, cap: usize) -> Result<Vec<RemoteAlbum>> {
         Ok(self
             .db
@@ -602,6 +616,79 @@ impl Hub {
     pub async fn favorite_remove(&self, kind: &str, id: &str, user_id: i64) -> Result<()> {
         let (kind, id) = (kind.to_string(), id.to_string());
         self.db.write(move |conn| likes::forget(conn, user_id, &kind, &id)).await
+    }
+
+    /// `user_id` as Discover knows them, at `now`, Unix seconds.
+    pub async fn person(&self, user_id: i64, now: i64) -> Result<crate::discover::Person> {
+        let history = self.history(user_id).await?;
+        let day = |at: i64| db::utc_at(at.max(0) as u64)[..10].to_string();
+        let (since, until) = (day(now - crate::discover::MONTH), day(now));
+        self.db
+            .read(move |conn| {
+                Ok(crate::discover::Person {
+                    id: user_id,
+                    history,
+                    liked_at: likes::since(conn, user_id)?,
+                    last: crate::listens::last(conn, user_id)?,
+                    dug: crate::taste::answered(conn, user_id, now - crate::discover::HEARD_FOR)?,
+                    refused: {
+                        let refused = crate::taste::refused(conn, user_id)?;
+                        crate::taste::merged_from(conn, &refused).into_iter().chain(refused).collect()
+                    },
+                    released: likes::released(conn, user_id, &since, &until)?,
+                })
+            })
+            .await
+    }
+
+    /// Keep what `user_id` said of a track in Dig, or take it back.
+    pub async fn dug(&self, user_id: i64, track: i64, answer: Option<stelly_core::api::DigAnswer>) -> Result<()> {
+        self.db
+            .write(move |conn| match answer {
+                Some(answer) => crate::taste::note(conn, user_id, track, answer, likes::now()),
+                None => crate::taste::take_back(conn, user_id, track),
+            })
+            .await
+    }
+
+    /// The tracks that are not for `user_id`, the last refused first.
+    pub async fn refused_lately(&self, user_id: i64) -> Result<Vec<i64>> {
+        self.db.read(move |conn| crate::taste::refused(conn, user_id)).await
+    }
+
+    pub async fn picked_styles(&self, user_id: i64) -> Result<Vec<stelly_core::styles::Style>> {
+        self.db.read(move |conn| crate::taste::styles(conn, user_id)).await
+    }
+
+    pub async fn pick_styles(&self, user_id: i64, styles: Vec<stelly_core::styles::Style>) -> Result<()> {
+        self.db.write(move |conn| crate::taste::pick_styles(conn, user_id, &styles)).await
+    }
+
+    /// Each time a track was listened to, and the stations made from words.
+    pub async fn plays_and_words(&self, user_id: i64) -> Result<(Vec<(i64, i64)>, Vec<(i64, String)>)> {
+        self.db.read(move |conn| Ok((crate::listens::plays(conn, user_id)?, crate::taste::stations_of(conn, user_id)?))).await
+    }
+
+    pub async fn add_station(&self, user_id: i64, phrase: String) -> Result<i64> {
+        self.db.write(move |conn| crate::taste::add_station(conn, user_id, &phrase)).await
+    }
+
+    pub async fn remove_station(&self, user_id: i64, id: i64) -> Result<()> {
+        self.db.write(move |conn| crate::taste::remove_station(conn, user_id, id)).await
+    }
+
+    /// The tracks that are not for `user_id`, see `taste`, every release of
+    /// each: what is refused is the song.
+    pub async fn refused(&self, user_id: i64) -> Result<std::collections::HashSet<i64>> {
+        let refused = self
+            .db
+            .read(move |conn| {
+                let mut refused = crate::taste::refused(conn, user_id)?;
+                refused.extend(crate::taste::merged_from(conn, &refused));
+                Ok(refused)
+            })
+            .await?;
+        Ok(self.space.with_twins(refused))
     }
 
     /// A person's "tune the space" weights, see `tuning`.

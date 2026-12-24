@@ -28,6 +28,10 @@ mod cli;
 mod crawl;
 mod dedupe;
 mod draft;
+mod discover;
+mod discover_routes;
+mod fitting;
+mod stations;
 mod drafts;
 mod db;
 mod endless;
@@ -56,6 +60,7 @@ use stelly_core::schema;
 mod stages;
 mod steer;
 mod styles;
+mod taste;
 mod text;
 mod tuning;
 

@@ -16,7 +16,7 @@
 use crate::pipeline::descriptors::Descriptors;
 use crate::pipeline::{analyse, audio, models, Job, Paths};
 use crate::provider::{Provider, Quality};
-use crate::space::SpaceService;
+use crate::space::{Embedded, SpaceService};
 use anyhow::{bail, Context, Result};
 use diesel::prelude::*;
 use diesel::sql_types::{BigInt, Double, Integer, Nullable, Text};
@@ -99,7 +99,7 @@ pub async fn select(paths: &Paths, selection: &Selection, job: &Job, space: Opti
         Selection::Mood { phrase, count } => {
             let encoder = crate::text::TextEncoder::load(&paths.model_dir)?;
             let mut encoder = encoder.context("a mood wants the text tower: stelly-server models")?;
-            let embedding = encoder.embed(phrase)?;
+            let embedded = Embedded { phrase: Some(Arc::new(encoder.embed(phrase)?)), axes: None };
             let space = space_for(paths, space)?;
             let request = GenerateRequest {
                 recipe: Recipe::Mood { phrase: phrase.clone() },
@@ -108,7 +108,7 @@ pub async fn select(paths: &Paths, selection: &Selection, job: &Job, space: Opti
                 weights: Default::default(),
                 exclude: Vec::new(),
             };
-            Ok(space.generate(&request, Some(&embedding), &Default::default()).unwrap_or_default().into_iter().map(|s| s.track.track_id).collect())
+            Ok(space.generate(&request, &embedded, &Default::default(), &Default::default()).unwrap_or_default().into_iter().map(|s| s.track.track_id).collect())
         }
         Selection::Around { seed, count } => {
             let space = space_for(paths, space)?;
@@ -188,7 +188,7 @@ fn around(space: &SpaceService, seeds: &[i64], count: usize) -> Vec<i64> {
             weights: Default::default(),
             exclude: Vec::new(),
         };
-        for step in space.generate(&request, None, &Default::default()).unwrap_or_default() {
+        for step in space.generate(&request, &Embedded::default(), &Default::default(), &Default::default()).unwrap_or_default() {
             if seen.insert(step.track.track_id) {
                 ids.push(step.track.track_id);
             }

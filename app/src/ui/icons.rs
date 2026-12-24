@@ -127,6 +127,14 @@ pub fn next() -> Element {
     })
 }
 
+/// Discover's: a compass.
+pub fn compass() -> Element {
+    stroked(rsx! {
+        circle { cx: "12", cy: "12", r: "9" }
+        path { d: "M15.5 8.5l-2 5-5 2 2-5z" }
+    })
+}
+
 pub fn back() -> Element {
     stroked(rsx! {
         path { d: "M19 12H5M12 19l-7-7 7-7" }

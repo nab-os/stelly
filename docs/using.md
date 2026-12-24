@@ -6,10 +6,10 @@ bottom on a phone:
 | place | what it is for |
 |---|---|
 | Library | what you have liked: tracks with their tempo and key, albums, artists, playlists |
+| Discover | something to put on, tracks you have not heard, and what mixes with your set |
 | Sets | the sets you prepare; **Work on this** makes one the set every **+** in the app adds to |
 | Live | what plays now and next, the set's steering, requests |
 | Map | the whole space; **Liked** and **Played** light up yours |
-| New releases | from the artists you like |
 
 ![The map: every analysed track, coloured by genre](map.png)
 
@@ -17,6 +17,33 @@ The app is the same on a phone, where it is also a remote for whichever of your
 devices plays.
 
 <img src="phone.png" alt="The library on a phone" width="300">
+
+## Discover
+
+**Put something on** has stations: one for each style you like enough of, your
+favourites, somewhere new, and any you make from words, like "rainy Sunday jazz"
+(under *All stations*). A station plays until you stop it. Two sliders tune it,
+there and on its card in the queue: from what you know to what is new to you, and
+from calmer to more energy. They change what comes next, not what plays.
+
+**Dig** plays about 30 seconds of each track, near its drop when it has one, then
+the next. Pick what to go through: new to you, just out, liked but forgotten, or
+near what plays.
+
+| key | |
+|---|---|
+| L | like it |
+| → | next |
+| X | not for me: Stelly never picks it for you again (*Settings → Not for me* undoes it) |
+| M | more like this |
+| A | add it to the set you work on |
+| space | pause |
+
+Your music pauses while you dig, and goes on when you leave. A room's music does
+not stop, and a room's speaker cannot dig.
+
+**For the set** shows tracks of its styles that mix with one it holds, and says
+which.
 
 ## Rooms
 

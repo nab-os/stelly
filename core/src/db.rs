@@ -28,6 +28,8 @@ pub struct Catalog {
     /// Per row, whether its artist is blocked. Every scan of the space asks
     /// this of every row, a hash lookup each time was most of a scan.
     blocked: Vec<bool>,
+    /// Whether any row of `blocked` may be.
+    hides: bool,
     /// Per row, its artist numbered from 0, so a walk counts artists in a
     /// plain array rather than a map. `NO_ARTIST` for a track without one.
     artists: Arc<Vec<u32>>,
@@ -282,6 +284,7 @@ impl Catalog {
             clap_dims,
             blocked_artists: HashSet::new(),
             blocked: Vec::new(),
+            hides: false,
             artists: Arc::new(artists),
             artist_count: numbers.len(),
         };
@@ -303,7 +306,29 @@ impl Catalog {
             .iter()
             .map(|t| blocked_artists.contains(&t.artist_id))
             .collect();
+        self.hides = !blocked_artists.is_empty();
         self.blocked_artists = blocked_artists;
+    }
+
+    /// The same catalogue without the recordings of `tracks` either, for one
+    /// person's request, but for those of `keep`, which it starts from.
+    pub fn without(&self, tracks: &HashSet<i64>, keep: &[i64], index_of: &HashMap<i64, usize>) -> Self {
+        let mut catalog = self.clone();
+        let kept: HashSet<usize> = keep.iter().filter_map(|id| index_of.get(id)).copied().collect();
+        for &row in tracks.iter().filter_map(|id| index_of.get(id)) {
+            for other in std::iter::once(row).chain(self.twins(row).iter().copied()) {
+                if !kept.contains(&other) {
+                    catalog.blocked[other] = true;
+                    catalog.hides = true;
+                }
+            }
+        }
+        catalog
+    }
+
+    /// Whether any row is out of reach, which spares looking at each.
+    pub fn hides(&self) -> bool {
+        self.hides
     }
 
     /// The artists blocked.

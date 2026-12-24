@@ -1597,6 +1597,27 @@ impl Signed {
 /// Said each time a presign is done, for a load waiting on it.
 static SIGNED_NOW: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
+/// Where track `id` streams from, at the quality this device plays at.
+pub(super) async fn stream_of(player: Player, id: i64) -> anyhow::Result<String> {
+    let quality = *player.quality.peek();
+    stream_url(id, quality).await
+}
+
+/// Have the URLs of `ids` ready for when they are played next.
+pub(super) fn sign_ahead(player: Player, ids: &[i64]) {
+    let quality = *player.quality.peek();
+    for &id in ids {
+        let key = (id, quality);
+        let wanted = {
+            let mut signed = signed();
+            signed.fresh(key).is_none() && signed.signing.insert(key)
+        };
+        if wanted {
+            sign(key);
+        }
+    }
+}
+
 async fn stream_url(track_id: i64, quality: Quality) -> anyhow::Result<String> {
     if let Some(url) = crate::offline::url(&crate::offline::What::Track(track_id)) {
         return Ok(url);
@@ -1697,8 +1718,27 @@ fn replacing(player: Player, op: Op) {
     }
     let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
     match ends {
-        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op }),
+        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op, then: Vec::new() }),
         None => commit(player, op),
+    }
+}
+
+/// Play a station: `tracks` as a list `recipe` made, in place of the queue,
+/// and on from there until stopped, see `Session::lent`. A steer lit is put out, which would take
+/// over from it at its end. Asks first while a set plays; where someone
+/// else's does, it says only requests are taken.
+pub fn play_station(player: Player, tracks: Vec<RemoteTrack>, recipe: crate::api::Recipe) {
+    if *player.may.peek() == May::Request {
+        return super::place::only_requests(player);
+    }
+    let op = Op::Load { tracks, index: 0, group: Some(GroupKind::Generated { recipe }) };
+    let then = vec![Op::Steer { steer: None }];
+    let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
+    match ends {
+        // What follows waits for the answer too: keeping the set changes
+        // nothing.
+        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op, then }),
+        None => std::iter::once(op).chain(then).for_each(|op| commit(player, op)),
     }
 }
 

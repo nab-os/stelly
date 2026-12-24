@@ -9,7 +9,8 @@
 use super::dj::local_seconds;
 use super::player::{replace_queue, request, Player};
 use crate::catalogue::RemoteTrack;
-use crate::session::{Op, Playing};
+use crate::api::Recipe;
+use crate::session::{GroupKind, Op, Playing};
 use dioxus::prelude::*;
 
 /// What is held until answered: the op, and the set it would end.
@@ -17,6 +18,8 @@ use dioxus::prelude::*;
 pub struct Held {
     pub set: String,
     pub op: Op,
+    /// What goes with it, once it is made.
+    pub then: Vec<Op>,
 }
 
 /// The gesture waiting for its answer, one at a time: the last one.
@@ -31,9 +34,19 @@ pub fn would_end<'a>(set: Option<&'a Playing>, op: &Op) -> Option<&'a str> {
     matches!(op, Op::Load { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
 }
 
-/// The track pressed, for a request: the one `op` would start.
+/// The station `op` would start, by its name.
+fn station(op: &Op) -> Option<&str> {
+    match op {
+        Op::Load { group: Some(GroupKind::Generated { recipe: Recipe::Station { name, .. } }), .. } => Some(name),
+        _ => None,
+    }
+}
+
+/// The track pressed, for a request: the one `op` would start. None for a
+/// station, whose first track nobody chose.
 fn pressed(op: &Op) -> Option<&RemoteTrack> {
     match op {
+        _ if station(op).is_some() => None,
         Op::Load { tracks, index, .. } => tracks.get(*index),
         _ => None,
     }
@@ -82,8 +95,8 @@ pub fn SetGuard() -> Element {
                 onclick: move |event| event.stop_propagation(),
                 h2 { "“{held.set}” is playing" }
                 p {
-                    match &track {
-                        Some(track) => format!("Playing “{}” now would end the set.", track.title),
+                    match track.as_ref().map(|track| track.title.as_str()).or(station(&held.op)) {
+                        Some(name) => format!("Playing “{name}” now would end the set."),
                         None if clearing => "Emptying the queue would end the set and stop the music.".to_string(),
                         None => "This would end the set.".to_string(),
                     }
@@ -124,8 +137,8 @@ pub fn SetGuard() -> Element {
                         class: "danger",
                         disabled: asking(),
                         onclick: move |_| {
-                            let op = HELD.write().take().map(|held| held.op);
-                            if let Some(op) = op {
+                            let held = HELD.write().take();
+                            for op in held.into_iter().flat_map(|held| std::iter::once(held.op).chain(held.then)) {
                                 replace_queue(player, op);
                             }
                         },
@@ -143,6 +156,15 @@ mod tests {
 
     fn load() -> Op {
         Op::Load { tracks: Vec::new(), index: 0, group: None }
+    }
+
+    #[test]
+    fn a_station_is_named_and_is_no_request() {
+        let recipe = Recipe::Station { name: "Trance".into(), styles: Vec::new(), phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 };
+        let of = |group| Op::Load { tracks: vec![RemoteTrack::default()], index: 0, group };
+        let op = of(Some(GroupKind::Generated { recipe }));
+        assert_eq!((station(&op), pressed(&op)), (Some("Trance"), None));
+        assert!(station(&of(None)).is_none() && pressed(&of(None)).is_some());
     }
 
     #[test]

@@ -38,7 +38,7 @@ if (!window.stellySetPlayer) {
   const PRESSABLE = ["BUTTON", "A"];
 
   const send = (message) => window.stellySetPlayerSend && window.stellySetPlayerSend(message);
-  const session = () => document.getElementById("player");
+  const session = () => (window.stellySession ? window.stellySession() : document.getElementById("player"));
 
   const audio = new Audio();
   audio.preload = "auto";

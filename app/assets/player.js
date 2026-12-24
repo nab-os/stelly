@@ -12,6 +12,9 @@
     audio = document.getElementById("player");
   }
   if (!audio) return;
+  // The element that sounds: another one takes over from it at a gapless
+  // change or a hand-over, and the page's own is then empty.
+  window.stellySession = () => audio;
 
   // `start` is where the session is by now, which is not always the top: a
   // device taking over the sound picks up mid-track. Says "loaded" once the

@@ -17,6 +17,8 @@ struct Step {
     targets: &'static [&'static str],
 }
 
+const FIVE: &str = "Five places";
+
 const STEPS: &[Step] = &[
     Step {
         title: "Welcome to Stelly",
@@ -26,8 +28,9 @@ const STEPS: &[Step] = &[
         targets: &[],
     },
     Step {
-        title: "Four places",
-        body: "Library is everything you have liked, Sets is where you prepare a night, \
+        title: FIVE,
+        body: "Library is everything you have liked, Discover plays you what you have not \
+               heard, Sets is where you prepare a night, \
                Live is what plays now and next, and the Map is the whole space as a night \
                sky. Search sits above them and searches the catalogue or your space.",
         targets: &[".side-nav", ".tab-bar"],
@@ -122,6 +125,11 @@ pub fn TourView() -> Element {
     }
 
     let step = &STEPS[at];
+    // A server from before Discover has four.
+    let (title, body) = match step.title {
+        FIVE if !super::discover::offered() => ("Four places", step.body.replace("Discover plays you what you have not heard, ", "")),
+        title => (title, step.body.to_string()),
+    };
     let last = at + 1 == STEPS.len();
 
     rsx! {
@@ -141,7 +149,7 @@ pub fn TourView() -> Element {
             div {
                 class: "tour-card",
                 role: "dialog",
-                aria_label: "{step.title}",
+                aria_label: "{title}",
                 div { class: "tour-head",
                     div { class: "tour-dots",
                         for index in 0..STEPS.len() {
@@ -155,8 +163,8 @@ pub fn TourView() -> Element {
                     }
                     span { class: "muted", "{at + 1} of {STEPS.len()}" }
                 }
-                h2 { "{step.title}" }
-                p { "{step.body}" }
+                h2 { "{title}" }
+                p { "{body}" }
                 div { class: "tour-actions",
                     if !last {
                         button { class: "link", onclick: move |_| tour.close(), "Skip the tour" }

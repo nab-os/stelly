@@ -17,6 +17,7 @@ use dioxus::prelude::*;
 #[derive(Clone, Copy, PartialEq)]
 enum Place {
     Library,
+    Discover,
     Sets,
     Live,
     Map,
@@ -32,7 +33,8 @@ fn place_of(view: &View, map_open: bool, live: bool) -> Option<Place> {
         View::Dj if live => Some(Place::Live),
         View::Dj => Some(Place::Sets),
         View::Sets | View::Mixes | View::SavedMix { .. } => Some(Place::Sets),
-        View::Settings | View::Releases | View::Search { .. } => None,
+        View::Discover | View::Dig { .. } | View::Releases => Some(Place::Discover),
+        View::Settings | View::Search { .. } => None,
         _ => Some(Place::Library),
     }
 }
@@ -49,6 +51,7 @@ fn go(place: Place, library: Library, player: Player, map: MapView) {
             map.close();
             match other {
                 Place::Library => library.home(),
+                Place::Discover => library.go(View::Discover),
                 Place::Sets => library.go(View::Sets),
                 Place::Live => open_dj(library, player),
                 Place::Map => {}
@@ -57,11 +60,18 @@ fn go(place: Place, library: Library, player: Player, map: MapView) {
     }
 }
 
-const PLACES: [(Place, &str); 4] = [(Place::Library, "Library"), (Place::Sets, "Sets"), (Place::Live, "Live"), (Place::Map, "Map")];
+/// The places there are to go: Discover only where the server has it.
+fn places() -> impl Iterator<Item = (Place, &'static str)> {
+    let offered = super::discover::offered();
+    PLACES.into_iter().filter(move |(place, _)| offered || *place != Place::Discover)
+}
+
+const PLACES: [(Place, &str); 5] = [(Place::Library, "Library"), (Place::Discover, "Discover"), (Place::Sets, "Sets"), (Place::Live, "Live"), (Place::Map, "Map")];
 
 fn icon(place: Place) -> Element {
     match place {
         Place::Library => icons::home(),
+        Place::Discover => icons::compass(),
         Place::Sets => icons::record(),
         Place::Live => icons::live(),
         Place::Map => icons::constellation(),
@@ -97,7 +107,7 @@ pub fn SideNav() -> Element {
                 {icons::search()}
                 "Search"
             }
-            for (place, label) in PLACES {
+            for (place, label) in places() {
                 button {
                     key: "{label}",
                     class: if here == Some(place) { "side-link on" } else { "side-link" },
@@ -110,16 +120,19 @@ pub fn SideNav() -> Element {
                     }
                 }
             }
-            button {
-                class: if matches!(view, View::Releases) { "side-link minor on" } else { "side-link minor" },
-                onclick: move |_| {
-                    map.close();
-                    if !matches!(&*library.view.peek(), View::Releases) {
-                        library.toggle_releases();
-                    }
-                },
-                {icons::releases()}
-                "New releases"
+            // Discover's now, "just out"; a server without it has them here.
+            if !super::discover::offered() {
+                button {
+                    class: if matches!(view, View::Releases) { "side-link minor on" } else { "side-link minor" },
+                    onclick: move |_| {
+                        map.close();
+                        if !matches!(&*library.view.peek(), View::Releases) {
+                            library.toggle_releases();
+                        }
+                    },
+                    {icons::releases()}
+                    "New releases"
+                }
             }
             // Live has the set that plays; everywhere else, the one being
             // worked on.
@@ -276,7 +289,7 @@ pub fn TabBar() -> Element {
 
     rsx! {
         nav { class: "tab-bar", "aria-label": "Main",
-            for (place, label) in PLACES {
+            for (place, label) in places() {
                 button {
                     key: "{label}",
                     class: if here == Some(place) { "tab on" } else { "tab" },
@@ -315,6 +328,9 @@ mod tests {
 
     #[test]
     fn each_view_lights_its_place() {
+        for view in [View::Discover, View::Dig { source: crate::api::Source::New }, View::Releases] {
+            assert!(place_of(&view, false, false) == Some(Place::Discover));
+        }
         assert!(place_of(&View::Dj, false, true) == Some(Place::Live));
         assert!(place_of(&View::Dj, false, false) == Some(Place::Sets), "Prep is part of Sets");
         assert!(place_of(&View::Sets, false, true) == Some(Place::Sets));
