@@ -1285,6 +1285,133 @@ pub struct Requested {
     pub mixes: bool,
 }
 
+/// Where Dig takes its tracks from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "from", rename_all = "kebab-case")]
+pub enum Source {
+    /// Never heard nor liked: half by artists they like, half by others that
+    /// sound close to what they like.
+    New,
+    /// Released lately by artists they like.
+    Out,
+    /// Liked, and not played for a month.
+    Forgotten,
+    /// The nearest to a track, not heard yet: to the one playing.
+    Near { track: i64 },
+    /// The same, for "more like this".
+    Like { track: i64 },
+    /// Of these styles, for someone Stelly knows nothing of yet.
+    Styles { styles: Vec<crate::styles::Style> },
+    #[serde(other)]
+    Other,
+}
+
+/// Why a track is suggested: what chose it, and nothing else.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "kebab-case")]
+pub enum Why {
+    ArtistYouLike { artist: String },
+    /// It sounds close to `Suggestion::near`.
+    Sounds,
+    /// The day, as `2026-12-09`.
+    Released { on: String },
+    /// Unix seconds; not known for a like older than Stelly kept them.
+    Liked { since: Option<i64> },
+    /// Close to a track named: the one playing, or the one asked for.
+    CloseTo { title: String },
+    Style { style: crate::styles::Style },
+    #[serde(other)]
+    Other,
+}
+
+/// A track they like or play, near a suggestion.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Neighbour {
+    pub id: i64,
+    pub title: String,
+    /// On the map.
+    pub at: Option<(f32, f32)>,
+    /// Liked, or else played.
+    pub liked: bool,
+}
+
+/// One track Dig plays: which, why, where from, and where it is on the map.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Suggestion {
+    pub track: TrackMeta,
+    pub why: Why,
+    /// The part to hear, in seconds.
+    pub from: f64,
+    pub until: f64,
+    /// The whole track's length, once it was analysed for mixing.
+    #[serde(default)]
+    pub seconds: Option<f64>,
+    #[serde(default)]
+    pub bpm: Option<f64>,
+    #[serde(default)]
+    pub camelot: Option<String>,
+    /// Whether the part starts by a drop.
+    #[serde(default)]
+    pub drop: bool,
+    /// Up to three, the nearest first.
+    #[serde(default)]
+    pub near: Vec<Neighbour>,
+    /// A few of the map's tracks around, as a sky behind.
+    #[serde(default)]
+    pub around: Vec<(f32, f32)>,
+}
+
+impl Suggestion {
+    /// Why, in words: "You like Tiral, and it sounds close to Night ferry."
+    pub fn words(&self) -> String {
+        let near = self.near.first().map(|near| near.title.as_str());
+        match (&self.why, near) {
+            (Why::ArtistYouLike { artist }, Some(near)) => format!("You like {artist}, and it sounds close to {near}."),
+            (Why::ArtistYouLike { artist }, None) => format!("You like {artist}."),
+            (Why::Sounds, Some(near)) => format!("It sounds close to {near}, which you {}.", if self.near[0].liked { "like" } else { "play" }),
+            (Why::Released { on }, _) => format!("{} released it on {on}.", self.track.artist),
+            (Why::Liked { .. }, _) => "You like it, and have not played it for a month or more.".into(),
+            (Why::CloseTo { title }, _) => format!("It sounds close to {title}."),
+            (Why::Style { style }, _) => format!("It is {}.", style.label()),
+            (Why::Sounds | Why::Other, _) => String::new(),
+        }
+    }
+}
+
+/// What Discover shows one person now.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Discover {
+    /// There is a space to suggest from; else how far analysing it is.
+    pub ready: bool,
+    pub analysed: i64,
+    pub to_analyse: i64,
+    /// Nothing is known of them yet.
+    pub fresh: bool,
+    /// The styles they picked for a start.
+    pub styles: Vec<crate::styles::Style>,
+    pub sources: Vec<SourceNow>,
+}
+
+/// One of Dig's sources, with what it would open on; nothing when it is
+/// used up.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SourceNow {
+    pub source: Source,
+    pub first: Option<Suggestion>,
+}
+
+/// What Dig asks for more with.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct DigRequest {
+    pub source: Source,
+    pub count: usize,
+    /// What it has shown or has waiting, the latest last.
+    #[serde(default)]
+    pub before: Vec<i64>,
+}
+
 /// What a person says of a track in Dig; taken back with none.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -1352,6 +1479,30 @@ pub struct SetVibe {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_suggestion_says_why_in_words() {
+        let near = |title: &str, liked| Neighbour { title: title.into(), liked, ..Neighbour::default() };
+        let mut one = Suggestion {
+            track: TrackMeta { artist: "Tiral".into(), ..TrackMeta::default() },
+            why: Why::ArtistYouLike { artist: "Tiral".into() },
+            from: 0.0, until: 30.0, seconds: None, bpm: None, camelot: None, drop: false,
+            near: vec![near("Night ferry", true)],
+            around: vec![],
+        };
+        assert_eq!(one.words(), "You like Tiral, and it sounds close to Night ferry.");
+        one.why = Why::Sounds;
+        assert_eq!(one.words(), "It sounds close to Night ferry, which you like.");
+        one.near = vec![near("Night ferry", false)];
+        assert_eq!(one.words(), "It sounds close to Night ferry, which you play.");
+        one.why = Why::Released { on: "2026-12-09".into() };
+        assert_eq!(one.words(), "Tiral released it on 2026-12-09.");
+        // Nothing to say is said as nothing, never made up.
+        (one.why, one.near) = (Why::Sounds, vec![]);
+        assert_eq!(one.words(), "");
+        let newer: Suggestion = serde_json::from_value(serde_json::json!({ "track": TrackMeta::default(), "why": { "why": "moon-phase" }, "from": 1.0, "until": 31.0 })).unwrap();
+        assert_eq!((newer.why.clone(), newer.words()), (Why::Other, String::new()));
+    }
 
     #[test]
     fn a_sets_vibe_reads_by_track_and_says_when_it_cant() {

@@ -28,6 +28,8 @@ mod cli;
 mod crawl;
 mod dedupe;
 mod draft;
+mod discover;
+mod discover_routes;
 mod drafts;
 mod db;
 mod endless;

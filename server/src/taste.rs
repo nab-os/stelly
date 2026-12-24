@@ -12,6 +12,7 @@ use anyhow::Result;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
 use stelly_core::api::DigAnswer;
+use stelly_core::styles::Style;
 
 // Created by `AuthStore::ensure_schema`, with the users it points at.
 diesel::table! {
@@ -23,7 +24,19 @@ diesel::table! {
     }
 }
 
-const TABLE: &str = "CREATE TABLE IF NOT EXISTS dug (
+diesel::table! {
+    tastes (user_id) {
+        user_id -> BigInt,
+        styles_json -> Text,
+    }
+}
+
+const TABLE: &str = "CREATE TABLE IF NOT EXISTS tastes (
+    user_id     INTEGER PRIMARY KEY,
+    -- The styles picked for a start, as a JSON array.
+    styles_json TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS dug (
     user_id  INTEGER NOT NULL,
     track_id INTEGER NOT NULL,
     -- Not for them, rather than only heard.
@@ -79,7 +92,19 @@ pub fn merged(conn: &mut SqliteConnection, from: i64, into: i64) -> Result<()> {
     Ok(())
 }
 
+/// The styles `user` picked for a start.
+pub fn styles(conn: &mut SqliteConnection, user: i64) -> Result<Vec<Style>> {
+    let json: Option<String> = tastes::table.find(user).select(tastes::styles_json).first(conn).optional()?;
+    Ok(json.and_then(|json| serde_json::from_str(&json).ok()).unwrap_or_default())
+}
+
+pub fn pick_styles(conn: &mut SqliteConnection, user: i64, styles: &[Style]) -> Result<()> {
+    diesel::replace_into(tastes::table).values((tastes::user_id.eq(user), tastes::styles_json.eq(serde_json::to_string(styles)?))).execute(conn)?;
+    Ok(())
+}
+
 pub fn forget(conn: &mut SqliteConnection, user: i64) -> Result<()> {
+    diesel::delete(tastes::table.find(user)).execute(conn)?;
     diesel::delete(dug::table.filter(dug::user_id.eq(user))).execute(conn)?;
     Ok(())
 }
@@ -107,7 +132,10 @@ mod tests {
         assert_eq!(answered(&mut conn, 1, 150).unwrap(), HashSet::from([7]), "heard long ago, it may come back; refused, never");
         take_back(&mut conn, 1, 7).unwrap();
         assert!(refused(&mut conn, 1).unwrap().is_empty());
+        pick_styles(&mut conn, 2, &[Style::Techno, Style::Trance]).unwrap();
+        assert_eq!((styles(&mut conn, 2).unwrap(), styles(&mut conn, 1).unwrap()), (vec![Style::Techno, Style::Trance], vec![]));
         forget(&mut conn, 2).unwrap();
+        assert!(styles(&mut conn, 2).unwrap().is_empty());
         assert!(refused(&mut conn, 2).unwrap().is_empty());
     }
 

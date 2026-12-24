@@ -6,6 +6,7 @@
 //! Bounded gestures are `play`, unbounded jobs are `pipeline`.
 
 use crate::auth::{AdminAuth, PlayAuth};
+use crate::discover_routes;
 use crate::room_routes::{self, InRoom};
 use crate::rooms::Origin;
 use crate::provider::{self, Timings};
@@ -66,6 +67,12 @@ pub fn router(state: AppState) -> Router {
         .route("/api/session", get(session).post(session_command))
         .route("/api/session/events", get(session_events))
         .route("/api/session/request", post(room_routes::request))
+        // -------------------------------------------------------- discover
+        .route("/api/discover", get(discover_routes::discover))
+        .route("/api/discover/styles", post(discover_routes::pick_styles))
+        .route("/api/dig", post(discover_routes::dig))
+        .route("/api/dig/answer", post(discover_routes::answer))
+        .route("/api/dig/never", get(discover_routes::never))
         .route("/api/rooms", get(room_routes::rooms).post(room_routes::new_room))
         .route("/api/rooms/{id}", post(room_routes::change_room).delete(room_routes::remove_room))
         .route("/api/rooms/{id}/bring", post(room_routes::bring))

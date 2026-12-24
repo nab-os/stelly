@@ -156,6 +156,36 @@ pub fn ids(conn: &mut SqliteConnection, user_id: i64, kind: &str) -> Result<Vec<
         .load::<String>(conn)?)
 }
 
+/// When `user_id` liked each of the tracks they like, Unix seconds.
+pub fn since(conn: &mut SqliteConnection, user_id: i64) -> Result<std::collections::HashMap<i64, i64>> {
+    let rows: Vec<(String, i64)> =
+        likes::table.filter(likes::user_id.eq(user_id)).filter(likes::kind.eq("track")).select((likes::ref_id, likes::liked_at)).load(conn)?;
+    Ok(rows.into_iter().filter_map(|(id, at)| Some((id.parse().ok()?, at))).collect())
+}
+
+/// The albums of the library by artists `user_id` likes that came out from
+/// day `since` to day `until`, as `2026-12-09`, the newest first.
+pub fn released(conn: &mut SqliteConnection, user_id: i64, since: &str, until: &str) -> Result<Vec<(String, String)>> {
+    #[derive(QueryableByName)]
+    struct Album {
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        id: String,
+        #[diesel(sql_type = diesel::sql_types::Text)]
+        day: String,
+    }
+    let rows: Vec<Album> = diesel::sql_query(
+        "SELECT albums.id AS id, substr(albums.release_date, 1, 10) AS day FROM likes
+         JOIN albums ON albums.artist_id = CAST(likes.ref_id AS INTEGER)
+         WHERE likes.user_id = ? AND likes.kind = 'artist' AND albums.release_date >= ? AND substr(albums.release_date, 1, 10) <= ?
+         ORDER BY day DESC, albums.id",
+    )
+    .bind::<diesel::sql_types::BigInt, _>(user_id)
+    .bind::<diesel::sql_types::Text, _>(since)
+    .bind::<diesel::sql_types::Text, _>(until)
+    .load(conn)?;
+    Ok(rows.into_iter().map(|album| (album.id, album.day)).collect())
+}
+
 /// Everything anyone in the family likes, once each, for the crawl to seed
 /// from. Whose it was does not matter there.
 pub fn family(conn: &mut SqliteConnection) -> Result<Vec<Liked>> {

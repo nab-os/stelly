@@ -604,6 +604,49 @@ impl Hub {
         self.db.write(move |conn| likes::forget(conn, user_id, &kind, &id)).await
     }
 
+    /// `user_id` as Discover knows them, at `now`, Unix seconds.
+    pub async fn person(&self, user_id: i64, now: i64) -> Result<crate::discover::Person> {
+        let history = self.history(user_id).await?;
+        let day = |at: i64| db::utc_at(at.max(0) as u64)[..10].to_string();
+        let (since, until) = (day(now - crate::discover::MONTH), day(now));
+        self.db
+            .read(move |conn| {
+                Ok(crate::discover::Person {
+                    id: user_id,
+                    history,
+                    liked_at: likes::since(conn, user_id)?,
+                    last: crate::listens::last(conn, user_id)?,
+                    dug: crate::taste::answered(conn, user_id, now - crate::discover::HEARD_FOR)?,
+                    refused: crate::taste::refused(conn, user_id)?.into_iter().collect(),
+                    released: likes::released(conn, user_id, &since, &until)?,
+                })
+            })
+            .await
+    }
+
+    /// Keep what `user_id` said of a track in Dig, or take it back.
+    pub async fn dug(&self, user_id: i64, track: i64, answer: Option<stelly_core::api::DigAnswer>) -> Result<()> {
+        self.db
+            .write(move |conn| match answer {
+                Some(answer) => crate::taste::note(conn, user_id, track, answer, likes::now()),
+                None => crate::taste::take_back(conn, user_id, track),
+            })
+            .await
+    }
+
+    /// The tracks that are not for `user_id`, the last refused first.
+    pub async fn refused_lately(&self, user_id: i64) -> Result<Vec<i64>> {
+        self.db.read(move |conn| crate::taste::refused(conn, user_id)).await
+    }
+
+    pub async fn picked_styles(&self, user_id: i64) -> Result<Vec<stelly_core::styles::Style>> {
+        self.db.read(move |conn| crate::taste::styles(conn, user_id)).await
+    }
+
+    pub async fn pick_styles(&self, user_id: i64, styles: Vec<stelly_core::styles::Style>) -> Result<()> {
+        self.db.write(move |conn| crate::taste::pick_styles(conn, user_id, &styles)).await
+    }
+
     /// The tracks that are not for `user_id`, see `taste`.
     pub async fn refused(&self, user_id: i64) -> Result<std::collections::HashSet<i64>> {
         self.db.read(move |conn| Ok(crate::taste::refused(conn, user_id)?.into_iter().collect())).await

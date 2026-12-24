@@ -66,6 +66,8 @@ struct Loaded {
     phrases: Mutex<Option<Arc<Prepared>>>,
     /// The styles of every track, see `styles`, once a set has asked.
     styles: OnceLock<Arc<HashMap<i64, stelly_core::styles::Mask>>>,
+    /// What is near what each person likes, once Discover has asked.
+    closes: crate::discover::Closes,
 }
 
 /// The words a track can be described with, and their CLAP text embeddings,
@@ -166,6 +168,7 @@ impl SpaceService {
             vectors: Mutex::new(None),
             phrases: Mutex::new(None),
             styles: OnceLock::new(),
+            closes: Default::default(),
         };
         let loaded = Arc::new(loaded);
         // Under the lock `set_vocabulary` reads the load through, so
@@ -543,6 +546,16 @@ impl SpaceService {
             Arc::new(crate::styles::of_all(&ids, catalog.clap.as_deref().map_or(&[], Vec::as_slice), catalog.clap_dims))
         });
         Some(styles.clone())
+    }
+
+    /// What `ask` wants for `person`, see `discover`. Seconds the first time
+    /// for each person; none while no space is built.
+    pub fn suggest(&self, person: &crate::discover::Person, asks: &[crate::discover::Ask]) -> Option<Vec<Vec<crate::discover::Picked>>> {
+        let loaded = self.loaded()?;
+        let styles = self.styles()?;
+        let nav = loaded.engine.navigator(&HashMap::new());
+        let close = loaded.closes.of(&nav, person);
+        Some(asks.iter().map(|ask| crate::discover::pick(&nav, person, &close, &styles, ask)).collect())
     }
 
     pub fn order(&self, request: &OrderRequest) -> Option<Vec<i64>> {
