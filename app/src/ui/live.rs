@@ -270,6 +270,7 @@ pub fn Live() -> Element {
                     NextDeck { key: "{track.id}", track }
                 }
             }
+            AskedFor {}
             if unmixed {
                 div { class: "live-unmixed",
                     p { class: "muted", "Nothing mixes this queue yet: it plays each track whole, then the next." }
@@ -589,6 +590,71 @@ fn ComingUpList() -> Element {
     }
 }
 
+/// In a room, the tracks asked for and set aside, as the queue is not mixed:
+/// whoever runs it puts each in, or not. Everyone sees that they are there.
+#[component]
+fn AskedFor() -> Element {
+    let player = use_context::<Player>();
+    let mut said = use_signal(|| None::<Result<String, String>>);
+    let mut asking = use_signal(|| None::<i64>);
+    let Some(room) = player.room.read().clone() else {
+        return rsx! {};
+    };
+    let asked = player.crate_tracks.read().clone();
+    let runs = *player.may.read() == crate::session::May::All;
+    rsx! {
+        if !asked.is_empty() {
+            section { class: "live-coming live-asked",
+                span { class: "card-label", "requests" }
+                ul {
+                    for track in asked {
+                        li { key: "{track.id}", class: "live-asked-line",
+                            Cover { url: track.image.clone(), class: "thumb" }
+                            div { class: "live-asked-text",
+                                span { class: "title ellipsis", "{track.title}" }
+                                span { class: "muted ellipsis",
+                                    "{track.artist}"
+                                    if let Some(who) = room.adder(track.id) { " · asked by {who}" }
+                                }
+                            }
+                            if runs {
+                                button {
+                                    class: "live-btn",
+                                    disabled: asking().is_some(),
+                                    onclick: {
+                                        let track = track.clone();
+                                        move |_| {
+                                            let track = track.clone();
+                                            asking.set(Some(track.id));
+                                            spawn(async move {
+                                                let now = local_seconds().await;
+                                                said.set(Some(request(player, track, now).await));
+                                                asking.set(None);
+                                            });
+                                        }
+                                    },
+                                    if asking() == Some(track.id) { "Finding its place…" } else { "Put it in" }
+                                }
+                                button {
+                                    class: "live-btn",
+                                    title: "take “{track.title}” off the list",
+                                    onclick: move |_| super::player::uncrate(player, track.id),
+                                    "No"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        match said() {
+            Some(Ok(words)) => rsx! { p { class: "live-said notice", "{words}" } },
+            Some(Err(err)) => rsx! { p { class: "live-said error", "{err}" } },
+            None => rsx! {},
+        }
+    }
+}
+
 /// Auto, the steer buttons, *mix now*, *request…* and *undo*.
 #[component]
 fn LiveControls() -> Element {
@@ -737,6 +803,7 @@ fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::session::request_rows;
 
     /// Live offers to start the set open in Prep unless it is the one
     /// started and still playing; an ended one can be started again.

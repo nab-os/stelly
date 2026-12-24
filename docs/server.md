@@ -311,7 +311,8 @@ the one music account. It is not meant to be a public server, and nothing in
 it tries to be.
 
 Each person has their own devices, their own queue and their own likes. The
-speaker in the living room only answers to the queue it was picked from, and
+speaker in the living room only answers to the queue it was picked from, unless
+it is made a [room](using.md#rooms), whose queue several people control, and
 nobody sees anyone else's likes. What is shared is the music account and its
 2 requests a second, though browsing goes ahead of a crawl in its queue,
 its playlists, and the space, which the crawl grows from the whole
@@ -333,6 +334,11 @@ An `admin` device can do the same from the app's settings: add someone
 under **People**, then pair them a device. A `play` device sees and can revoke
 only its own person's devices. A server from before users puts the devices it
 already has under `owner`; rename that to whoever it is.
+
+Who is at home, for a room, is told from the address a device comes from, which a
+proxy must pass on in `X-Forwarded-For`. Where the speaker and the phones reach
+the server by different ways, `STELLY_HOME_NETWORKS=192.168.0.0/16` lists the
+ranges that count as home.
 
 This speaks plain HTTP and binds to loopback. Anything beyond loopback belongs
 behind WireGuard/Tailscale or a TLS proxy.

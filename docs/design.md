@@ -85,6 +85,11 @@ every ten seconds; everyone else carries the position forward from the last
 report. The first device to press play when nothing is sounding becomes the
 output, and an output that disconnects is let go after ten seconds.
 
+A room is one more such session, under the room's id instead of a person's. Its
+session says which devices are its speakers, and both sides read that: a phone in
+a room never takes the sound. The server checks who may follow and control it, on
+every command and every minute on the streams, see `server/src/rooms.rs`.
+
 Qobuz Connect was the alternative. It would have reached the official apps and
 streamers, but its protocol is reverse-engineered, and its queue accepts
 tracks from clients that know nothing of the dedupe or the hidden artists.

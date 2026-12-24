@@ -33,6 +33,7 @@ pub fn SettingsScreen() -> Element {
             div { id: "set-server", class: "settings-anchor", ServerRow {} }
             ReleaseRow {}
             div { id: "set-family", class: "settings-anchor", FamilyRow {} }
+            super::place::RoomsPanel {}
             HiddenArtists {}
             TourRow {}
             div { id: "set-pipeline", class: "settings-anchor",

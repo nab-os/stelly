@@ -3466,3 +3466,40 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
   .list > .row:has(> .row-bpm) > .row-actions { grid-area: 1 / 4 / 3 / 5; }
   .list > .row:has(> .row-bpm) > :is(.in-space-dot, .muted:not(.artist)) { display: none; }
 }
+
+/* ------------------------------------------------------------- the rooms
+   Where one plays, when it is not one's own queue: the room's name on the
+   speaker button, on a phone too, and a line over the bar for what cannot be
+   done there now. */
+.menu-item.place-room { flex-direction: column; align-items: flex-start; gap: 1px; }
+.place-room .output-device { flex: none; max-width: 100%; }
+.place-words { font-size: 12px; font-weight: 400; max-width: 100%; }
+.menu-item.place-over { padding-left: 22px; font-size: 12px; color: var(--accent); }
+.place-note { margin: 0; padding: 0 10px 8px; font-size: 12px; max-width: 240px; }
+.place-ask { padding: 8px 10px 10px; display: flex; flex-direction: column; gap: 12px; max-width: 260px; }
+.place-ask p { margin: 0; }
+.place-ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.room-line { flex: none; padding: 7px 16px; text-align: center; font-size: 13px; background: var(--row); color: var(--text); }
+.room-line.here { display: none; }
+@media (max-width: 900px) {
+  .room-line.here { display: block; padding: 4px 16px; font-size: 12px; font-weight: 600; color: var(--accent); }
+}
+.output-menu .menu-item { justify-content: flex-start; }
+.queue-who { font-size: 12px; }
+/* A guest of someone else's set: what is not theirs to press is not there. */
+.app:has(.room-line.guest) :is(.transport > .icon-btn, .volume, .queue-tools, .queue-remove, .live-controls, .live-set .live-btn, .live-mix-now, .live-unmixed .live-btn) { display: none; }
+.app:has(.room-line.guest) .seek-line { pointer-events: none; }
+.rooms .room-card { display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; margin-bottom: 10px; border-radius: 10px; background: var(--row); }
+.room-head { display: flex; align-items: center; gap: 10px; }
+.room-name { flex: 1; min-width: 0; font-weight: 600; background: transparent; }
+.room-part { display: flex; flex-direction: column; gap: 8px; }
+.room-part h3 { margin: 0; font-size: 12px; font-weight: 600; }
+.room-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.room-card .chip:not(.active, .danger) { background: var(--row-hover); }
+.room-home { display: flex; align-items: center; gap: 8px; }
+.room-hint { margin: 0; font-size: 12px; }
+.room-line .link { margin-left: 10px; font-weight: 700; color: var(--accent); }
+.live-asked-line { display: flex; align-items: center; gap: 10px; min-height: 48px; }
+.live-asked-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+/* Centred by its left edge, it had only half the screen to be wide in. */
+.added-line { width: max-content; }

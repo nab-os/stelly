@@ -376,6 +376,8 @@ fn Shell() -> Element {
         devices: Signal::new(Vec::new()),
         output: Signal::new(None),
         me: Signal::new(None),
+        room: Signal::new(None),
+        may: Signal::new(crate::session::May::All),
         render: Signal::new(None),
     });
 
@@ -1184,6 +1186,7 @@ fn Shell() -> Element {
             }
 
 
+            crate::ui::place::RoomLine {}
             PlayerBar {}
             crate::ui::nav::TabBar {}
             crate::ui::working::AddedLine {}

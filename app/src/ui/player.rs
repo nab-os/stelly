@@ -12,9 +12,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{
-    length_at, Clocked, Command, Cut, Group, GroupKind, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Steer, Update,
-};
+use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, May, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Steer, Update, length_at};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -92,6 +90,10 @@ pub struct Player {
     /// This device, as the server knows it. `None` until the session is
     /// joined, and for good against a server that has none.
     pub me: Signal<Option<i64>>,
+    /// The room this session is of; none for one's own.
+    pub room: Signal<Option<InRoom>>,
+    /// What may be done here: only requests while someone else's set plays.
+    pub may: Signal<May>,
     /// How the render of the mix playing is getting on, while one is. See
     /// `use_render_watch`.
     pub render: Signal<Option<RenderSeen>>,
@@ -201,6 +203,14 @@ const REPORT_EVERY: Duration = Duration::from_secs(10);
 struct Mirror {
     clocked: Clocked,
     me: i64,
+    /// The room followed, none for this device's own place, and a number new
+    /// at each change of it: what was asked in one place is not another's.
+    room: Option<i64>,
+    stay: u64,
+    /// A room was picked and has not said anything yet: nothing is done in
+    /// it until then.
+    joining: bool,
+    may: May,
     /// Whether changes go to a server. Off until the session is joined, and
     /// for good against a server that has none.
     shared: bool,
@@ -269,6 +279,10 @@ impl Default for Mirror {
         Self {
             clocked: Clocked::default(),
             me: SOLO,
+            room: None,
+            stay: 0,
+            joining: false,
+            may: May::All,
             shared: false,
             pending: 0,
             confirmed: None,
@@ -363,9 +377,16 @@ static MIRROR: LazyLock<Mutex<Mirror>> = LazyLock::new(Default::default);
 /// the order they were made.
 static OUTBOX: Mutex<Option<tokio::sync::mpsc::UnboundedSender<Sending>>> = Mutex::new(None);
 
-/// A command on its way to the server, and where to say what came of it,
-/// for an edit that waits on that: taken, or why not.
-type Sending = (Command, Option<tokio::sync::oneshot::Sender<Result<(), String>>>);
+/// A command on its way to the server.
+struct Sending {
+    command: Command,
+    /// Where to say what came of it, for an edit that waits on that: taken,
+    /// or why not.
+    reply: Option<tokio::sync::oneshot::Sender<Result<(), String>>>,
+    /// The place it was made in, see `Mirror::room` and `Mirror::stay`.
+    room: Option<i64>,
+    stay: u64,
+}
 
 /// What a refused edit says when the queue it named rows of has changed.
 const QUEUE_CHANGED: &str = "the queue changed while asking, try again";
@@ -378,20 +399,28 @@ fn mirror() -> MutexGuard<'static, Mirror> {
 fn commit(player: Player, op: Op) {
     let command = {
         let mut mirror = mirror();
+        if mirror.joining {
+            return;
+        }
+        if !op.within(mirror.may) {
+            drop(mirror);
+            super::place::only_requests(player);
+            return;
+        }
         let queue_version = mirror.session().queue_version;
         let me = mirror.me;
         // A copy cannot be stale against itself.
         let _ = mirror.clocked.apply(op.clone(), queue_version, me);
         if mirror.shared {
             mirror.pending += 1;
-            Some(Command { queue_version, op })
+            Some(Sending { command: Command { queue_version, op }, reply: None, room: mirror.room, stay: mirror.stay })
         } else {
             None
         }
     };
 
     if let Some(command) = command {
-        send((command, None));
+        send(command);
     }
     show(player);
 }
@@ -419,6 +448,9 @@ async fn commit_undoable_at(player: Player, command: Command, label: String) -> 
     let Command { queue_version, op } = command;
     let (sending, answer) = {
         let mut mirror = mirror();
+        if mirror.joining || !op.within(mirror.may) {
+            return Err(super::place::ONLY_REQUESTS.into());
+        }
         let before = mirror.session().clone();
         if before.queue_version != queue_version {
             return Err(QUEUE_CHANGED.into());
@@ -432,7 +464,7 @@ async fn commit_undoable_at(player: Player, command: Command, label: String) -> 
         if mirror.shared {
             mirror.pending += 1;
             let (reply, answer) = tokio::sync::oneshot::channel();
-            (Some((Command { queue_version, op }, Some(reply))), Some(answer))
+            (Some(Sending { command: Command { queue_version, op }, reply: Some(reply), room: mirror.room, stay: mirror.stay }), Some(answer))
         } else {
             (None, None)
         }
@@ -478,6 +510,52 @@ pub fn undo_edit(player: Player) {
     commit(player, Op::Undo);
 }
 
+/// Told of each change of place, for the stream to be opened there.
+static STAY: LazyLock<tokio::sync::watch::Sender<u64>> = LazyLock::new(|| tokio::sync::watch::channel(0).0);
+
+/// The room last in, for the next start.
+const ROOM_CACHE: &str = "room.json";
+
+/// Follow another place from now on: `room`, by id and name, or this
+/// device's own. What the audio element holds is known still, everything of
+/// the place left forgotten.
+fn enter(mirror: &mut Mirror, room: Option<(i64, String)>) {
+    let left = std::mem::take(mirror);
+    *mirror = Mirror {
+        me: left.me,
+        local: left.local,
+        loaded: left.loaded,
+        mark: left.mark,
+        marks: left.marks,
+        tickets: left.tickets,
+        stay: left.stay + 1,
+        room: room.as_ref().map(|(id, _)| *id),
+        joining: room.is_some(),
+        ..Mirror::default()
+    };
+    // The room before it says so itself, so that nothing plays here.
+    mirror.clocked.session.room = room.map(|(id, name)| InRoom { id, name, ..InRoom::default() });
+}
+
+/// Go to `room`, by id and name, or back to this device's own place. Music
+/// playing on this device stops: it follows what plays there now.
+pub fn go(player: Player, room: Option<(i64, String)>) {
+    if mirror().room == room.as_ref().map(|(id, _)| *id) {
+        return;
+    }
+    let sounds = {
+        let mirror = mirror();
+        mirror.is_output() && mirror.session().playing
+    };
+    if sounds {
+        send_output(player, None);
+    }
+    crate::cache::write_soon(ROOM_CACHE, room.as_ref().map(|(id, _)| *id));
+    enter(&mut mirror(), room);
+    show(player);
+    STAY.send_modify(|stay| *stay += 1);
+}
+
 /// Take what the server pushed.
 fn receive(player: Player, update: Update) {
     let mut resync = false;
@@ -490,6 +568,8 @@ fn receive(player: Player, update: Update) {
             mirror.clocked.session.output = Some(update.you);
         }
         mirror.me = update.you;
+        mirror.may = update.may;
+        mirror.joining = false;
         // The queue here is not the one the server last sent, and nobody has
         // changed that one: what was done with the connection gone.
         let begun_here = match &mirror.confirmed {
@@ -553,7 +633,7 @@ fn receive(player: Player, update: Update) {
         }
         let first = !mirror.shared;
         mirror.shared = true;
-        if first || moved(mirror.session(), &session) {
+        if mirror.room.is_none() && session.room.is_none() && (first || moved(mirror.session(), &session)) {
             crate::cache::write_soon(SESSION_CACHE, CachedSession::of(&session));
         }
         mirror.clocked = Clocked::new(session);
@@ -599,15 +679,25 @@ fn moved(before: &Session, after: &Session) -> bool {
 /// Fetch the whole session, after a refusal or a push that could not be
 /// placed.
 async fn catch_up(player: Player) {
-    match backend().session().await {
+    let (room, stay) = {
+        let mirror = mirror();
+        (mirror.room, mirror.stay)
+    };
+    match backend().session(room).await {
+        // Asked of a place left meanwhile.
+        _ if mirror().stay != stay => {}
         Ok(session) => {
-            let you = mirror().me;
+            let (you, may) = {
+                let mirror = mirror();
+                (mirror.me, mirror.may)
+            };
             receive(
                 player,
                 Update {
                     you,
                     same_queue: false,
                     splice: None,
+                    may,
                     session,
                 },
             );
@@ -627,7 +717,7 @@ fn set_if_changed<T: PartialEq + 'static>(mut signal: Signal<T>, value: T) {
 
 /// Bring the signals, and the audio element, into line with the mirror.
 fn show(mut player: Player) {
-    let (session, position, me, shared, volume) = {
+    let (session, position, me, shared, volume, may) = {
         let mirror = mirror();
         let volume = if mirror.is_remote() {
             mirror.session().volume.filter(|_| !mirror.volume_refused)
@@ -638,8 +728,9 @@ fn show(mut player: Player) {
             mirror.session().clone(),
             mirror.clocked.position(),
             mirror.me,
-            mirror.shared,
+            mirror.shared || mirror.joining,
             volume,
+            mirror.may,
         )
     };
 
@@ -668,6 +759,8 @@ fn show(mut player: Player) {
     set_if_changed(player.devices, session.devices.clone());
     set_if_changed(player.me, shared.then_some(me));
     set_if_changed(player.volume, volume);
+    set_if_changed(player.room, session.room.clone());
+    set_if_changed(player.may, may);
 
     if session.output != Some(me) {
         player.position.set((position, 0.0));
@@ -722,7 +815,8 @@ fn follow(player: Player) {
             announce();
         }
         // A track in a mix's stream has no URL of its own to sign.
-        if let Some(track) = current.filter(|_| mix.is_none()) {
+        // Nor is a room's ever played here.
+        if let Some(track) = current.filter(|_| mix.is_none() && player.room.peek().is_none()) {
             presign(player, &track);
         }
         return;
@@ -1591,6 +1685,13 @@ fn transport(command: &str) {
 /// Make `op`, which replaces the whole queue, or hold it and ask first when
 /// a set is playing, see `set_guard`.
 fn replacing(player: Player, op: Op) {
+    if *player.may.peek() == May::Request {
+        match op {
+            Op::Load { mut tracks, index, .. } if index < tracks.len() => super::place::ask(player, tracks.swap_remove(index)),
+            _ => super::place::only_requests(player),
+        }
+        return;
+    }
     let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
     match ends {
         Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op }),
@@ -1609,14 +1710,29 @@ pub fn play_list(player: Player, queue: Vec<RemoteTrack>, index: usize) {
     replacing(player, Op::Load { tracks: queue, index, group: None });
 }
 
+/// `tracks` to add as usual; none where only requests are taken, and one
+/// track is then asked for instead.
+fn unless_asked(player: Player, mut tracks: Vec<RemoteTrack>) -> Option<Vec<RemoteTrack>> {
+    if *player.may.peek() == May::All {
+        return Some(tracks);
+    }
+    match tracks.len() {
+        1 => super::place::ask(player, tracks.remove(0)),
+        _ => super::place::only_requests(player),
+    }
+    None
+}
+
 /// Append to the queue, starting playback if nothing is going.
 pub fn enqueue(player: Player, tracks: Vec<RemoteTrack>) {
+    let Some(tracks) = unless_asked(player, tracks) else { return };
     commit(player, Op::Append { tracks, group: None });
 }
 
 /// Insert directly after whatever is playing, so these come next and the rest
 /// of the queue still follows. With nothing playing this is `enqueue`.
 pub fn play_next(player: Player, tracks: Vec<RemoteTrack>) {
+    let Some(tracks) = unless_asked(player, tracks) else { return };
     commit(player, Op::PlayNext { tracks, group: None });
 }
 
@@ -1746,6 +1862,19 @@ pub fn end_set(player: Player) {
 /// put in by hand, it is locked there. Says where it went: "plays at 23:42,
 /// after Silence", `now` being the clock in seconds since midnight.
 pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Result<String, String> {
+    // Where someone else runs the set, the server finds the place.
+    if *player.may.peek() == May::Request {
+        let (room, session) = {
+            let mirror = mirror();
+            (mirror.room, mirror.session().clone())
+        };
+        let position = player.position.peek().0;
+        let went = backend().request_track(room, &track).await.map_err(|err| crate::ui::generate::failure(&err))?;
+        return Ok(match went.at {
+            Some(at) => super::live::request_words(&session, position, now, at, went.mixes),
+            None => "set aside: whoever runs the set can place it".into(),
+        });
+    }
     // The whole session, its queue version with it: the place is sent
     // against the queue its gaps were weighed on.
     let session = mirror().session().clone();
@@ -1892,7 +2021,7 @@ fn seek(player: Player, position: f64) {
 }
 
 /// Send the sound to another device, or nowhere.
-fn send_output(player: Player, device_id: Option<i64>) {
+pub(super) fn send_output(player: Player, device_id: Option<i64>) {
     commit(player, Op::Output { device_id });
 }
 
@@ -2229,13 +2358,19 @@ fn OutputPicker() -> Element {
     let devices = player.devices.read().clone();
     let output = *player.output.read();
 
-    let elsewhere = output
-        .filter(|&id| id != me)
-        .and_then(|id| devices.iter().find(|device| device.device_id == id))
-        .map(|device| device.name.clone());
+    // The room, in one, whatever plays there: it is what the buttons are
+    // about.
+    let room = player.room.read().as_ref().map(|room| room.name.clone());
+    let in_room = room.is_some();
+    let elsewhere = room.or_else(|| {
+        output
+            .filter(|&id| id != me)
+            .and_then(|id| devices.iter().find(|device| device.device_id == id))
+            .map(|device| device.name.clone())
+    });
 
     rsx! {
-        div { class: "output-picker",
+        div { class: if in_room { "output-picker in-room" } else { "output-picker" },
             button {
                 class: if elsewhere.is_some() { "icon-btn output-btn active" } else { "icon-btn output-btn" },
                 // Not while its list is open, where the tooltip would cover it.
@@ -2253,36 +2388,7 @@ fn OutputPicker() -> Element {
             if open() {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
                 div { class: "context-menu output-menu",
-                    div { class: "menu-head",
-                        span { class: "title", "Play on" }
-                    }
-                    for device in devices {
-                        button {
-                            key: "{device.device_id}",
-                            class: if output == Some(device.device_id) { "menu-item checked" } else { "menu-item" },
-                            onclick: move |_| {
-                                send_output(player, Some(device.device_id));
-                                open.set(false);
-                            },
-                            span { class: "output-device ellipsis", "{device.name}" }
-                            if device.device_id == me {
-                                span { class: "muted output-here", "this device" }
-                            }
-                        }
-                    }
-                    // Stops the sound everywhere; the queue and the position
-                    // stay for whichever device plays next.
-                    if output.is_some() {
-                        div { class: "menu-rule" }
-                        button {
-                            class: "menu-item danger",
-                            onclick: move |_| {
-                                send_output(player, None);
-                                open.set(false);
-                            },
-                            "Stop playing everywhere"
-                        }
-                    }
+                    super::place::PlaceMenu { close: move |_| open.set(false) }
                 }
             }
         }
@@ -2484,6 +2590,15 @@ pub fn use_session(player: Player) {
                 ..Mirror::default()
             };
         }
+        // The room it was in, if music still plays there: else one's own.
+        let last = tokio::task::spawn_blocking(|| crate::cache::read::<Option<i64>>(ROOM_CACHE)).await.ok().flatten().flatten();
+        if let Some(last) = last {
+            let rooms = tokio::time::timeout(Duration::from_secs(3), backend().rooms()).await;
+            let there = rooms.ok().and_then(Result::ok).and_then(|rooms| rooms.into_iter().find(|room| room.room.id == last && room.playing && !room.here));
+            if let Some(there) = there {
+                enter(&mut mirror(), Some((there.room.id, there.room.name)));
+            }
+        }
         let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
         *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()) = Some(outbox);
 
@@ -2512,11 +2627,18 @@ pub fn use_session(player: Player) {
 
         spawn(async move {
             let mut status = player.status;
-            while let Some((command, reply)) = commands.recv().await {
-                let mut sent = backend().session_command(&command).await;
+            while let Some(Sending { command, reply, room, stay }) = commands.recv().await {
+                let mut sent = backend().session_command(room, &command).await;
                 if let Some(bare) = bare_edit(&command, &sent) {
                     mirror().edit_refused = true;
-                    sent = backend().session_command(&bare).await;
+                    sent = backend().session_command(room, &bare).await;
+                }
+                // Made in a place left since: it is what it is there.
+                if mirror().stay != stay {
+                    if let Some(reply) = reply {
+                        let _ = reply.send(sent.map(|_| ()).map_err(|err| crate::ui::generate::failure(&err)));
+                    }
+                    continue;
                 }
                 let volume = matches!(command.op, Op::Volume { .. });
                 {
@@ -2555,17 +2677,34 @@ pub fn use_session(player: Player) {
             }
         });
 
-        let mut feed = backend().follow_session();
-        while let Some(event) = feed.recv().await {
-            match event {
-                SessionFeed::Update(update) => receive(player, update),
-                // Maybe the server is gone: the pipeline poll is what says
-                // so, and between jobs it might not ask for seconds.
-                SessionFeed::Lost => {
-                    mirror().outage = true;
-                    super::pace::wake();
+        let mut moved = STAY.subscribe();
+        loop {
+            moved.borrow_and_update();
+            let room = mirror().room;
+            let mut feed = backend().follow_session(room);
+            loop {
+                let event = tokio::select! {
+                    // A place left first: a room that puts one out ends its
+                    // stream too, which is not the end of following.
+                    biased;
+                    _ = moved.changed() => break,
+                    event = feed.recv() => event,
+                };
+                match event {
+                    Some(SessionFeed::Update(update)) => receive(player, update),
+                    // Maybe the server is gone: the pipeline poll is what says
+                    // so, and between jobs it might not ask for seconds.
+                    Some(SessionFeed::Lost) => {
+                        mirror().outage = true;
+                        super::pace::wake();
+                    }
+                    // Put out of the room: back to one's own queue.
+                    Some(SessionFeed::Refused(why)) => {
+                        super::place::say(player, format!("Back on your own queue. {why}"));
+                        go(player, None);
+                    }
+                    Some(SessionFeed::Unsupported) | None => return,
                 }
-                SessionFeed::Unsupported => break,
             }
         }
     });
@@ -2814,6 +2953,21 @@ fn clear_rendering(mut player: Player) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn going_to_a_room_leaves_ones_own_queue_behind_and_plays_nothing_here() {
+        let mut mirror = Mirror { me: 7, shared: true, pending: 2, outage: true, tickets: 5, marks: 3, ..Mirror::default() };
+        mirror.clocked.session.queue = vec![RemoteTrack { id: 1, ..RemoteTrack::default() }];
+        mirror.clocked.session.output = Some(7);
+        mirror.may = May::Request;
+        enter(&mut mirror, Some((4, "Kitchen".into())));
+        assert_eq!((mirror.room, mirror.joining, mirror.shared, mirror.pending, mirror.outage, mirror.stay), (Some(4), true, false, 0, false, 1));
+        assert!(mirror.session().queue.is_empty() && !mirror.is_output());
+        assert!(!mirror.session().may_sound(7), "before the room has said a word");
+        assert_eq!((mirror.me, mirror.tickets, mirror.marks, mirror.may), (7, 5, 3, May::All), "the element's own count goes on");
+        enter(&mut mirror, None);
+        assert_eq!((mirror.room, mirror.joining, mirror.stay, mirror.session().room.is_none()), (None, false, 2, true));
+    }
 
     #[test]
     fn the_timeline_prefers_the_elements_duration() {

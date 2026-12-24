@@ -13,7 +13,7 @@ use dioxus::prelude::*;
 
 /// Everyone in the family and every device the server will tell this one
 /// about, shared so the settings and anything else read the same lists.
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 pub struct Family {
     pub people: Signal<Vec<User>>,
     pub devices: Signal<Vec<Device>>,

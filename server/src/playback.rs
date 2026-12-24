@@ -7,7 +7,7 @@
 //! pushes every change to them. Someone else's devices are not in your output
 //! picker: a speaker several people play on is a room.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
 use crate::listens::{unix_now, Listen, Moment, Tracker};
 use std::time::{Duration, Instant};
@@ -143,6 +143,11 @@ struct Inner {
     steered: bool,
 }
 
+/// The tracks a queue and its crate hold.
+fn held(queue: &[RemoteTrack], aside: &[RemoteTrack]) -> HashSet<i64> {
+    queue.iter().chain(aside).map(|track| track.id).collect()
+}
+
 /// A device following a session.
 struct Following {
     name: String,
@@ -172,18 +177,20 @@ impl Inner {
     }
 
     /// Note, after an op by `who`, or by the server itself, whose what is new
-    /// in a room is: what the server adds is its host's.
-    fn attribute(&mut self, who: Option<(i64, &str)>, hosts: bool) {
+    /// in a room is: what the server adds is its host's. `before` is what it
+    /// held: a track there already that nobody is known to have added stays
+    /// nobody's.
+    fn attribute(&mut self, who: Option<(i64, &str)>, hosts: bool, before: &HashSet<i64>) {
         let session = &mut self.clocked.session;
         let Some(room) = &mut session.room else { return };
         if let Some((user, _)) = who.filter(|_| hosts) {
             room.host = Some(user);
         }
-        let here: std::collections::HashSet<i64> = session.queue.iter().chain(&session.crate_tracks).map(|track| track.id).collect();
+        let here = held(&session.queue, &session.crate_tracks);
         room.added.retain(|(track, _)| here.contains(track));
         if let Some(user) = who.map(|(user, _)| user).or(room.host) {
-            let known: std::collections::HashSet<i64> = room.added.iter().map(|(track, _)| *track).collect();
-            let mut new: Vec<i64> = here.into_iter().filter(|track| !known.contains(track)).collect();
+            let known: HashSet<i64> = room.added.iter().map(|(track, _)| *track).collect();
+            let mut new: Vec<i64> = here.into_iter().filter(|track| !known.contains(track) && !before.contains(track)).collect();
             new.sort_unstable();
             room.added.extend(new.into_iter().map(|track| (track, user)));
         }
@@ -412,7 +419,7 @@ impl Playback {
         if let (Some(room), Some(was)) = (&mut inner.clocked.session.room, was) {
             (room.added, room.people) = (was.added, was.people);
         }
-        inner.attribute(Some((device.user_id, &device.user)), true);
+        inner.attribute(Some((device.user_id, &device.user)), true, &HashSet::new());
         self.publish(&mut inner);
         Ok(())
     }
@@ -459,6 +466,12 @@ impl Playback {
         }
         let empty = inner.clocked.session.queue.is_empty();
         let restored = matches!(op, Op::Restore { .. });
+        // Not for a report, which comes every few seconds and adds nothing.
+        let had = if in_room && !matches!(op, Op::Report { .. }) {
+            held(&inner.clocked.session.queue, &inner.clocked.session.crate_tracks)
+        } else {
+            HashSet::new()
+        };
         let hosts = matches!(op, Op::Load { .. } | Op::StartSet { .. });
         let was = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
         // An edit sent with its undo is the edit, to the tracker too.
@@ -484,7 +497,7 @@ impl Playback {
         inner.paused = if inner.clocked.session.playing { None } else { inner.paused.or_else(|| Some(Instant::now())) };
         let now = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
         if in_room && !restored && (hosts || was != now) {
-            inner.attribute(who, hosts || (empty && !inner.clocked.session.queue.is_empty()));
+            inner.attribute(who, hosts || (empty && !inner.clocked.session.queue.is_empty()), &had);
         }
         Ok(())
     }
@@ -929,10 +942,18 @@ mod tests {
         assert!(Arc::ptr_eq(&sessions.room(&kept), &room));
         let session = room.snapshot();
         assert_eq!((session.output, session.playing, session.queue.len()), (None, false, 3));
-        assert_eq!((session.room.unwrap().name.as_str(), room.is_ready()), ("Salon", false));
-        // A server started again in the middle of a set knows whose it was.
+        assert_eq!((session.room.as_ref().unwrap().name.as_str(), room.is_ready()), ("Salon", false));
+        // A server started again in the middle of a set knows whose it was,
+        // but not who added what, when the speaker's copy does not say: what
+        // Lou adds next is all that is Lou's.
         let again = Sessions::default().room(&KeptRoom { host: Some(1), ..kept });
         assert_eq!(again.acts_for(), 1);
+        let speaker = person(10, 3, "House");
+        let _stream = again.connect(&speaker);
+        let copy = Session { room: None, output: Some(10), playing: true, ..session.clone() };
+        send(&again, &speaker, Op::Restore { session: Box::new(copy), over: false }).unwrap();
+        send(&again, &person(2, 2, "Lou"), Op::Append { tracks: tracks(7..8), group: None }).unwrap();
+        assert_eq!((again.acts_for(), again.snapshot().room.unwrap().added), (1, vec![(7, 2)]));
     }
 
     #[tokio::test]

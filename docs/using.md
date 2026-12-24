@@ -18,6 +18,26 @@ devices plays.
 
 <img src="phone.png" alt="The library on a phone" width="300">
 
+## Rooms
+
+A room is a speaker with a queue of its own that several people control: skip,
+add, pause. Make one in *Settings → Rooms* on an admin device: a name, the device
+that is its speaker, and who controls it. That device then plays only the room's
+queue.
+
+Pick the room from the speaker button in the player bar:
+
+- if it is silent, your music moves there and goes on;
+- if something is queued, you join it and nothing changes for those listening.
+
+Your own queue stays as it was, and is there when you pick *Back to my own queue*.
+
+While someone's set plays in a room, the others can only request tracks. In a set
+that is not a mixed queue, the requests wait in Live for whoever runs it.
+
+"Anyone at home" is whoever is on the same network as the speaker. A phone on
+mobile data is not: choose the person by name instead.
+
 ## From a track
 
 A track's page, or a right click on any row (a long press on a phone), starts
