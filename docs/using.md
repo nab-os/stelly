@@ -22,9 +22,9 @@ devices plays.
 
 **Put something on** has stations: one for each style you like enough of, your
 favourites, somewhere new, and any you make from words, like "rainy Sunday jazz"
-(under *All stations*). A station plays until you stop it. Two sliders tune it,
-there and on its card in the queue: from what you know to what is new to you, and
-from calmer to more energy. They change what comes next, not what plays.
+(under *All stations*). A station plays until you stop it. **Tune** on
+its tile, or its card in the queue, has two faders: from what you know to what is
+new to you, and from calmer to more energy. They change what comes next, not what plays.
 
 **Dig** plays about 30 seconds of each track, near its drop when it has one, then
 the next. Pick what to go through: new to you, just out, liked but forgotten, or

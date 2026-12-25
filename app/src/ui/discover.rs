@@ -4,7 +4,7 @@
 
 use super::dig::{may_dig, source_name, used_up};
 use super::player::Player;
-use super::station::{StationTile, Tuner};
+use super::station::{StationTile, TUNING};
 use super::{icons, Cover, Library, View};
 use super::working::{AddToWorking, WorkingSet};
 use crate::api::{DigRequest, Discover, Source, Station, TrackMeta};
@@ -188,7 +188,7 @@ pub fn DiscoverScreen() -> Element {
 }
 
 /// What to put on: a few, and all of them once asked for, with a field to
-/// make one from words. The one playing has its sliders under them.
+/// make one from words.
 #[component]
 fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
     let player = use_context::<Player>();
@@ -205,6 +205,8 @@ fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
             _ => None,
         })
     });
+    // Left open, it would be back with the page.
+    use_drop(|| *TUNING.write() = false);
     let playing = on();
     let make = move |event: Event<FormData>| {
         event.prevent_default();
@@ -249,13 +251,9 @@ fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
             div { class: "stations",
                 for (place, station) in stations.into_iter().enumerate() {
                     {
-                        let tuned = playing.clone().filter(|(_, recipe)| recipe.same_station(&station.recipe));
+                        let on = playing.clone().filter(|(_, recipe)| recipe.same_station(&station.recipe));
                         rsx! {
-                            StationTile { key: "{station.made:?} {station.name}", place, on: tuned.is_some(), removable: all(), station, again }
-                            // Right under it, whatever else is in its row.
-                            if let Some((group, recipe)) = tuned {
-                                Tuner { group, recipe }
-                            }
+                            StationTile { key: "{station.made:?} {station.name}", place, on, removable: all(), station, again }
                         }
                     }
                 }

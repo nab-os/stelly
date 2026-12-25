@@ -346,6 +346,8 @@ if (!window.stellyQueueGesturesInstalled) {
       const top = event.target.closest(".drawer-handle, .queue-head");
       const list = !top && event.target.closest(".queue-list");
       if (!top && !list) return;
+      // A fader slid is not the drawer pulled, however crooked the finger.
+      if (event.target.closest(".tuner")) return;
       const y = event.touches[0].clientY;
       // From the list only once the finger shows it is pulling down from
       // the top: until then it may be a scroll, a hold or a swipe.
