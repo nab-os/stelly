@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use stelly_core::mixing::UNKNOWN_LENGTH;
 use stelly_core::api::{MixRender, SetRun};
-use stelly_core::sets::{render_runs, starts, SetDoc};
+use stelly_core::sets::{plays_at, render_runs, rows_in_runs, starts, SetDoc};
 
 use crate::render::RenderRequest;
 use crate::AppState;
@@ -118,15 +118,13 @@ pub(crate) fn seen_runs(doc: &SetDoc) -> Vec<Seen> {
 pub(crate) fn runs_of(doc: &SetDoc, seen: &[Seen], status: impl Fn(&str) -> Option<MixRender>) -> Vec<SetRun> {
     let all = starts(doc);
     let spans = spans(doc);
-    let runs = render_runs(doc);
+    let runs = rows_in_runs(doc);
     debug_assert_eq!(spans.len(), runs.len());
     debug_assert_eq!(all.len(), doc.tracks.len());
-    let mut row = 0;
     runs.into_iter()
         .enumerate()
-        .map(|(i, plan)| {
-            let rows = row..row + plan.tracks.len();
-            row = rows.end;
+        .map(|(i, (first, plan))| {
+            let rows = first..first + plan.tracks.len();
             let from = all[rows.start];
             let seen = seen.get(i).cloned().unwrap_or_default();
             let single = plan.tracks.len() == 1;
@@ -224,13 +222,18 @@ pub fn start(state: AppState) {
 /// Every user's sets that have been opened as one: an old saved mix, which
 /// never was, is not rendered ahead.
 async fn sets_of(state: &AppState) -> anyhow::Result<Vec<SetDoc>> {
+    Ok(sets_by_user(state).await?.into_iter().map(|(_, doc)| doc).collect())
+}
+
+/// `sets_of`, each with whose it is.
+pub(crate) async fn sets_by_user(state: &AppState) -> anyhow::Result<Vec<(i64, SetDoc)>> {
     let auth = state.auth.clone();
     let users = tokio::task::spawn_blocking(move || auth.users()).await??;
     let mut found = Vec::new();
     for user in users {
         for summary in state.hub.sets(user.id).await? {
             if let Some(doc) = state.hub.set(user.id, summary.id).await?.filter(|doc| doc.opened_at > 0) {
-                found.push(doc);
+                found.push((user.id, doc));
             }
         }
     }
@@ -282,19 +285,12 @@ fn requests(doc: &SetDoc) -> Vec<Option<RenderRequest>> {
 /// Seconds of the set each of its pieces plays for, by the set's clock,
 /// as `requests` gives them.
 fn spans(doc: &SetDoc) -> Vec<f64> {
-    let starts = starts(doc);
+    let starts = plays_at(doc);
     let Some(&last) = starts.last() else { return Vec::new() };
     let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
-    let end = last + length.unwrap_or(UNKNOWN_LENGTH);
-    let mut row = 0;
-    render_runs(doc)
-        .iter()
-        .map(|run| {
-            let (from, to) = (row, row + run.tracks.len());
-            row = to;
-            starts.get(to).copied().unwrap_or(end) - starts[from]
-        })
-        .collect()
+    let ends_gone = doc.tracks.last().is_some_and(|row| doc.gone.contains(&row.id));
+    let end = if ends_gone { last } else { last + length.unwrap_or(UNKNOWN_LENGTH) };
+    rows_in_runs(doc).iter().map(|(first, run)| starts.get(first + run.tracks.len()).copied().unwrap_or(end) - starts[*first]).collect()
 }
 
 /// When a set with a day starts, unix seconds, in its slot's own offset.
@@ -315,6 +311,22 @@ fn is_stale(doc: &SetDoc, now: i64) -> bool {
         Some(start) => start < now - STALE_AFTER,
         None => doc.opened_at < now - STALE_AFTER,
     }
+}
+
+/// The tracks of `doc` its last renders could not fetch.
+pub(crate) fn failed_on(doc: &SetDoc) -> Vec<i64> {
+    let named = |seen: &Seen| crate::render::unplayable(seen.failed.as_deref()?).map(|it| it.track);
+    seen_runs(doc).iter().filter_map(named).collect()
+}
+
+/// Whether the set is still to be played, and soon enough to look after.
+pub(crate) fn is_to_come(doc: &SetDoc, now: i64) -> bool {
+    doc.opened_at > 0 && !is_stale(doc, now) && !has_ended(doc, now)
+}
+
+/// Which runs of `doc` play whatever happens to their tracks: rendered whole.
+pub(crate) fn ready_runs(state: &AppState, doc: &SetDoc) -> Vec<bool> {
+    seen_runs(doc).iter().map(|seen| seen.key.as_deref().is_some_and(|key| Live(state.clone()).ready(key))).collect()
 }
 
 /// The sets in the order they are rendered: those still to come by their
@@ -407,6 +419,9 @@ impl Keeper {
                     }
                     Ok(Asked { failed: Some(why), .. }) => {
                         eprintln!("set {} is not rendered ahead: {why}", doc.id);
+                        if crate::render::unplayable(&why).is_some() {
+                            crate::gone::wake();
+                        }
                         run.failed = Some(why);
                         run.retry_at = now + run.delay;
                         run.delay = (run.delay * 2).min(RETRY_LAST);

@@ -262,6 +262,7 @@ impl AuthStore {
         crate::likes::ensure_schema(conn)?;
         crate::tuning::ensure_schema(conn)?;
         crate::taste::ensure_schema(conn)?;
+        crate::gone::ensure_schema(conn)?;
 
         let has_owner = diesel::sql_query(
             "SELECT COUNT(*) AS n FROM pragma_table_info('devices') WHERE name = 'user_id'",
@@ -396,6 +397,7 @@ impl AuthStore {
             }
             crate::tuning::forget(conn, user.id)?;
             crate::taste::forget(conn, user.id)?;
+            crate::gone::forget_user(conn, user.id)?;
             diesel::delete(room_people::table.filter(room_people::user_id.eq(user.id))).execute(conn)?;
             diesel::delete(users::table.find(user.id)).execute(conn)?;
             Ok(())

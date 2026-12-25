@@ -585,6 +585,23 @@ impl SpaceService {
         Some(crate::fitting::pick(&nav, person, &*self.styles()?, mix, scale, set, ask))
     }
 
+    /// The other releases of `id`, each with how alike the two sound, 0 to
+    /// 1: one title by one artist is often two songs, or a remix that does
+    /// not say so.
+    pub fn releases(&self, id: i64) -> Vec<(i64, f32)> {
+        let Some(loaded) = self.loaded() else { return Vec::new() };
+        let nav = loaded.engine.navigator(&HashMap::new());
+        let (Some(&row), Some(clap)) = (nav.index_of.get(&id), nav.catalog.clap.as_ref()) else { return Vec::new() };
+        let dims = nav.catalog.clap_dims;
+        let heard = |row: usize| clap.get(row * dims..(row + 1) * dims).unwrap_or(&[]);
+        let alike = |other: usize| {
+            let (a, b) = (heard(row), heard(other));
+            let norm = |v: &[f32]| v.iter().map(|x| x * x).sum::<f32>().sqrt();
+            a.iter().zip(b).map(|(a, b)| a * b).sum::<f32>() / (norm(a) * norm(b)).max(1e-9)
+        };
+        nav.catalog.twins(row).iter().map(|&twin| (nav.catalog.get(twin).track_id, alike(twin))).collect()
+    }
+
     /// `ids` and every other release of each the space holds.
     pub fn with_twins(&self, ids: Vec<i64>) -> HashSet<i64> {
         let mut all: HashSet<i64> = ids.iter().copied().collect();

@@ -154,7 +154,7 @@ impl Deck {
 
 /// What the preview is at.
 #[derive(Clone, Copy, Debug, PartialEq)]
-enum Sound {
+pub(super) enum Sound {
     Starting,
     /// 0 to 1 through the part.
     Playing(f64),
@@ -530,7 +530,7 @@ fn say(track: i64, answer: Option<DigAnswer>) {
 
 /// How a part ended.
 #[derive(Debug, PartialEq)]
-enum Went {
+pub(super) enum Went {
     Ended,
     Failed,
     /// Something else took over: the music played again, another preview,
@@ -540,14 +540,18 @@ enum Went {
 
 /// Play the part of `now` to hear, saying how it goes, until it is over. The
 /// session is held on to the next one, see `more` in `preview.js`.
-async fn play(player: Player, now: &Suggestion, turn: u64, mut said: impl FnMut(Sound)) -> Went {
-    let Ok(url) = stream_of(player, now.track.track_id).await else { return Went::Failed };
+async fn play(player: Player, now: &Suggestion, turn: u64, said: impl FnMut(Sound)) -> Went {
+    hear(player, now.track.track_id, now.from, now.until, &format!("dig-{turn}"), true, said).await
+}
+
+/// Play `track` from second `from` of it to `until` on this device, called
+/// `name`; with `more`, the session is held on after it, for another.
+pub(super) async fn hear(player: Player, track: i64, from: f64, until: f64, name: &str, more: bool, mut said: impl FnMut(Sound)) -> Went {
+    let Ok(url) = stream_of(player, track).await else { return Went::Failed };
     let script = format!(
-        "{}({}, {}, {}, 'dig-{turn}', true);",
+        "{}({}, {from}, {until}, '{name}', {more});",
         include_str!("../../assets/preview.js").trim_end(),
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
-        now.from,
-        now.until,
     );
     let mut eval = document::eval(&script);
     let mut at = 0.0;

@@ -143,6 +143,9 @@ pub fn router(state: AppState) -> Router {
         .route("/api/mixes/{id}/export", post(export_mix))
         .route("/api/sets", get(sets).post(new_set))
         .route("/api/sets/{id}", get(get_set).delete(delete_set))
+        .route("/api/sets/alerts", get(set_alerts))
+        .route("/api/sets/{id}/gone/{track}", post(answer_gone))
+        .route("/api/notices", get(notices).post(set_notices))
         .route("/api/sets/{id}/summary", get(get_set_summary))
         .route("/api/sets/{id}/edit", post(edit_set))
         .route("/api/sets/{id}/vibe", get(get_set_vibe))
@@ -1914,7 +1917,7 @@ async fn stop_draft(State(state): State<AppState>, PlayAuth(device): PlayAuth, P
 
 /// What the server plans into a set it keeps, see `draft::Planning`; none
 /// while the library can't be read.
-async fn planning(state: &AppState, fills: bool) -> Box<dyn crate::mixes::Planner + Send> {
+pub(crate) async fn planning(state: &AppState, fills: bool) -> Box<dyn crate::mixes::Planner + Send> {
     let service = state.hub.mix().clone();
     // While the library is read, minutes after a start, an edit is kept at
     // once rather than held until then: what it leaves to plan, it leaves
@@ -1966,6 +1969,44 @@ async fn edit_set(
         }
         crate::mixes::Saved::Stale(doc) => (StatusCode::CONFLICT, Json(doc)).into_response(),
     })
+}
+
+/// What waits for an answer in the asker's sets to come, see `gone`.
+async fn set_alerts(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Vec<stelly_core::api::SetAlert>> {
+    Ok(Json(crate::gone::alerts(&state, device.user_id).await?))
+}
+
+async fn answer_gone(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path((set, track)): Path<(i64, i64)>,
+    Json(answer): Json<crate::gone::Answer>,
+) -> Reply<serde_json::Value> {
+    crate::gone::answer(&state, device.user_id, set, track, answer).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+#[derive(Deserialize, serde::Serialize)]
+struct Notices {
+    /// An ntfy topic's address; none, nothing is sent.
+    url: Option<String>,
+}
+
+/// Where the asker is told of their sets, outside the app.
+async fn notices(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Notices> {
+    let user = device.user_id;
+    Ok(Json(Notices { url: state.hub.gone(move |conn| crate::gone::notice_url(conn, user)).await? }))
+}
+
+/// Only from an admin device: the server itself then writes to the address.
+async fn set_notices(State(state): State<AppState>, _: AdminAuth, PlayAuth(device): PlayAuth, Json(notices): Json<Notices>) -> Reply<serde_json::Value> {
+    let url = notices.url.map(|url| url.trim().to_string()).filter(|url| !url.is_empty());
+    if url.as_deref().is_some_and(|url| !url.starts_with("http://") && !url.starts_with("https://")) {
+        return Err(Failure::unprocessable("an address starts with https://"));
+    }
+    let user = device.user_id;
+    state.hub.gone(move |conn| crate::gone::set_notice_url(conn, user, url.as_deref())).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 /// Copy a set under a new name.

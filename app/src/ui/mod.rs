@@ -34,6 +34,7 @@ pub mod prep;
 pub mod dig;
 pub mod discover;
 pub mod place;
+pub mod gone;
 pub mod sky;
 pub mod station;
 pub mod player;

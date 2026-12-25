@@ -411,6 +411,29 @@ impl Remote {
         self.get(&format!("/api/discover?offset={offset}{near}")).await
     }
 
+    /// What waits for an answer in this person's sets to come.
+    pub async fn set_alerts(&self) -> Result<Vec<crate::api::SetAlert>> {
+        self.get("/api/sets/alerts").await
+    }
+
+    /// What they answer of `track`, gone from `set`: see the server's
+    /// `gone::Answer`.
+    pub async fn answer_gone(&self, set: i64, track: i64, answer: &serde_json::Value) -> Result<()> {
+        let _: serde_json::Value = self.post(&format!("/api/sets/{set}/gone/{track}"), answer).await?;
+        Ok(())
+    }
+
+    /// Where they are told of their sets outside the app; empty, nowhere.
+    pub async fn notices(&self) -> Result<String> {
+        let found: serde_json::Value = self.get("/api/notices").await?;
+        Ok(found["url"].as_str().unwrap_or_default().to_string())
+    }
+
+    pub async fn set_notices(&self, url: &str) -> Result<()> {
+        let _: serde_json::Value = self.post("/api/notices", &serde_json::json!({ "url": url })).await?;
+        Ok(())
+    }
+
     /// Keep a station made from words.
     pub async fn make_station(&self, phrase: &str) -> Result<()> {
         let _: serde_json::Value = self.post("/api/stations", &serde_json::json!({ "phrase": phrase })).await?;

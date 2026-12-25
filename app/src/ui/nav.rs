@@ -140,6 +140,7 @@ pub fn SideNav() -> Element {
                 WorkingCard {}
             }
             span { class: "spacer" }
+            super::gone::GoneMark {}
             Activity {}
             button {
                 class: if matches!(view, View::Settings) { "side-link minor settings on" } else { "side-link minor settings" },

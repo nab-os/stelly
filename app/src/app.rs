@@ -116,6 +116,7 @@ impl Pairing {
 /// to. The disk caches are per pairing already and need nothing.
 fn forget_server_state() {
     crate::ui::discover::forget();
+    crate::ui::gone::forget();
     crate::ui::forget_known();
     *POINTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
 }
@@ -749,6 +750,7 @@ fn Shell() -> Element {
     let can_back = move || {
         menu.read().is_some()
             || crate::ui::station::TUNING()
+            || crate::ui::gone::OPEN()
             || *player.queue_open.read()
             || map_open()
             || !library.history.read().is_empty()
@@ -774,6 +776,8 @@ fn Shell() -> Element {
                     // opened from, and is quicker opened again than found.
                     if menu.peek().is_some() {
                         menu.set(None);
+                    } else if *crate::ui::gone::OPEN.peek() {
+                        *crate::ui::gone::OPEN.write() = false;
                     } else if *crate::ui::station::TUNING.peek() {
                         *crate::ui::station::TUNING.write() = false;
                     } else if *queue_open.peek() && narrow {
@@ -1200,6 +1204,8 @@ fn Shell() -> Element {
 
             crate::ui::offline_copy::OfflineKeeper {}
             crate::ui::discover::DiscoverKeeper {}
+            crate::ui::gone::GoneKeeper {}
+            crate::ui::gone::GoneSheet {}
 
             // Before a running set is ended by whatever was pressed.
             crate::ui::set_guard::SetGuard {}
