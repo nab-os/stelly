@@ -748,6 +748,7 @@ fn Shell() -> Element {
     // the effect below would notice.
     let can_back = move || {
         menu.read().is_some()
+            || crate::ui::station::TUNING()
             || *player.queue_open.read()
             || map_open()
             || !library.history.read().is_empty()
@@ -773,6 +774,8 @@ fn Shell() -> Element {
                     // opened from, and is quicker opened again than found.
                     if menu.peek().is_some() {
                         menu.set(None);
+                    } else if *crate::ui::station::TUNING.peek() {
+                        *crate::ui::station::TUNING.write() = false;
                     } else if *queue_open.peek() && narrow {
                         // A drawer over the page on a phone. Docked beside
                         // the page on a wide screen it is never in the way.

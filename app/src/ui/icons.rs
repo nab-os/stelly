@@ -203,6 +203,15 @@ pub fn settings() -> Element {
     })
 }
 
+/// A station's tuning: two faders.
+pub fn faders() -> Element {
+    stroked(rsx! {
+        path { d: "M3 8h5M12 8h9M3 16h9M16 16h5" }
+        rect { x: "8", y: "5", width: "4", height: "6", rx: "1" }
+        rect { x: "12", y: "13", width: "4", height: "6", rx: "1" }
+    })
+}
+
 /// The generate panel's own mark, on the phone's button that slides it in.
 pub fn spark() -> Element {
     stroked(rsx! {

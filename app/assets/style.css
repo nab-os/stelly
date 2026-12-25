@@ -3514,7 +3514,7 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .put-on-head { display: flex; align-items: baseline; gap: 14px; }
 .put-on-head .link { min-height: 28px; font-size: 13px; }
 .discover .put-on-head + p { margin-top: -10px; }
-.stations { display: grid; grid-auto-flow: dense; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.stations { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
 .put-on:not(.all) .station.fifth { display: none; }
 .station { position: relative; display: flex; min-width: 0; border-radius: 10px; background: var(--row); }
 .station:hover { background: var(--row-hover); }
@@ -3524,27 +3524,76 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .station-mark .icon { width: 32px; height: 32px; }
 .station.on .station-mark, .station.on .station-name { color: var(--accent); }
 .station-text { display: flex; flex-direction: column; min-width: 0; }
+.station-text > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .station-text .muted { line-height: 1.35; }
-.station-name { font-size: 15px; font-weight: 600; overflow-wrap: anywhere; }
+.station-name { font-size: 15px; font-weight: 600; }
 .station-remove { align-self: center; flex: none; margin-right: 6px; }
 .station-words { display: flex; gap: 8px; max-width: 480px; }
 .station-words input { flex: 1; min-width: 0; min-height: 40px; }
 .station-words button { min-height: 40px; }
-/* A station's sliders, each with its two ends named under it. */
-.tuner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 24px; max-width: 600px; }
-.tuner label { display: flex; flex-wrap: wrap; justify-content: space-between; color: var(--muted); font-size: 12px; }
-.tuner input { flex: 1 0 100%; width: 100%; min-width: 0; margin: 0; height: 28px; cursor: pointer; }
-.stations .tuner { grid-column: 1 / -1; }
-.queue-card .tuner { gap: 2px 16px; padding: 0 10px 8px; }
+@keyframes tune-in { from { transform: translateY(100%); } }
+@media (prefers-reduced-motion: reduce) { .tune-sheet { animation: none !important; } }
+/* A station's faders: a DJ's, a cap on a line with five marks, each end named
+   beside it and lit when it is nearer. All of it is to hold, not the cap. */
+.tuner { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 4px 32px; }
+.fader { display: flex; align-items: center; gap: 6px; min-width: 0; }
+.fader-end { flex: none; min-height: 40px; padding: 0 6px; background: none; color: var(--muted); font-size: 13px; white-space: nowrap; }
+.fader-end:hover:not(:disabled) { background: none; color: var(--text); }
+.fader-end.lit { color: var(--text); font-weight: 600; }
+.fader-track { position: relative; display: flex; align-items: center; justify-content: space-between; flex: 1; min-width: 0; height: 40px; padding: 0 9px; border-radius: 6px; }
+.fader-track::before { content: ""; position: absolute; left: 11px; right: 11px; top: 50%; height: 2px; margin-top: -1px; border-radius: 1px; background: var(--neatline); }
+.fader-mark { position: relative; width: 4px; height: 4px; border-radius: 50%; background: var(--muted); }
+.fader-mark:nth-child(3) { height: 12px; border-radius: 2px; }
+.tuner input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; cursor: pointer; touch-action: pan-y; }
+.tuner input::-webkit-slider-runnable-track { height: 28px; background: none; }
+.tuner input::-webkit-slider-thumb { width: 22px; height: 28px; margin: 0; border-radius: 6px; background: linear-gradient(90deg, transparent 10px, var(--bg) 10px 12px, transparent 12px) var(--text); box-shadow: 0 2px 6px rgba(0, 0, 0, 0.35); }
+.tuner input:hover::-webkit-slider-thumb { background-color: var(--white); }
+/* Two lines kept for it: what it says changes, and nothing should move. */
+.tuner-next { grid-column: 1 / -1; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; height: 46px; padding: 6px 6px 0; font-size: 13px; line-height: 20px; overflow-wrap: anywhere; }
+/* Over the page, by the tile, so nothing under it moves; from the bottom on a
+   phone, where the thumb is. */
+.station-tune { display: inline-flex; align-items: center; justify-content: center; gap: 8px; flex: none; align-self: center; margin-right: 8px; width: 36px; height: 36px; padding: 0; background: var(--row-hover); color: var(--text); font-size: 13px; font-weight: 600; }
+.station-tune span { display: none; }
+.station.on:hover .station-tune { background: var(--panel); }
+.tune-sheet { position: absolute; top: calc(100% + 6px); left: 0; z-index: 31; width: 440px; max-width: calc(100vw - 32px); padding: 8px 12px 12px; border-radius: 10px; background: var(--row-hover); box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45); }
+.tune-sheet:focus { outline: none; }
+.tune-sheet.right { left: auto; right: 0; }
+.tune-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 0 4px 6px; }
+.tune-head h3 { min-width: 0; font-size: 15px; }
+.tune-sheet .tuner { grid-template-columns: minmax(0, 1fr); }
+.tune-sheet .fader-end { width: 92px; justify-content: flex-start; text-align: left; }
+.tune-sheet .fader-end:last-child { justify-content: flex-end; text-align: right; }
+.queue-card .tuner { grid-template-columns: minmax(0, 1fr); gap: 0; padding: 0 6px 6px; }
+.queue-card .fader-end { width: 86px; padding: 0 4px; font-size: 12px; justify-content: flex-start; text-align: left; }
+.queue-card .fader-end:last-child { justify-content: flex-end; text-align: right; }
 @media (max-width: 1200px) { .stations { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 @media (max-width: 900px) {
   .stations { grid-template-columns: minmax(0, 1fr); }
   .put-on:not(.all) .station.third { display: none; }
   .put-on-head .link { min-height: 44px; }
   .station-words input, .station-words button { min-height: 44px; }
-  .discover .tuner { grid-template-columns: minmax(0, 1fr); }
-  .tuner input { height: 44px; }
   .station-remove { width: 44px; height: 44px; }
+  .station-tune { width: auto; height: 44px; padding: 0 14px; }
+  .station-tune span { display: inline; }
+  .tune-back { background: rgba(5, 8, 18, 0.55); }
+  .tune-sheet, .tune-sheet.right { position: fixed; top: auto; left: 0; right: 0; bottom: 0; width: auto; max-width: none; padding: 10px 16px max(16px, env(safe-area-inset-bottom)); border-radius: 10px 10px 0 0; background: var(--panel); box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45); animation: tune-in 180ms cubic-bezier(0.2, 0.8, 0.2, 1); }
+  .tune-head .icon-btn { width: 44px; height: 44px; }
+  .tune-head h3 { font-size: 17px; }
+  .tune-sheet .tuner { gap: 8px; }
+  .tune-sheet .tuner-next { height: 54px; padding-top: 8px; font-size: 15px; line-height: 22px; }
+  /* The words over the line rather than beside it: the whole width to slide
+     in, a thumb apart from one step to the next. */
+  .tune-sheet .fader { flex-wrap: wrap; justify-content: space-between; row-gap: 0; }
+  .tune-sheet .fader-end { width: auto; min-height: 40px; margin: 0 28px; padding: 0; font-size: 15px; }
+  /* Off both edges, where a slide is Android's Back: a station of what one
+     knows starts at one end, and one of what is new at the other. */
+  .tune-sheet .fader-track { order: 3; flex: 1 0 calc(100% - 56px); margin: 0 28px; }
+  .fader-end { width: 92px; min-height: 48px; justify-content: flex-start; text-align: left; }
+  .fader-end:last-child { justify-content: flex-end; text-align: right; }
+  .fader-track { height: 48px; }
+  .tuner input::-webkit-slider-runnable-track { height: 34px; }
+  .tuner input::-webkit-slider-thumb { width: 26px; height: 34px; background: linear-gradient(90deg, transparent 12px, var(--bg) 12px 14px, transparent 14px) var(--text); }
+  .fader-track { padding: 0 11px; }
 }
 .for-set { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 10px; }
 .for-set li { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 64px; padding: 6px 8px; border-radius: 8px; background: var(--row); }
