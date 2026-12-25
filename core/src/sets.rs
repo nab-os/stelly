@@ -410,6 +410,11 @@ pub struct SetDoc {
     /// Artists and albums to take a few tracks from.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub sources: Vec<Source>,
+    /// Its tracks no provider plays any more, as the server finds them, see
+    /// its `gone`: the set plays around them. The server's own, never part
+    /// of an edit nor of what is saved.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub gone: Vec<i64>,
     pub opened_at: i64,
     pub created_at: i64,
 }
@@ -705,6 +710,45 @@ impl SetDoc {
         self.sync_plan();
     }
 
+    /// The set with `with` in the place of its track `track`, everything else
+    /// as it was: the row's flags, its seam, its place aside and the pairs
+    /// called fine. `ways`, into it and out of it, are how it mixes there;
+    /// left out, the server plans them. With `mine`, it is the person's now.
+    /// None when `track` is not in the set, or `with` is already.
+    pub fn replaced(&self, track: i64, with: i64, mine: bool, ways: (Option<MixWay>, Option<MixWay>), seconds: Option<f64>) -> Option<SetDoc> {
+        let mut doc = self.clone();
+        let at = doc.tracks.iter().position(|row| row.id == track)?;
+        if doc.tracks.iter().any(|row| row.id == with) {
+            return None;
+        }
+        doc.tracks[at].id = with;
+        doc.tracks[at].mine |= mine;
+        let aside = doc.crate_tracks.iter().any(|entry| entry.track == with);
+        if aside {
+            doc.crate_tracks.retain(|entry| entry.track != track);
+        }
+        for entry in doc.crate_tracks.iter_mut().filter(|entry| entry.track == track) {
+            entry.track = with;
+        }
+        for pair in &mut doc.fine {
+            *pair = (if pair.0 == track { with } else { pair.0 }, if pair.1 == track { with } else { pair.1 });
+        }
+        if doc.lengths.len() == doc.tracks.len() {
+            doc.lengths[at] = seconds;
+        }
+        let after = doc.tracks.get(at + 1).map(|row| row.id);
+        // The ways as they were are the old track's own seconds.
+        doc.plan.ways.retain(|way| way.to != track && Some(way.to) != after);
+        if let Some(way) = ways.0.filter(|_| at > 0) {
+            doc.plan.ways.push(MixWay { to: with, ..way });
+        }
+        if let Some((way, to)) = ways.1.zip(after) {
+            doc.plan.ways.push(MixWay { to, ..way });
+        }
+        doc.sync_plan();
+        Some(doc)
+    }
+
     /// The first track of the run row `row` is in, whose tempo the run
     /// plays at: back from the row while a way leads into it and no seam
     /// splits the set there.
@@ -836,20 +880,35 @@ pub fn risky_transitions(doc: &SetDoc) -> Vec<(i64, i64)> {
 /// split at every seam and at every cut, a track with no way into it, so
 /// each piece is a chain of tracks joined by their ways. A piece may be one
 /// track, which plays whole. Rendering ahead and *Start set* both take the
-/// pieces from here, so what is rendered is what streams.
+/// pieces from here, so what is rendered is what streams. A track gone is in
+/// none, and a new one starts after it: a render with it would come to
+/// nothing, for all the others of its piece.
 pub fn render_runs(doc: &SetDoc) -> Vec<MixPlan> {
-    let mut runs: Vec<MixPlan> = Vec::new();
-    for (row, track) in doc.tracks.iter().enumerate() {
-        let way = doc.plan.ways.iter().find(|way| way.to == track.id);
-        match (runs.last_mut(), way) {
-            (Some(run), Some(way)) if !doc.seams.contains(&row) => {
+    rows_in_runs(doc).into_iter().map(|(_, run)| run).collect()
+}
+
+/// `render_runs`, each with the row of the set it starts at.
+pub fn rows_in_runs(doc: &SetDoc) -> Vec<(usize, MixPlan)> {
+    let mut runs: Vec<(usize, MixPlan)> = Vec::new();
+    for (row, track) in doc.tracks.iter().enumerate().filter(|(_, track)| !doc.gone.contains(&track.id)) {
+        match (runs.last_mut(), way_into(doc, row)) {
+            (Some((_, run)), Some(way)) if !doc.seams.contains(&row) => {
                 run.tracks.push(track.id);
                 run.ways.push(way.clone());
             }
-            _ => runs.push(MixPlan { tracks: vec![track.id], ..MixPlan::default() }),
+            _ => runs.push((row, MixPlan { tracks: vec![track.id], ..MixPlan::default() })),
         }
     }
     runs
+}
+
+/// The way into row `row` from the one before, when both play.
+fn way_into(doc: &SetDoc, row: usize) -> Option<&MixWay> {
+    let (before, track) = (doc.tracks.get(row.checked_sub(1)?)?, doc.tracks.get(row)?);
+    if doc.gone.contains(&before.id) || doc.gone.contains(&track.id) {
+        return None;
+    }
+    doc.plan.ways.iter().find(|way| way.to == track.id)
 }
 
 /// What *Start set* loads: the row of the set it starts at, the pieces
@@ -873,15 +932,15 @@ pub struct Starting {
 pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
     let from = doc.slot.as_ref().and_then(|slot| slot.minute_now(unix)).map_or(0, |minute| {
         let now = f64::from(minute) * 60.0;
-        starts(doc).iter().rposition(|&start| start <= now).unwrap_or(0)
+        plays_at(doc).iter().rposition(|&start| start <= now).unwrap_or(0)
     });
+    // Not on a track gone: on the next that plays, or the last that does.
+    let plays = |row: &usize| !doc.gone.contains(&doc.tracks[*row].id);
+    let from = (from..doc.tracks.len()).find(plays).or_else(|| (0..from).rev().find(plays)).unwrap_or(from);
     let mut runs = Vec::new();
     let mut at = 0;
-    let mut row = 0;
-    for run in render_runs(doc) {
-        let (first, length) = (row, run.tracks.len());
-        row += length;
-        if first + length <= from {
+    for (first, run) in rows_in_runs(doc) {
+        if first + run.tracks.len() <= from {
             continue;
         }
         if runs.is_empty() {
@@ -889,7 +948,7 @@ pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
         }
         runs.push(run);
     }
-    let locked = doc.tracks.iter().skip(from).filter(|row| !row.open).map(|row| row.id).collect();
+    let locked = doc.tracks.iter().skip(from).filter(|row| !row.open && !doc.gone.contains(&row.id)).map(|row| row.id).collect();
     Starting { from, runs, at, locked }
 }
 
@@ -902,15 +961,29 @@ pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
 /// track's own second 0 lies at `out_at.0 - into_at.0` from the old's. A
 /// track without a way into it follows the previous for its length in the
 /// document, or `UNKNOWN_LENGTH`.
+///
+/// As the set was planned: a track gone still has its time here, which is
+/// what Prep draws. What the night plays is `plays_at`'s.
 pub fn starts(doc: &SetDoc) -> Vec<f64> {
+    if doc.gone.is_empty() {
+        return plays_at(doc);
+    }
+    plays_at(&SetDoc { gone: Vec::new(), ..doc.clone() })
+}
+
+/// `starts`, with a track gone taking no time: what follows it comes sooner,
+/// when the one before has played to its end.
+pub fn plays_at(doc: &SetDoc) -> Vec<f64> {
     let mut starts = Vec::with_capacity(doc.tracks.len());
     // Where each track's own second 0 lies, which the way is read against.
     let mut zero = 0.0;
     let mut start = 0.0;
     for i in 0..doc.tracks.len() {
         starts.push(start);
-        let way = doc.tracks.get(i + 1).and_then(|next| doc.plan.ways.iter().find(|way| way.to == next.id));
-        match way {
+        if doc.gone.contains(&doc.tracks[i].id) {
+            continue;
+        }
+        match way_into(doc, i + 1) {
             Some(way) => {
                 start = zero + (way.out_at.0 + way.out_at.1) / 2.0;
                 zero += way.out_at.0 - way.into_at.0;
@@ -1506,5 +1579,79 @@ mod tests {
         set.apply(SetEdit::Place { track: 8, at: 0, stellys: false }).unwrap();
         set.apply(SetEdit::CratePin { track: 9, anchor: Some(30) }).unwrap();
         assert!(set.doesnt_fit.is_empty());
+    }
+
+    /// Five tracks in one run, each mixed out at 180 to 190 s of itself into
+    /// the next at 0 to 10.
+    fn five() -> SetDoc {
+        let ways = (2..=5).map(|to| MixWay { to, out_at: (180.0, 190.0), into_at: (0.0, 10.0), ..MixWay::default() }).collect();
+        SetDoc {
+            tracks: (1..=5).map(|id| SetTrack { id, ..SetTrack::default() }).collect(),
+            plan: MixPlan { tracks: (1..=5).collect(), ways, ..MixPlan::default() },
+            lengths: vec![Some(200.0); 5],
+            slot: Some(Slot { date: None, start: 20 * 60, end: 21 * 60, utc_offset: 0 }),
+            ..SetDoc::default()
+        }
+    }
+
+    fn runs(doc: &SetDoc) -> Vec<Vec<i64>> {
+        render_runs(doc).into_iter().map(|run| run.tracks).collect()
+    }
+
+    #[test]
+    fn a_gone_track_splits_its_run() {
+        let with = |gone: &[i64]| SetDoc { gone: gone.to_vec(), ..five() };
+        assert_eq!(runs(&with(&[])), [[1, 2, 3, 4, 5]]);
+        assert_eq!(runs(&with(&[3])), [[1, 2], [4, 5]]);
+        assert_eq!(render_runs(&with(&[3]))[1].ways.len(), 1, "no way into its first");
+        assert_eq!(runs(&with(&[1])), [[2, 3, 4, 5]]);
+        assert_eq!(runs(&with(&[5])), [[1, 2, 3, 4]]);
+        assert_eq!(runs(&with(&[2, 3])), vec![vec![1], vec![4, 5]]);
+        assert!(runs(&with(&[1, 2, 3, 4, 5])).is_empty());
+        // Prep's clock is as planned; the night's closes up, the track
+        // before playing to its end.
+        assert_eq!(starts(&with(&[3])), starts(&five()));
+        assert_eq!(plays_at(&with(&[3])), [0.0, 185.0, 380.0, 380.0, 565.0]);
+    }
+
+    #[test]
+    fn starting_past_a_hole_plays_the_right_row() {
+        let set = SetDoc { gone: vec![3], ..five() };
+        let at = |minute: i64| {
+            let start = starting(&set, 20 * 3_600 + minute * 60);
+            (start.runs.iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), start.runs[0].tracks[start.at], start.locked)
+        };
+        assert_eq!(at(0), (vec![vec![1, 2], vec![4, 5]], 1, vec![1, 2, 4, 5]));
+        assert_eq!(at(4), (vec![vec![1, 2], vec![4, 5]], 2, vec![2, 4, 5]));
+        assert_eq!(at(7), (vec![vec![4, 5]], 4, vec![4, 5]));
+        assert_eq!(at(10), (vec![vec![4, 5]], 5, vec![5]));
+        let none = SetDoc { gone: (1..=5).collect(), ..five() };
+        assert!(starting(&none, 20 * 3_600).runs.is_empty());
+    }
+
+    #[test]
+    fn a_track_replaced_leaves_everything_else_where_it_was() {
+        let mut set = five();
+        set.seams = vec![2];
+        set.tracks[2] = SetTrack { id: 3, open: false, asked_at: Some(20), ..SetTrack::default() };
+        set.crate_tracks = vec![CrateEntry { track: 3, anchor: Some(20) }];
+        set.fine = vec![(2, 3), (3, 4), (4, 5)];
+        let way = |score| Some(MixWay { score, ..MixWay::default() });
+        let new = set.replaced(3, 30, true, (way(0.6), way(0.7)), Some(210.0)).unwrap();
+        assert_eq!(new.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 30, 4, 5]);
+        assert!(new.tracks[2].mine && !new.tracks[2].open && new.tracks[2].asked_at == Some(20));
+        assert_eq!((new.seams.as_slice(), new.lengths[2]), (&[2][..], Some(210.0)), "its run still starts at it");
+        assert_eq!(new.crate_tracks, [CrateEntry { track: 30, anchor: Some(20) }]);
+        assert_eq!(new.fine, [(2, 30), (30, 4), (4, 5)]);
+        let score = |to: i64| new.plan.ways.iter().find(|way| way.to == to).map(|way| way.score);
+        assert_eq!((score(30), score(4), new.plan.ways.len()), (Some(0.6), Some(0.7), 4));
+        // With no ways given, only those beside it are left to plan.
+        let new = set.replaced(3, 30, false, (None, None), None).unwrap();
+        assert_eq!(new.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), [2, 5]);
+        assert_eq!(new.dropped_since(&set), [(2, 30), (30, 4)]);
+        assert!(set.replaced(99, 30, false, (None, None), None).is_none() && set.replaced(3, 5, false, (None, None), None).is_none());
+        // Set aside already, it is there once.
+        set.crate_tracks.push(CrateEntry { track: 30, anchor: None });
+        assert_eq!(set.replaced(3, 30, true, (None, None), None).unwrap().crate_tracks, [CrateEntry { track: 30, anchor: None }]);
     }
 }

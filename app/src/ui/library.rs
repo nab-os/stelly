@@ -1614,6 +1614,7 @@ pub fn MainScreen() -> Element {
                 span { class: "spacer" }
                 // The places are the sidebar's and, on a phone, the tab
                 // bar's; a phone keeps these three here, and what is going.
+                super::gone::GoneMark { phone: true }
                 super::nav::ActivityButton {}
                 // Discover's, "just out"; a server without it has them here.
                 if !super::discover::offered() {

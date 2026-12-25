@@ -74,6 +74,13 @@ async fn for_set(state: &AppState, person: Person, set: i64, (source, count, bef
     Ok(suggested)
 }
 
+/// The part of `track` to hear, from and until.
+pub async fn part_of(state: &AppState, mix: &Arc<Mix>, track: i64) -> (f64, f64) {
+    let meta = TrackMeta { track_id: track, ..TrackMeta::default() };
+    let part = with_part(state, Some(mix), Picked { track: meta, why: stelly_core::api::Why::Sounds, near: Vec::new(), around: Vec::new() }).await;
+    (part.from, part.until)
+}
+
 async fn with_part(state: &AppState, mix: Option<&Arc<Mix>>, picked: Picked) -> Suggestion {
     let id = picked.track.track_id;
     let summary = mix.and_then(|mix| mix.track(id)).map(crate::mix::summary);

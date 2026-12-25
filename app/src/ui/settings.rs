@@ -36,6 +36,7 @@ pub fn SettingsScreen() -> Element {
             super::place::RoomsPanel {}
             HiddenArtists {}
             super::discover::NotForMe {}
+            super::gone::Notices {}
             TourRow {}
             div { id: "set-pipeline", class: "settings-anchor",
                 PipelineControls {}

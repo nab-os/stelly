@@ -677,6 +677,16 @@ impl Hub {
         self.db.write(move |conn| crate::taste::remove_station(conn, user_id, id)).await
     }
 
+    /// Whether a provider plays `track` now.
+    pub async fn plays(&self, track: i64) -> crate::provider::Plays {
+        self.provider().plays(track, Quality::Lossy).await.unwrap_or(crate::provider::Plays::Unsure)
+    }
+
+    /// Work on what is missing from the sets, see `gone`.
+    pub async fn gone<T: Send + 'static>(&self, work: impl FnOnce(&mut diesel::SqliteConnection) -> Result<T> + Send + 'static) -> Result<T> {
+        self.db.write(work).await
+    }
+
     /// The tracks that are not for `user_id`, see `taste`, every release of
     /// each: what is refused is the song.
     pub async fn refused(&self, user_id: i64) -> Result<std::collections::HashSet<i64>> {

@@ -323,7 +323,11 @@ fn unplayables_of(doc: &SetDoc, failed: &[String]) -> Vec<Unplayable> {
 fn summary(doc: &SetDoc) -> SetSummary {
     let (render, failed) = crate::set_renders::readiness(doc, crate::likes::now());
     let (render_failed, _) = failure_of(doc, failed.first().cloned());
-    let unplayables = unplayables_of(doc, &failed);
+    let mut unplayables = unplayables_of(doc, &failed);
+    // Played around, a track gone fails no render: said all the same.
+    for &track in doc.gone.iter().filter(|&&track| !unplayables.iter().any(|known| known.track == track)).collect::<Vec<_>>() {
+        unplayables.push(Unplayable { track, why: Unavailable::Gone });
+    }
     let (risky, accepted) = risky_of(doc);
     let Fit { short_by, over_by } = fit(doc);
     SetSummary {
@@ -360,6 +364,9 @@ pub fn sets(conn: &mut SqliteConnection, user_id: i64, now: i64) -> Result<Vec<S
             _ => (1, -doc.created_at, -doc.id),
         }
     });
+    for doc in &mut docs {
+        doc.gone = crate::gone::of(conn, doc);
+    }
     Ok(docs.iter().map(summary).collect())
 }
 
@@ -367,7 +374,9 @@ pub fn sets(conn: &mut SqliteConnection, user_id: i64, now: i64) -> Result<Vec<S
 /// a set with no slot, no curve, and every track its own and locked.
 pub fn set(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<Option<SetDoc>> {
     let row: Option<SetRow> = set_rows!().filter(mixes::id.eq(id).and(mixes::user_id.eq(user_id))).first(conn).optional()?;
-    row.map(SetRow::doc).transpose()
+    let Some(mut doc) = row.map(SetRow::doc).transpose()? else { return Ok(None) };
+    doc.gone = crate::gone::of(conn, &doc);
+    Ok(Some(doc))
 }
 
 /// The summary of one of `user_id`'s sets, as the set list has it; `None`
@@ -421,6 +430,8 @@ fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, plan
     let mut doc = doc.clone();
     doc.id = id;
     doc.revision = revision;
+    // Not the set's to keep: see `gone::of`.
+    doc.gone.clear();
     // Fine pairs no longer neighbours are forgotten, and how short it is
     // is worked out afresh, whatever the document brought.
     doc.tidy();
@@ -443,6 +454,7 @@ fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, plan
             mixes::set_date.eq(date),
         ))
         .execute(conn)?;
+    doc.gone = crate::gone::of(conn, &doc);
     Ok(doc)
 }
 

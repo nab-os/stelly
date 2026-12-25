@@ -3531,6 +3531,21 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 .station-words { display: flex; gap: 8px; max-width: 480px; }
 .station-words input { flex: 1; min-width: 0; min-height: 40px; }
 .station-words button { min-height: 40px; }
+/* A track gone from a set: a mark where what goes on is said, and its sheet. */
+.gone-mark { display: inline-flex; align-items: center; gap: 8px; min-height: 36px; padding: 0 12px; border-radius: 6px; background: var(--row); color: var(--text); font-size: 13px; font-weight: 600; }
+.gone-mark:not(.gone) .check-dot { background: none; border-color: var(--accent); }
+.gone-mark.side { margin: 0 4px 8px; }
+.tune-sheet.gone-sheet { position: fixed; top: auto; left: 16px; bottom: 96px; width: 480px; max-height: 70vh; overflow-y: auto; background: var(--row-hover); }
+.gone-sheet p { margin: 0; line-height: 1.45; }
+.gone-one { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 12px; }
+.gone-one + .gone-one { border-top: 1px solid var(--neatline); }
+.gone-offer { display: flex; align-items: center; gap: 10px; min-height: 60px; }
+.gone-swap { flex: none; min-height: 36px; font-weight: 600; }
+/* The best one. */
+.gone-one > p + .gone-offer .gone-swap { background: var(--accent); color: var(--on-accent); }
+.gone-one > p + .gone-offer .gone-swap:hover:not(:disabled) { background: var(--accent-lit); }
+.gone-answers { display: flex; align-items: center; gap: 18px; }
+.gone-answers .link { min-height: 32px; }
 @keyframes tune-in { from { transform: translateY(100%); } }
 @media (prefers-reduced-motion: reduce) { .tune-sheet { animation: none !important; } }
 /* A station's faders: a DJ's, a cap on a line with five marks, each end named
@@ -3679,4 +3694,10 @@ button.add-working.named:hover:not(:disabled) { background: var(--accent-lit); }
 /* A small phone: its own name is right under the plate, in large. */
 @media (max-width: 900px) and (max-height: 720px) {
   .sky-star.me .sky-name { display: none; }
+}
+@media (max-width: 900px) {
+  .gone-mark { min-height: 32px; padding: 0 10px; }
+  .tune-sheet.gone-sheet { left: 0; right: 0; bottom: 0; width: auto; max-height: 82vh; background: var(--panel); }
+  .gone-offer .icon-btn { width: 44px; height: 44px; }
+  .gone-swap, .gone-answers .link, .gone-answers button { min-height: 44px; }
 }

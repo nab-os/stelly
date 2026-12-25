@@ -240,6 +240,33 @@ fn configured(env_dir: &Path) -> Vec<Config> {
         .collect()
 }
 
+/// Whether a track plays, see `Provider::plays`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Plays {
+    Yes,
+    No,
+    /// Someone who may have it did not answer, or failed otherwise.
+    Unsure,
+}
+
+/// What a provider's failure to give a track's file says of the track.
+fn refusal(failed: &str) -> Plays {
+    if ["not streamable", "delisted", "HTTP 404", "provider 404"].iter().any(|words| failed.contains(words)) {
+        Plays::No
+    } else {
+        Plays::Unsure
+    }
+}
+
+/// What those who have a track say of it together, none having played it.
+fn verdict(said: &[Plays]) -> Plays {
+    if !said.is_empty() && said.iter().all(|says| *says == Plays::No) {
+        Plays::No
+    } else {
+        Plays::Unsure
+    }
+}
+
 impl Provider {
     /// The providers `STELLY_PROVIDERS` names, their ids kept in `db_path`.
     pub fn from_env(env_dir: &Path, db_path: &Path) -> Self {
@@ -507,9 +534,9 @@ impl Provider {
         let known = self.refs_of(kind, id).await?;
         let mut out = Vec::new();
         for (source, name) in self.answering() {
-            if let Some((_, external)) = known.iter().find(|(provider, _)| *provider == name) {
-                out.push((source, external.clone()));
-            }
+            // Each it has: of a track merged with others, one may have been
+            // taken down and another still play.
+            out.extend(known.iter().filter(|(provider, _)| *provider == name).map(|(_, external)| (source, external.clone())));
         }
         if out.is_empty() {
             bail!("no music provider that is answering has {} {id}", kind.as_str());
@@ -938,6 +965,29 @@ impl Provider {
         Ok(self.first(RefKind::Track, &track_id.to_string(), FILE_WAIT, ask, &Timings::default()).await?.1)
     }
 
+    /// Whether a track plays, asked of everyone who has it: no only when each
+    /// answered, and said so.
+    pub async fn plays(&self, track_id: i64, quality: Quality) -> Result<Plays> {
+        self.ready().await?;
+        let known = self.refs_of(RefKind::Track, &track_id.to_string()).await?;
+        let answering = self.answering();
+        // One of the providers has yet to say who it is.
+        let silent = answering.len() < self.sources.len();
+        let mut said = Vec::new();
+        for (provider, external) in known {
+            let Some(&(source, _)) = answering.iter().find(|(_, name)| *name == provider) else {
+                said.push(if silent { Plays::Unsure } else { Plays::No });
+                continue;
+            };
+            let ask = async { self.client(source).send(api::file_url(Self::number(external)?, quality)).await };
+            match self.within(source, FILE_WAIT, ask).await {
+                Ok(_) => return Ok(Plays::Yes),
+                Err(err) => said.push(refusal(&format!("{err:#}"))),
+            }
+        }
+        Ok(verdict(&said))
+    }
+
     pub async fn file_url(&self, track_id: i64, quality: Quality) -> Result<String> {
         Ok(self.file(track_id, quality).await?.url)
     }
@@ -992,6 +1042,15 @@ pub fn repo_root() -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_track_is_gone_only_when_all_who_have_it_say_so() {
+        assert_eq!(refusal("HTTP 404: track 7 is not streamable, likely delisted"), Plays::No);
+        assert_eq!(refusal("the music provider at http://a did not answer in 10s"), Plays::Unsure);
+        assert_eq!(verdict(&[Plays::No, Plays::No]), Plays::No);
+        assert_eq!(verdict(&[Plays::Unsure, Plays::No]), Plays::Unsure, "one is down");
+        assert_eq!(verdict(&[]), Plays::Unsure, "nobody's");
+    }
 
     #[test]
     fn providers_are_listed_with_their_tokens() {

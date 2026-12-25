@@ -930,6 +930,65 @@ fn is_zero(value: &usize) -> bool {
     *value == 0
 }
 
+/// Something of a set to come that waits for its person: a track no provider
+/// plays any more, or the same song put in from another release.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct SetAlert {
+    pub set: i64,
+    pub name: String,
+    /// Unix seconds, for a set with a day.
+    #[serde(default)]
+    pub starts_at: Option<i64>,
+    pub track: TrackMeta,
+    /// What took its place, the same song.
+    #[serde(default)]
+    pub swapped: Option<TrackMeta>,
+    /// What would go there, the best first; none while they are looked for.
+    #[serde(default)]
+    pub offers: Option<Vec<Offer>>,
+}
+
+/// A track that would go in the place of one gone.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Offer {
+    pub track: TrackMeta,
+    /// How well it mixes from the track before, and into the one after;
+    /// none with nothing there.
+    pub into: Option<f64>,
+    pub out: Option<f64>,
+    /// The part to hear, in seconds.
+    pub from: f64,
+    pub until: f64,
+}
+
+impl Offer {
+    /// "smooth on both sides", "smooth in, ok out".
+    pub fn words(&self) -> String {
+        let word = |score: f64| if crate::mixing::level_of_score(score) == crate::mixing::Level::Smooth { "smooth" } else { "ok" };
+        match (self.into.map(word), self.out.map(word)) {
+            (Some(into), Some(out)) if into == out => format!("{into} on both sides"),
+            (Some(into), Some(out)) => format!("{into} in, {out} out"),
+            (Some(one), None) | (None, Some(one)) => one.to_string(),
+            (None, None) => String::new(),
+        }
+    }
+}
+
+impl SetAlert {
+    pub fn words(&self) -> String {
+        let (name, gone) = (self.name.trim(), self.track.title.trim());
+        if let Some(with) = &self.swapped {
+            let from = if with.album.is_empty() { "from another release".to_string() } else { format!("from “{}”", with.album.trim()) };
+            return format!("{name}: “{gone}” is gone, so the same song plays {from}.");
+        }
+        match self.offers.as_deref() {
+            None => format!("{name}: “{gone}” is gone. Looking for what fits there…"),
+            Some([]) => format!("{name}: “{gone}” is gone, and nothing fits there. The set plays around it."),
+            Some([best, ..]) => format!("{name}: “{gone}” is gone. “{}” by {} fits, {}.", best.track.title.trim(), best.track.artist, best.words()),
+        }
+    }
+}
+
 /// A track of a set that can't be fetched to render it, and why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Unplayable {

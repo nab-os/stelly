@@ -81,6 +81,16 @@ something from it:
 While a set plays, anything that would replace it asks first, and offers to take
 the track as a request instead. Space plays and pauses; Escape shuts what is open.
 
+## When a track disappears
+
+Music providers take tracks down. Stelly asks about the tracks of your coming sets
+once a day, and a red mark in the bar says when one is gone. Press it for up to
+three that mix with the tracks on either side, to hear and to swap in. Nothing is
+put in without you, but the very same recording from another release, which it says.
+
+Until you choose, the set plays around the hole, mixed on both sides of it. To be
+told with the app closed, give an ntfy topic in *Settings → Messages*.
+
 ## Without a network
 
 A set in *Ready* can be kept on the device ("keep a copy here", a few hundred
