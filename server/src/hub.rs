@@ -677,9 +677,9 @@ impl Hub {
         self.db.write(move |conn| crate::taste::remove_station(conn, user_id, id)).await
     }
 
-    /// Whether a provider plays `track` now: where from.
-    pub async fn playable(&self, track: i64) -> Result<String> {
-        self.provider().file_url(track, crate::provider::Quality::Lossy).await
+    /// Whether a provider plays `track` now.
+    pub async fn plays(&self, track: i64) -> crate::provider::Plays {
+        self.provider().plays(track, Quality::Lossy).await.unwrap_or(crate::provider::Plays::Unsure)
     }
 
     /// Work on what is missing from the sets, see `gone`.

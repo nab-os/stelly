@@ -9,6 +9,7 @@ use super::player::Player;
 use super::{icons, Cover, Library};
 use crate::api::{Offer, SetAlert};
 use crate::backend::{backend, is_no_route};
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::time::Duration;
 
@@ -137,8 +138,9 @@ fn Alert(alert: SetAlert) -> Element {
     let player = use_context::<Player>();
     let mut busy = use_signal(|| false);
     let mut failed = use_signal(|| None::<String>);
-    // The offer heard now.
+    // The offer heard now, and its playing.
     let mut heard = use_signal(|| None::<i64>);
+    let mut playing = use_signal(|| None::<dioxus::core::Task>);
     use_drop(|| {
         document::eval(HUSH);
     });
@@ -150,7 +152,8 @@ fn Alert(alert: SetAlert) -> Element {
         busy.set(true);
         failed.set(None);
         document::eval(HUSH);
-        spawn(async move {
+        // Not tied to the sheet: shut meanwhile, the answer still stands.
+        spawn_forever(async move {
             match backend().answer_gone(set, track, &said).await {
                 Ok(()) => {
                     super::prep::reload_if_open(set);
@@ -163,18 +166,23 @@ fn Alert(alert: SetAlert) -> Element {
     };
     let mut listen = move |offer: Offer| {
         let id = offer.track.track_id;
-        if heard() == Some(id) {
+        // Whichever was, still on its way or not.
+        if let Some(before) = playing.take() {
+            before.cancel();
             document::eval(HUSH);
+        }
+        if heard() == Some(id) {
             heard.set(None);
             return;
         }
         heard.set(Some(id));
-        spawn(async move {
+        let task = spawn(async move {
             hear(player, id, offer.from, offer.until, &format!("gone-{id}"), false, |_| {}).await;
             if heard() == Some(id) {
                 heard.set(None);
             }
         });
+        playing.set(Some(task));
     };
     // Its offers are listed: the line says what happened, not the best one.
     let words = match (&alert.swapped, alert.offers.as_deref()) {

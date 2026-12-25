@@ -14,11 +14,12 @@ use std::time::Duration;
 use anyhow::Result;
 use diesel::connection::SimpleConnection;
 use diesel::prelude::*;
-use stelly_core::api::{MixWay, Offer, SetAlert, TrackMeta, Unavailable, SET_STRETCH};
+use stelly_core::api::{MixWay, Offer, SetAlert, TrackMeta, SET_STRETCH};
 use stelly_core::mixing::OK_FROM;
 use stelly_core::sets::{rows_in_runs, SetDoc, SetEdit};
 use tokio::sync::Notify;
 
+use crate::provider::Plays;
 use crate::{AppState, Failure};
 
 /// How often the sets are looked over, and how long a track that plays is
@@ -37,9 +38,15 @@ const AT_ONCE: usize = 60;
 const MISSING: i64 = 3 * 3_600;
 const MISSING_SOON: i64 = 600;
 const SOON: i64 = 12 * 3_600;
-/// How many tracks are offered in its place, and how many are weighed.
+/// How many tracks are offered in its place, how many are weighed, and how
+/// many of those are asked whether they play.
 const OFFERS: usize = 3;
 const WEIGHED: usize = 200;
+const TRIED: usize = 12;
+/// How long offers stand, and how soon after others they are looked for
+/// again when the set is edited, seconds.
+const STAND: i64 = 12 * 3_600;
+const AFTER_EDIT: i64 = 60;
 
 diesel::table! {
     set_gone (set_id, track_id) {
@@ -118,7 +125,10 @@ pub fn of(conn: &mut SqliteConnection, doc: &SetDoc) -> Vec<i64> {
 /// `track` of `set` is missing at `now`, the set starting at `starts_at`
 /// when it has a day. Whether that makes it gone, when it was not.
 fn missing(conn: &mut SqliteConnection, set: i64, track: i64, starts_at: Option<i64>, now: i64) -> Result<bool> {
-    diesel::insert_or_ignore_into(set_gone::table).values((set_gone::set_id.eq(set), set_gone::track_id.eq(track), set_gone::first.eq(now))).execute(conn)?;
+    // In another set, it has been missing for as long here.
+    let first: Option<i64> = set_gone::table.filter(set_gone::track_id.eq(track)).select(diesel::dsl::min(set_gone::first)).first(conn)?;
+    let first = first.unwrap_or(now);
+    diesel::insert_or_ignore_into(set_gone::table).values((set_gone::set_id.eq(set), set_gone::track_id.eq(track), set_gone::first.eq(first))).execute(conn)?;
     let row: Row = set_gone::table.find((set, track)).select(Row::as_select()).first(conn)?;
     if row.gone || !is_gone(row.first, starts_at, now) {
         return Ok(false);
@@ -170,45 +180,63 @@ pub fn forget_user(conn: &mut SqliteConnection, user: i64) -> Result<()> {
     set_notice_url(conn, user, None)
 }
 
-/// What a provider says of a track.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Says {
-    Plays,
-    Missing,
-    /// It failed otherwise: nothing of the track.
-    Nothing,
+/// What was last said of a track, and when.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Said {
+    at: i64,
+    plays: Plays,
 }
 
-fn says(found: Result<String>, track: i64) -> Says {
-    match found {
-        Ok(_) => Says::Plays,
-        Err(err) => match stelly_core::api::unplayable(&format!("{}{track}: {err:#}", stelly_core::api::FETCHING)) {
-            Some(it) if it.why != Unavailable::Unknown => Says::Missing,
-            _ => Says::Nothing,
-        },
+/// What is due of `doc` at `now`: the tracks to ask of the providers, and
+/// those missing already by what was said lately, for another set maybe.
+/// Only of its stretches not rendered, `ready` telling which are. A track a
+/// render failed on, among `suspects`, is asked again whatever was said.
+fn to_ask(doc: &SetDoc, ready: &[bool], known: &[Row], suspects: &HashSet<i64>, said: &HashMap<i64, Said>, now: i64) -> (Vec<i64>, Vec<i64>) {
+    let rendered: HashSet<i64> = rows_in_runs(doc).iter().zip(ready).filter(|(_, ready)| **ready).flat_map(|((_, run), _)| run.tracks.iter().copied()).collect();
+    let (mut ask, mut lost) = (Vec::new(), Vec::new());
+    for id in doc.tracks.iter().map(|row| row.id).filter(|id| !rendered.contains(id)) {
+        let row = known.iter().find(|row| row.track_id == id);
+        let last = said.get(&id);
+        let every = match row {
+            Some(row) if row.gone => GONE_FOR,
+            Some(_) => MISSING_FOR,
+            None if suspects.contains(&id) || last.is_some_and(|last| last.plays != Plays::Yes) => MISSING_FOR,
+            None => PLAYS_FOR,
+        };
+        match last {
+            Some(last) if now - last.at < every => {
+                if last.plays == Plays::No {
+                    lost.push(id);
+                }
+            }
+            _ => ask.push(id),
+        }
+    }
+    // What the night waits on first.
+    ask.sort_by_key(|id| !(suspects.contains(id) || known.iter().any(|row| row.track_id == *id)));
+    (ask, lost)
+}
+
+/// The offers for each hole, by set and track, found by the loop: weighing
+/// and asking takes seconds.
+type Found = HashMap<(i64, i64), Offers>;
+static FOUND: LazyLock<Mutex<Found>> = LazyLock::new(Default::default);
+
+/// The offers for one hole, for the set at `revision`, found at `at`.
+#[derive(Clone, Debug)]
+struct Offers {
+    revision: u64,
+    at: i64,
+    offers: Vec<Weighed>,
+}
+
+impl Offers {
+    /// Whether they are to be looked for again, for the set at `revision`.
+    fn is_due(&self, revision: u64, now: i64) -> bool {
+        let since = now - self.at;
+        since >= STAND || (self.revision != revision && since >= AFTER_EDIT)
     }
 }
-
-/// The tracks of `doc` to ask about at `now`: those of its stretches not
-/// rendered, `ready` telling which are, last asked of long enough ago.
-fn to_ask(doc: &SetDoc, ready: &[bool], known: &[Row], asked: &HashMap<i64, i64>, now: i64) -> Vec<i64> {
-    let rendered: HashSet<i64> = rows_in_runs(doc).iter().zip(ready).filter(|(_, ready)| **ready).flat_map(|((_, run), _)| run.tracks.iter().copied()).collect();
-    let missing: HashMap<i64, bool> = known.iter().map(|row| (row.track_id, row.gone)).collect();
-    let every = |id: &i64| match missing.get(id) {
-        None => PLAYS_FOR,
-        Some(false) => MISSING_FOR,
-        Some(true) => GONE_FOR,
-    };
-    let due = |id: &i64| !rendered.contains(id) && asked.get(id).is_none_or(|&at| now - at >= every(id));
-    // What is missing first: it is what the night waits on.
-    let mut due: Vec<i64> = doc.tracks.iter().map(|row| row.id).filter(due).collect();
-    due.sort_by_key(|id| !missing.contains_key(id));
-    due
-}
-
-/// The offers for each hole, by set, track and the set's revision they were
-/// weighed at, found by the loop: weighing and asking takes seconds.
-type Found = HashMap<(i64, i64), (u64, Vec<Weighed>)>;
 
 /// An offer, with the ways it was weighed by: a swap for it plays those.
 #[derive(Clone, Debug)]
@@ -217,7 +245,11 @@ struct Weighed {
     into: Option<MixWay>,
     out: Option<MixWay>,
 }
-static FOUND: LazyLock<Mutex<Found>> = LazyLock::new(Default::default);
+
+fn found() -> std::sync::MutexGuard<'static, Found> {
+    FOUND.lock().unwrap_or_else(|e| e.into_inner())
+}
+
 /// Wakes the loop: someone waits for offers.
 static WANTED: LazyLock<Notify> = LazyLock::new(Notify::new);
 
@@ -226,13 +258,20 @@ pub fn wake() {
     WANTED.notify_one();
 }
 
+/// What the loop remembers from one look to the next.
+#[derive(Default)]
+struct Looker {
+    said: HashMap<i64, Said>,
+    /// When the same song was last looked for, by set and track.
+    tried: HashMap<(i64, i64), i64>,
+}
+
 /// Look after the sets to come, for as long as the server runs.
 pub fn start(state: AppState) {
     tokio::spawn(async move {
-        // When each track was last asked of the providers.
-        let mut asked: HashMap<i64, i64> = HashMap::new();
+        let mut looker = Looker::default();
         loop {
-            if let Err(err) = look(&state, &mut asked).await {
+            if let Err(err) = looker.look(&state).await {
                 eprintln!("the sets' tracks are not checked: {}", err.message());
             }
             tokio::select! {
@@ -243,85 +282,112 @@ pub fn start(state: AppState) {
     });
 }
 
-async fn look(state: &AppState, asked: &mut HashMap<i64, i64>) -> Result<(), Failure> {
-    let now = crate::likes::now();
-    let mut sets = crate::set_renders::sets_by_user(state).await?;
-    let starts_at = |doc: &SetDoc| doc.slot.as_ref().and_then(|slot| slot.starts_at());
-    sets.sort_by_key(|(_, doc)| (starts_at(doc).unwrap_or(i64::MAX), -doc.opened_at));
-    let docs: Vec<SetDoc> = sets.iter().map(|(_, doc)| doc.clone()).collect();
-    state.hub.gone(move |conn| tidy(conn, &docs)).await?;
-    let mut left = AT_ONCE;
-    // What a render failed on, of any set, before the rest of the first.
-    let suspects: HashSet<i64> = sets.iter().flat_map(|(_, doc)| crate::set_renders::failed_on(doc)).collect();
-    sets.sort_by_key(|(_, doc)| !doc.tracks.iter().any(|row| suspects.contains(&row.id)));
-    for (user, doc) in sets.into_iter().filter(|(_, doc)| crate::set_renders::is_to_come(doc, now)) {
-        let starts_at = starts_at(&doc);
+impl Looker {
+    async fn look(&mut self, state: &AppState) -> Result<(), Failure> {
+        let now = crate::likes::now();
+        let mut sets = crate::set_renders::sets_by_user(state).await?;
+        let docs: Vec<SetDoc> = sets.iter().map(|(_, doc)| doc.clone()).collect();
+        self.said.retain(|id, _| docs.iter().any(|doc| doc.tracks.iter().any(|row| row.id == *id)));
+        found().retain(|(set, _), _| docs.iter().any(|doc| doc.id == *set));
+        state.hub.gone(move |conn| tidy(conn, &docs)).await?;
+        // What a render failed on, of any set, before the rest of the first;
+        // then the soonest.
+        let suspects: HashSet<i64> = sets.iter().flat_map(|(_, doc)| crate::set_renders::failed_on(doc)).collect();
+        sets.sort_by_key(|(_, doc)| (!doc.tracks.iter().any(|row| suspects.contains(&row.id)), starts_at(doc).unwrap_or(i64::MAX), -doc.opened_at));
+        let mut left = AT_ONCE;
+        for (user, doc) in sets.into_iter().filter(|(_, doc)| crate::set_renders::is_to_come(doc, now)) {
+            // One that fails keeps none of the others from being looked at.
+            if let Err(err) = self.look_at(state, &doc, &suspects, &mut left, now).await {
+                eprintln!("set {}'s tracks are not checked: {}", doc.id, err.message());
+            }
+            if let Err(err) = self.settle(state, user, doc.id, now).await {
+                eprintln!("what is gone from set {} is not settled: {}", doc.id, err.message());
+            }
+            if let Err(err) = tell(state, user, doc.id, now).await {
+                eprintln!("what is gone from set {} is not told: {}", doc.id, err.message());
+            }
+        }
+        Ok(())
+    }
+
+    /// Ask what is due of `doc`, at most `left` of it, and keep what is gone.
+    async fn look_at(&mut self, state: &AppState, doc: &SetDoc, suspects: &HashSet<i64>, left: &mut usize, now: i64) -> Result<(), Failure> {
         let set = doc.id;
         let known: Vec<Row> = state.hub.gone(move |conn| rows(conn, set)).await?;
-        let mut asks = to_ask(&doc, &crate::set_renders::ready_runs(state, &doc), &known, asked, now);
-        asks.sort_by_key(|id| !suspects.contains(id));
-        let mut lost = Vec::new();
-        let mut any = false;
-        // The suspects' sets are gone through first, and only for those.
-        let sure = asks.iter().filter(|id| suspects.contains(id)).count();
-        for track in asks.into_iter().take(if sure > 0 { sure } else { left }) {
-            left = left.saturating_sub(1);
-            asked.insert(track, now);
-            match says(state.hub.playable(track).await, track) {
-                Says::Plays => {
+        let (ask, mut lost) = to_ask(doc, &crate::set_renders::ready_runs(state, doc), &known, suspects, &self.said, now);
+        let (mut any, mut missed) = (false, Vec::new());
+        // A set looked at for its suspects is gone through for those alone.
+        let sure = ask.iter().filter(|id| suspects.contains(id)).count();
+        for track in ask.into_iter().take(if sure > 0 { sure } else { *left }) {
+            *left = left.saturating_sub(1);
+            let plays = state.hub.plays(track).await;
+            self.said.insert(track, Said { at: now, plays });
+            match plays {
+                Plays::Yes => {
                     any = true;
-                    state.hub.gone(move |conn| plays(conn, set, track)).await?;
+                    state.hub.gone(move |conn| self::plays(conn, set, track)).await?;
                 }
-                Says::Missing => lost.push(track),
-                Says::Nothing => {}
+                Plays::No => missed.push(track),
+                Plays::Unsure => {}
             }
             tokio::time::sleep(PACE).await;
         }
-        // Nothing plays at all: it is the provider that is away.
-        if !lost.is_empty() && !any && !something_plays(state, &doc, &lost).await {
-            continue;
+        // Nothing plays at all: an account lapsed, say, and not the tracks.
+        if !missed.is_empty() && !any && !something_plays(state, doc, &missed).await {
+            for track in missed.drain(..) {
+                self.said.insert(track, Said { at: now, plays: Plays::Unsure });
+            }
         }
+        lost.append(&mut missed);
+        let starts = starts_at(doc);
         for track in lost {
-            if state.hub.gone(move |conn| missing(conn, set, track, starts_at, now)).await? {
+            if state.hub.gone(move |conn| missing(conn, set, track, starts, now)).await? {
                 eprintln!("set {set}: track {track} is gone, and is played around");
             }
         }
-        settle(state, user, set, now).await?;
+        Ok(())
     }
-    Ok(())
+
+    /// Do for each track gone of set `set` what needs nobody: the same song
+    /// from another release put in, and the offers found.
+    async fn settle(&mut self, state: &AppState, user: i64, set: i64, now: i64) -> Result<(), Failure> {
+        let open = |row: &Row| row.gone && row.swapped_to.is_none();
+        for row in state.hub.gone(move |conn| rows(conn, set)).await?.into_iter().filter(open) {
+            let track = row.track_id;
+            let tried = self.tried.get(&(set, track)).is_some_and(|&at| now - at < GONE_FOR);
+            if !row.undone && !tried && state.hub.mix().not_ready().is_none() {
+                self.tried.insert((set, track), now);
+                if let Some(with) = same_song(state, user, set, track).await? {
+                    if swap(state, user, set, track, with, By::Stelly).await? {
+                        continue;
+                    }
+                }
+            }
+            let Some(doc) = state.hub.set(user, set).await? else { return Ok(()) };
+            let due = found().get(&(set, track)).is_none_or(|offers| offers.is_due(doc.revision, now));
+            if due && !row.answered {
+                if let Some(offers) = offers(state, user, &doc, track).await? {
+                    found().insert((set, track), Offers { revision: doc.revision, at: now, offers });
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn starts_at(doc: &SetDoc) -> Option<i64> {
+    doc.slot.as_ref().and_then(|slot| slot.starts_at())
 }
 
 /// Whether some other track plays, of `doc` or that its person likes.
 async fn something_plays(state: &AppState, doc: &SetDoc, lost: &[i64]) -> bool {
     let others = doc.tracks.iter().map(|row| row.id).filter(|id| !lost.contains(id));
     for track in others.take(3) {
-        if says(state.hub.playable(track).await, track) == Says::Plays {
+        if state.hub.plays(track).await == Plays::Yes {
             return true;
         }
     }
     false
-}
-
-/// Do for each track gone of set `set` what needs nobody: the same song from
-/// another release put in, the offers found, and the person told.
-async fn settle(state: &AppState, user: i64, set: i64, now: i64) -> Result<(), Failure> {
-    let open = |row: &Row| row.gone && row.swapped_to.is_none();
-    for row in state.hub.gone(move |conn| rows(conn, set)).await?.into_iter().filter(open) {
-        if !row.undone {
-            if let Some(with) = same_song(state, user, set, row.track_id).await? {
-                swap(state, user, set, row.track_id, with, true).await?;
-                state.hub.gone(move |conn| Ok(diesel::update(set_gone::table.find((set, row.track_id))).set((set_gone::swapped_to.eq(with), set_gone::answered.eq(false))).execute(conn)?)).await?;
-                continue;
-            }
-        }
-        let Some(doc) = state.hub.set(user, set).await? else { return Ok(()) };
-        let known = FOUND.lock().unwrap_or_else(|e| e.into_inner()).get(&(set, row.track_id)).is_some_and(|(at, _)| *at == doc.revision);
-        if !known && !row.answered {
-            let offers = offers(state, user, &doc, row.track_id).await?;
-            FOUND.lock().unwrap_or_else(|e| e.into_inner()).insert((set, row.track_id), (doc.revision, offers));
-        }
-    }
-    tell(state, user, set, now).await
 }
 
 /// How alike two releases sound to be one recording, for `same_recording`.
@@ -345,22 +411,27 @@ async fn same_song(state: &AppState, user: i64, set: i64, track: i64) -> Result<
     let Some(length) = seconds(track) else { return Ok(None) };
     for (id, alike) in state.hub.space().releases(track) {
         let held = doc.tracks.iter().any(|row| row.id == id);
-        if !held && seconds(id).is_some_and(|other| same_recording(alike, length, other)) && says(state.hub.playable(id).await, id) == Says::Plays {
+        if held || !seconds(id).is_some_and(|other| same_recording(alike, length, other)) {
+            continue;
+        }
+        if state.hub.plays(id).await == Plays::Yes {
             return Ok(Some(id));
         }
+        tokio::time::sleep(PACE).await;
     }
     Ok(None)
 }
 
 /// What goes in `track`'s place in `doc`, the best first: of the set's
 /// styles, mixing ok or better with what plays on either side, and playing.
-async fn offers(state: &AppState, user: i64, doc: &SetDoc, track: i64) -> Result<Vec<Weighed>, Failure> {
+/// None when it can't be said yet, the library still being read.
+async fn offers(state: &AppState, user: i64, doc: &SetDoc, track: i64) -> Result<Option<Vec<Weighed>>, Failure> {
     let service = state.hub.mix().clone();
-    let Some(at) = doc.tracks.iter().position(|row| row.id == track).filter(|_| service.not_ready().is_none()) else { return Ok(Vec::new()) };
+    let Some(at) = doc.tracks.iter().position(|row| row.id == track).filter(|_| service.not_ready().is_none()) else { return Ok(None) };
     let stays = |row: &&stelly_core::sets::SetTrack| !doc.gone.contains(&row.id);
     let (from, to) = (doc.tracks[..at].iter().rfind(stays).map(|row| row.id), doc.tracks[at + 1..].iter().find(stays).map(|row| row.id));
     if from.is_none() && to.is_none() {
-        return Ok(Vec::new());
+        return Ok(Some(Vec::new()));
     }
     let wanted = crate::routes::wanted_by_set(state, user, doc.id).await?;
     let mix = service.mix().await?;
@@ -382,9 +453,19 @@ async fn offers(state: &AppState, user: i64, doc: &SetDoc, track: i64) -> Result
     })
     .await?;
     let mut offers: Vec<Weighed> = Vec::new();
+    let mut left = TRIED;
     for bridge in fits {
         let Some(meta) = metas.iter().find(|meta| meta.track_id == bridge.track_id) else { continue };
-        if offers.iter().any(|weighed| weighed.offer.track.artist_id == meta.artist_id) || says(state.hub.playable(bridge.track_id).await, bridge.track_id) != Says::Plays {
+        if offers.iter().any(|weighed| weighed.offer.track.artist_id == meta.artist_id) {
+            continue;
+        }
+        if left == 0 {
+            break;
+        }
+        left -= 1;
+        let plays = state.hub.plays(bridge.track_id).await;
+        tokio::time::sleep(PACE).await;
+        if plays != Plays::Yes {
             continue;
         }
         let (from, until) = crate::discover_routes::part_of(state, &mix, bridge.track_id).await;
@@ -395,61 +476,59 @@ async fn offers(state: &AppState, user: i64, doc: &SetDoc, track: i64) -> Result
             break;
         }
     }
-    Ok(offers)
+    Ok(Some(offers))
 }
 
-/// The edits that put `with` where `track` is in `doc`: its place in the
-/// set, whose it is and whether it is locked, and its place aside.
-/// `ways` are those it was weighed by, into it and out of it, in place of
-/// what the server plans there.
-fn edits(doc: &SetDoc, track: i64, with: i64, theirs: bool, ways: (Option<MixWay>, Option<MixWay>)) -> Vec<SetEdit> {
-    let Some(at) = doc.tracks.iter().position(|row| row.id == track) else { return Vec::new() };
-    let row = &doc.tracks[at];
-    // By hand, it is the person's, as any they pick.
-    let mine = row.mine || theirs;
-    let mut edits = Vec::new();
-    let aside = doc.crate_tracks.iter().find(|entry| entry.track == track);
-    if let Some(entry) = aside {
-        edits.extend([SetEdit::CrateAdd { track: with, anchor: entry.anchor }, SetEdit::CrateRemove { track }]);
-    }
-    edits.push(SetEdit::Place { track: with, at, stellys: !mine });
-    edits.push(SetEdit::Remove { track });
-    if !mine && !row.open {
-        edits.push(SetEdit::Lock { track: with, open: false });
-    }
-    if let (Some(before), Some(way)) = (at.checked_sub(1).map(|before| doc.tracks[before].id), ways.0) {
-        edits.push(SetEdit::Way { from: before, to: with, way: MixWay { to: with, ..way } });
-    }
-    if let (Some(after), Some(way)) = (doc.tracks.get(at + 1).map(|after| after.id), ways.1) {
-        edits.push(SetEdit::Way { from: with, to: after, way: MixWay { to: after, ..way } });
-    }
-    edits
+/// Who puts a track in the place of another.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum By {
+    /// Stelly, the same song: said, and with a way back.
+    Stelly,
+    /// The person, one offered.
+    Them,
+    /// The person, the old one again.
+    Undo,
 }
 
-/// Put `with` in `track`'s place in one of `user`'s sets; `same` when it is
-/// the same song, which changes nothing else of the row.
-async fn swap(state: &AppState, user: i64, set: i64, track: i64, with: i64, same: bool) -> Result<(), Failure> {
+/// Put `with` in `track`'s place in one of `user`'s sets, and keep whose
+/// doing it is, in one step: never half of it. Whether it went in: not when
+/// the set was edited meanwhile, or can't take it.
+async fn swap(state: &AppState, user: i64, set: i64, track: i64, with: i64, by: By) -> Result<bool, Failure> {
     let doc = state.hub.set(user, set).await?.ok_or_else(|| Failure::not_found("no such set"))?;
-    let mut revision = doc.revision;
-    // Weighed against the tracks on either side: gone too, it is not those.
-    let by = |id: Option<i64>| id.is_some_and(|id| !doc.gone.contains(&id));
+    let revision = doc.revision;
     let at = doc.tracks.iter().position(|row| row.id == track).unwrap_or_default();
-    let (before, after) = (by(at.checked_sub(1).map(|row| doc.tracks[row].id)), by(doc.tracks.get(at + 1).map(|row| row.id)));
-    let weighed = FOUND.lock().unwrap_or_else(|e| e.into_inner()).get(&(set, track)).filter(|(at, _)| *at == doc.revision).and_then(|(_, offers)| offers.iter().find(|weighed| weighed.offer.track.track_id == with).cloned());
-    let ways = weighed.map_or((None, None), |weighed| (weighed.into.filter(|_| before), weighed.out.filter(|_| after)));
-    for edit in edits(&doc, track, with, !same, ways) {
-        let planner = crate::routes::planning(state, true).await;
-        let way = matches!(edit, SetEdit::Way { .. });
-        match state.hub.edit_set(user, set, revision, edit, planner).await {
-            Ok(crate::mixes::Saved::Done(doc)) => revision = doc.revision,
-            Ok(crate::mixes::Saved::Stale(_)) => return Err(Failure::conflict("the set was edited meanwhile: try again")),
-            // In already: the way the server planned there stays.
-            Err(_) if way => {}
-            Err(err) => return Err(Failure::from(err)),
-        }
+    // Weighed against the tracks on either side: with one of those gone
+    // too, it was against others.
+    let stays = |row: Option<usize>| row.and_then(|row| doc.tracks.get(row)).is_some_and(|row| !doc.gone.contains(&row.id));
+    let weighed = found().get(&(set, track)).filter(|offers| offers.revision == revision).and_then(|offers| offers.offers.iter().find(|weighed| weighed.offer.track.track_id == with).cloned());
+    let ways = weighed.map_or((None, None), |weighed| (weighed.into.filter(|_| stays(at.checked_sub(1))), weighed.out.filter(|_| stays(Some(at + 1)))));
+    let service = state.hub.mix().clone();
+    let seconds = match service.not_ready() {
+        None => service.mix().await?.track(with).map(|track| crate::mix::summary(track).seconds),
+        Some(_) => None,
+    };
+    let Some(replaced) = doc.replaced(track, with, by == By::Them, ways, seconds) else { return Ok(false) };
+    let planner = crate::routes::planning(state, true).await;
+    let done = state
+        .hub
+        .gone(move |conn| {
+            let edit = SetEdit::Replace { doc: Box::new(replaced), whole: true };
+            if !matches!(crate::mixes::edit_set(conn, user, set, revision, edit, planner.as_ref())?, crate::mixes::Saved::Done(_)) {
+                return Ok(false);
+            }
+            match by {
+                By::Stelly => diesel::update(set_gone::table.find((set, track))).set((set_gone::swapped_to.eq(with), set_gone::answered.eq(false))).execute(conn)?,
+                By::Them => diesel::delete(set_gone::table.find((set, track))).execute(conn)?,
+                // The other way round: `with` is the one that was gone.
+                By::Undo => diesel::update(set_gone::table.find((set, with))).set((set_gone::swapped_to.eq(None::<i64>), set_gone::undone.eq(true), set_gone::answered.eq(false))).execute(conn)?,
+            };
+            Ok(true)
+        })
+        .await?;
+    if done {
+        crate::routes::on_set_edited(state, user, set);
     }
-    crate::routes::on_set_edited(state, user, set);
-    Ok(())
+    Ok(done)
 }
 
 /// What of `user`'s sets waits for an answer, the soonest set first.
@@ -470,7 +549,7 @@ pub async fn alerts(state: &AppState, user: i64) -> Result<Vec<SetAlert>, Failur
         for row in open {
             let offers = match row.swapped_to {
                 Some(_) => Some(Vec::new()),
-                None => FOUND.lock().unwrap_or_else(|e| e.into_inner()).get(&(id, row.track_id)).filter(|(at, _)| *at == doc.revision).map(|(_, offers)| offers.iter().map(|weighed| weighed.offer.clone()).collect()),
+                None => found().get(&(id, row.track_id)).filter(|offers| offers.revision == doc.revision).map(|offers| offers.offers.iter().map(|weighed| weighed.offer.clone()).collect()),
             };
             if offers.is_none() {
                 WANTED.notify_one();
@@ -505,39 +584,44 @@ pub async fn answer(state: &AppState, user: i64, set: i64, track: i64, answer: A
     // Theirs, before anything is kept of it.
     state.hub.set(user, set).await?.ok_or_else(|| Failure::not_found("no such set"))?;
     let row = state.hub.gone(move |conn| rows(conn, set)).await?.into_iter().find(|row| row.track_id == track).ok_or_else(|| Failure::not_found("that track is not missing"))?;
-    match answer {
-        // The row goes with the track, see `tidy`.
+    let went_in = match answer {
         Answer::Swap { with } => {
-            swap(state, user, set, track, with, false).await?;
-            state.hub.gone(move |conn| Ok(diesel::delete(set_gone::table.find((set, track))).execute(conn)?)).await?;
+            // Found hours ago, it may be gone too, or refused since.
+            if state.hub.plays(with).await == Plays::No || state.hub.refused(user).await?.contains(&with) {
+                found().remove(&(set, track));
+                WANTED.notify_one();
+                return Err(Failure::conflict("that one can't be played any more: looking for others"));
+            }
+            swap(state, user, set, track, with, By::Them).await?
         }
         Answer::Leave => {
             state.hub.gone(move |conn| Ok(diesel::update(set_gone::table.find((set, track))).set(set_gone::answered.eq(true)).execute(conn)?)).await?;
+            true
         }
         Answer::Undo => {
             let with = row.swapped_to.ok_or_else(|| Failure::unprocessable("nothing was put in its place"))?;
-            swap(state, user, set, with, track, true).await?;
-            let back = (set_gone::swapped_to.eq(None::<i64>), set_gone::undone.eq(true), set_gone::answered.eq(false));
-            state.hub.gone(move |conn| Ok(diesel::update(set_gone::table.find((set, track))).set(back).execute(conn)?)).await?;
+            let done = swap(state, user, set, with, track, By::Undo).await?;
             WANTED.notify_one();
+            done
         }
+    };
+    if !went_in {
+        return Err(Failure::conflict("the set was edited meanwhile: try again"));
     }
     Ok(())
 }
 
-/// The hour, where the set plays, from which its day's message is sent.
+/// The hour, where the set plays, its second message is sent from: of the
+/// morning before it starts, the same day's for most.
 const MORNING: i64 = 9 * 3_600;
 
 /// Which message is due of a row told `told` already: 1 when it is found, 2
-/// on the day of the set while it is open.
-fn due(told: i64, starts_at: Option<i64>, offset: i64, now: i64) -> Option<i64> {
-    if told & 1 == 0 {
-        return Some(1);
-    }
-    let day = |at: i64| (at + offset).div_euclid(86_400);
-    let start = starts_at.filter(|&start| start > now && told & 2 == 0)?;
-    // Found on the day itself, once is enough.
-    (day(now) == day(start) && (now + offset).rem_euclid(86_400) >= MORNING).then_some(2)
+/// from the last morning before the set, while it is open. Found after that,
+/// one says both.
+fn due(told: i64, starts_at: Option<i64>, offset: i64, now: i64) -> i64 {
+    let morning = |start: i64| (start + offset - MORNING).div_euclid(86_400) * 86_400 + MORNING - offset;
+    let last = starts_at.is_some_and(|start| now < start && now >= morning(start));
+    (1 | if last { 2 } else { 0 }) & !told
 }
 
 /// Send `user` what is not told yet of set `set`, when they want it sent.
@@ -548,14 +632,15 @@ async fn tell(state: &AppState, user: i64, set: i64, now: i64) -> Result<(), Fai
     let offset = doc.slot.as_ref().map_or(0, |slot| i64::from(slot.utc_offset) * 60);
     for alert in alerts(state, user).await?.into_iter().filter(|alert| alert.set == set) {
         let Some(row) = known.iter().find(|row| row.track_id == alert.track.track_id) else { continue };
-        let Some(which) = due(row.told, alert.starts_at, offset, now) else { continue };
+        let which = due(row.told, alert.starts_at, offset, now);
+        // Not before it can say what fits.
+        if which == 0 || alert.offers.is_none() {
+            continue;
+        }
         let sent = reqwest::Client::new().post(&url).header("Title", "Stelly").timeout(Duration::from_secs(20)).body(alert.words()).send().await;
         match sent.and_then(reqwest::Response::error_for_status) {
             Ok(_) => {
-                let (track, mut told) = (row.track_id, row.told | which);
-                if alert.starts_at.is_some_and(|start| (start + offset).div_euclid(86_400) == (now + offset).div_euclid(86_400)) {
-                    told |= 2;
-                }
+                let (track, told) = (row.track_id, row.told | which);
                 state.hub.gone(move |conn| Ok(diesel::update(set_gone::table.find((set, track))).set(set_gone::told.eq(told)).execute(conn)?)).await?;
             }
             // The address may hold a secret: not in the log.
@@ -569,7 +654,7 @@ async fn tell(state: &AppState, user: i64, set: i64, now: i64) -> Result<(), Fai
 mod tests {
     use super::*;
     use stelly_core::api::MixPlan;
-    use stelly_core::sets::{CrateEntry, SetTrack};
+    use stelly_core::sets::SetTrack;
 
     const NOW: i64 = 1_800_000_000;
 
@@ -621,46 +706,41 @@ mod tests {
         assert!(of(&mut conn, &doc()).is_empty());
     }
 
+    fn said(at: i64, plays: Plays) -> Said {
+        Said { at, plays }
+    }
+
+    fn row(track_id: i64, gone: bool) -> Row {
+        Row { set_id: 9, track_id, first: NOW - 60, gone, swapped_to: None, answered: false, undone: false, told: 0 }
+    }
+
     #[test]
     fn a_rendered_stretch_is_left_alone_and_what_is_missing_asked_first() {
-        let asked = HashMap::from([(4, NOW - 1_000), (5, NOW - 2 * PLAYS_FOR)]);
-        assert_eq!(to_ask(&doc(), &[false, false], &[], &asked, NOW), [1, 2, 3, 5]);
-        assert_eq!(to_ask(&doc(), &[true, false], &[], &asked, NOW), [5]);
-        let row = Row { set_id: 9, track_id: 4, first: NOW - 60, gone: false, swapped_to: None, answered: false, undone: false, told: 0 };
-        assert_eq!(to_ask(&doc(), &[true, false], std::slice::from_ref(&row), &asked, NOW), [4, 5]);
-        assert_eq!(to_ask(&doc(), &[true, false], &[Row { gone: true, ..row }], &asked, NOW), [5], "gone, seldom");
+        let last = HashMap::from([(4, said(NOW - 1_000, Plays::Yes)), (5, said(NOW - 2 * PLAYS_FOR, Plays::Yes))]);
+        let ask = |ready: &[bool], known: &[Row], suspects: &[i64]| to_ask(&doc(), ready, known, &suspects.iter().copied().collect(), &last, NOW).0;
+        assert_eq!(ask(&[false, false], &[], &[]), [1, 2, 3, 5]);
+        assert_eq!(ask(&[true, false], &[], &[]), [5]);
+        assert_eq!(ask(&[true, false], &[row(4, false)], &[]), [4, 5]);
+        assert_eq!(ask(&[true, false], &[row(4, true)], &[]), [5], "gone, seldom");
+        assert_eq!(ask(&[false, false], &[], &[4]), [4, 1, 2, 3, 5], "a render failed on it, whatever it did this morning");
     }
 
     #[test]
-    fn a_provider_says_missing_only_of_a_track() {
-        let err = |words: &str| Err(anyhow::anyhow!(words.to_string()));
-        assert_eq!(says(Ok("https://a".into()), 7), Says::Plays);
-        assert_eq!(says(err("HTTP 404: track 7 is not streamable, likely delisted"), 7), Says::Missing);
-        assert_eq!(says(err("no music provider that is answering has track 7"), 7), Says::Missing);
-        assert_eq!(says(err("operation timed out"), 7), Says::Nothing);
+    fn what_is_missing_from_one_set_is_from_every_set_that_has_it() {
+        let last = HashMap::from([(3, said(NOW - 60, Plays::No)), (2, said(NOW - 60, Plays::Unsure))]);
+        let (ask, lost) = to_ask(&doc(), &[false, true], &[], &HashSet::new(), &last, NOW);
+        assert_eq!((ask, lost), (vec![1], vec![3]), "known by another set's asking");
+        // And for as long as there.
+        let mut conn = conn();
+        missing(&mut conn, 9, 3, None, NOW).unwrap();
+        assert!(missing(&mut conn, 10, 3, None, NOW + MISSING).unwrap());
     }
 
     #[test]
-    fn a_swap_keeps_the_row_as_it_was() {
-        let mut set = doc();
-        set.tracks[2] = SetTrack { id: 3, open: false, ..SetTrack::default() };
-        for edit in edits(&set.clone(), 3, 30, false, (None, None)) {
-            set.apply(edit).unwrap();
-        }
-        assert_eq!(set.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 30, 4, 5]);
-        assert!(!set.tracks[2].mine && !set.tracks[2].open);
-        // Picked by hand, it is theirs; and one set aside at an hour stays so.
-        let mut set = doc();
-        set.crate_tracks = vec![CrateEntry { track: 3, anchor: Some(20) }];
-        let way = |score| Some(MixWay { score, ..MixWay::default() });
-        for edit in edits(&set.clone(), 3, 30, true, (way(0.6), way(0.7))) {
-            set.apply(edit).unwrap();
-        }
-        assert!(set.tracks[2].id == 30 && set.tracks[2].mine);
-        let score = |to: i64| set.plan.ways.iter().find(|way| way.to == to).map(|way| way.score);
-        assert_eq!((score(30), score(4)), (Some(0.6), Some(0.7)), "mixed as it was weighed");
-        assert_eq!(set.crate_tracks, [CrateEntry { track: 30, anchor: Some(20) }]);
-        assert!(edits(&doc(), 99, 30, true, (None, None)).is_empty());
+    fn offers_are_looked_for_again_after_an_edit_or_half_a_day() {
+        let offers = Offers { revision: 4, at: NOW, offers: vec![] };
+        assert!(!offers.is_due(4, NOW + 3_600) && offers.is_due(4, NOW + STAND));
+        assert!(!offers.is_due(5, NOW + 10) && offers.is_due(5, NOW + AFTER_EDIT));
     }
 
     #[test]
@@ -676,12 +756,69 @@ mod tests {
         // 20:00 on some day, where the set plays an hour ahead of UTC.
         let day = NOW - NOW.rem_euclid(86_400);
         let start = Some(day + 19 * 3_600);
-        assert_eq!(due(0, start, 3_600, day - 2 * 86_400), Some(1));
-        assert_eq!(due(1, start, 3_600, day - 2 * 86_400), None);
-        assert_eq!(due(1, start, 3_600, day + 7 * 3_600), None, "eight in the morning");
-        assert_eq!(due(1, start, 3_600, day + 8 * 3_600), Some(2));
-        assert_eq!(due(3, start, 3_600, day + 9 * 3_600), None);
-        assert_eq!(due(1, None, 3_600, day + 9 * 3_600), None, "a set with no day has no morning");
+        assert_eq!(due(0, start, 3_600, day - 2 * 86_400), 1);
+        assert_eq!(due(1, start, 3_600, day - 2 * 86_400), 0);
+        assert_eq!(due(1, start, 3_600, day + 7 * 3_600), 0, "eight in the morning");
+        assert_eq!(due(1, start, 3_600, day + 8 * 3_600), 2);
+        assert_eq!(due(0, start, 3_600, day + 9 * 3_600), 3, "one message says both");
+        assert_eq!(due(3, start, 3_600, day + 9 * 3_600), 0);
+        assert_eq!(due(1, start, 3_600, day + 20 * 3_600), 0, "started");
+        assert_eq!(due(1, None, 3_600, day + 9 * 3_600), 0, "a set with no day has no morning");
+        // At one in the night, the morning before it.
+        let late = Some(day + 86_400);
+        assert_eq!((due(1, late, 3_600, day + 7 * 3_600), due(1, late, 3_600, day + 8 * 3_600)), (0, 2));
+    }
+
+    /// Over HTTP: what is gone is its person's to see and to answer, and a
+    /// swap put back is not done again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn alerts_and_answers_are_one_persons() {
+        use stelly_core::api::Scope;
+        let root = std::env::temp_dir().join(format!("stelly-gone-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::pipeline::Paths { model_dir: root.join("no-models"), ..crate::pipeline::Paths::under(&root) };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let auth = crate::auth::AuthStore::new(&paths.db_path).unwrap();
+        let (sam, lou) = (auth.user_for_pairing(None).unwrap(), auth.add_user("lou").unwrap());
+        let tokens = [&sam, &lou].map(|user| auth.issue("phone", Scope::Play, user).unwrap().token);
+        let (listens, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let hub = std::sync::Arc::new(crate::hub::Hub::new(paths));
+        let state = AppState { hub: hub.clone(), auth: std::sync::Arc::new(auth), playback: std::sync::Arc::new(crate::playback::Sessions::recording(listens)), drafts: std::sync::Arc::default() };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let served = state.clone();
+        tokio::spawn(async move { axum::serve(listener, crate::routes::router(served)).await });
+        let client = reqwest::Client::new();
+
+        let set = hub.new_set(sam.id, stelly_core::api::NewSet { name: "Friday".into(), ..Default::default() }).await.unwrap().id;
+        for (revision, track) in [(0, 1), (1, 2), (2, 3)] {
+            hub.edit_set(sam.id, set, revision, SetEdit::Place { track, at: revision as usize, stellys: false }, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        }
+        hub.set_opened(sam.id, set).await.unwrap();
+        hub.gone(move |conn| missing(conn, set, 2, None, 0).and_then(|_| missing(conn, set, 2, None, MISSING))).await.unwrap();
+        assert_eq!(hub.set(sam.id, set).await.unwrap().unwrap().gone, [2]);
+
+        let alerts = async |token: &str| client.get(format!("{base}/api/sets/alerts")).bearer_auth(token).send().await.unwrap().json::<Vec<SetAlert>>().await.unwrap();
+        let answer = async |token: &str, body: serde_json::Value| client.post(format!("{base}/api/sets/{set}/gone/2")).bearer_auth(token).json(&body).send().await.unwrap().status().as_u16();
+        let theirs = alerts(&tokens[0]).await;
+        assert_eq!((theirs.len(), theirs[0].track.track_id, theirs[0].offers.is_none()), (1, 2, true));
+        assert!(alerts(&tokens[1]).await.is_empty());
+        assert_eq!(answer(&tokens[1], serde_json::json!({ "do": "leave" })).await, 404);
+
+        // The same song put in, in one step, then the old one back.
+        assert!(swap(&state, sam.id, set, 2, 20, By::Stelly).await.is_ok_and(|done| done));
+        let ids = async || hub.set(sam.id, set).await.unwrap().unwrap().tracks.iter().map(|row| row.id).collect::<Vec<_>>();
+        assert_eq!(ids().await, [1, 20, 3]);
+        assert_eq!(alerts(&tokens[0]).await[0].swapped.as_ref().map(|track| track.track_id), Some(20));
+        assert_eq!(answer(&tokens[0], serde_json::json!({ "do": "undo" })).await, 200);
+        assert_eq!(ids().await, [1, 2, 3]);
+        let row = hub.gone(move |conn| rows(conn, set)).await.unwrap().remove(0);
+        assert!(row.undone && row.gone && row.swapped_to.is_none());
+        assert_eq!(answer(&tokens[0], serde_json::json!({ "do": "leave" })).await, 200);
+        assert!(alerts(&tokens[0]).await.is_empty());
+        // Edited since it was read, it goes in not at all.
+        assert!(swap(&state, sam.id, set, 99, 20, By::Stelly).await.is_ok_and(|done| !done));
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

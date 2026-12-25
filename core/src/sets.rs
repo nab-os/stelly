@@ -710,6 +710,45 @@ impl SetDoc {
         self.sync_plan();
     }
 
+    /// The set with `with` in the place of its track `track`, everything else
+    /// as it was: the row's flags, its seam, its place aside and the pairs
+    /// called fine. `ways`, into it and out of it, are how it mixes there;
+    /// left out, the server plans them. With `mine`, it is the person's now.
+    /// None when `track` is not in the set, or `with` is already.
+    pub fn replaced(&self, track: i64, with: i64, mine: bool, ways: (Option<MixWay>, Option<MixWay>), seconds: Option<f64>) -> Option<SetDoc> {
+        let mut doc = self.clone();
+        let at = doc.tracks.iter().position(|row| row.id == track)?;
+        if doc.tracks.iter().any(|row| row.id == with) {
+            return None;
+        }
+        doc.tracks[at].id = with;
+        doc.tracks[at].mine |= mine;
+        let aside = doc.crate_tracks.iter().any(|entry| entry.track == with);
+        if aside {
+            doc.crate_tracks.retain(|entry| entry.track != track);
+        }
+        for entry in doc.crate_tracks.iter_mut().filter(|entry| entry.track == track) {
+            entry.track = with;
+        }
+        for pair in &mut doc.fine {
+            *pair = (if pair.0 == track { with } else { pair.0 }, if pair.1 == track { with } else { pair.1 });
+        }
+        if doc.lengths.len() == doc.tracks.len() {
+            doc.lengths[at] = seconds;
+        }
+        let after = doc.tracks.get(at + 1).map(|row| row.id);
+        // The ways as they were are the old track's own seconds.
+        doc.plan.ways.retain(|way| way.to != track && Some(way.to) != after);
+        if let Some(way) = ways.0.filter(|_| at > 0) {
+            doc.plan.ways.push(MixWay { to: with, ..way });
+        }
+        if let Some((way, to)) = ways.1.zip(after) {
+            doc.plan.ways.push(MixWay { to, ..way });
+        }
+        doc.sync_plan();
+        Some(doc)
+    }
+
     /// The first track of the run row `row` is in, whose tempo the run
     /// plays at: back from the row while a way leads into it and no seam
     /// splits the set there.
@@ -1588,5 +1627,31 @@ mod tests {
         assert_eq!(at(10), (vec![vec![4, 5]], 5, vec![5]));
         let none = SetDoc { gone: (1..=5).collect(), ..five() };
         assert!(starting(&none, 20 * 3_600).runs.is_empty());
+    }
+
+    #[test]
+    fn a_track_replaced_leaves_everything_else_where_it_was() {
+        let mut set = five();
+        set.seams = vec![2];
+        set.tracks[2] = SetTrack { id: 3, open: false, asked_at: Some(20), ..SetTrack::default() };
+        set.crate_tracks = vec![CrateEntry { track: 3, anchor: Some(20) }];
+        set.fine = vec![(2, 3), (3, 4), (4, 5)];
+        let way = |score| Some(MixWay { score, ..MixWay::default() });
+        let new = set.replaced(3, 30, true, (way(0.6), way(0.7)), Some(210.0)).unwrap();
+        assert_eq!(new.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 30, 4, 5]);
+        assert!(new.tracks[2].mine && !new.tracks[2].open && new.tracks[2].asked_at == Some(20));
+        assert_eq!((new.seams.as_slice(), new.lengths[2]), (&[2][..], Some(210.0)), "its run still starts at it");
+        assert_eq!(new.crate_tracks, [CrateEntry { track: 30, anchor: Some(20) }]);
+        assert_eq!(new.fine, [(2, 30), (30, 4), (4, 5)]);
+        let score = |to: i64| new.plan.ways.iter().find(|way| way.to == to).map(|way| way.score);
+        assert_eq!((score(30), score(4), new.plan.ways.len()), (Some(0.6), Some(0.7), 4));
+        // With no ways given, only those beside it are left to plan.
+        let new = set.replaced(3, 30, false, (None, None), None).unwrap();
+        assert_eq!(new.plan.ways.iter().map(|way| way.to).collect::<Vec<_>>(), [2, 5]);
+        assert_eq!(new.dropped_since(&set), [(2, 30), (30, 4)]);
+        assert!(set.replaced(99, 30, false, (None, None), None).is_none() && set.replaced(3, 5, false, (None, None), None).is_none());
+        // Set aside already, it is there once.
+        set.crate_tracks.push(CrateEntry { track: 30, anchor: None });
+        assert_eq!(set.replaced(3, 30, true, (None, None), None).unwrap().crate_tracks, [CrateEntry { track: 30, anchor: None }]);
     }
 }

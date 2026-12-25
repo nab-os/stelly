@@ -149,7 +149,7 @@ pub fn OfflineKeeper() -> Element {
                         *CHANGED.write() += 1;
                     }
                     Some(set) if set.render.is_some_and(|done| done >= 1.0) && !DOING.peek().contains_key(&id) => {
-                        if backend().set(id).await.is_ok_and(|doc| doc.revision != copy.doc.revision) {
+                        if backend().set(id).await.is_ok_and(|doc| (doc.revision, &doc.gone) != (copy.doc.revision, &copy.doc.gone)) {
                             get(id);
                         }
                     }
