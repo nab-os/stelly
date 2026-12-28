@@ -3057,11 +3057,13 @@ async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedRecei
 pub fn use_session(player: Player) {
     use_future(move || async move {
         // A fresh start, and a fresh outbox, for each pairing. The device's
-        // own volume stays, it may have been reported already.
+        // own volume stays, it may have been reported already, and
+        // so does the count of commands, which is the run's.
         {
             let mut mirror = mirror();
             *mirror = Mirror {
                 local: mirror.local,
+                said: mirror.said,
                 ..Mirror::default()
             };
         }
