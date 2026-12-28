@@ -446,11 +446,17 @@ pub fn DigScreen(source: Source) -> Element {
                             let set_on = player.set.peek().as_ref().is_some_and(|set| !set.ended);
                             let queued = !player.queue.peek().is_empty();
                             say(id, Some(DigAnswer::Heard));
+                            let stays = player.peek_session().stays(&track, true);
                             play_next(player, vec![track.clone()]);
+                            let session = player.peek_session();
+                            let next = session.row_of(&track) == Some(session.index + 1);
                             // Not over a set, nor someone else's music: there it
-                            // is only next.
-                            if queued && !set_on && *player.may.peek() != May::Request {
+                            // is only next. Left where it was, what is next is
+                            // another track.
+                            if queued && next && !set_on && *player.may.peek() != May::Request {
                                 step(player, 1);
+                            } else if let Some(why) = stays {
+                                super::place::say(player, format!("“{}” {why}", track.title));
                             }
                             library.back();
                         }

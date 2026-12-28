@@ -1,0 +1,8 @@
+/* What keeps the queue from playing, over Live: read at arm's length, in the
+   dark, before anything else on the screen. */
+.live-trouble { padding: 14px 18px; border: 1px solid var(--amber); border-radius: 14px; background: color-mix(in srgb, var(--amber) 10%, var(--panel)); }
+.live-trouble p { margin: 0; }
+.live-trouble-words { font-size: 24px; font-weight: 700; line-height: 1.2; color: var(--amber); overflow-wrap: anywhere; }
+.live-trouble-more { margin-top: 4px; font-size: 15px; }
+.live-trouble.silent { border-color: var(--danger); background: var(--danger-ground); }
+.live-trouble.silent .live-trouble-words { font-size: 40px; line-height: 1.1; color: var(--danger); }

@@ -11,7 +11,7 @@ use super::pipeline::queued_label;
 use super::icons;
 use super::library::{ArtistRows, Library, TracksView, View, ViewToggle};
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
-use super::player::{enqueue, enqueue_album, play_album, play_list, Player};
+use super::player::{enqueue_album, play_album, play_list, Player};
 use crate::session::GroupKind;
 use super::window::{split_window, use_rows, MoreRows};
 use super::{
@@ -289,7 +289,7 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             disabled: !track.streamable,
                             onclick: {
                                 let track = track.clone();
-                                move |_| enqueue(player, vec![track.clone()])
+                                move |_| super::place::add_to_queue(player, vec![track.clone()])
                             },
                             "Queue"
                         }

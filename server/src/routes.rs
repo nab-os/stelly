@@ -12,7 +12,7 @@ use crate::rooms::Origin;
 use crate::provider::{self, Timings};
 use crate::space::Prepared;
 use crate::{AppState, Failure};
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::sse::{Event, KeepAlive, Sse};
 use axum::response::{IntoResponse, Response};
@@ -44,6 +44,11 @@ const GENERATE_CAP: usize = 500;
 /// with where its time went.
 const SLOW_BROWSE: Duration = Duration::from_secs(2);
 
+/// The largest a session command may be. A queue goes whole, in a list played
+/// or a session taken back after an outage, at up to a KB and a half a track
+/// with its credits: axum's own 2 MB is a few thousand.
+const SESSION_BODY: usize = 16 * 1024 * 1024;
+
 pub(crate) type Reply<T> = Result<Json<T>, Failure>;
 
 pub fn router(state: AppState) -> Router {
@@ -65,7 +70,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/artists/{id}/similar", get(similar_artists))
         // --------------------------------------------------------- playback
         .route("/api/tracks/{id}/url", get(file_url))
-        .route("/api/session", get(session).post(session_command))
+        .route("/api/session", get(session).post(session_command).layer(DefaultBodyLimit::max(SESSION_BODY)))
         .route("/api/session/events", get(session_events))
         .route("/api/session/request", post(room_routes::request))
         // -------------------------------------------------------- discover
@@ -377,20 +382,33 @@ async fn similar_artists(
 #[derive(serde::Serialize)]
 struct StreamUrl {
     url: String,
+    /// From where to where in it a track is played between two cuts, when
+    /// that leaves out the silences around its music, see `sets::heard`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heard: Option<(f64, f64)>,
 }
 
 /// Where the provider says a track's audio is. The client streams it from
 /// there; audio never proxies through here. A provider whose URLs only this
 /// machine can reach is the case that would have to start proxying.
+///
+/// A track nobody plays is not found, told apart from a provider that does
+/// not answer for now: a player goes on past the one, and waits for the
+/// other.
 async fn file_url(
     State(state): State<AppState>,
     _: PlayAuth,
     Path(id): Path<i64>,
     Query(query): Query<QualityQuery>,
 ) -> Reply<StreamUrl> {
-    Ok(Json(StreamUrl {
-        url: state.hub.file_url(id, query.quality).await?,
-    }))
+    match state.hub.file_url(id, query.quality).await {
+        Ok(url) => {
+            // Not known, it plays whole: no reason to refuse it.
+            Ok(Json(StreamUrl { url, heard: state.hub.heard(id).await.unwrap_or(None) }))
+        },
+        Err(err) if state.hub.plays(id).await == crate::provider::Plays::No => Err(Failure::not_found(format!("no provider plays track {id}: {err:#}"))),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn names(list: Option<&str>) -> Vec<String> {
@@ -1556,9 +1574,10 @@ pub(crate) async fn render_plan(
     at: Option<f64>,
 ) -> Result<stelly_core::api::MixRender, Failure> {
     let mix = state.hub.mix().mix().await?;
+    let music = state.hub.music_at_ends(&mix, &request.tracks).await?;
     let render = state.hub.render().clone();
     let started = tokio::task::spawn_blocking(move || {
-        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let plan = crate::render::Plan::of(&mix, &request, &music).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
         let started = render.start(plan).map_err(Failure::from)?;
         Ok::<_, Failure>(match at {
             Some(at) => render.status(&started.key, Some(at)).unwrap_or(started),
@@ -1577,9 +1596,10 @@ pub(crate) async fn render_ahead(
     request: crate::render::RenderRequest,
 ) -> Result<stelly_core::api::MixRender, Failure> {
     let mix = state.hub.mix().mix().await?;
+    let music = state.hub.music_at_ends(&mix, &request.tracks).await?;
     let render = state.hub.render().clone();
     tokio::task::spawn_blocking(move || {
-        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let plan = crate::render::Plan::of(&mix, &request, &music).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
         render.start_whole(plan).map_err(Failure::from)
     })
     .await
@@ -1591,6 +1611,10 @@ struct RenderQuery {
     /// The stream's second the listener is at, which the render keeps ahead
     /// of.
     at: Option<f64>,
+    /// Render it to the end, for a listener that keeps what follows on its
+    /// own device.
+    #[serde(default)]
+    whole: bool,
 }
 
 // ------------------------------------------------------------ saved mixes
@@ -2054,7 +2078,8 @@ async fn export_mix(
     let asked = tokio::task::spawn_blocking(move || {
         let render: crate::render::RenderRequest =
             serde_json::from_value(serde_json::to_value(&plan).map_err(anyhow::Error::from)?).map_err(anyhow::Error::from)?;
-        crate::render::Plan::of(&mix, &render).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        // Refused for its ways alone: the export's own render is whole.
+        crate::render::Plan::of(&mix, &render, &HashMap::new()).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
         let tracks = render.tracks.iter().filter_map(|&track| mix.track(track).cloned()).collect();
         Ok::<_, Failure>(crate::export::Asked {
             user_id: device.user_id,
@@ -2131,7 +2156,12 @@ async fn mix_render_status(
     Query(query): Query<RenderQuery>,
 ) -> Reply<stelly_core::api::MixRender> {
     let render = state.hub.render().clone();
-    let found = tokio::task::spawn_blocking(move || render.status(&key, query.at).ok_or(key))
+    let found = tokio::task::spawn_blocking(move || {
+        if query.whole {
+            render.go_to_the_end(&key);
+        }
+        render.status(&key, query.at).ok_or(key)
+    })
         .await
         .map_err(anyhow::Error::from)?;
     found.map(Json).map_err(|key| Failure::not_found(format!("no render {key}; ask for the mix again")))
@@ -2182,6 +2212,40 @@ mod tests {
         assert_eq!(vibe_tracks(Some("7,x"), &doc), Err("tracks are ids, comma-separated"));
         let many = (0..=200).map(|id| id.to_string()).collect::<Vec<_>>().join(",");
         assert_eq!(vibe_tracks(Some(&many), &doc), Err("at most 200 tracks at once"));
+    }
+
+    /// Over HTTP: a list played longer than axum takes by itself.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_long_queue_is_taken_whole() {
+        use std::sync::Arc;
+        use stelly_core::session::Op;
+        let root = std::env::temp_dir().join(format!("stelly-routes-queue-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let paths = crate::pipeline::Paths { model_dir: root.join("no-models"), ..crate::pipeline::Paths::under(&root) };
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let auth = crate::auth::AuthStore::new(&paths.db_path).unwrap();
+        let user = auth.user_for_pairing(None).unwrap();
+        let grant = auth.issue("phone", Scope::Play, &user).unwrap();
+        let (listens, _heard) = tokio::sync::mpsc::unbounded_channel();
+        let state = AppState {
+            hub: Arc::new(crate::hub::Hub::new(paths)),
+            auth: Arc::new(auth),
+            playback: Arc::new(crate::playback::Sessions::recording(listens)),
+            drafts: Arc::default(),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}/api/session", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, router(state)).await });
+
+        let tracks: Vec<RemoteTrack> = (1..=5000).map(|id| RemoteTrack { id, performers: Some("x".repeat(500)), ..Default::default() }).collect();
+        let command = Command { queue_version: 0, op: Op::Load { tracks, index: 0, group: None }, stamp: None };
+        assert!(serde_json::to_vec(&command).unwrap().len() > 2 * 1024 * 1024);
+        let client = reqwest::Client::new();
+        let sent = client.post(&url).bearer_auth(&grant.token).json(&command).send().await.unwrap();
+        assert_eq!(sent.status(), reqwest::StatusCode::OK);
+        let held: Session = client.get(&url).bearer_auth(&grant.token).send().await.unwrap().json().await.unwrap();
+        assert_eq!(held.queue.len(), 5000);
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// Over HTTP, on a server with a set but no text tower: a set with no

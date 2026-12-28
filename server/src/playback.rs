@@ -9,7 +9,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex, OnceLock};
-use crate::listens::{unix_now, Listen, Moment, Tracker};
+use crate::listens::{unix_now, Listen, Moment, Tracker, Untold};
 use std::time::{Duration, Instant};
 use stelly_core::session::Op;
 use tokio::sync::mpsc::UnboundedSender;
@@ -133,6 +133,7 @@ struct Inner {
     /// stream before the old one is noticed closed.
     connected: HashMap<i64, Following>,
     tracker: Tracker,
+    untold: Untold,
     /// Since when nothing plays, see `GUARDED`.
     paused: Option<Instant>,
     /// The requests put in that can still be undone, and who asked each: what
@@ -430,6 +431,8 @@ impl Playback {
             cue: here.cue + 1,
             devices: here.devices.clone(),
             volume: here.volume.filter(|_| output == here.output),
+            reached: here.reached.clone(),
+            unheard: Vec::new(),
             playing: music.playing && output.is_some(),
             output,
             undo: Vec::new(),
@@ -513,7 +516,15 @@ impl Playback {
         inner.clocked.apply(op, queue_version, from)?;
         if let (Some(op), Some(listens)) = (watched, &self.listens) {
             let after = Moment::of(&inner.clocked);
-            if let Some(mut listen) = inner.tracker.observe(0, &op, &before, &after, Instant::now(), unix_now()) {
+            let (now, unix) = (Instant::now(), unix_now());
+            let closed = inner.tracker.observe(0, &op, &before, &after, now, unix);
+            let played = match &op {
+                Op::Resume { played, .. } | Op::Restore { played, .. } => played.as_slice(),
+                _ => &[],
+            };
+            let queue = &inner.clocked.session.queue;
+            let seconds = |id| queue.iter().find(|track| track.id == id).and_then(|track| track.duration).filter(|&seconds| seconds > 0).map(|seconds| seconds as f64);
+            for mut listen in inner.untold.settle(closed, played, from, seconds, now, unix) {
                 // In a room, whoever put the track in listened to it.
                 let whose = match (self.place, &inner.clocked.session.room) {
                     (Place::Person(user), _) => Some(user),
@@ -726,7 +737,7 @@ impl Playback {
         self.inner.lock().unwrap().clocked.snapshot()
     }
 
-    pub fn command(&self, device: &Device, command: Command) -> Result<(), Refused> {
+    pub fn command(&self, device: &Device, mut command: Command) -> Result<(), Refused> {
         let mut inner = self.inner.lock().unwrap();
 
         // Someone else's set: one's own request may be undone while it is
@@ -750,6 +761,15 @@ impl Playback {
                 return Err(Refused::Stale);
             }
         }
+
+        // Given up on by its device, which has done more since.
+        if command.stamp.is_some_and(|stamp| !inner.clocked.session.reaches(device.id, &stamp)) {
+            return Ok(());
+        }
+        if let Some(stamp) = command.stamp {
+            inner.untold.take(device.id, stamp.run, &mut command.op);
+        }
+        inner.clocked.session.hears(device.id, &command.op, command.stamp.and_then(|stamp| stamp.seen));
 
         let who = Some((device.user_id, device.user.as_str()));
         self.apply(&mut inner, command.op, command.queue_version, device.id, who)?;
@@ -867,7 +887,7 @@ mod tests {
 
     fn command(playback: &Playback, op: Op) {
         let queue_version = playback.snapshot().queue_version;
-        playback.command(&device(1), Command { queue_version, op }).unwrap();
+        playback.command(&device(1), Command { queue_version, op, stamp: None }).unwrap();
     }
 
     /// What a stream sends next, read the way the app reads it.
@@ -896,7 +916,7 @@ mod tests {
 
     fn send(playback: &Playback, device: &Device, op: Op) -> Result<(), Refused> {
         let queue_version = playback.snapshot().queue_version;
-        playback.command(device, Command { queue_version, op })
+        playback.command(device, Command { queue_version, op, stamp: None })
     }
 
     fn set() -> Op {
@@ -1009,7 +1029,7 @@ mod tests {
         let speaker = person(10, 3, "House");
         let _stream = again.connect(&speaker);
         let copy = Session { room: None, output: Some(10), playing: true, ..session.clone() };
-        send(&again, &speaker, Op::Restore { session: Box::new(copy), over: false }).unwrap();
+        send(&again, &speaker, Op::Restore { session: Box::new(copy), over: false, played: vec![] }).unwrap();
         send(&again, &person(2, 2, "Lou"), Op::Append { tracks: tracks(7..8), group: None }).unwrap();
         assert_eq!((again.acts_for(), again.snapshot().room.unwrap().added), (1, vec![(7, 2)]));
     }
@@ -1023,7 +1043,7 @@ mod tests {
         let remove = |at| Op::Remove { at };
         let version = playback.snapshot().queue_version;
         let undo = stelly_core::mix_edit::undo_of(&playback.snapshot(), &remove(4), "drop 4".into()).unwrap();
-        playback.command(&device(1), Command { queue_version: version, op: Op::Edit { edit: Box::new(remove(4)), undo } }).unwrap();
+        playback.command(&device(1), Command { queue_version: version, op: Op::Edit { edit: Box::new(remove(4)), undo }, stamp: None }).unwrap();
         let version = playback.snapshot().queue_version;
         assert!(playback.edit(remove(2), "Auto replaced 2".into(), version));
         assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced 2"));
@@ -1168,5 +1188,123 @@ mod tests {
         let update = next(&mut receiver, &mut sent, true);
         assert!(update.splice.is_none() && !update.same_queue);
         assert_eq!(update.session.queue, tracks(0..3));
+    }
+
+    /// A command of `from`'s run, its `number`th, made knowing version `seen`.
+    fn stamped(playback: &Playback, from: i64, number: u64, seen: u64, op: Op) {
+        let queue_version = playback.snapshot().queue_version;
+        let stamp = Some(stelly_core::session::Stamp { run: 1, number, seen: Some(seen) });
+        playback.command(&device(from), Command { queue_version, op, stamp }).unwrap();
+    }
+
+    fn back(track: i64, position: f64) -> Op {
+        Op::Resume { track, index: track as usize, position, playing: true, row: Some(Box::new(tracks(track..track + 1).remove(0))), played: vec![] }
+    }
+
+    #[test]
+    fn a_command_carried_out_late_is_left_out_once_a_later_one_was() {
+        let playback = Playback::new();
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let seen = playback.snapshot().version;
+        stamped(&playback, 1, 6, seen, back(2, 40.0));
+        for (number, op) in [(3, Op::Ended { index: 2 }), (4, Op::Step { delta: 1 }), (5, Op::Report { index: 2, playing: true, position: 3.0, trouble: None }), (6, Op::Step { delta: 1 })] {
+            stamped(&playback, 1, number, seen, op);
+        }
+        let session = playback.snapshot();
+        assert_eq!((session.index, session.position.round()), (2, 40.0));
+        let reached = |device| session.reached.iter().find(|reached| reached.device == device).map(|reached| reached.number);
+        assert_eq!((reached(1), reached(2)), (Some(6), None));
+        // Another run of the app counts afresh.
+        let stamp = Some(stelly_core::session::Stamp { run: 2, number: 1, seen: None });
+        playback.command(&device(1), Command { queue_version: 0, op: Op::Pause, stamp }).unwrap();
+        assert!(!playback.snapshot().playing);
+    }
+
+    #[test]
+    fn what_others_asked_while_the_output_was_cut_off_is_done_from_where_it_is() {
+        let asks = |ops: Vec<Op>| {
+            let playback = Playback::new();
+            stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+            let seen = playback.snapshot().version;
+            stamped(&playback, 1, 2, seen, Op::Report { index: 0, playing: true, position: 9.0, trouble: None });
+            for (n, op) in ops.into_iter().enumerate() {
+                stamped(&playback, 2, n as u64 + 1, 0, op);
+            }
+            stamped(&playback, 1, 9, seen, back(2, 40.0));
+            // Said again, as its answer may be lost: the same.
+            stamped(&playback, 1, 10, seen, back(2, 40.0));
+            let session = playback.snapshot();
+            (session.current().unwrap().id, session.position.round(), session.playing)
+        };
+        assert_eq!(asks(vec![]), (2, 40.0, true));
+        assert_eq!(asks(vec![Op::Step { delta: 1 }]), (3, 0.0, true));
+        assert_eq!(asks(vec![Op::Pause]), (2, 40.0, false));
+        assert_eq!(asks(vec![Op::Pause, Op::Play]), (2, 40.0, true));
+        assert_eq!(asks(vec![Op::Jump { index: 4 }]), (4, 0.0, true));
+        assert_eq!(asks(vec![Op::Jump { index: 2 }]), (2, 40.0, true), "there already");
+        assert_eq!(asks(vec![Op::Seek { position: 100.0 }]), (2, 40.0, true), "of a song that is over");
+        assert_eq!(asks(vec![Op::Remove { at: 2 }]), (2, 40.0, true), "it plays, whatever the queue became");
+        assert_eq!(asks(vec![Op::PlayNext { tracks: tracks(8..9), group: None }]), (2, 40.0, true));
+        assert_eq!(asks(vec![Op::Load { tracks: tracks(2..4), index: 1, group: None }]), (3, 0.0, true), "another queue is what they want");
+        assert_eq!(asks(vec![Op::Output { device_id: None }]), (2, 40.0, false));
+    }
+
+    #[test]
+    fn a_report_from_before_a_pause_does_not_undo_it() {
+        let playback = Playback::new();
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let seen = playback.snapshot().version;
+        stamped(&playback, 2, 1, seen, Op::Pause);
+        let report = |playing| Op::Report { index: 0, playing, position: 9.0, trouble: None };
+        stamped(&playback, 1, 2, seen, report(true));
+        assert!(!playback.snapshot().playing);
+        stamped(&playback, 1, 3, playback.snapshot().version, report(true));
+        assert!(playback.snapshot().playing, "and one from after it says what is");
+    }
+
+    #[test]
+    fn a_pause_asked_as_the_song_ends_holds_at_the_next() {
+        let playback = Playback::new();
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let seen = playback.snapshot().version;
+        stamped(&playback, 2, 1, seen, Op::Pause);
+        stamped(&playback, 1, 2, seen, Op::Ended { index: 0 });
+        let session = playback.snapshot();
+        assert_eq!((session.index, session.playing), (1, false));
+        stamped(&playback, 1, 3, seen, Op::Report { index: 1, playing: true, position: 1.0, trouble: None });
+        assert!(!playback.snapshot().playing);
+        stamped(&playback, 2, 2, seen, Op::Play);
+        stamped(&playback, 1, 4, seen, Op::Ended { index: 1 });
+        assert!(playback.snapshot().playing, "and one taken back does not");
+    }
+
+    #[test]
+    fn what_the_output_played_while_cut_off_is_in_the_sets_record_and_the_history_once() {
+        use stelly_core::session::Played;
+        let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let playback = Playback::listened(Place::Person(1), Some(listens));
+        let long: Vec<RemoteTrack> = tracks(1..7).into_iter().map(|track| RemoteTrack { duration: Some(200), ..track }).collect();
+        let pieces = vec![stelly_core::session::SetPiece { tracks: long.clone(), kind: None }];
+        stamped(&playback, 1, 1, 0, Op::StartSet { playing: Default::default(), pieces, at: 0, locked: vec![] });
+        let seen = playback.snapshot().version;
+        let past = |number, track, ago, seconds, ended| Played { number, track, ago, seconds, ended };
+        // 1 was left after half a minute, 2 heard whole; both ends are carried
+        // out late, before it says so itself.
+        stamped(&playback, 1, 3, seen, Op::Step { delta: 1 });
+        stamped(&playback, 1, 5, seen, Op::Ended { index: 1 });
+        let played = vec![past(1, 1, 300.0, 30.0, false), past(2, 2, 270.0, 198.0, true), past(3, 3, 72.0, 12.0, false)];
+        let back = |played| Op::Resume { track: 4, index: 3, position: 60.0, playing: true, row: None, played };
+        stamped(&playback, 1, 9, seen, back(played.clone()));
+        stamped(&playback, 1, 10, seen, back(played));
+        let version = playback.snapshot().version;
+        stamped(&playback, 1, 11, version, Op::Clear);
+        let mut rows: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|listen| (listen.track_id, listen.listened_seconds.round(), listen.ended.as_str())).collect();
+        rows.sort_by_key(|row| row.0);
+        assert_eq!(rows, [(1, 30.0, "skipped"), (2, 198.0, "finished"), (3, 12.0, "skipped"), (4, 60.0, "stopped")]);
+        let playback = Playback::new();
+        let pieces = vec![stelly_core::session::SetPiece { tracks: long, kind: None }];
+        stamped(&playback, 1, 1, 0, Op::StartSet { playing: Default::default(), pieces, at: 0, locked: vec![] });
+        stamped(&playback, 1, 2, seen, back(vec![past(1, 1, 300.0, 200.0, true), past(2, 2, 100.0, 5.0, false), past(3, 3, 90.0, 5.0, false)]));
+        assert_eq!(playback.snapshot().set.unwrap().played, [1, 2, 3, 4]);
     }
 }

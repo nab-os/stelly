@@ -14,9 +14,8 @@ use std::collections::{HashMap, HashSet};
 use std::sync::Mutex;
 use std::time::Duration;
 
-use stelly_core::mixing::UNKNOWN_LENGTH;
-use stelly_core::api::{MixRender, SetRun};
-use stelly_core::sets::{plays_at, render_runs, rows_in_runs, starts, SetDoc};
+use stelly_core::api::{MixPlan, MixRender, SetRun};
+use stelly_core::sets::{is_rendered, last_plays_for, plays_at, render_runs, rows_in_runs, starts, Music, SetDoc};
 
 use crate::render::RenderRequest;
 use crate::AppState;
@@ -55,14 +54,29 @@ pub(crate) struct Seen {
     pub failed: Option<String>,
 }
 
+/// One piece of a set: what is asked of the render, and what else it comes
+/// out by.
+struct Piece {
+    request: Option<RenderRequest>,
+    /// Plays as a plain row, and is not rendered, see `sets::is_rendered`.
+    plain: bool,
+    /// Where the music of the tracks at its ends starts and ends, which the
+    /// render leaves the silence outside of out.
+    music: Vec<Music>,
+}
+
 /// The pieces of a set as the keeper tells one version from another.
 fn signature(doc: &SetDoc) -> String {
-    format!("{:?}", requests(doc))
+    written(&pieces(doc))
+}
+
+fn written(pieces: &[Piece]) -> String {
+    pieces.iter().map(piece).collect()
 }
 
 /// One piece of a set as the keeper tells one version of it from another.
-fn piece(request: &Option<RenderRequest>) -> String {
-    format!("{request:?}")
+fn piece(piece: &Piece) -> String {
+    format!("{:?} {} {:?}\n", piece.request, piece.plain, piece.music)
 }
 
 /// How much of `doc` is ready to play at `now`, 0..1, and why a piece of it
@@ -94,11 +108,11 @@ fn readiness_of(seen: Option<&Readiness>, doc: &SetDoc, now: i64) -> (Option<f32
 /// not seen as it is.
 fn seen_of(published: Option<&Published>, doc: &SetDoc) -> Vec<Seen> {
     let published = published.map(Vec::as_slice).unwrap_or_default();
-    requests(doc)
+    pieces(doc)
         .iter()
         .enumerate()
-        .map(|(index, request)| {
-            let piece = piece(request);
+        .map(|(index, asked)| {
+            let piece = piece(asked);
             let found = published.get(index).filter(|(was, _)| *was == piece).or_else(|| published.iter().find(|(was, _)| *was == piece));
             found.map(|(_, seen)| seen.clone()).unwrap_or_default()
         })
@@ -112,8 +126,8 @@ pub(crate) fn seen_runs(doc: &SetDoc) -> Vec<Seen> {
 }
 
 /// The runs of `doc`, where each plays in the set, and the render of each
-/// that has one: `status` says where a render stands, by its key. A run of
-/// one track plays as it is, with no key, render or failure. A render that
+/// that has one: `status` says where a render stands, by its key. A run that
+/// is not rendered plays as it is, with no key, render or failure. A render that
 /// plays for no time is none.
 pub(crate) fn runs_of(doc: &SetDoc, seen: &[Seen], status: impl Fn(&str) -> Option<MixRender>) -> Vec<SetRun> {
     let all = starts(doc);
@@ -127,8 +141,8 @@ pub(crate) fn runs_of(doc: &SetDoc, seen: &[Seen], status: impl Fn(&str) -> Opti
             let rows = first..first + plan.tracks.len();
             let from = all[rows.start];
             let seen = seen.get(i).cloned().unwrap_or_default();
-            let single = plan.tracks.len() == 1;
-            let key = seen.key.filter(|_| !single);
+            let plain = !is_rendered(doc, &plan);
+            let key = seen.key.filter(|_| !plain);
             SetRun {
                 tracks: plan.tracks,
                 starts: all[rows].to_vec(),
@@ -136,7 +150,7 @@ pub(crate) fn runs_of(doc: &SetDoc, seen: &[Seen], status: impl Fn(&str) -> Opti
                 to: from + spans[i],
                 render: key.as_deref().and_then(&status).filter(|render| render.seconds > 0.0),
                 key,
-                failed: seen.failed.filter(|_| !single),
+                failed: seen.failed.filter(|_| !plain),
             }
         })
         .collect()
@@ -169,8 +183,9 @@ struct Live(AppState);
 impl Renders for Live {
     async fn key(&self, request: &RenderRequest) -> Result<String, String> {
         let mix = self.0.hub.mix().mix().await.map_err(|err| format!("{err:#}"))?;
+        let music = self.0.hub.music_at_ends(&mix, &request.tracks).await.map_err(|err| format!("{err:#}"))?;
         let request = request.clone();
-        tokio::task::spawn_blocking(move || crate::render::Plan::of(&mix, &request).map(|plan| plan.key().to_string()))
+        tokio::task::spawn_blocking(move || crate::render::Plan::of(&mix, &request, &music).map(|plan| plan.key().to_string()))
             .await
             .map_err(|err| err.to_string())?
             .map_err(|err| format!("{err:#}"))
@@ -199,15 +214,17 @@ impl Renders for Live {
 
 /// Keep the sets rendered, for as long as the server runs.
 pub fn start(state: AppState) {
+    tokio::spawn(measure_cuts(state.clone()));
     tokio::spawn(async move {
         let renders = Live(state.clone());
         let mut keeper = Keeper::default();
         loop {
-            let busy = match sets_of(&state).await {
-                Ok(sets) => {
+            let busy = match unmeasured(&state).await {
+                Ok((sets, unmeasured)) => {
+                    keeper.unmeasured = unmeasured.into_iter().map(|(id, _)| id).collect();
                     let busy = keeper.tick(&renders, &sets, crate::likes::now()).await;
                     keeper.publish();
-                    busy
+                    busy || !keeper.unmeasured.is_empty()
                 }
                 Err(err) => {
                     eprintln!("the sets to render ahead are not read: {err:#}");
@@ -225,6 +242,38 @@ async fn sets_of(state: &AppState) -> anyhow::Result<Vec<SetDoc>> {
     Ok(sets_by_user(state).await?.into_iter().map(|(_, doc)| doc).collect())
 }
 
+/// `sets_of`, and those to come with tracks at their cuts still to be
+/// measured, the soonest first, each with these.
+async fn unmeasured(state: &AppState) -> anyhow::Result<(Vec<SetDoc>, Vec<(i64, Vec<i64>)>)> {
+    let sets = sets_of(state).await?;
+    let now = crate::likes::now();
+    let mut found = Vec::new();
+    for doc in soonest(&sets, now).into_iter().filter(|doc| is_to_come(doc, now)) {
+        let tracks = state.hub.unmeasured_cuts(doc).await?;
+        if !tracks.is_empty() {
+            found.push((doc.id, tracks));
+        }
+    }
+    Ok((sets, found))
+}
+
+/// Measure where the music at the cuts of the sets to come starts and ends, a
+/// set at a time: only those tracks, once each, see `peaks::to_measure`. Apart
+/// from the renders, which go on meanwhile.
+async fn measure_cuts(state: AppState) {
+    loop {
+        match unmeasured(&state).await {
+            Ok((_, sets)) if !sets.is_empty() => {
+                state.hub.measure_music(&sets[0].1).await;
+                continue;
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("the cuts to measure are not read: {err:#}"),
+        }
+        tokio::time::sleep(IDLE_EVERY).await;
+    }
+}
+
 /// `sets_of`, each with whose it is.
 pub(crate) async fn sets_by_user(state: &AppState) -> anyhow::Result<Vec<(i64, SetDoc)>> {
     let auth = state.auth.clone();
@@ -240,10 +289,9 @@ pub(crate) async fn sets_by_user(state: &AppState) -> anyhow::Result<Vec<(i64, S
     Ok(found)
 }
 
-/// One run of a set: what is asked of the render, and where it stands. A
-/// run of one track plays as a plain row, and is not rendered.
+/// One run of a set: what is asked of the render, and where it stands.
 struct Run {
-    request: Option<RenderRequest>,
+    piece: Piece,
     /// Found when the renderer can say, which it cannot while the library
     /// loads.
     key: Option<String>,
@@ -260,12 +308,6 @@ struct Run {
     delay: i64,
 }
 
-impl Run {
-    fn single(&self) -> bool {
-        self.request.as_ref().is_some_and(|request| request.tracks.len() == 1)
-    }
-}
-
 /// What the keeper has of one set: the runs it last saw, and whether it has
 /// asked a render of any.
 struct Kept {
@@ -274,22 +316,29 @@ struct Kept {
     asked: bool,
 }
 
-/// The pieces of a set as requests; one that does not read as one is none.
-fn requests(doc: &SetDoc) -> Vec<Option<RenderRequest>> {
+/// The pieces of a set; the request of one that does not read as one is none.
+fn pieces(doc: &SetDoc) -> Vec<Piece> {
+    let request = |plan: &MixPlan| serde_json::from_value(serde_json::to_value(plan).ok()?).ok();
     render_runs(doc)
         .into_iter()
-        .map(|plan| serde_json::from_value(serde_json::to_value(plan).ok()?).ok())
+        .map(|plan| {
+            let ends = [plan.tracks.first(), plan.tracks.last()];
+            Piece {
+                request: request(&plan),
+                plain: !is_rendered(doc, &plan),
+                music: doc.music.iter().filter(|music| ends.contains(&Some(&music.track))).copied().collect(),
+            }
+        })
         .collect()
 }
 
 /// Seconds of the set each of its pieces plays for, by the set's clock,
-/// as `requests` gives them.
+/// as `pieces` gives them.
 fn spans(doc: &SetDoc) -> Vec<f64> {
     let starts = plays_at(doc);
     let Some(&last) = starts.last() else { return Vec::new() };
-    let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
     let ends_gone = doc.tracks.last().is_some_and(|row| doc.gone.contains(&row.id));
-    let end = if ends_gone { last } else { last + length.unwrap_or(UNKNOWN_LENGTH) };
+    let end = if ends_gone { last } else { last + last_plays_for(doc) };
     rows_in_runs(doc).iter().map(|(first, run)| starts.get(first + run.tracks.len()).copied().unwrap_or(end) - starts[*first]).collect()
 }
 
@@ -352,6 +401,9 @@ fn is_upcoming(doc: &SetDoc, now: i64) -> bool {
 #[derive(Default)]
 pub(crate) struct Keeper {
     kept: HashMap<i64, Kept>,
+    /// The sets with a silence at a cut still to be measured, which changes
+    /// the render: they wait for it.
+    unmeasured: HashSet<i64>,
 }
 
 impl Keeper {
@@ -361,20 +413,15 @@ impl Keeper {
     pub(crate) async fn tick<R: Renders>(&mut self, renders: &R, sets: &[SetDoc], now: i64) -> bool {
         self.kept.retain(|id, _| sets.iter().any(|doc| doc.id == *id));
         for doc in sets {
-            let plans = requests(doc);
-            // As `signature` writes it.
-            let signature = format!("{:?}", plans);
+            let pieces = pieces(doc);
+            let signature = written(&pieces);
             if self.kept.get(&doc.id).is_some_and(|kept| kept.signature == signature) {
                 continue;
             }
-            let runs: Vec<Run> = plans
+            let runs: Vec<Run> = pieces
                 .into_iter()
                 .zip(spans(doc))
-                .map(|(request, span)| {
-                    let mut run = Run { request, key: None, done: false, rendered: 0.0, span, failed: None, retry_at: 0, delay: RETRY_FIRST };
-                    run.done = run.single();
-                    run
-                })
+                .map(|(piece, span)| Run { done: piece.plain, piece, key: None, rendered: 0.0, span, failed: None, retry_at: 0, delay: RETRY_FIRST })
                 .collect();
             // A set of plain rows only has nothing to render: it is ready.
             let asked = runs.iter().all(|run: &Run| run.done);
@@ -385,11 +432,11 @@ impl Keeper {
         for kept in self.kept.values_mut() {
             for run in &mut kept.runs {
                 if run.key.is_none() {
-                    if let Some(request) = &run.request {
+                    if let Some(request) = &run.piece.request {
                         run.key = renders.key(request).await.ok();
                     }
                 }
-                if run.done && !run.single() && !run.key.as_deref().is_some_and(|key| renders.ready(key)) {
+                if run.done && !run.piece.plain && !run.key.as_deref().is_some_and(|key| renders.ready(key)) {
                     run.done = false;
                     run.rendered = 0.0;
                 }
@@ -407,10 +454,10 @@ impl Keeper {
         };
         renders.ranks(keys(&|doc| is_stale(doc, now)), keys(&|doc| is_upcoming(doc, now)));
 
-        for doc in order.into_iter().filter(|doc| !is_stale(doc, now) && !has_ended(doc, now)) {
+        for doc in order.into_iter().filter(|doc| !is_stale(doc, now) && !has_ended(doc, now) && !self.unmeasured.contains(&doc.id)) {
             let Some(kept) = self.kept.get_mut(&doc.id) else { continue };
             for run in kept.runs.iter_mut().filter(|run| !run.done && run.retry_at <= now) {
-                let Some(request) = &run.request else { continue };
+                let Some(request) = &run.piece.request else { continue };
                 kept.asked = true;
                 match renders.ask(request).await {
                     Ok(Asked { done: true, .. }) => {
@@ -480,7 +527,7 @@ impl Keeper {
     /// as `piece` writes it.
     pub(crate) fn seen(&self, id: i64) -> Option<Published> {
         let kept = self.kept.get(&id)?;
-        Some(kept.runs.iter().map(|run| (piece(&run.request), Seen { key: run.key.clone(), failed: run.failed.clone() })).collect())
+        Some(kept.runs.iter().map(|run| (piece(&run.piece), Seen { key: run.key.clone(), failed: run.failed.clone() })).collect())
     }
 
     /// What `readiness` and `seen` say for every set, where the set list and
@@ -601,6 +648,18 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_set_is_rendered_once_its_cuts_are_measured_and_holds_no_other_up() {
+        let renders = Fake::default();
+        let mut keeper = Keeper { unmeasured: HashSet::from([2]), ..Keeper::default() };
+        let sets = vec![set(2, &[20, 21], Some(soon()), 5), set(3, &[30, 31], Some("2027-01-20"), 5)];
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(renders.last_asked(), vec![30, 31]);
+        keeper.unmeasured.clear();
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(renders.last_asked(), vec![20, 21], "the soonest again");
+    }
+
+    #[tokio::test]
     async fn one_set_goes_at_a_time() {
         let renders = Fake::default();
         let mut keeper = Keeper::default();
@@ -639,9 +698,10 @@ mod tests {
         let sets = vec![doc];
         assert!(keeper.tick(&renders, &sets, NOW).await);
         assert_eq!(renders.last_asked(), vec![22, 23], "each run is a plan of its own, the ways into its tracks");
-        // By the set's clock: the first run is 367.5 s of 967.5.
+        // By the set's clock: the first run is 420 s of 1080, a run's last
+        // track played to its end.
         let progress = keeper.progress(2).unwrap();
-        assert!((progress - 367.5 / 967.5).abs() < 1e-4, "{progress}");
+        assert!((progress - 420.0 / 1080.0).abs() < 1e-4, "{progress}");
     }
 
     /// Readiness is how far from the start it is ready to play, in
@@ -659,9 +719,9 @@ mod tests {
         let sets = vec![doc];
         assert!(keeper.tick(&renders, &sets, NOW).await);
         assert_eq!(*renders.asked.lock().unwrap(), vec![vec![21, 22, 23]], "the piece of one track is not rendered");
-        // 187.5 s for the first, 547.5 + 240 for the rest, half of it rendered.
+        // 240 s for the first, 367.5 + 240 for the rest, half of it rendered.
         let progress = keeper.progress(2).unwrap();
-        assert!((progress - (187.5 + 0.5 * 600.0) / 787.5).abs() < 1e-4, "{progress}");
+        assert!((progress - (240.0 + 0.5 * 607.5) / 847.5).abs() < 1e-4, "{progress}");
         renders.finish(&[21, 22, 23]);
         keeper.tick(&renders, &sets, NOW).await;
         assert_eq!(keeper.progress(2), Some(1.0));
@@ -812,7 +872,7 @@ mod tests {
     fn a_cut_is_a_piece_of_its_own() {
         let mut doc = set(2, &[20, 21, 22], Some(soon()), 5);
         doc.plan.ways.retain(|way| way.to != 22);
-        assert_eq!(requests(&doc).len(), 2);
+        assert_eq!(pieces(&doc).len(), 2);
     }
 
     #[test]
@@ -826,7 +886,7 @@ mod tests {
         let status = |key: &str| (key == "a").then(|| render("a", 400.0));
         let runs = runs_of(&doc, &seen, status);
         assert_eq!(runs.iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), vec![vec![20, 21], vec![22], vec![23, 24]]);
-        assert_eq!(runs.iter().map(|run| (run.from, run.to)).collect::<Vec<_>>(), vec![(0.0, 367.5), (367.5, 600.0), (600.0, 1027.5)]);
+        assert_eq!(runs.iter().map(|run| (run.from, run.to)).collect::<Vec<_>>(), vec![(0.0, 420.0), (420.0, 660.0), (660.0, 1087.5)]);
         assert_eq!(runs[0].starts, vec![0.0, 187.5]);
         assert_eq!(runs[0].render.as_ref().map(|render| render.stream.as_str()), Some("/api/mix/render/a/stream/s"));
         assert_eq!((runs[1].key.clone(), runs[1].render.clone()), (None, None), "one track plays as it is");

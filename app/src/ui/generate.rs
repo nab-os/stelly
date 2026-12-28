@@ -735,11 +735,13 @@ impl Generator {
     }
 }
 
+pub(crate) const UNREACHED: &str = "Couldn't reach the server. Try again once it's back.";
+
 /// A failed request in words: a server that did not answer is said plainly,
 /// anything else is the server's own message.
 pub(crate) fn failure(err: &anyhow::Error) -> String {
     if crate::backend::is_unreachable(err) {
-        "Couldn't reach the server. Try again once it's back.".into()
+        UNREACHED.into()
     } else {
         format!("{err:#}")
     }

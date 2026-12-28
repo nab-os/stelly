@@ -11,10 +11,37 @@
 //! what lets a mix playing go on from its old stream into its new one
 //! without being cut, see `MixSegment::agrees_with`.
 
-use crate::api::{MixBridge, MixPlan, MixWay};
+use crate::api::{MixBridge, MixCue, MixPlan, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, MixSegment, Op, Session, Undo};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
+
+/// Whether two times or rates are the same: written to a file and read back,
+/// one may come out with another last digit.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn same_span(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> bool {
+    a.zip(b).map_or(a.is_none() && b.is_none(), |(a, b)| same(a.0, b.0) && same(a.1, b.1))
+}
+
+fn same_cue(a: &MixCue, b: &MixCue) -> bool {
+    a.track_id == b.track_id
+        && same_span(Some((a.enters, a.leaves)), Some((b.enters, b.leaves)))
+        && same_span(a.transition, b.transition)
+        && same_span(a.swap.map(|at| (at, 0.0)), b.swap.map(|at| (at, 0.0)))
+        && same_span(a.own, b.own)
+}
+
+/// Whether two ways are the same one.
+fn same_way(a: &MixWay, b: &MixWay) -> bool {
+    (a.to, a.out, a.into, &a.blend) == (b.to, b.out, b.into, &b.blend)
+        && same(a.score, b.score)
+        && same(a.ratio, b.ratio)
+        && same_span(Some(a.out_at), Some(b.out_at))
+        && same_span(Some(a.into_at), Some(b.into_at))
+}
 
 impl MixSegment {
     /// The plan its render was made from.
@@ -31,15 +58,17 @@ impl MixSegment {
         if self.key == other.key && !self.key.is_empty() {
             return f64::INFINITY;
         }
-        let ways = self.ways.iter().zip(&other.ways).take_while(|(a, b)| a == b).count();
+        let ways = self.ways.iter().zip(&other.ways).take_while(|(a, b)| same_way(a, b)).count();
         // Track k is shared when every track and way before it is, and it
         // comes in at the same moment.
         let mut shared = 0;
         while shared <= ways
             && shared < self.cues.len().min(other.cues.len())
             && self.cues[shared].track_id == other.cues[shared].track_id
-            && self.cues[shared].enters == other.cues[shared].enters
-            && (shared == 0 || self.cues[shared - 1] == other.cues[shared - 1])
+            && same(self.cues[shared].enters, other.cues[shared].enters)
+            // The first enters at 0 in both, but maybe from elsewhere in it.
+            && same_span(self.cues[shared].own, other.cues[shared].own)
+            && (shared == 0 || same_cue(&self.cues[shared - 1], &other.cues[shared - 1]))
         {
             shared += 1;
         }
@@ -328,12 +357,22 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         Op::Section { replace: Some(group), .. } => inverse_of_section(session, &after, *group, label),
         Op::Place { at, replace, .. } => inverse_of_place(session, &after, *at, *replace, label)?,
         Op::PlayNext { tracks, group: None } if tracks.len() == 1 && !session.queue.is_empty() => {
-            let id = tracks[0].id;
-            if session.queue.iter().any(|track| track.id == id) {
-                return None;
-            }
-            let at = after.queue.iter().position(|track| track.id == id)?;
-            Undo { label, ops: vec![Op::Remove { at }], expect: vec![(at, id)] }
+            let at = after.index + 1;
+            let id = after.queue.get(at)?.id;
+            // One that had played goes back among those played, its row and
+            // not its segment, so only when that is the one it joined; one
+            // taken from further on is put back there below.
+            let back = match session.queue[..session.index].iter().position(|track| track.id == id) {
+                Some(to) => {
+                    let back = Op::Move { from: at, to };
+                    if !same_groups(&applied(&after, std::slice::from_ref(&back))?, session) {
+                        return None;
+                    }
+                    back
+                }
+                None => Op::Remove { at },
+            };
+            Undo { label, ops: vec![back], expect: vec![(at, id)] }
         }
         Op::Remove { at } => inverse_of_remove(session, *at, label)?,
         Op::Fill { from, to, .. } => inverse_of_fill(session, &after, *from, *to, label)?,
@@ -365,6 +404,13 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         undo.ops.push(Op::Crate { track: track.clone() });
     }
     Some(undo)
+}
+
+/// Whether the two hold the same segments of the same tracks, in whatever
+/// order each lists its own: the queue says that.
+fn same_groups(a: &Session, b: &Session) -> bool {
+    let held = |session: &Session| -> HashMap<u64, HashSet<i64>> { session.groups.iter().map(|group| (group.id, group.tracks.iter().copied().collect())).collect() };
+    held(a) == held(b)
 }
 
 /// `session` with `ops` applied one after the other, each against the queue
@@ -737,6 +783,16 @@ mod tests {
         assert_eq!(new.agrees_with(&old), 220.0);
         assert_eq!(old.agrees_with(&old.clone()), f64::INFINITY);
 
+        // Written and read back, a time may be off by its last digit.
+        let mut read = new.clone();
+        for cue in &mut read.cues {
+            cue.enters *= 1.0 + f64::EPSILON;
+            cue.own = Some((cue.enters + f64::EPSILON, 1.0 + f64::EPSILON));
+        }
+        let mut written = old.clone();
+        written.cues.iter_mut().for_each(|cue| cue.own = Some((cue.enters, 1.0)));
+        assert_eq!(written.agrees_with(&read), 220.0);
+
         // Another way into 2 is another mix from where it comes in.
         let mut other = new.clone();
         other.ways[0] = way(2, 0.6);
@@ -929,6 +985,42 @@ mod tests {
         // A track not from the crate leaves it as it was.
         let undo = undo_of(&before, &Op::PlayNext { tracks: rows(&[7]), group: None }, "put next 7".into()).unwrap();
         assert!(!undo.ops.iter().any(|op| matches!(op, Op::Crate { .. })));
+    }
+
+    #[test]
+    fn undoing_a_queued_track_put_next_puts_it_back_where_it_was() {
+        // From further on, in another segment, with its pin and its pick.
+        let mut before = with_six_and_seven();
+        before.pins = vec![7];
+        before.picks = vec![Pick { from: 6, to: 7, way: None }];
+        let mut session = before.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[7]), group: None }, "put next 7");
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+        assert_eq!((&session.picks, &session.pins), (&before.picks, &before.pins));
+
+        // From among those played, of the segment playing.
+        let segment = |id, tracks: &[i64]| crate::session::Group { id, kind: GroupKind::Added, tracks: tracks.to_vec(), continued: false };
+        let before = Session { queue: rows(&[1, 2, 3, 4]), index: 2, groups: vec![segment(1, &[1, 2, 3, 4])], ..Session::default() };
+        let mut session = before.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[1]), group: None }, "put next 1");
+        assert_eq!((&session.queue, session.index), (&before.queue, 2));
+        assert!(same_groups(&session, &before));
+
+        // Of another segment, it would come back in the wrong one: not kept
+        // to undo.
+        for groups in [vec![segment(1, &[1, 2]), segment(2, &[3, 4])], vec![segment(1, &[1]), segment(2, &[2, 3, 4])]] {
+            let split = Session { groups, ..before.clone() };
+            assert_eq!(undo_of(&split, &Op::PlayNext { tracks: rows(&[1]), group: None }, "put next 1".into()), None);
+        }
+
+        // Not once it plays.
+        let op = Op::PlayNext { tracks: rows(&[1]), group: None };
+        let undo = undo_of(&session, &op, "put next 1".into()).unwrap();
+        apply(&mut session, Op::Edit { edit: Box::new(op), undo });
+        apply(&mut session, Op::Step { delta: 1 });
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.queue.iter().map(|track| track.id).collect::<Vec<_>>(), vec![2, 3, 1, 4]);
+        assert!(session.undone.as_deref().is_some_and(|said| said.starts_with("can't undo")));
     }
 
     #[test]

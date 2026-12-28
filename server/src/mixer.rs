@@ -305,7 +305,7 @@ mod tests {
 
     fn send(playback: &Playback, op: Op) {
         let queue_version = playback.snapshot().queue_version;
-        playback.command(&device(), Command { op, queue_version }).unwrap();
+        playback.command(&device(), Command { op, queue_version, stamp: None }).unwrap();
     }
 
     /// A render of `plan`, each track 200 seconds in, mixing out over the
@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(fake.renders.lock().unwrap().len(), 1);
 
         // A position report lays nothing out again.
-        send(&playback, Op::Report { index: 0, playing: true, position: 30.0 });
+        send(&playback, Op::Report { index: 0, playing: true, position: 30.0, trouble: None });
         settle().await;
         assert_eq!(fake.renders.lock().unwrap().len(), 1);
 

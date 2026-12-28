@@ -50,6 +50,7 @@ serde_json.workspace = true
 # Checks a downloaded release against the digest GitHub publishes for it.
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt", "macros", "sync", "time"] }
+unicode-normalization.workspace = true
 
 [dependencies.dioxus]
 version = "0.7"

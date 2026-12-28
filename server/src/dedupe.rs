@@ -265,7 +265,7 @@ pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32)
     .bind::<Text, _>(&into_s)
     .bind::<BigInt, _>(from)
     .execute(conn)?;
-    for table in ["features", "layout", "failures", "mix", "mix_peaks", "mix_failures", "mix_queue", "dedupe_seen"] {
+    for table in ["features", "layout", "failures", "mix", "mix_peaks", "mix_music", "mix_failures", "mix_queue", "dedupe_seen"] {
         text(&format!("DELETE FROM {table} WHERE track_id = ?")).bind::<BigInt, _>(from).execute(conn)?;
     }
     text("DELETE FROM tracks WHERE id = ?").bind::<BigInt, _>(from).execute(conn)?;

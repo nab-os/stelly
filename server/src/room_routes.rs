@@ -197,7 +197,7 @@ pub async fn take(State(state): State<AppState>, PlayAuth(device): PlayAuth, ori
         return Err(Failure::unprocessable("nothing is queued there"));
     }
     // Emptied first, which a set someone else runs refuses.
-    let clear = stelly_core::session::Command { queue_version: music.queue_version, op: Op::Clear };
+    let clear = stelly_core::session::Command { queue_version: music.queue_version, op: Op::Clear, stamp: None };
     room.command(&device, clear).map_err(refusal)?;
     own.bring(&device, music, Some(device.id), true).map_err(refusal)?;
     keep_going(&state, &own);
@@ -384,7 +384,7 @@ mod tests {
 
         // Lou's own music goes to the room, and asks before it replaces any.
         let tracks = |ids: &[i64]| ids.iter().map(|&id| RemoteTrack { id, ..Default::default() }).collect::<Vec<_>>();
-        let load = serde_json::to_value(Command { queue_version: 0, op: Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None } }).unwrap();
+        let load = serde_json::to_value(Command { queue_version: 0, op: Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None }, stamp: None }).unwrap();
         assert_eq!(server.ask("POST", "/api/session", p, HOME, load).await.0, StatusCode::OK);
         let bring = format!("/api/rooms/{id}/bring");
         assert_eq!(server.ask("POST", &bring, p, HOME, serde_json::json!({})).await.0, StatusCode::OK);

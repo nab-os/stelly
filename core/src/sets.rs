@@ -415,8 +415,43 @@ pub struct SetDoc {
     /// of an edit nor of what is saved.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub gone: Vec<i64>,
+    /// Where the music of its tracks starts and ends, those the server has
+    /// measured: what lies outside is left out at a cut, see `part`. The
+    /// server's own as `gone` is.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub music: Vec<Music>,
     pub opened_at: i64,
     pub created_at: i64,
+}
+
+/// Where a track's music starts and ends in it, in its own seconds: before
+/// and after, there is silence.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Music {
+    pub track: i64,
+    pub starts: f64,
+    pub ends: f64,
+    /// The server can't render it, so it plays whole, its silences too.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub whole: bool,
+}
+
+/// How much is left after the music at a cut, seconds, before the next track
+/// comes in; and before it, so that no attack is clipped.
+const BREATH: f64 = 0.3;
+const LEAD_IN: f64 = 0.05;
+/// Less silence than this is left as it is: not worth another render.
+const WORTH: f64 = 0.25;
+
+/// The part of a track of `seconds` heard when it comes in at a cut and goes
+/// out at one, by where its music `starts` and `ends`: from just before the
+/// one to a breath after the other. All of it when there is no silence to
+/// speak of.
+pub fn heard(seconds: f64, starts: f64, ends: f64) -> (f64, f64) {
+    let from = if starts > WORTH { starts - LEAD_IN } else { 0.0 };
+    let to = if seconds - ends > BREATH + WORTH { ends + BREATH } else { seconds };
+    (from, to)
 }
 
 /// One change to a set, applied to the document only: planning what the
@@ -892,7 +927,7 @@ pub fn rows_in_runs(doc: &SetDoc) -> Vec<(usize, MixPlan)> {
     let mut runs: Vec<(usize, MixPlan)> = Vec::new();
     for (row, track) in doc.tracks.iter().enumerate().filter(|(_, track)| !doc.gone.contains(&track.id)) {
         match (runs.last_mut(), way_into(doc, row)) {
-            (Some((_, run)), Some(way)) if !doc.seams.contains(&row) => {
+            (Some((_, run)), Some(way)) => {
                 run.tracks.push(track.id);
                 run.ways.push(way.clone());
             }
@@ -902,10 +937,78 @@ pub fn rows_in_runs(doc: &SetDoc) -> Vec<(usize, MixPlan)> {
     runs
 }
 
-/// The way into row `row` from the one before, when both play.
+/// Whether the run `run` of `doc` is rendered as a stream: a track alone is
+/// only when it has silences to leave out, else it plays as it is.
+pub fn is_rendered(doc: &SetDoc, run: &MixPlan) -> bool {
+    match run.tracks[..] {
+        [alone] => doc.row_of(alone).is_some_and(|row| part(doc, row) != (0.0, length(doc, row))),
+        _ => true,
+    }
+}
+
+/// How long the track of row `row` is, or `UNKNOWN_LENGTH`.
+fn length(doc: &SetDoc, row: usize) -> f64 {
+    let known = if doc.lengths.len() == doc.tracks.len() { doc.lengths[row] } else { None };
+    known.unwrap_or(UNKNOWN_LENGTH)
+}
+
+/// The part of row `row`'s track the set plays, in the track's own seconds:
+/// all of it but the silence before its music when it is cut into, and after
+/// it when it is cut out of. Never short of a way it is mixed by.
+fn part(doc: &SetDoc, row: usize) -> (f64, f64) {
+    let seconds = length(doc, row);
+    let id = doc.tracks[row].id;
+    let Some(music) = doc.music.iter().find(|music| music.track == id && !music.whole) else { return (0.0, seconds) };
+    let (from, to) = heard(seconds, music.starts, music.ends);
+    let (into, out) = (way_into(doc, row), way_into(doc, row + 1));
+    match (into, out) {
+        (None, None) => (from, to),
+        (None, Some(out)) => (from.min(out.out_at.0), seconds),
+        (Some(into), None) => (0.0, to.max(into.into_at.1)),
+        (Some(_), Some(_)) => (0.0, seconds),
+    }
+}
+
+/// The rows of `doc` that play and are cut into or out of, whose silences
+/// `part` leaves out: the first and the last of each run.
+pub fn at_cuts(doc: &SetDoc) -> Vec<usize> {
+    let mut rows: Vec<usize> = rows_in_runs(doc).iter().flat_map(|(first, run)| [*first, first + run.tracks.len() - 1]).collect();
+    rows.dedup();
+    rows
+}
+
+/// How long the last row plays past where it `starts`.
+pub fn last_plays_for(doc: &SetDoc) -> f64 {
+    let Some(row) = doc.tracks.len().checked_sub(1) else { return 0.0 };
+    let (from, to) = part(doc, row);
+    to - from
+}
+
+/// The silences of a second or more still heard at the set's cuts, each
+/// between the two tracks and in seconds: a track that can't be rendered
+/// plays with its own.
+pub fn silences(doc: &SetDoc) -> Vec<(i64, i64, f64)> {
+    let quiet = |row: usize, after: bool| {
+        let music = doc.music.iter().find(|music| music.track == doc.tracks[row].id)?;
+        let (from, to) = part(doc, row);
+        Some(if after { to - music.ends } else { music.starts - from })
+    };
+    let playing: Vec<usize> = (0..doc.tracks.len()).filter(|&row| !doc.gone.contains(&doc.tracks[row].id)).collect();
+    playing
+        .windows(2)
+        .filter(|pair| way_into(doc, pair[1]).is_none())
+        .filter_map(|pair| {
+            let seconds = quiet(pair[0], true).unwrap_or(0.0).max(0.0) + quiet(pair[1], false).unwrap_or(0.0).max(0.0);
+            (seconds > 1.0).then_some((doc.tracks[pair[0]].id, doc.tracks[pair[1]].id, seconds))
+        })
+        .collect()
+}
+
+/// The way into row `row` from the one before, when both play and no new run
+/// starts there.
 fn way_into(doc: &SetDoc, row: usize) -> Option<&MixWay> {
     let (before, track) = (doc.tracks.get(row.checked_sub(1)?)?, doc.tracks.get(row)?);
-    if doc.gone.contains(&before.id) || doc.gone.contains(&track.id) {
+    if doc.seams.contains(&row) || doc.gone.contains(&before.id) || doc.gone.contains(&track.id) {
         return None;
     }
     doc.plan.ways.iter().find(|way| way.to == track.id)
@@ -955,7 +1058,7 @@ pub fn starting(doc: &SetDoc, unix: i64) -> Starting {
 /// Each track's start in seconds from the slot's start, on the DJ view's
 /// clock (`MixSegment::spans`): a track mixed into starts where it takes
 /// over, the middle of the transition into it, and a cut starts at the end
-/// of the track before. The first is at 0, slot or none. The way's own
+/// of what is heard of the track before, see `part`. The first is at 0, slot or none. The way's own
 /// seconds place the transition: the track before is mixed out at
 /// `out_at`, and the way comes in at the new track's `into_at`, so the new
 /// track's own second 0 lies at `out_at.0 - into_at.0` from the old's. A
@@ -983,16 +1086,16 @@ pub fn plays_at(doc: &SetDoc) -> Vec<f64> {
         if doc.gone.contains(&doc.tracks[i].id) {
             continue;
         }
+        let (from, to) = part(doc, i);
+        if way_into(doc, i).is_none() {
+            zero = start - from;
+        }
         match way_into(doc, i + 1) {
             Some(way) => {
                 start = zero + (way.out_at.0 + way.out_at.1) / 2.0;
                 zero += way.out_at.0 - way.into_at.0;
             }
-            None => {
-                let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths[i] } else { None };
-                zero += length.unwrap_or(UNKNOWN_LENGTH);
-                start = zero;
-            }
+            None => start = zero + to,
         }
     }
     starts
@@ -1009,8 +1112,7 @@ pub fn open_notes(doc: &SetDoc) -> Vec<&Note> {
 /// last track's own length, or the unknown one.
 pub fn played_seconds(doc: &SetDoc) -> f64 {
     let Some(&start) = starts(doc).last() else { return 0.0 };
-    let length = if doc.lengths.len() == doc.tracks.len() { doc.lengths.last().copied().flatten() } else { None };
-    start + length.unwrap_or(UNKNOWN_LENGTH)
+    start + last_plays_for(doc)
 }
 
 /// Seconds past the slot's end the second-to-last track may start before
@@ -1596,6 +1698,45 @@ mod tests {
 
     fn runs(doc: &SetDoc) -> Vec<Vec<i64>> {
         render_runs(doc).into_iter().map(|run| run.tracks).collect()
+    }
+
+    /// At a cut the silences of the two tracks are left out, and the clock
+    /// says so: the set's times are those of the streams rendered.
+    #[test]
+    fn a_cut_leaves_the_silences_out() {
+        let music = |track, starts, ends| Music { track, starts, ends, whole: false };
+        let mut doc = five();
+        doc.plan.ways.remove(2);
+        let before = plays_at(&doc);
+        assert_eq!(runs(&doc), vec![vec![1, 2, 3], vec![4, 5]], "a cut into 4");
+        doc.music = vec![music(3, 2.0, 190.0), music(4, 3.05, 200.0), music(5, 0.1, 199.9)];
+        let after = plays_at(&doc);
+        assert_eq!(after[..3], before[..3], "3 is mixed into, so its own silent start is not cut");
+        assert!((after[3] - (before[3] - 9.7)).abs() < 1e-9, "a breath after 3 has ended: {}", after[3]);
+        assert!((after[4] - (before[4] - 9.7 - 3.0)).abs() < 1e-9, "and 4 without its silent start: {}", after[4]);
+        assert!((played_seconds(&doc) - after[4] - 200.0).abs() < 1e-9, "5 has next to none");
+        assert!(silences(&doc).is_empty());
+
+        // Never into a way: 3's last phrase is mixed into until 195.
+        doc.music = vec![music(3, 0.0, 190.0)];
+        doc.plan.ways[1].into_at = (180.0, 195.0);
+        assert_eq!(part(&doc, 2), (0.0, 195.0));
+    }
+
+    #[test]
+    fn a_track_alone_is_rendered_only_for_its_silences_and_a_silence_left_is_said() {
+        let mut doc = five();
+        doc.plan.ways.clear();
+        let alone = |doc: &SetDoc| render_runs(doc).iter().map(|run| is_rendered(doc, run)).collect::<Vec<_>>();
+        assert_eq!(alone(&doc), [false; 5]);
+        doc.music = vec![Music { track: 2, starts: 0.0, ends: 196.0, whole: false }, Music { track: 3, starts: 1.5, ends: 200.0, whole: true }];
+        assert_eq!(alone(&doc), [false, true, false, false, false]);
+        let left = |doc: &SetDoc| silences(doc).into_iter().map(|(from, to, seconds)| (from, to, (seconds * 10.0).round())).collect::<Vec<_>>();
+        assert_eq!(left(&doc), vec![(2, 3, 18.0)], "3 can't be rendered");
+        doc.music[0].whole = true;
+        assert_eq!(left(&doc), vec![(2, 3, 55.0)]);
+        // An older app reads the set without them.
+        assert!(!serde_json::to_string(&five()).unwrap().contains("music"));
     }
 
     #[test]

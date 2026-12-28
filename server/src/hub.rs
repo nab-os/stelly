@@ -16,7 +16,7 @@ use crate::likes;
 use crate::{crawl, db};
 use anyhow::{Context, Result};
 use diesel::{ExpressionMethods, QueryDsl, RunQueryDsl};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -247,6 +247,47 @@ impl Hub {
             return Ok(None);
         }
         Ok(Some(self.peaks.make(id, self.provider())))
+    }
+
+    /// Where the music of the first and last of `tracks` starts and ends,
+    /// known so far: what a render of them leaves out at its two ends.
+    pub async fn music_at_ends(&self, mix: &stelly_mix::mix::Mix, tracks: &[i64]) -> Result<HashMap<i64, (f64, f64)>> {
+        let ends: Vec<(i64, f64)> = tracks.first().into_iter().chain(tracks.last()).filter_map(|&id| Some((id, mix.track(id)?.analysis.seconds))).collect();
+        self.db
+            .read(move |conn| {
+                let mut known = HashMap::new();
+                for (id, seconds) in ends {
+                    known.extend(crate::peaks::music(conn, id, seconds)?.map(|music| (id, music)));
+                }
+                Ok(known)
+            })
+            .await
+    }
+
+    /// From where to where track `id` is played between two cuts, when that
+    /// is less than all of it and known.
+    pub async fn heard(&self, id: i64) -> Result<Option<(f64, f64)>> {
+        // Not waited for: the music plays all the same.
+        if self.mix.not_ready().is_some() {
+            return Ok(None);
+        }
+        let mix = self.mix.mix().await?;
+        let Some(seconds) = mix.track(id).map(|track| track.analysis.seconds) else { return Ok(None) };
+        let music = self.music_at_ends(&mix, &[id]).await?;
+        Ok(music.get(&id).map(|&(starts, ends)| stelly_core::sets::heard(seconds, starts, ends)).filter(|heard| *heard != (0.0, seconds)))
+    }
+
+    /// The tracks at `doc`'s cuts still to be measured, see
+    /// `peaks::to_measure`, those that could not be lately left out.
+    pub async fn unmeasured_cuts(&self, doc: &stelly_core::sets::SetDoc) -> Result<Vec<i64>> {
+        let doc = doc.clone();
+        let mut wanted = self.db.read(move |conn| crate::peaks::to_measure(conn, &doc)).await?;
+        wanted.retain(|&id| !self.peaks.failed_lately(id));
+        Ok(wanted)
+    }
+
+    pub async fn measure_music(&self, tracks: &[i64]) {
+        self.peaks.measure(tracks, &self.provider().bulk()).await
     }
 
     pub fn space(&self) -> &Arc<SpaceService> {

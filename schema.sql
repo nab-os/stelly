@@ -154,6 +154,16 @@ CREATE TABLE IF NOT EXISTS mix_peaks (
     made_at   TEXT NOT NULL
 );
 
+-- Where a track's music starts and ends, in its own seconds: what lies
+-- outside is silence, left out where a set cuts. Measured as a track is
+-- analysed for mixing, or when a set first cuts into or out of it. See
+-- server/src/peaks.rs.
+CREATE TABLE IF NOT EXISTS mix_music (
+    track_id  INTEGER PRIMARY KEY,
+    starts    REAL NOT NULL,
+    ends      REAL NOT NULL
+);
+
 -- Tracks the mix analysis failed on, apart from `failures`, which stops
 -- `analyse` retrying: a track can fail one and not the other.
 CREATE TABLE IF NOT EXISTS mix_failures (

@@ -30,10 +30,18 @@
   // somewhere in it with a `mark`, which every time report after carries:
   // a report sent before the element got there is then told apart from one
   // sent after, and not read as the stream being somewhere it no longer is.
+  //
+  // Each load has its `ticket`, which what is said of it carries: the word
+  // of one given up on meanwhile is not about the one after it. None while
+  // the element holds nothing, of which nothing is said.
   let swaps = 0;
   let marked = 0;
-  // Whether `element` can seek to its second `at` now.
+  let ticketed = null;
+  // Whether `element` can seek to its second `at` now. Not asked before the
+  // file has answered: WebKitGTK looks for its length to tell, finds none, and
+  // keeps to that for good, a file 0 seconds long that can't be sought in.
   function covers(element, at) {
+    if (element.readyState === 0) return false;
     const seekable = element.seekable;
     for (let i = 0; i < seekable.length; i++) {
       if (seekable.start(i) <= at && at <= seekable.end(i)) return true;
@@ -41,65 +49,94 @@
     return false;
   }
   // Seek `element` to `there()` once it can, asking again every tenth of a
-  // second for up to five, then `then()`; nothing while `still()` is false.
-  // WebKitGTK knows a stream's length, and so where it can seek, a moment
-  // after its metadata, and a seek before then lands on 0.
+  // second, then `then()`; nothing while `still()` is false. WebKitGTK knows
+  // a stream's length, and so where it can seek, a moment after its metadata,
+  // and a seek before then lands on 0: the start of the song, or another one
+  // of the mix. So it waits for as long as it takes, `late()` called after
+  // five seconds.
   // Seconds into a stream below which a start plays from its top instead
   // of seeking there.
   const NEAR_THE_TOP = 2;
-  function seekSoon(element, there, still, then) {
+  function seekSoon(element, there, still, then, late) {
     const until = performance.now() + 5000;
     const settle = () => {
       if (!still()) return;
-      let at = there();
-      if (!covers(element, at) && performance.now() < until) {
+      const at = there();
+      if (!covers(element, at)) {
+        if (late && performance.now() >= until) late();
         setTimeout(settle, 100);
         return;
       }
-      if (Number.isFinite(element.duration) && element.duration > 0) at = Math.min(at, element.duration);
       element.currentTime = at;
+      lastAt = Infinity;
       if (then) then();
     };
     settle();
   }
-  window.stellyPlayUrl = (url, start, autoplay, mark) => {
+  //
+  // A track cut into and out of starts at `from` and ends at `until`, with
+  // its music rather than its silences; neither for one played whole.
+  let endsAt = null;
+  window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until) => {
+    endsAt = until || null;
     if (mark !== undefined) marked = mark;
+    ticketed = ticket;
     dropHanding();
     dropPending();
     const swap = ++swaps;
+    looks = 0;
+    lastAt = Infinity;
     const asked = performance.now();
     audio.src = url;
     // A start a moment in is the session's clock running while the URL was
     // signed, not a place to seek to: played from the top at once. Waiting
     // to seek there held every first play up by seekSoon's five seconds.
-    const fromTop = !(start >= NEAR_THE_TOP);
+    const top = from || 0;
+    const fromTop = !(start >= top + NEAR_THE_TOP);
     // Set even when it is 0: a previous track's position survives a src swap
     // in some webviews.
     audio.currentTime = fromTop ? 0 : start;
-    const loaded = () => dioxus.send({ type: "loaded" });
+    const loaded = () => dioxus.send({ type: "loaded", ticket });
     if (fromTop) {
       if (autoplay) audio.play().then(loaded, loaded);
       else setTimeout(loaded, 0);
+      // On to its music as soon as it can be, if that is not there by then.
+      if (top > 0) seekSoon(audio, () => top, () => swap === swaps && audio.currentTime < top);
       return;
     }
     // Somewhere into the stream: there once the element can seek there,
     // which WebKitGTK says only a little after the metadata and with no
     // event of its own, every position set before then landing on 0.
     if (!autoplay) setTimeout(loaded, 0);
-    const there = () => (autoplay ? start + (performance.now() - asked) / 1000 : start);
+    // Never past the end of a track, which ends there.
+    const last = () => (mark === undefined && audio.duration > 0 ? audio.duration : Infinity);
+    const there = () => Math.min(last(), autoplay ? start + (performance.now() - asked) / 1000 : start);
     seekSoon(audio, there, () => swap === swaps, () => {
       if (autoplay) audio.play().then(loaded, loaded);
     });
   };
-  window.stellyResume = () => audio.play().catch(() => {});
-  window.stellyPause = () => audio.pause();
-  window.stellyStop = () => {
+  // Another track is on its way, or can't come: what the element holds is no
+  // longer what is on the screen, and goes quiet, at once or when nothing has
+  // taken its place shortly.
+  const LEAVING = 1000;
+  window.stellyHush = () => {
     dropHanding();
     dropPending();
+    swaps++;
+    ticketed = null;
+    endsAt = null;
     audio.pause();
     audio.removeAttribute("src");
     audio.load();
   };
+  window.stellyLeave = () => {
+    const swap = swaps;
+    setTimeout(() => {
+      if (swap === swaps) window.stellyHush();
+    }, LEAVING);
+  };
+  window.stellyResume = () => audio.play().catch(() => {});
+  window.stellyPause = () => audio.pause();
   window.stellySeekTo = (seconds, mark) => {
     if (mark !== undefined) marked = mark;
     // A hand-over was timed against where the element was: Rust sends the
@@ -109,6 +146,7 @@
       dioxus.send({ type: "handover-failed" });
     }
     audio.currentTime = Math.max(0, seconds);
+    lastAt = Infinity;
   };
 
   // A mix edited while it plays is another render, whose stream sounds the
@@ -134,6 +172,8 @@
   // `offset + t * rate`, which `until` and the takeover go by, and once the
   // stream has taken over Rust is told, with the `mark` its reports carry.
   window.stellyHandOver = (url, until, offset, rate, mark) => {
+    // The same file already.
+    if (audio.src === url) return;
     dropHanding();
     const o = offset || 0;
     const r = rate || 1;
@@ -201,6 +241,7 @@
         old.load();
         audio = next;
         wire(audio);
+        endsAt = null;
         if (mark !== undefined) {
           marked = mark;
           dioxus.send({ type: "handed", mark });
@@ -227,14 +268,15 @@
     }
     pending = null;
   }
-  window.stellyQueueNext = (url, start, mark) => {
+  window.stellyQueueNext = (url, start, mark, until) => {
     dropPending();
-    if (url) pending = { url, start: start || 0, mark, next: null };
+    if (url) pending = { url, start: start || 0, mark, until: until || null, next: null };
     preload();
   };
   function preload() {
     if (!pending || pending.next) return;
-    const left = Number.isFinite(audio.duration) ? audio.duration - audio.currentTime : Infinity;
+    const end = Math.min(Number.isFinite(audio.duration) ? audio.duration : Infinity, endsAt ?? Infinity);
+    const left = end - audio.currentTime;
     if (left > PRELOAD) return;
     const next = document.createElement("audio");
     next.preload = "auto";
@@ -250,7 +292,8 @@
     next.currentTime = pending.start;
     if (pending.start > 0) {
       const start = pending.start;
-      seekSoon(next, () => start, () => pending && pending.next === next);
+      // Late, it is left for Rust to load.
+      seekSoon(next, () => start, () => pending && pending.next === next, null, dropPending);
     }
   }
   // The element has ended: the second one takes over if it has something
@@ -261,12 +304,14 @@
       dropPending();
       return false;
     }
-    const { next, mark } = pending;
+    const { next, mark, until } = pending;
     pending = null;
+    endsAt = until;
     next.volume = audio.volume;
     next.muted = audio.muted;
     const old = audio;
     unwire(old);
+    old.pause();
     old.removeAttribute("src");
     old.load();
     audio = next;
@@ -303,8 +348,15 @@
   if ("mediaSession" in navigator) {
     // Play/pause stay local, the audio element's own events below already
     // tell Rust when they fire, the same as a click on the transport bar.
-    navigator.mediaSession.setActionHandler("play", () => audio.play().catch(() => {}));
-    navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+    // With nothing in it to play or to pause, the wish to is passed on.
+    navigator.mediaSession.setActionHandler("play", () => {
+      if (ticketed === null) dioxus.send({ type: "transport", action: "play" });
+      else audio.play().catch(() => {});
+    });
+    navigator.mediaSession.setActionHandler("pause", () => {
+      if (audio.paused) dioxus.send({ type: "transport", action: "pause" });
+      else audio.pause();
+    });
     // Previous/next change *which track*, which only Rust knows how to pick
     // (the queue, not this element), so these cross back over the channel
     // rather than touching `audio` directly.
@@ -327,37 +379,53 @@
   // hand-over has left goes quiet before it is paused, so its pause is
   // nobody's.
   let lastSent = 0;
+  // Where it was then, none since it was sent elsewhere.
+  let lastAt = Infinity;
   const events = {
     volumechange: volume,
     ended: () => {
-      if (!goOn()) dioxus.send({ type: "ended" });
+      endsAt = null;
+      if (!goOn()) dioxus.send({ type: "ended", ticket: ticketed });
     },
     // Out of what it has fetched: in a mix, maybe waiting on the render.
     waiting: () => dioxus.send({ type: "waiting" }),
     play: () => {
+      looks = 0;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
-      dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0 });
+      dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0, ticket: ticketed });
     },
+    // At its end it pauses too, which is nobody's wish.
     pause: () => {
+      if (audio.ended) return;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
-      dioxus.send({ type: "playing", playing: false, position: audio.currentTime || 0 });
+      dioxus.send({ type: "playing", playing: false, position: audio.currentTime || 0, ticket: ticketed });
     },
     // Signed URLs expire, so a late click on a stale queue entry lands here
     // rather than on the Qobuz error path.
-    error: () => dioxus.send({ type: "failed" }),
+    error: () => dioxus.send({ type: "failed", ticket: ticketed }),
     // timeupdate fires about four times a second; twice is plenty for a
     // progress bar and leaves room on the channel for the map's selection
     // messages.
     timeupdate: () => {
       preload();
+      if (endsAt !== null && audio.currentTime >= endsAt) {
+        events.ended();
+        return;
+      }
       const now = performance.now();
-      if (now - lastSent < 500) return;
+      const passed = (now - lastSent) / 1000;
+      if (passed < 0.5) return;
       lastSent = now;
+      // On from where it was, by no more than the time that passed: sound
+      // comes out. In the background that may be many seconds.
+      const moved = audio.currentTime - lastAt;
+      lastAt = audio.currentTime;
       dioxus.send({
         type: "time",
         position: audio.currentTime || 0,
         duration: Number.isFinite(audio.duration) ? audio.duration : 0,
         mark: marked,
+        moves: moved > 0 && moved < passed + 1,
       });
     },
   };
@@ -366,13 +434,35 @@
   if (window.stellyTimings) {
     events.playing = () => dioxus.send({ type: "heard" });
   }
+  // Of an element that holds nothing, only the volume means something.
+  const ofWhatPlays = ([name, listener]) => [name, name === "volumechange" ? listener : () => ticketed !== null && listener()];
+  const heard = Object.fromEntries(Object.entries(events).map(ofWhatPlays));
   function wire(element) {
-    for (const [name, listener] of Object.entries(events)) element.addEventListener(name, listener);
+    for (const [name, listener] of Object.entries(heard)) element.addEventListener(name, listener);
   }
   function unwire(element) {
-    for (const [name, listener] of Object.entries(events)) element.removeEventListener(name, listener);
+    for (const [name, listener] of Object.entries(heard)) element.removeEventListener(name, listener);
   }
   wire(audio);
+
+  // Whether sound comes out: its time stands still when the element has run
+  // out of what it had, or waits to start, and nothing else tells. Said from
+  // `QUIET` looks on, a second apart, for as long as it lasts, paused or not:
+  // whether it should play is the session's to know. With it whether more of
+  // the file still `comes`, which a slow line needs time for.
+  const QUIET = 3;
+  let looks = 0;
+  let last = 0;
+  let dry = 0;
+  let had = 0;
+  setInterval(() => {
+    looks = audio.currentTime === last ? looks + 1 : 0;
+    last = audio.currentTime;
+    const has = audio.readyState && audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0;
+    dry = has === had ? dry + 1 : 0;
+    had = has;
+    if (ticketed !== null && looks >= QUIET) dioxus.send({ type: "silent", ticket: ticketed, src: audio.src, comes: dry < QUIET });
+  }, 1000);
 
   // Keep the channel open so Rust keeps receiving transport events.
   while (true) {

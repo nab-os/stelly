@@ -5,8 +5,8 @@
 //! curve's handles; and the clock under it all. A set with a slot counts
 //! from its start time; one without, a former saved mix, from 0:00.
 
-use stelly_core::mixing::{level, level_why, CutWhy, Level, UNKNOWN_LENGTH};
-use stelly_core::sets::{Curve, SetDoc, Shape};
+use stelly_core::mixing::{level, level_why, CutWhy, Level};
+use stelly_core::sets::{last_plays_for, silences, Curve, SetDoc, Shape};
 
 /// Where the blocks stand, the night's floor.
 pub const PLOT_H: f32 = 200.0;
@@ -228,11 +228,7 @@ pub fn layout(
     width: f32,
 ) -> Layout {
     let count = doc.tracks.len().min(starts.len());
-    let length = |i: usize| match doc.lengths.get(i) {
-        Some(Some(seconds)) if doc.lengths.len() == doc.tracks.len() => *seconds,
-        _ => UNKNOWN_LENGTH,
-    };
-    let end_of = |i: usize| starts.get(i + 1).copied().unwrap_or_else(|| starts[i] + length(i));
+    let end_of = |i: usize| starts.get(i + 1).copied().unwrap_or_else(|| starts[i] + last_plays_for(doc));
     let played = if count == 0 { 0.0 } else { end_of(count - 1) };
     let slot_seconds = doc.slot.as_ref().map(|slot| f64::from(slot.length()) * 60.0);
     // The night is the slot, or the set's own length without one; a set
@@ -263,6 +259,7 @@ pub fn layout(
         })
         .collect();
 
+    let silences = silences(doc);
     let bars = (1..count)
         .map(|i| {
             let (from, to) = (doc.tracks[i - 1].id, doc.tracks[i].id);
@@ -274,7 +271,10 @@ pub fn layout(
                 to,
                 x: (x(starts[i]) - BAR_W / 2.0).max(0.0),
                 level: level(way, cut),
-                why: level_why(way, cut),
+                why: match silences.iter().find(|silence| (silence.0, silence.1) == (from, to)) {
+                    Some((_, _, seconds)) => Some(format!("not mixed, {}", silence_words(*seconds))),
+                    None => level_why(way, cut),
+                },
                 seam: doc.seams.contains(&i),
                 fine: doc.is_fine(from, to),
             }
@@ -296,6 +296,11 @@ pub fn layout(
         curve,
         ticks: ticks(doc.slot.as_ref().map(|slot| u32::from(slot.start)), night, per_second),
     }
+}
+
+/// A silence left at a cut, in words: "3 s of silence here".
+pub fn silence_words(seconds: f64) -> String {
+    format!("{seconds:.0} s of silence here")
 }
 
 /// A curve's handles and its line as an SVG path, over a slot of

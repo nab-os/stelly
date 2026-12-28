@@ -56,6 +56,20 @@ impl Kept {
     pub fn bytes(&self) -> u64 {
         self.files.iter().map(|(_, bytes)| bytes).sum()
     }
+
+    /// How many of the set's tracks it holds, of those that play. All of
+    /// them, but in a copy an older app made while the set was on, which
+    /// left out what the clock had passed.
+    pub fn holds(&self) -> (usize, usize) {
+        let held: HashSet<i64> = self.pieces.iter().flat_map(|piece| &piece.tracks).map(|track| track.id).collect();
+        let playing = self.doc.tracks.iter().filter(|row| !self.doc.gone.contains(&row.id));
+        playing.fold((0, 0), |(there, all), row| (there + usize::from(held.contains(&row.id)), all + 1))
+    }
+
+    pub fn is_whole(&self) -> bool {
+        let (there, all) = self.holds();
+        there == all
+    }
 }
 
 /// What is kept, read from the disk the first time, for one pairing.
@@ -77,7 +91,7 @@ fn kept() -> MutexGuard<'static, Held> {
     held
 }
 
-/// Every set kept, whole ones only.
+/// Every set kept, those with all their files only.
 pub fn all() -> Vec<Kept> {
     kept().as_ref().map(|(_, sets)| sets.values().cloned().collect()).unwrap_or_default()
 }
@@ -130,7 +144,7 @@ fn needs(pieces: &[SetPiece]) -> Vec<What> {
 /// disk lacks is fetched, `progress` told how much of it there is, 0..1. The
 /// copy counts only once all of it is there; what was fetched before a
 /// failure is taken up where it stopped the next time.
-pub async fn keep(doc: SetDoc, playing: Playing, pieces: Vec<SetPiece>, progress: impl Fn(f32)) -> Result<()> {
+pub async fn keep(playing: Playing, doc: SetDoc, pieces: Vec<SetPiece>, progress: impl Fn(f32)) -> Result<()> {
     let folder = folder();
     std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
     let needs = needs(&pieces);
@@ -214,9 +228,57 @@ async fn fetch(url: &str, target: &Path, resumes: bool, share: impl Fn(f32)) -> 
     }
 }
 
-/// The render of `key` as if the server said it, when a set kept has it: done,
-/// and playing with no server at all.
+/// What is held of the queue playing for the next hour or so, so that it
+/// goes on with the server gone: each file by its name, with its size and
+/// its render when it is one. Beside the copies, but nobody asked for it:
+/// let go of as it is played.
+static AHEAD: Mutex<BTreeMap<String, (u64, Option<MixRender>)>> = Mutex::new(BTreeMap::new());
+
+fn ahead() -> MutexGuard<'static, BTreeMap<String, (u64, Option<MixRender>)>> {
+    AHEAD.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+/// What a file held ahead is called: not as a copy's, which go when no set
+/// kept needs them.
+fn ahead_file(what: &What) -> String {
+    format!("ahead-{}", what.file())
+}
+
+/// Bytes held ahead.
+pub fn ahead_bytes() -> u64 {
+    ahead().values().map(|(bytes, _)| bytes).sum()
+}
+
+/// Hold `what`, from `url`: a render, with what the server says of it, done,
+/// or a track.
+pub async fn hold(what: &What, url: &str, render: Option<MixRender>) -> Result<()> {
+    let folder = folder();
+    std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
+    let name = ahead_file(what);
+    let bytes = fetch(url, &folder.join(&name), render.is_some(), |_| {}).await?;
+    ahead().insert(name, (bytes, render));
+    Ok(())
+}
+
+/// Let go of all that is held ahead but `wanted`, and of what an earlier run
+/// of the app left.
+pub fn hold_only(wanted: &[What]) {
+    let wanted: HashSet<String> = wanted.iter().map(ahead_file).collect();
+    ahead().retain(|name, _| wanted.contains(name));
+    for entry in std::fs::read_dir(folder()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("ahead-") && !wanted.contains(name.trim_end_matches(".part")) {
+            let _ = std::fs::remove_file(entry.path());
+        }
+    }
+}
+
+/// The render of `key` as if the server said it, when it is on this device:
+/// done, and playing with no server at all.
 pub fn render(key: &str) -> Option<MixRender> {
+    if let Some((_, render)) = ahead().get(&ahead_file(&What::Mix(key.to_string()))) {
+        return render.clone();
+    }
     let held = kept();
     let (_, sets) = held.as_ref()?;
     let mix = sets.values().flat_map(|set| &set.pieces).find_map(|piece| match &piece.kind {
@@ -234,20 +296,30 @@ pub fn render(key: &str) -> Option<MixRender> {
     })
 }
 
-/// Where the player reads `what` from this device, when it is kept.
+/// Where the player reads `what` from this device, when it is kept or held.
 pub fn url(what: &What) -> Option<String> {
-    let path = {
+    let is_ahead = ahead().contains_key(&ahead_file(what));
+    let (path, name) = {
         let held = kept();
         let (folder, sets) = held.as_ref()?;
-        if !sets.values().any(|set| set.files.iter().any(|(kept, _)| kept == what)) {
+        let name = if sets.values().any(|set| set.files.iter().any(|(kept, _)| kept == what)) {
+            what.file()
+        } else if is_ahead {
+            ahead_file(what)
+        } else {
             return None;
-        }
-        folder.join(what.file())
+        };
+        (folder.join(&name), name)
     };
     // Gone behind the app's back: from the server, as with no copy.
     path.exists().then_some(())?;
     let (port, secret) = listener()?;
-    Some(format!("http://127.0.0.1:{port}/{secret}/{}", what.file()))
+    Some(format!("http://127.0.0.1:{port}/{secret}/{name}"))
+}
+
+/// Whether `url` is one of `url`'s, read from this device.
+pub fn is_here(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") && listener().is_some_and(|(_, secret)| url.contains(&secret))
 }
 
 /// The listener's port and the first part of every path it answers, started
@@ -392,6 +464,18 @@ mod tests {
             assert!(ask(&format!("GET {path} HTTP/1.1\r\n\r\n")).starts_with("HTTP/1.1 404"), "{path}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_missing_what_the_clock_had_passed_is_not_whole() {
+        use stelly_core::sets::SetTrack;
+        let piece = |ids: &[i64]| SetPiece { tracks: ids.iter().map(|&id| RemoteTrack { id, ..RemoteTrack::default() }).collect(), kind: None };
+        let doc = SetDoc { tracks: (1..=5).map(|id| SetTrack { id, ..SetTrack::default() }).collect(), gone: vec![2], ..SetDoc::default() };
+        let kept = |pieces: &[&[i64]]| Kept { doc: doc.clone(), playing: Playing::of(&doc), pieces: pieces.iter().map(|ids| piece(ids)).collect(), files: Vec::new() };
+        assert!(kept(&[&[1], &[3, 4, 5]]).is_whole(), "a track gone is missed by nobody");
+        let part = kept(&[&[3, 4, 5]]);
+        assert!(!part.is_whole());
+        assert_eq!(part.holds(), (3, 4));
     }
 
     #[test]

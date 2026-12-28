@@ -63,6 +63,7 @@ pub fn App() -> Element {
     rsx! {
         style { {include_str!("../assets/fonts.css")} }
         style { {include_str!("../assets/style.css")} }
+        style { {include_str!("../assets/trouble.css")} }
         // The desktop window has no system title bar, so its own sits above
         // whichever screen is showing, the setup one included.
         div { class: "frame",
@@ -348,40 +349,7 @@ fn Shell() -> Element {
     let selection = use_context_provider(|| Selection(Signal::new(None)));
     let mut selected = selection.0;
 
-    let player = use_context_provider(|| Player {
-        queue: Signal::new(Vec::new()),
-        groups: Signal::new(Vec::new()),
-        endless: Signal::new(false),
-        mixed: Signal::new(false),
-        cut: Signal::new(Default::default()),
-        auto: Signal::new(false),
-        steer: Signal::new(None),
-        set: Signal::new(None),
-        mixing: Signal::new(Vec::new()),
-        cuts: Signal::new(Vec::new()),
-        picks: Signal::new(Vec::new()),
-        pins: Signal::new(Vec::new()),
-        crate_tracks: Signal::new(Vec::new()),
-        plan_until: Signal::new(None),
-        cut_why: Signal::new(Vec::new()),
-        unfit: Signal::new(Vec::new()),
-        laid: Signal::new((0, 0)),
-        undo: Signal::new(None),
-        undone: Signal::new(None),
-        index: Signal::new(0),
-        playing: Signal::new(false),
-        position: Signal::new((0.0, 0.0)),
-        quality: Signal::new(crate::ui::prefs::Prefs::load().quality()),
-        status: Signal::new(None),
-        volume: Signal::new(None),
-        queue_open: Signal::new(false),
-        devices: Signal::new(Vec::new()),
-        output: Signal::new(None),
-        me: Signal::new(None),
-        room: Signal::new(None),
-        may: Signal::new(crate::session::May::All),
-        render: Signal::new(None),
-    });
+    let player = use_context_provider(Player::new);
 
     let library = use_context_provider(Library::new);
     use_context_provider(Tour::new);
@@ -711,6 +679,7 @@ fn Shell() -> Element {
 
     use_effect(|| {
         document::eval(include_str!("../assets/keys.js"));
+        document::eval(include_str!("../assets/typing.js"));
     });
 
     // Long press opens the row menu on a touch screen, where there is no

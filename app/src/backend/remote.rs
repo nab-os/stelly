@@ -40,6 +40,23 @@ pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
 
+/// The server read who asks and what for, and will not have it: too much at
+/// once, or not theirs to do. The same again gets the same answer.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+pub fn is_refused(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Refused>().is_some()
+}
+
 /// A 422: the request was understood and asked for something that cannot be
 /// done, or axum could not read it. Reads as any other refusal, and is kept
 /// apart, with the handler's code for it if it gave one, so that a caller
@@ -103,6 +120,19 @@ impl std::fmt::Display for NoRoute {
 }
 
 impl std::error::Error for NoRoute {}
+
+/// What stands in front of the server answered that nothing is behind it: as
+/// far away as one that does not answer.
+#[derive(Debug)]
+struct NoServer(String);
+
+impl std::fmt::Display for NoServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoServer {}
 
 /// How the server took a session command.
 pub enum Sent {
@@ -178,9 +208,10 @@ impl Remote {
         }
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let (message, code) = serde_json::from_str::<ApiError>(&body)
-            .map(|e| (e.message, e.code))
-            .unwrap_or((body, None));
+        let said = serde_json::from_str::<ApiError>(&body);
+        // The server's own words come in its own shape.
+        let ours = said.is_ok();
+        let (message, code) = said.map(|e| (e.message, e.code)).unwrap_or((body, None));
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorised(format!(
@@ -189,7 +220,13 @@ impl Remote {
             .into());
         }
         if status == reqwest::StatusCode::FORBIDDEN {
-            anyhow::bail!("this device is not paired for that ({status}): {message}");
+            return Err(Refused(format!("this device is not paired for that ({status}): {message}")).into());
+        }
+        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Err(Refused("That is too much for the server at once: try a shorter list".into()).into());
+        }
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            return Err(Refused(format!("server returned {status}: {message}")).into());
         }
         // A handler's own "not found" carries an `ApiError` body; an empty
         // 404 is axum finding no route at all, a server built before the
@@ -208,6 +245,10 @@ impl Remote {
         }
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             return Err(Unprocessable { message: format!("server returned {status}: {message}"), code }.into());
+        }
+        let gone = [reqwest::StatusCode::BAD_GATEWAY, reqwest::StatusCode::SERVICE_UNAVAILABLE, reqwest::StatusCode::GATEWAY_TIMEOUT];
+        if gone.contains(&status) && !ours {
+            return Err(NoServer(format!("server returned {status}: {message}")).into());
         }
         anyhow::bail!("server returned {status}: {message}")
     }
@@ -354,14 +395,22 @@ impl Remote {
     // -------------------------------------------------------------- playback
 
     pub async fn file_url(&self, track_id: i64, quality: Quality) -> Result<String> {
+        Ok(self.file(track_id, quality).await?.0)
+    }
+
+    /// `file_url`, with from where to where in it the track is played
+    /// between two cuts, when the server says it leaves silences out.
+    pub async fn file(&self, track_id: i64, quality: Quality) -> Result<(String, Option<(f64, f64)>)> {
         #[derive(serde::Deserialize)]
         struct Url {
             url: String,
+            #[serde(default)]
+            heard: Option<(f64, f64)>,
         }
         let found: Url = self
             .get(&format!("/api/tracks/{track_id}/url?quality={}", quality.as_str()))
             .await?;
-        Ok(found.url)
+        Ok((found.url, found.heard))
     }
 
     // --------------------------------------------------------------- session
@@ -664,8 +713,10 @@ impl Remote {
         Ok(())
     }
 
+    /// Asked every few seconds, and what says that the server is gone: not
+    /// waited for as long as the rest.
     pub async fn pipeline_status(&self) -> Result<PipelineStatus> {
-        self.get("/api/pipeline").await
+        self.get_within("/api/pipeline", SESSION_TIMEOUT).await
     }
 
     /// The locally mirrored log, filled while it is followed.
@@ -1033,11 +1084,22 @@ impl Remote {
     /// listener is at, keeps the render going ahead of it. `None` when the
     /// server has no such render, having thrown it away: ask for it again.
     pub async fn mix_render_status(&self, key: &str, at: Option<f64>) -> Result<Option<MixRender>> {
-        let path = match at {
+        self.render_status(&match at {
             Some(at) => format!("/api/mix/render/{key}?at={:.1}", at.max(0.0)),
             None => format!("/api/mix/render/{key}"),
-        };
-        match self.get(&path).await {
+        })
+        .await
+    }
+
+    /// `mix_render_status`, the render asked to go on to its end wherever
+    /// the listener is, to be kept on this device. An older server renders
+    /// on only as the listener does.
+    pub async fn mix_render_whole(&self, key: &str) -> Result<Option<MixRender>> {
+        self.render_status(&format!("/api/mix/render/{key}?whole=true")).await
+    }
+
+    async fn render_status(&self, path: &str) -> Result<Option<MixRender>> {
+        match self.get(path).await {
             Ok(render) => Ok(Some(render)),
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
             Err(err) => Err(err),
@@ -1124,15 +1186,16 @@ impl Remote {
 
     /// The audio at `url`, from byte `from` on, handed to `piece` as it
     /// comes with the size of the whole; that size. A render's stream or a
-    /// provider's file: the address is all either wants. No overall timeout:
-    /// it is hours of music.
+    /// provider's file: the address is all either wants. No overall timeout, it
+    /// is hours of music, but none of it for `AUDIO_TIMEOUT` is an error.
     pub async fn download(&self, url: &str, from: u64, mut piece: impl FnMut(&[u8], u64) -> Result<()>) -> Result<u64> {
         let mut request = self.http.get(url);
         if from > 0 {
             request = request.header("Range", format!("bytes={from}-"));
         }
         // Not said where: the address carries its own secret.
-        let response = request.send().await.map_err(|err| err.without_url()).context("fetching the audio")?;
+        let late = "nothing more of the audio comes";
+        let response = tokio::time::timeout(AUDIO_TIMEOUT, request.send()).await.context(late)?.map_err(|err| err.without_url()).context("fetching the audio")?;
         // Nothing past where it is: it was whole already.
         if response.status().as_u16() == 416 {
             return Ok(from);
@@ -1141,10 +1204,18 @@ impl Remote {
         anyhow::ensure!(from == 0 || response.status().as_u16() == 206, "the audio can't be gone on with");
         let total = from + response.content_length().context("the audio's size is not known")?;
         let mut body = response.bytes_stream();
-        while let Some(bytes) = body.next().await {
+        while let Some(bytes) = tokio::time::timeout(AUDIO_TIMEOUT, body.next()).await.context(late)? {
             piece(&bytes.map_err(|err| err.without_url()).context("fetching the audio")?, total)?;
         }
         Ok(total)
+    }
+
+    /// Whether there is audio at `url` now: its first bytes come.
+    pub async fn audio_comes(&self, url: &str) -> Result<()> {
+        let asked = self.http.get(url).header("Range", "bytes=0-1023").send().await;
+        let response = asked.and_then(|response| response.error_for_status()).map_err(|err| err.without_url()).context("asking for the audio")?;
+        let first = response.bytes_stream().next().await.context("no audio comes")?;
+        first.map(|_| ()).map_err(|err| err.without_url()).context("asking for the audio")
     }
 
     /// File `n` of a written export, handed to `piece` as it comes: a track
@@ -1284,7 +1355,11 @@ async fn read_session(
     sender: &tokio::sync::mpsc::UnboundedSender<SessionFeed>,
 ) -> Followed {
     let started = crate::timings::clock();
-    let sent = http.get(url).bearer_auth(token).send().await;
+    // It answers at once, and one that does not is not waited for once the
+    // way there is open again.
+    let Ok(sent) = tokio::time::timeout(SILENCE, http.get(url).bearer_auth(token).send()).await else {
+        return Followed::Dropped { heard: false };
+    };
     let status = sent.as_ref().ok().map(|response| response.status().as_u16());
     crate::timings::http("GET", "/api/session/events", status, started, 0);
     let response = match sent {
@@ -1374,6 +1449,10 @@ pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::fro
 /// long means the connection is gone, not that the server is busy.
 const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long audio being downloaded may bring nothing before its connection is
+/// taken for dead.
+const AUDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The map's points run to megabytes, which on a phone's connection can take
 /// a while to come down.
 const POINTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -1419,9 +1498,18 @@ pub fn is_unreachable(err: &anyhow::Error) -> bool {
     if is_bad_address(err) {
         return false;
     }
+    if err.downcast_ref::<NoServer>().is_some() {
+        return true;
+    }
     err.chain()
         .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
         .any(|err| err.is_connect() || err.is_timeout() || err.is_request())
+}
+
+/// The server looked at what was asked for and will not have it: not there,
+/// or not to be done, whenever it is asked again.
+pub fn is_unplayable(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<NotFound>().is_some() || err.downcast_ref::<Unprocessable>().is_some()
 }
 
 /// reqwest's default verifier is rustls-platform-verifier, which on Android
@@ -1521,6 +1609,39 @@ mod tests {
         let (tries, err) = attempts(&format!("http://127.0.0.1:{port}/"), SESSION_TIMEOUT).await;
         assert!(err.is_connect());
         assert_eq!(tries, 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_refuses_the_request_is_told_from_a_server_in_trouble() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (answer, refused) in [("413 Payload Too Large", true), ("400 Bad Request", true), ("403 Forbidden", true), ("502 Bad Gateway", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let _ = socket.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 2\r\n\r\nno").as_bytes()).await;
+            });
+            let sent = Remote::new(&base, "token").session_command(None, &Command { queue_version: 0, op: crate::session::Op::Play, stamp: None }).await;
+            let Err(err) = sent else { panic!("{answer} was taken") };
+            assert_eq!(is_refused(&err), refused, "{answer}: {err:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proxy_with_no_server_behind_it_is_out_of_reach_and_a_server_saying_so_itself_is_not() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, body, gone) in [(502, "<html>Bad Gateway</html>", true), (503, "", true), (504, "<html>", true), (503, r#"{"message":"the library is loading"}"#, false), (500, "", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let _ = socket.write_all(format!("HTTP/1.1 {status} x\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+            });
+            let err = Remote::new(&base, "token").rooms().await.expect_err("an error");
+            assert_eq!(is_unreachable(&err), gone, "{status} {body}: {err:#}");
+        }
     }
 
     #[tokio::test]

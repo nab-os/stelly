@@ -96,8 +96,13 @@ told with the app closed, give an ntfy topic in *Settings → Messages*.
 A set in *Ready* can be kept on the device ("keep a copy here", a few hundred
 megabytes for a night): it then plays, and can be started, with no network at all,
 and is brought up to date by itself when the set changes. With or without a copy,
-a connection lost while a set plays never stops it: once back, the server is told
-where the set has got to, not the other way round.
+a connection lost while a set plays does not stop it: the device that plays holds
+about the next hour, whatever you steered or put in, and once back, the server is
+told where the set has got to, not the other way round. Lost for longer, the set
+goes on from its copy at the next track not played yet; without one, Live says
+*No sound*, and it starts again by itself when the server is back.
+
+A track that can't play is skipped, and Live says which.
 
 ## Settings
 

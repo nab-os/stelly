@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use stelly_core::api::{SetSummary, Unavailable, Unplayable};
 use stelly_core::checklist::{all_done, checklist};
 use stelly_core::listen::track_named;
-use stelly_core::sets::{open_notes, outside_the_slot, risky_transitions, SetDoc};
+use stelly_core::sets::{open_notes, outside_the_slot, risky_transitions, silences, SetDoc};
 
 /// A step of preparing a set.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -34,6 +34,8 @@ pub static STEP: GlobalSignal<Option<Step>> = Signal::global(|| None);
 pub enum ToCheck {
     /// A risky transition not called fine as is.
     Risky { from: i64, to: i64 },
+    /// A silence left at the cut between two tracks, seconds.
+    Silence { from: i64, to: i64, seconds: f64 },
     /// A track of the set that can't be fetched to render.
     CantPlay(Unplayable),
     /// A track asked at a minute the slot no longer holds.
@@ -48,7 +50,8 @@ pub enum ToCheck {
 }
 
 /// What is left to check in set `doc`, with its `summary` when there is
-/// one: its risky transitions not fine as is, in row order; then its tracks
+/// one: its risky transitions not fine as is, in row order; then the
+/// silences left at its cuts, fine as is or not; then its tracks
 /// that can't play for a known reason, in row order; then the track of the
 /// set the render failed on otherwise, when the failure names one, or the
 /// failure itself when it names no track; then the tracks asked at a time
@@ -67,7 +70,8 @@ pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
     let cant_play = unplayables.into_iter().map(ToCheck::CantPlay);
     let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
     let notes = open_notes(doc).into_iter().map(|note| ToCheck::Note { id: note.id, minute: note.minute, text: note.text.clone() });
-    risky.chain(cant_play).chain(cant_render).chain(render_failed).chain(outside).chain(notes).collect()
+    let silences = silences(doc).into_iter().map(|(from, to, seconds)| ToCheck::Silence { from, to, seconds });
+    risky.chain(silences).chain(cant_play).chain(cant_render).chain(render_failed).chain(outside).chain(notes).collect()
 }
 
 /// The track set `summary`'s render failure names, as the server words
