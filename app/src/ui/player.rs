@@ -2223,13 +2223,13 @@ pub fn play_album_next(player: Player, tracks: Vec<RemoteTrack>, album: GroupKin
 /// Queue a group of `kind`, in place of `replace`'s rows still to come; see
 /// `Op::Section`.
 pub fn queue_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, replace: Option<u64>) {
-    commit(player, Op::Section { tracks, kind, replace });
+    commit(player, Op::Section { tracks, kind, replace, put: None });
 }
 
 /// Put `tracks` of mix `group` in place of its rows still to come, an edit
-/// of it the listener can undo as `label`.
-pub fn edit_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, group: u64, label: String) {
-    commit_undoable(player, Op::Section { tracks, kind, replace: Some(group) }, label);
+/// of it the listener can undo as `label`; `put` is the one put in by hand.
+pub fn edit_section(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, group: u64, label: String, put: Option<i64>) {
+    commit_undoable(player, Op::Section { tracks, kind, replace: Some(group), put }, label);
 }
 
 /// Put `tracks`, one group of `kind`, in place of the rows strictly between
@@ -3631,7 +3631,7 @@ mod tests {
 
     #[test]
     fn an_edit_an_older_server_cannot_read_goes_again_bare() {
-        let undo = crate::session::Undo { label: "drop 3".into(), ops: vec![], expect: vec![] };
+        let undo = crate::session::Undo { label: "drop 3".into(), ops: vec![], expect: vec![], marks: Default::default() };
         let edit = Command { queue_version: 4, op: Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo }, stamp: None };
         let bare = bare_edit(&edit, &Ok(Sent::Unknown)).expect("sent again");
         assert_eq!((bare.queue_version, bare.op), (4, Op::Remove { at: 3 }));

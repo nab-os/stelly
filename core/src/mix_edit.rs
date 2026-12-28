@@ -373,7 +373,7 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
                 }
                 None => Op::Remove { at },
             };
-            Undo { label, ops: vec![back], expect: vec![(at, id)] }
+            Undo { label, ops: vec![back], expect: vec![(at, id)], marks: Default::default() }
         }
         Op::Remove { at } => inverse_of_remove(session, *at, label)?,
         Op::Fill { from, to, .. } => inverse_of_fill(session, &after, *from, *to, label)?,
@@ -381,7 +381,7 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         Op::Unpick { from, to } => inverse_of_pick(session, *from, *to, label),
         Op::Picks { picks } => inverse_of_picks(session, picks.iter().map(|pick| (pick.from, pick.to)), label),
         Op::Unpicks { pairs } => inverse_of_picks(session, pairs.iter().copied().filter(|&(from, to)| session.picks.iter().any(|pick| (pick.from, pick.to) == (from, to))), label),
-        Op::Pin { track, on } => Undo { label, ops: vec![Op::Pin { track: *track, on: !on }], expect: Vec::new() },
+        Op::Pin { track, on } => Undo { label, ops: vec![Op::Pin { track: *track, on: !on }], expect: Vec::new(), marks: Default::default() },
         _ => return None,
     };
     let mut back = applied(&after, &undo.ops)?;
@@ -434,7 +434,7 @@ pub fn inverse_of_section(session: &Session, after: &Session, group: u64, label:
     };
     let left = after.groups.iter().find(|candidate| candidate.id == group).map(|new| new.tracks.clone()).unwrap_or_default();
     let expect = to_come(after, |id| left.contains(&id)).into_iter().map(|(row, track)| (row, track.id)).collect();
-    Undo { label, ops: vec![Op::Section { tracks, kind, replace: Some(group) }], expect }
+    Undo { label, ops: vec![Op::Section { tracks, kind, replace: Some(group), put: None }], expect, marks: Default::default() }
 }
 
 /// The rows of `session` still to come whose track is `of` a set, by row.
@@ -451,7 +451,7 @@ pub fn inverse_of_place(session: &Session, after: &Session, at: usize, replace: 
     } else {
         vec![Op::Remove { at }]
     };
-    Some(Undo { label, ops, expect: vec![(at, new)] })
+    Some(Undo { label, ops, expect: vec![(at, new)], marks: Default::default() })
 }
 
 /// How to undo taking out the row at `at`, still to come, of `session`: put
@@ -466,7 +466,7 @@ pub fn inverse_of_remove(session: &Session, at: usize, label: String) -> Option<
     expect.extend(session.queue.get(at + 1).map(|next| (at, next.id)));
     let (put, rows) = put_back(&after, session, &after, at)?;
     expect_too(&mut expect, rows);
-    Some(Undo { label, ops: vec![put], expect })
+    Some(Undo { label, ops: vec![put], expect, marks: Default::default() })
 }
 
 /// How to undo a fill between rows `from` and `to` of `session`, `after`
@@ -478,7 +478,7 @@ fn inverse_of_fill(session: &Session, after: &Session, from: usize, to: usize, l
     let pin = session.queue.get(to)?.id;
     let to = from + 1 + after.queue.get(from + 1..)?.iter().position(|track| track.id == pin)?;
     let expect = after.queue[from..=to].iter().enumerate().map(|(row, track)| (from + row, track.id)).collect();
-    Some(Undo { label, ops: vec![Op::Fill { from, to, tracks: old, kind: None }], expect })
+    Some(Undo { label, ops: vec![Op::Fill { from, to, tracks: old, kind: None }], expect, marks: Default::default() })
 }
 
 /// Add `rows` to what an undo expects, each row once.
@@ -515,6 +515,7 @@ fn put_back(now: &Session, before: &Session, edited: &Session, at: usize) -> Opt
         tracks: to_come(before, |id| group.tracks.contains(&id)).into_iter().map(|(_, track)| track).collect(),
         kind: group.kind.clone(),
         replace: Some(group.id),
+        put: None,
     };
     if !restores(&section) {
         return Some((place, Vec::new()));
@@ -531,7 +532,7 @@ pub fn inverse_of_pick(session: &Session, from: i64, to: i64, label: String) -> 
         Some(pick) => Op::Pick { pick: pick.clone() },
         None => Op::Unpick { from, to },
     };
-    Undo { label, ops: vec![op], expect: Vec::new() }
+    Undo { label, ops: vec![op], expect: Vec::new(), marks: Default::default() }
 }
 
 /// How to undo picking or unpicking the ways between the pairs `pairs`:
@@ -553,7 +554,7 @@ pub fn inverse_of_picks(session: &Session, pairs: impl Iterator<Item = (i64, i64
     if !unpicks.is_empty() {
         ops.push(Op::Unpicks { pairs: unpicks });
     }
-    Undo { label, ops, expect: Vec::new() }
+    Undo { label, ops, expect: Vec::new(), marks: Default::default() }
 }
 
 #[cfg(test)]
@@ -896,7 +897,7 @@ mod tests {
     fn undoing_a_drop_puts_the_row_and_its_mix_back() {
         let mut session = mixing();
         let before = session.clone();
-        let op = Op::Section { tracks: rows(&[11, 13]), kind: GroupKind::Mix(replanned(&[11, 13], "without 12")), replace: Some(2) };
+        let op = Op::Section { tracks: rows(&[11, 13]), kind: GroupKind::Mix(replanned(&[11, 13], "without 12")), replace: Some(2), put: None };
         let undo = edit_and_undo(&mut session, op, "drop 12");
         // The rows the drop left, which must still be there to undo it.
         assert_eq!(undo.expect, vec![(2, 13)]);
@@ -961,7 +962,7 @@ mod tests {
         six.track_id = 6;
         mix.cues.insert(1, six);
         mix.ways = [6, 12, 13].map(|to| MixWay { to, ..MixWay::default() }).to_vec();
-        let op = Op::Section { tracks: rows(&[11, 6, 12, 13]), kind: GroupKind::Mix(mix), replace: Some(2) };
+        let op = Op::Section { tracks: rows(&[11, 6, 12, 13]), kind: GroupKind::Mix(mix), replace: Some(2), put: None };
         let undo = edit_and_undo(&mut session, op, "mix in 6");
         assert_eq!(undo.expect, vec![(2, 6), (3, 12), (4, 13), (6, 7)], "and the rows of the segment 6 goes back into");
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));

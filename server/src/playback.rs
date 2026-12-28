@@ -725,7 +725,7 @@ impl Playback {
         let played: std::collections::HashSet<i64> = session.queue[..played].iter().map(|track| track.id).collect();
         let tracks = tracks.into_iter().filter(|track| !played.contains(&track.id)).collect();
         let before = session.queue_version;
-        let op = Op::Section { tracks, kind: GroupKind::Mix(mix), replace: Some(group) };
+        let op = Op::Section { tracks, kind: GroupKind::Mix(mix), replace: Some(group), put: None };
         if self.apply(&mut inner, op, before, 0, None).is_err() {
             return false;
         }
@@ -1157,7 +1157,7 @@ mod tests {
         let (mut receiver, _listening) = playback.connect(&device(1));
         command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         let back = vec![Op::Place { track: tracks(3..4).remove(0), at: 3, replace: false }];
-        let undo = Undo { label: "drop three".into(), ops: back, expect: vec![(3, 4)] };
+        let undo = Undo { label: "drop three".into(), ops: back, expect: vec![(3, 4)], marks: Default::default() };
         command(&playback, Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo });
         let published = receiver.borrow_and_update().clone();
         let json: serde_json::Value = serde_json::from_str(&published.update(1, May::All, None, true)).unwrap();

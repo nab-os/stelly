@@ -2398,7 +2398,7 @@ mod tests {
     fn an_edit_with_its_undo_is_checked_as_the_edit() {
         use stelly_core::session::{Op, Undo};
         let mixing = Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] };
-        let undo = Undo { label: "mixed".into(), ops: vec![], expect: vec![] };
+        let undo = Undo { label: "mixed".into(), ops: vec![], expect: vec![], marks: Default::default() };
         let edit = Op::Edit { edit: Box::new(mixing.clone()), undo };
         assert_eq!(sent(&edit), &mixing);
         assert_eq!(sent(&Op::Play), &Op::Play);
