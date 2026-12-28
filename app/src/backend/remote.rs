@@ -40,6 +40,23 @@ pub fn is_unauthorised(err: &anyhow::Error) -> bool {
     err.downcast_ref::<Unauthorised>().is_some()
 }
 
+/// The server read who asks and what for, and will not have it: too much at
+/// once, or not theirs to do. The same again gets the same answer.
+#[derive(Debug)]
+struct Refused(String);
+
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for Refused {}
+
+pub fn is_refused(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<Refused>().is_some()
+}
+
 /// A 422: the request was understood and asked for something that cannot be
 /// done, or axum could not read it. Reads as any other refusal, and is kept
 /// apart, with the handler's code for it if it gave one, so that a caller
@@ -189,7 +206,13 @@ impl Remote {
             .into());
         }
         if status == reqwest::StatusCode::FORBIDDEN {
-            anyhow::bail!("this device is not paired for that ({status}): {message}");
+            return Err(Refused(format!("this device is not paired for that ({status}): {message}")).into());
+        }
+        if status == reqwest::StatusCode::PAYLOAD_TOO_LARGE {
+            return Err(Refused("That is too much for the server at once: try a shorter list".into()).into());
+        }
+        if status == reqwest::StatusCode::BAD_REQUEST {
+            return Err(Refused(format!("server returned {status}: {message}")).into());
         }
         // A handler's own "not found" carries an `ApiError` body; an empty
         // 404 is axum finding no route at all, a server built before the
@@ -1521,6 +1544,23 @@ mod tests {
         let (tries, err) = attempts(&format!("http://127.0.0.1:{port}/"), SESSION_TIMEOUT).await;
         assert!(err.is_connect());
         assert_eq!(tries, 2);
+    }
+
+    #[tokio::test]
+    async fn an_answer_that_refuses_the_request_is_told_from_a_server_in_trouble() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (answer, refused) in [("413 Payload Too Large", true), ("400 Bad Request", true), ("403 Forbidden", true), ("502 Bad Gateway", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let _ = socket.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 2\r\n\r\nno").as_bytes()).await;
+            });
+            let sent = Remote::new(&base, "token").session_command(None, &Command { queue_version: 0, op: crate::session::Op::Play }).await;
+            let Err(err) = sent else { panic!("{answer} was taken") };
+            assert_eq!(is_refused(&err), refused, "{answer}: {err:#}");
+        }
     }
 
     #[tokio::test]
