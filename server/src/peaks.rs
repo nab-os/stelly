@@ -69,15 +69,18 @@ const PHRASE: usize = 15;
 const WINDOW: f64 = 0.01;
 
 /// Where the music of `samples`, mono at `rate`, starts and ends, seconds.
-/// None when they are all silent.
-pub fn music_in(samples: &[f32], rate: u32) -> Option<(f64, f64)> {
-    let gate = 10f64.powf((loudness(samples, rate)? - SILENCE) / 20.0) as f32;
+/// All of them when they are silent throughout: there is no music to keep to.
+pub fn music_in(samples: &[f32], rate: u32) -> (f64, f64) {
     let window = ((rate as f64 * WINDOW) as usize).max(1);
-    let sounds = |stretch: &[f32]| stretch.iter().any(|s| s.abs() >= gate);
-    let first = samples.chunks(window).position(sounds)?;
-    let last = samples.chunks(window).rposition(sounds)?;
     let at = |windows: usize| (windows * window).min(samples.len()) as f64 / rate as f64;
-    Some((at(first), at(last + 1)))
+    let heard = || {
+        let gate = 10f64.powf((loudness(samples, rate)? - SILENCE) / 20.0) as f32;
+        let sounds = |stretch: &[f32]| stretch.iter().any(|s| s.abs() >= gate);
+        let first = samples.chunks(window).position(sounds)?;
+        let last = samples.chunks(window).rposition(sounds)?;
+        Some((at(first), at(last + 1)))
+    };
+    heard().unwrap_or((0.0, samples.len() as f64 / rate as f64))
 }
 
 /// How loud the main parts of `samples` are, played on two sides, LUFS: the
@@ -284,27 +287,22 @@ impl PeaksService {
         Peaks::Making
     }
 
+    /// Whether track `id` could not be fetched lately, and is left for now.
+    pub fn failed_lately(&self, id: i64) -> bool {
+        let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
+        failed.get(&id).is_some_and(|(when, _)| when.elapsed() < RETRY_AFTER)
+    }
+
     /// Measure where the music of `ids` starts and ends, their audio
-    /// fetched through `provider`, a few at a time; one that failed lately is
-    /// left. How many came to something.
-    pub async fn measure(&self, ids: &[i64], provider: &Provider) -> usize {
-        let failed_lately = |id: &i64| {
-            let failed = self.failed.lock().unwrap_or_else(|e| e.into_inner());
-            failed.get(id).is_some_and(|(when, _)| when.elapsed() < RETRY_AFTER)
-        };
-        let wanted: Vec<i64> = ids.iter().copied().filter(|id| !failed_lately(id)).collect();
-        let made = futures_util::future::join_all(wanted.iter().map(|&id| self.fetch_and_store(id, provider))).await;
-        let mut done = 0;
-        for (id, made) in wanted.into_iter().zip(made) {
-            match made {
-                Ok(()) => done += 1,
-                Err(err) => {
-                    self.log.push(format!("mix: silences of track {id}: {err:#}"));
-                    self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (Instant::now(), format!("{err:#}")));
-                }
+    /// fetched through `provider`, a few at a time.
+    pub async fn measure(&self, ids: &[i64], provider: &Provider) {
+        let made = futures_util::future::join_all(ids.iter().map(|&id| self.fetch_and_store(id, provider))).await;
+        for (&id, made) in ids.iter().zip(made) {
+            if let Err(err) = made {
+                self.log.push(format!("mix: silences of track {id}: {err:#}"));
+                self.failed.lock().unwrap_or_else(|e| e.into_inner()).insert(id, (Instant::now(), format!("{err:#}")));
             }
         }
-        done
     }
 
     async fn fetch_and_store(&self, id: i64, provider: &Provider) -> Result<()> {
@@ -321,7 +319,7 @@ impl PeaksService {
         self.db
             .write(move |conn| {
                 store(conn, id, &peaks)?;
-                music.map_or(Ok(()), |music| store_music(conn, id, music))
+                store_music(conn, id, music)
             })
             .await
     }
@@ -385,12 +383,12 @@ mod tests {
 
     #[test]
     fn the_music_ends_where_its_fade_is_no_longer_heard() {
-        let (starts, ends) = music_in(&faded(8000), 8000).unwrap();
+        let (starts, ends) = music_in(&faded(8000), 8000);
         assert!((starts - 2.0).abs() <= 0.02, "{starts}");
         // 41 dB under its loudness, about where its loudest is 45 dB down, at
         // 8 dB a second.
         assert!((15.0..16.0).contains(&ends), "{ends}");
-        assert_eq!(music_in(&[0.0; 800], 8000), None);
+        assert_eq!(music_in(&[0.0; 800], 8000), (0.0, 0.1), "measured once, with nothing to leave out");
         // By the peaks, coarser, and never short of it.
         let peaks = of(&faded(8000));
         let (from, to) = by_peaks(&peaks, 25.0, 0).unwrap();

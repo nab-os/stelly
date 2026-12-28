@@ -56,25 +56,27 @@ pub(crate) struct Seen {
 
 /// One piece of a set: what is asked of the render, and what else it comes
 /// out by.
-#[derive(Clone, Debug)]
 struct Piece {
     request: Option<RenderRequest>,
     /// Plays as a plain row, and is not rendered, see `sets::is_rendered`.
     plain: bool,
     /// Where the music of the tracks at its ends starts and ends, which the
     /// render leaves the silence outside of out.
-    #[allow(dead_code, reason = "tells one version of it from another")]
     music: Vec<Music>,
 }
 
 /// The pieces of a set as the keeper tells one version from another.
 fn signature(doc: &SetDoc) -> String {
-    format!("{:?}", pieces(doc))
+    written(&pieces(doc))
+}
+
+fn written(pieces: &[Piece]) -> String {
+    pieces.iter().map(piece).collect()
 }
 
 /// One piece of a set as the keeper tells one version of it from another.
 fn piece(piece: &Piece) -> String {
-    format!("{piece:?}")
+    format!("{:?} {} {:?}\n", piece.request, piece.plain, piece.music)
 }
 
 /// How much of `doc` is ready to play at `now`, 0..1, and why a piece of it
@@ -212,15 +214,17 @@ impl Renders for Live {
 
 /// Keep the sets rendered, for as long as the server runs.
 pub fn start(state: AppState) {
+    tokio::spawn(measure_cuts(state.clone()));
     tokio::spawn(async move {
         let renders = Live(state.clone());
         let mut keeper = Keeper::default();
         loop {
-            let busy = match measured(&state).await {
-                Ok(sets) => {
+            let busy = match unmeasured(&state).await {
+                Ok((sets, unmeasured)) => {
+                    keeper.unmeasured = unmeasured.into_iter().map(|(id, _)| id).collect();
                     let busy = keeper.tick(&renders, &sets, crate::likes::now()).await;
                     keeper.publish();
-                    busy
+                    busy || !keeper.unmeasured.is_empty()
                 }
                 Err(err) => {
                     eprintln!("the sets to render ahead are not read: {err:#}");
@@ -238,19 +242,36 @@ async fn sets_of(state: &AppState) -> anyhow::Result<Vec<SetDoc>> {
     Ok(sets_by_user(state).await?.into_iter().map(|(_, doc)| doc).collect())
 }
 
-/// `sets_of`, the soonest to be played with a silence at its cuts not
-/// measured yet measured first, a set each time: before it is rendered, as
-/// what is left out changes the render. Only the tracks at its cuts, once
-/// each, see `peaks::to_measure`.
-async fn measured(state: &AppState) -> anyhow::Result<Vec<SetDoc>> {
+/// `sets_of`, and those to come with tracks at their cuts still to be
+/// measured, the soonest first, each with these.
+async fn unmeasured(state: &AppState) -> anyhow::Result<(Vec<SetDoc>, Vec<(i64, Vec<i64>)>)> {
     let sets = sets_of(state).await?;
     let now = crate::likes::now();
+    let mut found = Vec::new();
     for doc in soonest(&sets, now).into_iter().filter(|doc| is_to_come(doc, now)) {
-        if state.hub.measure_cuts(doc).await? {
-            return sets_of(state).await;
+        let tracks = state.hub.unmeasured_cuts(doc).await?;
+        if !tracks.is_empty() {
+            found.push((doc.id, tracks));
         }
     }
-    Ok(sets)
+    Ok((sets, found))
+}
+
+/// Measure where the music at the cuts of the sets to come starts and ends, a
+/// set at a time: only those tracks, once each, see `peaks::to_measure`. Apart
+/// from the renders, which go on meanwhile.
+async fn measure_cuts(state: AppState) {
+    loop {
+        match unmeasured(&state).await {
+            Ok((_, sets)) if !sets.is_empty() => {
+                state.hub.measure_music(&sets[0].1).await;
+                continue;
+            }
+            Ok(_) => {}
+            Err(err) => eprintln!("the cuts to measure are not read: {err:#}"),
+        }
+        tokio::time::sleep(IDLE_EVERY).await;
+    }
 }
 
 /// `sets_of`, each with whose it is.
@@ -295,7 +316,7 @@ struct Kept {
     asked: bool,
 }
 
-/// The pieces of a set as requests; one that does not read as one is none.
+/// The pieces of a set; the request of one that does not read as one is none.
 fn pieces(doc: &SetDoc) -> Vec<Piece> {
     let request = |plan: &MixPlan| serde_json::from_value(serde_json::to_value(plan).ok()?).ok();
     render_runs(doc)
@@ -380,6 +401,9 @@ fn is_upcoming(doc: &SetDoc, now: i64) -> bool {
 #[derive(Default)]
 pub(crate) struct Keeper {
     kept: HashMap<i64, Kept>,
+    /// The sets with a silence at a cut still to be measured, which changes
+    /// the render: they wait for it.
+    unmeasured: HashSet<i64>,
 }
 
 impl Keeper {
@@ -390,8 +414,7 @@ impl Keeper {
         self.kept.retain(|id, _| sets.iter().any(|doc| doc.id == *id));
         for doc in sets {
             let pieces = pieces(doc);
-            // As `signature` writes it.
-            let signature = format!("{pieces:?}");
+            let signature = written(&pieces);
             if self.kept.get(&doc.id).is_some_and(|kept| kept.signature == signature) {
                 continue;
             }
@@ -431,7 +454,7 @@ impl Keeper {
         };
         renders.ranks(keys(&|doc| is_stale(doc, now)), keys(&|doc| is_upcoming(doc, now)));
 
-        for doc in order.into_iter().filter(|doc| !is_stale(doc, now) && !has_ended(doc, now)) {
+        for doc in order.into_iter().filter(|doc| !is_stale(doc, now) && !has_ended(doc, now) && !self.unmeasured.contains(&doc.id)) {
             let Some(kept) = self.kept.get_mut(&doc.id) else { continue };
             for run in kept.runs.iter_mut().filter(|run| !run.done && run.retry_at <= now) {
                 let Some(request) = &run.piece.request else { continue };
@@ -622,6 +645,18 @@ mod tests {
         let everything: HashSet<Vec<i64>> = renders.asked.lock().unwrap().iter().cloned().collect();
         assert_eq!(everything.len(), 4);
         assert_eq!(keeper.progress(1), Some(1.0));
+    }
+
+    #[tokio::test]
+    async fn a_set_is_rendered_once_its_cuts_are_measured_and_holds_no_other_up() {
+        let renders = Fake::default();
+        let mut keeper = Keeper { unmeasured: HashSet::from([2]), ..Keeper::default() };
+        let sets = vec![set(2, &[20, 21], Some(soon()), 5), set(3, &[30, 31], Some("2027-01-20"), 5)];
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(renders.last_asked(), vec![30, 31]);
+        keeper.unmeasured.clear();
+        assert!(keeper.tick(&renders, &sets, NOW).await);
+        assert_eq!(renders.last_asked(), vec![20, 21], "the soonest again");
     }
 
     #[tokio::test]

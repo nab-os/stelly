@@ -277,12 +277,17 @@ impl Hub {
         Ok(music.get(&id).map(|&(starts, ends)| stelly_core::sets::heard(seconds, starts, ends)).filter(|heard| *heard != (0.0, seconds)))
     }
 
-    /// Measure the tracks at `doc`'s cuts that never were, see
-    /// `peaks::to_measure`. Whether any was.
-    pub async fn measure_cuts(&self, doc: &stelly_core::sets::SetDoc) -> Result<bool> {
+    /// The tracks at `doc`'s cuts still to be measured, see
+    /// `peaks::to_measure`, those that could not be lately left out.
+    pub async fn unmeasured_cuts(&self, doc: &stelly_core::sets::SetDoc) -> Result<Vec<i64>> {
         let doc = doc.clone();
-        let wanted = self.db.read(move |conn| crate::peaks::to_measure(conn, &doc)).await?;
-        Ok(self.peaks.measure(&wanted, &self.provider().bulk()).await > 0)
+        let mut wanted = self.db.read(move |conn| crate::peaks::to_measure(conn, &doc)).await?;
+        wanted.retain(|&id| !self.peaks.failed_lately(id));
+        Ok(wanted)
+    }
+
+    pub async fn measure_music(&self, tracks: &[i64]) {
+        self.peaks.measure(tracks, &self.provider().bulk()).await
     }
 
     pub fn space(&self) -> &Arc<SpaceService> {
