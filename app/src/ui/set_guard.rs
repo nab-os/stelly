@@ -96,9 +96,9 @@ pub fn SetGuard() -> Element {
                 class: "guard-card",
                 role: "alertdialog",
                 "aria-modal": "true",
-                "aria-label": "A set is playing",
+                "aria-label": "A set is on",
                 onclick: move |event| event.stop_propagation(),
-                h2 { "“{held.set}” is playing" }
+                h2 { if *player.playing.read() { "“{held.set}” is playing" } else { "“{held.set}” is paused" } }
                 p {
                     match track.as_ref().map(|track| track.title.as_str()).or(made(&held.op)) {
                         Some(name) => format!("Playing “{name}” now would end the set."),

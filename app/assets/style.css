@@ -1487,7 +1487,6 @@ button.adding:disabled {
 .queue-text .title, .queue-text .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .queue-row .duration, .playing-next .duration { flex: none; font-variant-numeric: tabular-nums; }
 .queue-row.playing { background: var(--row); }
-.queue-list.night .queue-row { cursor: default; }
 .queue-row.past { opacity: 0.5; }
 .mark-asked { flex: none; color: var(--amber); font-size: 12px; }
 .mark-risky-word { flex: none; color: var(--danger); font-size: 12px; }

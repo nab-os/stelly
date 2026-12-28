@@ -372,6 +372,8 @@ fn Night() -> Element {
                         "data-track": "{track.id}",
                         "data-row": "{row}",
                         "data-menu": MenuTarget::QueueEntry(row).tag(),
+                        // Not played out of turn by a tap: the menu says so.
+                        onclick: move |event: Event<MouseData>| open_menu(&mut menu, &event, MenuTarget::QueueEntry(row)),
                         oncontextmenu: move |event: Event<MouseData>| {
                             event.prevent_default();
                             open_menu(&mut menu, &event, MenuTarget::QueueEntry(row));
