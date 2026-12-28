@@ -145,6 +145,15 @@ async fn answered<T>(within: Duration, asked: impl Future<Output = Result<T, imp
     tokio::time::timeout(within, asked).await.map_or(Err(Fault::Unreachable), |came| came.map_err(Into::into))
 }
 
+/// Why something was not answered in time: the server gone, or only slow to
+/// get at the track, which no copy is to take the queue's place for.
+async fn no_answer() -> Fault {
+    match answered(ANSWER, backend().rooms()).await {
+        Err(Fault::Unreachable) => Fault::Unreachable,
+        _ => Fault::Unsure("The server is slow to answer".into()),
+    }
+}
+
 /// Give the element the current row, by the load `ticket`: from its mix's
 /// stream, else the track itself. See to it when that fails, until it is
 /// given or another load takes over, see the module.
@@ -162,7 +171,10 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
                 false => load(player, &row).await,
             }
         };
-        let given = answered(patience, loading).await;
+        let given = match tokio::time::timeout(patience, loading).await {
+            Ok(given) => given,
+            Err(_) => Err(no_answer().await),
+        };
         if mirror().loading != Some(ticket) {
             return;
         }
@@ -204,12 +216,12 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
             }
         }
         fall_silent(player, &row);
+        patience = (patience * 2).min(ANSWER_LATEST);
         match fault {
             Fault::Unreachable => {
                 if began.elapsed() >= COPY_AFTER && row.is_now(&mirror()) && go_on_from_copy(player) {
                     return;
                 }
-                patience = (patience * 2).min(ANSWER_LATEST);
             }
             Fault::Unsure(_) | Fault::Broken => {
                 unsure += 1;

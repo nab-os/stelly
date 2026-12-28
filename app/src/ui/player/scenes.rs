@@ -299,6 +299,19 @@ fn an_edited_run_goes_on_from_the_copy_with_the_same_first_track() {
     assert_eq!(mirror().session().current().map(|track| track.id), Some(2));
 }
 
+#[test]
+fn a_server_slow_to_find_a_track_is_not_gone_and_keeps_its_queue() {
+    let mut scene = Scene::new();
+    let set = scene.keeps(5, &[mix("kept", &[1, 2, 3])]);
+    // The provider takes its time over the URL, the server is there.
+    scene.answers(|path| if path.starts_with("/api/tracks/") { None } else { json(200, serde_json::json!([])) });
+    scene.plays(vec![track(9), track(2)], vec![], 0, 0.0);
+    mirror().clocked.session.set = Some(Playing { played: vec![1], ..set });
+    scene.waits(7 * SECOND);
+    assert_eq!((scene.urls().len(), mirror().session().current().map(|track| track.id)), (0, Some(9)));
+    assert_eq!(scene.trouble(), Some(Trouble::Silent));
+}
+
 // 3 and 9.
 #[test]
 fn a_pause_during_no_sound_does_not_end_the_watching() {
@@ -318,7 +331,7 @@ fn a_pause_during_no_sound_does_not_end_the_watching() {
     assert_eq!(scene.trouble(), Some(Trouble::Silent), "said again");
     let told = scene.urls().len();
     scene.serves(&[]);
-    for _ in 0..13 {
+    for _ in 0..3 {
         scene.stalls();
         scene.waits(SECOND);
     }
@@ -350,7 +363,7 @@ fn a_stream_dead_in_a_drop_that_is_over_is_taken_up_again_at_once_and_then_left_
     scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
     assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
     scene.sounds(30.0);
-    for _ in 0..8 {
+    for _ in 0..6 {
         scene.stalls();
         scene.waits(SECOND);
     }
