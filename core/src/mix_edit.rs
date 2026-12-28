@@ -11,10 +11,37 @@
 //! what lets a mix playing go on from its old stream into its new one
 //! without being cut, see `MixSegment::agrees_with`.
 
-use crate::api::{MixBridge, MixPlan, MixWay};
+use crate::api::{MixBridge, MixCue, MixPlan, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, MixSegment, Op, Session, Undo};
 use std::collections::{HashMap, HashSet};
+
+/// Whether two times or rates are the same: written to a file and read back,
+/// one may come out with another last digit.
+fn same(a: f64, b: f64) -> bool {
+    (a - b).abs() < 1e-6
+}
+
+fn same_span(a: Option<(f64, f64)>, b: Option<(f64, f64)>) -> bool {
+    a.zip(b).map_or(a.is_none() && b.is_none(), |(a, b)| same(a.0, b.0) && same(a.1, b.1))
+}
+
+fn same_cue(a: &MixCue, b: &MixCue) -> bool {
+    a.track_id == b.track_id
+        && same_span(Some((a.enters, a.leaves)), Some((b.enters, b.leaves)))
+        && same_span(a.transition, b.transition)
+        && same_span(a.swap.map(|at| (at, 0.0)), b.swap.map(|at| (at, 0.0)))
+        && same_span(a.own, b.own)
+}
+
+/// Whether two ways are the same one.
+fn same_way(a: &MixWay, b: &MixWay) -> bool {
+    (a.to, a.out, a.into, &a.blend) == (b.to, b.out, b.into, &b.blend)
+        && same(a.score, b.score)
+        && same(a.ratio, b.ratio)
+        && same_span(Some(a.out_at), Some(b.out_at))
+        && same_span(Some(a.into_at), Some(b.into_at))
+}
 
 impl MixSegment {
     /// The plan its render was made from.
@@ -31,17 +58,17 @@ impl MixSegment {
         if self.key == other.key && !self.key.is_empty() {
             return f64::INFINITY;
         }
-        let ways = self.ways.iter().zip(&other.ways).take_while(|(a, b)| a == b).count();
+        let ways = self.ways.iter().zip(&other.ways).take_while(|(a, b)| same_way(a, b)).count();
         // Track k is shared when every track and way before it is, and it
         // comes in at the same moment.
         let mut shared = 0;
         while shared <= ways
             && shared < self.cues.len().min(other.cues.len())
             && self.cues[shared].track_id == other.cues[shared].track_id
-            && self.cues[shared].enters == other.cues[shared].enters
+            && same(self.cues[shared].enters, other.cues[shared].enters)
             // The first enters at 0 in both, but maybe from elsewhere in it.
-            && self.cues[shared].own == other.cues[shared].own
-            && (shared == 0 || self.cues[shared - 1] == other.cues[shared - 1])
+            && same_span(self.cues[shared].own, other.cues[shared].own)
+            && (shared == 0 || same_cue(&self.cues[shared - 1], &other.cues[shared - 1]))
         {
             shared += 1;
         }
@@ -755,6 +782,16 @@ mod tests {
         assert_eq!(old.agrees_with(&new), 220.0, "2 mixes out into 3 first in the old one");
         assert_eq!(new.agrees_with(&old), 220.0);
         assert_eq!(old.agrees_with(&old.clone()), f64::INFINITY);
+
+        // Written and read back, a time may be off by its last digit.
+        let mut read = new.clone();
+        for cue in &mut read.cues {
+            cue.enters *= 1.0 + f64::EPSILON;
+            cue.own = Some((cue.enters + f64::EPSILON, 1.0 + f64::EPSILON));
+        }
+        let mut written = old.clone();
+        written.cues.iter_mut().for_each(|cue| cue.own = Some((cue.enters, 1.0)));
+        assert_eq!(written.agrees_with(&read), 220.0);
 
         // Another way into 2 is another mix from where it comes in.
         let mut other = new.clone();
