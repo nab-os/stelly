@@ -48,13 +48,13 @@
   // second for up to five, then `then()`; nothing while `still()` is false.
   // WebKitGTK knows a stream's length, and so where it can seek, a moment
   // after its metadata, and a seek before then lands on 0. In a mix that is
-  // another track than the one asked for: `lost()` instead, when given,
-  // after twice as long, and nothing plays from there.
+  // another track than the one asked for: there, `late` given, it goes on
+  // waiting, and calls that once.
   // Seconds into a stream below which a start plays from its top instead
   // of seeking there.
   const NEAR_THE_TOP = 2;
-  function seekSoon(element, there, still, then, lost) {
-    const until = performance.now() + (lost ? 10000 : 5000);
+  function seekSoon(element, there, still, then, late) {
+    let until = performance.now() + 5000;
     const settle = () => {
       if (!still()) return;
       let at = there();
@@ -62,8 +62,10 @@
         setTimeout(settle, 100);
         return;
       }
-      if (lost && !covers(element, at)) {
-        lost();
+      if (late && !covers(element, at)) {
+        late();
+        until = Infinity;
+        setTimeout(settle, 100);
         return;
       }
       if (Number.isFinite(element.duration) && element.duration > 0) at = Math.min(at, element.duration);
@@ -98,10 +100,10 @@
     // event of its own, every position set before then landing on 0.
     if (!autoplay) setTimeout(loaded, 0);
     const there = () => (autoplay ? start + (performance.now() - asked) / 1000 : start);
-    const lost = mark === undefined ? undefined : () => dioxus.send({ type: "failed", ticket });
+    const late = mark === undefined ? undefined : () => dioxus.send({ type: "silent" });
     seekSoon(audio, there, () => swap === swaps, () => {
       if (autoplay) audio.play().then(loaded, loaded);
-    }, lost);
+    }, late);
   };
   // Another track is on its way, or can't come: what the element holds is no
   // longer what is on the screen, and goes quiet, at once or when nothing has
@@ -282,7 +284,8 @@
     next.currentTime = pending.start;
     if (pending.start > 0) {
       const start = pending.start;
-      seekSoon(next, () => start, () => pending && pending.next === next);
+      // Late, it is left for Rust to load.
+      seekSoon(next, () => start, () => pending && pending.next === next, null, dropPending);
     }
   }
   // The element has ended: the second one takes over if it has something

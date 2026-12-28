@@ -41,9 +41,11 @@ impl From<anyhow::Error> for Fault {
 }
 
 impl Fault {
-    fn words(&self) -> String {
+    /// What the player says of it, of the track `title`. Why it is refused is
+    /// the provider's own words, for the log.
+    fn words(&self, title: &str) -> String {
         match self {
-            Fault::Refused(why) => why.clone(),
+            Fault::Refused(_) => format!("“{title}” can't play"),
             Fault::Unreachable => "Couldn't reach the server, trying again…".into(),
             Fault::Unsure(why) => format!("{why}, trying again…"),
         }
@@ -126,8 +128,8 @@ pub(super) async fn start(mut player: Player, track: RemoteTrack, index: usize, 
             return;
         }
         crate::timings::end("play-failed", "play", "");
-        eprintln!("“{}” does not load: {}", track.title, fault.words());
-        player.status.set(Some(fault.words()));
+        eprintln!("“{}” does not load: {fault:?}", track.title);
+        player.status.set(Some(fault.words(&track.title)));
         transport("stellyHush");
         mirror().sounding = false;
         if !mirror().session().playing {
@@ -293,7 +295,8 @@ pub(super) fn element_failed(player: Player) {
     follow(player);
 }
 
-/// The element says it plays and has stood still for a few seconds. When the
+/// The element says it plays and has stood still for a few seconds, or has
+/// not got to where it is to start in a mix for as long. When the
 /// server is gone, or what it needs is held here, it is given that afresh,
 /// see `start`; else left a while to get there by itself.
 pub(super) fn gone_quiet(player: Player) {
@@ -302,7 +305,8 @@ pub(super) fn gone_quiet(player: Player) {
         if !mirror.is_output() || mirror.silent {
             return;
         }
-        mirror.heard
+        // Still loading, what the element last said was of another place.
+        if mirror.loading.is_some() { mirror.clocked.position() } else { mirror.heard }
     };
     fall_silent(player, heard);
     RENDER_ASK.notify_one();
@@ -393,6 +397,8 @@ fn next_unplayed(doc: &stelly_core::sets::SetDoc, played: &[i64]) -> Option<usiz
 const HOLD: f64 = 3600.0;
 const HOLD_BYTES: u64 = 600_000_000;
 const HOLD_EVERY: Duration = Duration::from_secs(3);
+/// How long what could not be held is left before it is tried again.
+const MISSED_FOR: Duration = Duration::from_secs(120);
 
 /// Hold what follows on the output, for as long as a set or a mixed queue
 /// plays there: the prepared set is one long stream, which the element
@@ -400,6 +406,9 @@ const HOLD_EVERY: Duration = Duration::from_secs(3);
 /// only as it is reached. The connection lost, the element is moved to this
 /// device's own file of the stream it is in, before what it fetched runs out.
 pub(super) async fn hold_ahead(player: Player) {
+    // What could not be had, and when, so that it does not keep the rest from
+    // being held.
+    let mut missed: HashMap<What, Instant> = HashMap::new();
     loop {
         tokio::time::sleep(HOLD_EVERY).await;
         move_here(player);
@@ -412,8 +421,9 @@ pub(super) async fn hold_ahead(player: Player) {
         if !playing || gone {
             continue;
         }
+        missed.retain(|_, at| at.elapsed() < MISSED_FOR);
         let mut asked = false;
-        for (what, mix) in following {
+        for (what, mix) in following.into_iter().filter(|(what, _)| !missed.contains_key(what)) {
             if offline::ahead_bytes() >= HOLD_BYTES {
                 break;
             }
@@ -443,6 +453,7 @@ pub(super) async fn hold_ahead(player: Player) {
             // The queue may have changed meanwhile: looked at again after each.
             if let Err(err) = offline::hold(&what, render).await {
                 eprintln!("what follows is not held here: {err:#}");
+                missed.insert(what, Instant::now());
             }
             break;
         }
@@ -509,8 +520,8 @@ mod tests {
     fn a_fault_is_the_tracks_or_the_servers() {
         let unsure = Fault::from(anyhow::anyhow!("server returned 500: provider down"));
         assert!(matches!(unsure, Fault::Unsure(_)));
-        assert!(unsure.words().ends_with("trying again…"), "{}", unsure.words());
-        assert_eq!(Fault::Refused("gone".into()).words(), "gone");
+        assert!(unsure.words("Tune").ends_with("trying again…"), "{}", unsure.words("Tune"));
+        assert_eq!(Fault::Refused("HTTP 404".into()).words("Tune"), "“Tune” can't play");
     }
 
     #[test]

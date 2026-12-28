@@ -326,7 +326,8 @@ pub fn Live() -> Element {
 #[component]
 fn TroubleNote() -> Element {
     let player = use_context::<Player>();
-    let here = *player.output.read() == *player.me.read();
+    // Not joined to a session yet, there is no other device.
+    let here = player.output.read().zip(*player.me.read()).is_none_or(|(output, me)| output == me);
     let cut_off = use_context::<super::Space>().offline.read().is_some();
     let said = if !here && cut_off && *player.playing.read() {
         // What the output last said may have changed since.
