@@ -918,21 +918,35 @@ impl Library {
     }
 
     /// Hand `then` every track of the view, in its order. A list that stops
-    /// at the cap is asked for whole first; it plays as it is shown when
-    /// that fails.
-    fn with_every_track(self, blocklist: Blocklist, then: impl FnOnce(Vec<RemoteTrack>) + 'static) {
+    /// at the cap is asked for whole first, which the player's line says
+    /// meanwhile; it goes as it is shown when that fails. With `replaces`,
+    /// `then` puts it in place of the queue, and is let go of when another
+    /// queue came while the list did.
+    fn with_every_track(self, player: Player, blocklist: Blocklist, replaces: bool, then: impl FnOnce(Vec<RemoteTrack>) + 'static) {
         let shelf = self.shelf.peek().clone();
         let seen = move |tracks: &[RemoteTrack]| tracks.iter().filter(|track| !blocklist.hides(track)).cloned().collect::<Vec<_>>();
         if shelf.every_track().len() < LIST_CAP {
             return then(seen(shelf.every_track()));
         }
         let (view, sort) = (self.view.peek().clone(), *self.sort.peek());
+        if !matches!(view, View::Favourites { .. } | View::Playlist { .. }) {
+            return then(seen(shelf.every_track()));
+        }
+        let queue = move || (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0);
+        let asked_from = queue();
+        let mut status = player.status;
+        status.set(Some(LOADING_WHOLE.into()));
         spawn_forever(async move {
             let whole = match view {
-                View::Favourites { .. } => backend().favourite_tracks(WHOLE_CAP).await,
                 View::Playlist { id, .. } => backend().playlist_tracks(id, WHOLE_CAP).await,
-                _ => return then(seen(shelf.every_track())),
+                _ => backend().favourite_tracks(WHOLE_CAP).await,
             };
+            if status.peek().as_deref() == Some(LOADING_WHOLE) {
+                status.set(None);
+            }
+            if replaces && queue() != asked_from {
+                return super::place::say(player, "The queue changed meanwhile, so it was left as it is");
+            }
             match whole {
                 Ok(tracks) => then(seen(&Shelf { tracks, ..Default::default() }.sorted(sort).tracks)),
                 Err(_) => then(seen(shelf.every_track())),
@@ -1444,6 +1458,9 @@ fn page_name(view: &View) -> Option<String> {
 /// once, about 4,000 tracks with their credits, and what is queued after
 /// them has to go in too.
 const WHOLE_CAP: usize = 3_500;
+
+/// The player's word while such a list is asked for.
+const LOADING_WHOLE: &str = "loading all the tracks…";
 
 /// How far back new releases reach.
 const RELEASES_DAYS: u32 = 90;
@@ -1976,17 +1993,17 @@ fn BrowseScreen() -> Element {
                 if any_tracks {
                     button {
                         class: "primary",
-                        onclick: move |_| library.with_every_track(blocklist, move |tracks| play_list(player, tracks, 0)),
+                        onclick: move |_| library.with_every_track(player, blocklist, true, move |tracks| play_list(player, tracks, 0)),
                         "Play all"
                     }
                     button {
                         class: "",
-                        onclick: move |_| library.with_every_track(blocklist, move |tracks| play_next(player, tracks)),
+                        onclick: move |_| library.with_every_track(player, blocklist, false, move |tracks| play_next(player, tracks)),
                         "Play next"
                     }
                     button {
                         class: "",
-                        onclick: move |_| library.with_every_track(blocklist, move |tracks| add_to_queue(player, tracks)),
+                        onclick: move |_| library.with_every_track(player, blocklist, false, move |tracks| add_to_queue(player, tracks)),
                         "Add to queue"
                     }
                 }
