@@ -24,6 +24,16 @@ pub struct Held {
 /// The gesture waiting for its answer, one at a time: the last one.
 pub static HELD: GlobalSignal<Option<Held>> = Signal::global(|| None);
 
+/// Whether a request is being placed for it, which is waited for.
+static ASKING: GlobalSignal<bool> = Signal::global(|| false);
+
+/// Keep the set, and let go of what is held.
+pub fn keep() {
+    if !*ASKING.peek() {
+        *HELD.write() = None;
+    }
+}
+
 /// How long where a request went stays said.
 const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -56,7 +66,6 @@ fn pressed(op: &Op) -> Option<&RemoteTrack> {
 #[component]
 pub fn SetGuard() -> Element {
     let player = use_context::<Player>();
-    let mut asking = use_signal(|| false);
     let mut said = use_signal(|| None::<Result<String, String>>);
 
     if let Some(outcome) = said() {
@@ -69,11 +78,7 @@ pub fn SetGuard() -> Element {
     let Some(held) = HELD() else {
         return rsx! {};
     };
-    let keep = move || {
-        if !asking() {
-            *HELD.write() = None;
-        }
-    };
+    let asking = ASKING();
     let track = pressed(&held.op).cloned();
     let clearing = matches!(held.op, Op::Clear);
 
@@ -106,7 +111,7 @@ pub fn SetGuard() -> Element {
                     // all leave the set playing.
                     button {
                         class: "primary",
-                        disabled: asking(),
+                        disabled: asking,
                         onmounted: move |button| async move {
                             let _ = button.set_focus(true).await;
                         },
@@ -115,26 +120,26 @@ pub fn SetGuard() -> Element {
                     }
                     if let Some(track) = track {
                         button {
-                            disabled: asking(),
+                            disabled: asking,
                             onclick: move |_| {
                                 let track = track.clone();
-                                asking.set(true);
+                                *ASKING.write() = true;
                                 spawn(async move {
                                     let now = local_seconds().await;
                                     let outcome = request(player, track, now).await;
-                                    asking.set(false);
+                                    *ASKING.write() = false;
                                     *HELD.write() = None;
                                     said.set(Some(outcome));
                                     tokio::time::sleep(SAID_FOR).await;
                                     said.set(None);
                                 });
                             },
-                            if asking() { "Finding its place…" } else { "Add as a request" }
+                            if asking { "Finding its place…" } else { "Add as a request" }
                         }
                     }
                     button {
                         class: "danger",
-                        disabled: asking(),
+                        disabled: asking,
                         onclick: move |_| {
                             let held = HELD.write().take();
                             for op in held.into_iter().flat_map(|held| std::iter::once(held.op).chain(held.then)) {

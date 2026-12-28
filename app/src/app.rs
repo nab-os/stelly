@@ -713,7 +713,8 @@ fn Shell() -> Element {
     // given again: a back that leaves more to go back to changes nothing
     // the effect below would notice.
     let can_back = move || {
-        menu.read().is_some()
+        crate::ui::set_guard::HELD.read().is_some()
+            || menu.read().is_some()
             || crate::ui::station::TUNING()
             || crate::ui::gone::OPEN()
             || *player.queue_open.read()
@@ -740,7 +741,9 @@ fn Shell() -> Element {
                 Some("back") => {
                     // The menu is not reopened: it belongs to where it was
                     // opened from, and is quicker opened again than found.
-                    if menu.peek().is_some() {
+                    if crate::ui::set_guard::HELD.peek().is_some() {
+                        crate::ui::set_guard::keep();
+                    } else if menu.peek().is_some() {
                         menu.set(None);
                     } else if *crate::ui::gone::OPEN.peek() {
                         *crate::ui::gone::OPEN.write() = false;
