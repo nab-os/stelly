@@ -397,6 +397,18 @@ fn told(nav: &Navigator, person: &Person, close: &Close, styles: &HashMap<i64, M
     Picked { track, why, near, around: Vec::new() }
 }
 
+/// The track at `row`, chosen by a station or a radio: why it is one for
+/// `person`, as far as that is known.
+pub fn known(nav: &Navigator, person: &Person, close: &Close, row: usize) -> Picked {
+    let track = nav.catalog.get(row).clone();
+    let why = match () {
+        _ if person.likes(&track) => Why::Yours,
+        _ if person.history.liked_artists.contains(&track.artist_id) => Why::ArtistYouLike { artist: track.artist.clone() },
+        _ => Why::Sounds,
+    };
+    Picked { near: close.near(nav, person, row), track, why, around: Vec::new() }
+}
+
 /// Some of the map's tracks around a suggestion and those it is near, the
 /// same each time it is asked.
 pub fn around(places: &[(f32, f32)], picked: &Picked) -> Vec<(f32, f32)> {

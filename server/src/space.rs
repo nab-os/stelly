@@ -454,6 +454,7 @@ impl SpaceService {
                     let mut steps = vec![Step {
                         track: navigator.catalog.get(i).clone(),
                         similarity: None,
+                        part: None,
                     }];
                     // Neighbours take no constraints, so as many more are
                     // asked for as could be left out below, and the list is
@@ -474,7 +475,8 @@ impl SpaceService {
                 navigator.artist_radio(*artist, *seed, *skip, count, &constraints, history)
             }
             // A mode only a newer build knows: nothing to make here.
-            (Recipe::Other, _) => Vec::new(),
+            // Discover's own, see `discover_routes::list`.
+            (Recipe::Source { .. } | Recipe::Other, _) => Vec::new(),
             (Recipe::Path { a, b, even: true }, _) => navigator.interpolate(*a, *b, count, &constraints),
             (Recipe::Path { a, b, even: false }, _) => navigator.graph_path(*a, *b, 16, count, PATH_BUDGET),
             (Recipe::Drift { seed, .. }, Some(embedding)) => {
@@ -577,6 +579,14 @@ impl SpaceService {
         let nav = loaded.engine.navigator(&HashMap::new());
         let close = loaded.closes.of(&nav, person);
         Some(asks.iter().map(|ask| crate::discover::pick(&nav, person, &close, &styles, ask)).collect())
+    }
+
+    /// `ids` as suggested to `person` by a list that says nothing of why.
+    pub fn told(&self, person: &crate::discover::Person, ids: &[i64]) -> Option<Vec<crate::discover::Picked>> {
+        let loaded = self.loaded()?;
+        let nav = loaded.engine.navigator(&HashMap::new());
+        let close = loaded.closes.of(&nav, person);
+        Some(ids.iter().filter_map(|id| nav.index_of.get(id)).map(|&row| crate::discover::known(&nav, person, &close, row)).collect())
     }
 
     /// What would go in a set of `person`'s, see `fitting`.

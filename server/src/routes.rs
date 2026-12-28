@@ -81,6 +81,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/dig", post(discover_routes::dig))
         .route("/api/dig/answer", post(discover_routes::answer))
         .route("/api/dig/never", get(discover_routes::never))
+        .route("/api/kept", get(discover_routes::kept).post(discover_routes::keep))
+        .route("/api/kept/{track}", delete(discover_routes::drop_kept))
         .route("/api/rooms", get(room_routes::rooms).post(room_routes::new_room))
         .route("/api/rooms/{id}", post(room_routes::change_room).delete(room_routes::remove_room))
         .route("/api/rooms/{id}/bring", post(room_routes::bring))
@@ -1004,6 +1006,12 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
     // Clamped rather than refused, so a client asking for more still gets a
     // list.
     body.count = body.count.min(GENERATE_CAP);
+    let best = body.best;
+    let step = |one: stelly_core::api::Suggestion| Step { part: best.then(|| one.part()), track: one.track, similarity: None };
+    if let Recipe::Source { source, .. } = body.recipe {
+        let found = discover_routes::list(state, user_id, source, body.count, body.exclude).await?;
+        return Ok(found.into_iter().map(step).collect());
+    }
     // Embedded here rather than by the client, which saves a phone one round
     // trip and 512 floats each way.
     let mut embedded = crate::space::Embedded::default();
@@ -1015,7 +1023,12 @@ pub(crate) async fn generate_for(state: &AppState, user_id: i64, mut body: Gener
     }
     let history = if wants_history(&body.recipe) { state.hub.history(user_id).await? } else { Default::default() };
     let refused = state.hub.refused(user_id).await?;
-    on_space(state, move |space| space.generate(&body, &embedded, &history, &refused)).await
+    let steps = on_space(state, move |space| space.generate(&body, &embedded, &history, &refused)).await?;
+    if !best {
+        return Ok(steps);
+    }
+    let ids = steps.iter().map(|step| step.track.track_id).collect();
+    Ok(discover_routes::told(state, user_id, ids).await?.into_iter().map(step).collect())
 }
 
 /// Whether a recipe is for someone's ears: radio steers away from what they

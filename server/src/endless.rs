@@ -32,11 +32,14 @@ use std::future::Future;
 use stelly_core::api::{GenerateRequest, MixPlan, MixRender, MixSetRequest, Recipe};
 use stelly_core::catalogue::RemoteTrack;
 use stelly_core::mix_edit::{extended, first_change, started_after};
-use stelly_core::session::{Carry, GroupKind, MixSegment, Onward, Session, Steer};
+use stelly_core::session::{Carry, GroupKind, Kind, MixSegment, Onward, Part, Session, Steer};
 
 /// How many tracks each new segment holds, as many as the app asks for by
 /// default.
 const SEGMENT: usize = 20;
+
+/// And of a dig: chosen by what was heard by then, and gone through fast.
+const DIG: usize = 8;
 
 /// The artist penalty, the app's default: radio's, for every mode.
 const PENALTY: f32 = 0.10;
@@ -51,8 +54,9 @@ const SPARE: usize = 3;
 /// What the keeper needs from the rest of the server, which its tests stand
 /// in for.
 pub(crate) trait Hands: Sync {
-    /// A list's tracks, none when there is nothing to generate.
-    fn generate(&self, request: GenerateRequest) -> impl Future<Output = Vec<RemoteTrack>> + Send;
+    /// A list's tracks, none when there is nothing to generate, and the
+    /// parts of them to hear where they were asked for.
+    fn generate(&self, request: GenerateRequest) -> impl Future<Output = (Vec<RemoteTrack>, Vec<Part>)> + Send;
     /// A set planned, as `/api/mix/set` plans it.
     fn plan(&self, request: MixSetRequest) -> impl Future<Output = Result<MixPlan, String>> + Send;
     /// A plan's render started, or found, told the listener is at second
@@ -79,14 +83,14 @@ pub(crate) fn recast<A: Serialize, B: DeserializeOwned>(value: &A) -> Result<B, 
 }
 
 impl Hands for Server {
-    async fn generate(&self, request: GenerateRequest) -> Vec<RemoteTrack> {
+    async fn generate(&self, request: GenerateRequest) -> (Vec<RemoteTrack>, Vec<Part>) {
         let (state, user_id) = (&self.state, self.playback.acts_for());
         let request = GenerateRequest { weights: state.hub.tuning(user_id).await.unwrap_or_default(), ..request };
         match generate_for(state, user_id, request).await {
-            Ok(steps) => steps.iter().map(|step| step.track.as_remote()).collect(),
+            Ok(steps) => (steps.iter().map(|step| step.track.as_remote()).collect(), steps.into_iter().filter_map(|step| step.part).collect()),
             Err(err) => {
                 eprintln!("endless: generating for user {user_id} failed: {}", err.message());
-                Vec::new()
+                Default::default()
             }
         }
     }
@@ -174,10 +178,13 @@ async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, on
         (None, None, Carry::Generate(recipe)) => recipe,
         (None, None, _) => Recipe::Radio { seed: onward.from },
     };
-    let tracks = hands
+    // More of a dig is heard by its parts too.
+    let best = session.what.as_ref().is_some_and(|what| what.kind == Kind::Dig);
+    let (tracks, parts) = hands
         .generate(GenerateRequest {
             recipe: recipe.clone(),
-            count: SEGMENT,
+            count: if best { DIG } else { SEGMENT },
+            best,
             penalty: PENALTY,
             weights: Default::default(),
             exclude: session.queue.iter().map(|track| track.id).collect(),
@@ -187,7 +194,7 @@ async fn carry_on(playback: &Playback, hands: &impl Hands, session: &Session, on
     // what it wants next any more, and it is looked at again.
     let queue = playback.snapshot();
     let still = queue.queue.len().checked_sub(1).and_then(|last| queue.onward(last)).is_some_and(|now| now.from == from && now.carry == carry);
-    still && !tracks.is_empty() && playback.carry(tracks, GroupKind::Generated { recipe })
+    still && !tracks.is_empty() && playback.carry(tracks, GroupKind::Generated { recipe }, parts)
 }
 
 /// A set from `from` like `like`, of about as many tracks as a segment.
@@ -265,7 +272,7 @@ async fn new_mix(playback: &Playback, hands: &impl Hands, session: &Session, fro
         cues: render.tracks,
         ways: plan.ways,
     };
-    Ok(playback.carry(tracks, GroupKind::Mix(mix)))
+    Ok(playback.carry(tracks, GroupKind::Mix(mix), Vec::new()))
 }
 
 #[cfg(test)]
@@ -365,14 +372,16 @@ mod tests {
     }
 
     impl Hands for Fake {
-        async fn generate(&self, request: GenerateRequest) -> Vec<RemoteTrack> {
+        async fn generate(&self, request: GenerateRequest) -> (Vec<RemoteTrack>, Vec<Part>) {
             let mut generated = self.generated.lock().unwrap();
+            let best = request.best;
             generated.push(request);
             if self.empty {
-                return Vec::new();
+                return Default::default();
             }
             let next = 100 + generated.len() as i64 * 10;
-            (next..next + 5).map(track).collect()
+            let part = |track| Part { track, from: 60.0, until: 90.0, why: String::new() };
+            ((next..next + 5).map(track).collect(), if best { (next..next + 5).map(part).collect() } else { Vec::new() })
         }
 
         async fn plan(&self, request: MixSetRequest) -> Result<MixPlan, String> {
@@ -450,6 +459,20 @@ mod tests {
         let keeper = kept(&playback, &fake).await;
         let asked = fake.generated.lock().unwrap().clone();
         assert_eq!(asked[0].recipe, Recipe::Radio { seed: 4 });
+        stop(&playback, keeper).await;
+    }
+
+    #[tokio::test]
+    async fn a_dig_goes_on_with_its_source_and_by_parts() {
+        let playback = Playback::new();
+        let recipe = Recipe::Source { source: stelly_core::api::Source::New, name: String::new() };
+        send(&playback, Op::Dig { tracks: (1..4).map(track).collect(), parts: vec![], name: "New to you".into(), recipe: recipe.clone() });
+        let fake = Arc::new(Fake::default());
+        let keeper = kept(&playback, &fake).await;
+        let asked = fake.generated.lock().unwrap().clone();
+        assert_eq!((&asked[0].recipe, asked[0].best, asked[0].count), (&recipe, true, DIG));
+        let session = playback.snapshot();
+        assert_eq!(session.part_at(3).map(|part| part.from), Some(60.0));
         stop(&playback, keeper).await;
     }
 

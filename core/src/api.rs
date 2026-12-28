@@ -290,6 +290,9 @@ pub struct Step {
     #[serde(flatten)]
     pub track: TrackMeta,
     pub similarity: Option<f32>,
+    /// The part to hear, where those were asked for.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub part: Option<crate::session::Part>,
 }
 
 /// One word a track is described by, and how strongly: how many spreads
@@ -527,6 +530,13 @@ pub enum Recipe {
         #[serde(default)]
         skip: u32,
     },
+    /// What one of Discover's sources finds, in the order it suggests it.
+    /// `name` is a set's, for `Source::Set`.
+    Source {
+        source: Source,
+        #[serde(default)]
+        name: String,
+    },
     /// A mode this build does not know, from a newer app or server. Read as
     /// one rather than failing the list, and with it the whole session, as
     /// every new mode did to the apps from before it: such a list shows,
@@ -542,7 +552,8 @@ impl Recipe {
             Recipe::Neighbours { seed } | Recipe::Radio { seed } | Recipe::Drift { seed, .. } | Recipe::Steer { seed, .. } => vec![*seed],
             Recipe::Path { a, b, .. } => vec![*a, *b],
             Recipe::Excursion { seed, .. } | Recipe::Wave { seed, .. } | Recipe::Favourites { seed, .. } | Recipe::Artist { seed, .. } | Recipe::Station { seed, .. } => seed.iter().copied().collect(),
-            Recipe::Mood { .. } | Recipe::Other => Vec::new(),
+            Recipe::Source { source: Source::Near { track } | Source::Like { track }, .. } => vec![*track],
+            Recipe::Source { .. } | Recipe::Mood { .. } | Recipe::Other => Vec::new(),
         }
     }
 
@@ -592,6 +603,10 @@ pub struct GenerateRequest {
     /// endless queue's next one, must not play anything twice.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<i64>,
+    /// Each with its part to hear, for a dig. Not read by servers older than
+    /// it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub best: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -1415,6 +1430,25 @@ pub enum Source {
     Other,
 }
 
+impl Source {
+    /// What it is called, by the titles `title` knows; `set` is a set's name.
+    pub fn name(&self, set: &str, title: impl Fn(i64) -> Option<String>) -> String {
+        match self {
+            Source::New => "New to you".into(),
+            Source::Out => "Just out".into(),
+            Source::Forgotten => "Liked and forgotten".into(),
+            Source::Near { track } | Source::Like { track } => title(*track).map_or("Near it".into(), |title| format!("Near {title}")),
+            Source::Styles { styles } => {
+                let all = styles.iter().map(|style| style.label()).collect::<Vec<_>>().join(", ");
+                let mut letters = all.chars();
+                letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+            }
+            Source::Set { .. } => format!("For {set}"),
+            Source::Other => "Suggestions".into(),
+        }
+    }
+}
+
 /// Why a track is suggested: what chose it, and nothing else.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "why", rename_all = "kebab-case")]
@@ -1426,6 +1460,8 @@ pub enum Why {
     Released { on: String },
     /// Unix seconds; not known for a like older than Stelly kept them.
     Liked { since: Option<i64> },
+    /// They like it, or its album.
+    Yours,
     /// Close to a track named: the one playing, or the one asked for.
     CloseTo { title: String },
     Style { style: crate::styles::Style },
@@ -1474,6 +1510,11 @@ pub struct Suggestion {
 }
 
 impl Suggestion {
+    /// What of it is heard, and why.
+    pub fn part(&self) -> crate::session::Part {
+        crate::session::Part { track: self.track.track_id, from: self.from, until: self.until, why: self.words() }
+    }
+
     /// Why, in words: "You like Tiral, and it sounds close to Night ferry."
     pub fn words(&self) -> String {
         let near = self.near.first().map(|near| near.title.as_str());
@@ -1483,6 +1524,7 @@ impl Suggestion {
             (Why::Sounds, Some(near)) => format!("It sounds close to {near}, which you {}.", if self.near[0].liked { "like" } else { "play" }),
             (Why::Released { on }, _) => format!("{} released it on {on}.", self.track.artist),
             (Why::Liked { .. }, _) => "You like it, and have not played it for a month or more.".into(),
+            (Why::Yours, _) => "You like it.".into(),
             (Why::CloseTo { title }, _) => format!("It sounds close to {title}."),
             (Why::Mixes { with, after, smooth, liked }, _) => format!(
                 "{} {} “{with}”{}.",
@@ -1553,6 +1595,18 @@ pub enum DigAnswer {
     Heard,
     /// Not for them: never picked for them again.
     Never,
+}
+
+/// A track kept for a set to come.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Kept {
+    pub track: crate::catalogue::RemoteTrack,
+    /// Unix seconds; the server's own say.
+    #[serde(default)]
+    pub at: i64,
+    /// What played as it was kept, by name; empty when nothing did.
+    #[serde(default)]
+    pub from: String,
 }
 
 /// What makes or changes a room; what is left out stays as it is.

@@ -107,6 +107,7 @@ pub async fn select(paths: &Paths, selection: &Selection, job: &Job, space: Opti
                 penalty: 0.0,
                 weights: Default::default(),
                 exclude: Vec::new(),
+                best: false,
             };
             Ok(space.generate(&request, &embedded, &Default::default(), &Default::default()).unwrap_or_default().into_iter().map(|s| s.track.track_id).collect())
         }
@@ -187,6 +188,7 @@ fn around(space: &SpaceService, seeds: &[i64], count: usize) -> Vec<i64> {
             penalty: 0.0,
             weights: Default::default(),
             exclude: Vec::new(),
+            best: false,
         };
         for step in space.generate(&request, &Embedded::default(), &Default::default(), &Default::default()).unwrap_or_default() {
             if seen.insert(step.track.track_id) {

@@ -59,6 +59,7 @@ impl SteerHands for Server {
             penalty: PENALTY,
             weights: state.hub.tuning(user_id).await.unwrap_or_default(),
             exclude,
+            best: false,
         };
         match crate::routes::generate_for(state, user_id, request).await {
             Ok(steps) => steps.iter().take(count).map(|step| step.track.as_remote()).collect(),
