@@ -61,7 +61,7 @@ test("an element that stands still says so for as long as it does, paused or not
   assert.deepEqual(said("silent").at(-1), { type: "silent", ticket: 4, src: "http://x/a", comes: false });
   audio.pause();
   const before = said("silent").length;
-  audio.buffered = { length: 1, start: () => 0, end: () => 12 };
+  Object.assign(audio, { readyState: 1, buffered: { length: 1, start: () => 0, end: () => 12 } });
   await passes(2);
   assert.ok(said("silent").length > before);
   assert.equal(said("silent").at(-1).comes, true);
@@ -86,12 +86,13 @@ test("a song that can't be sought in yet is waited for, not started from its top
   assert.ok(!audio.paused && Math.abs(audio.time - 68) < 0.5, `at ${audio.time}`);
 });
 
-test("where it can seek is not asked before the file has answered", async (t) => {
+test("where it can seek and what it has are not asked before the file has answered", async (t) => {
   const { audio, window, passes } = await started(t);
   let early = 0;
   const asked = (value) => ({ get: () => { if (audio.readyState === 0) early++; return value(); }, configurable: true });
   const length = () => (audio.readyState ? { length: 1, start: () => 0, end: () => 200 } : { length: 0 });
   Object.defineProperty(audio, "seekable", asked(length));
+  Object.defineProperty(audio, "buffered", asked(length));
   window.stellyPlayUrl("http://x/a", 60, true, 1);
   // The stand-in itself looks, to place it.
   early = 0;

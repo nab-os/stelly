@@ -458,7 +458,7 @@
   setInterval(() => {
     looks = audio.currentTime === last ? looks + 1 : 0;
     last = audio.currentTime;
-    const has = audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0;
+    const has = audio.readyState && audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0;
     dry = has === had ? dry + 1 : 0;
     had = has;
     if (ticketed !== null && looks >= QUIET) dioxus.send({ type: "silent", ticket: ticketed, src: audio.src, comes: dry < QUIET });
