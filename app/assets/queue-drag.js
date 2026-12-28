@@ -3,8 +3,9 @@
 //
 // A mouse drags a row as soon as it moves a few pixels with the button held;
 // a plain click still plays it. A finger has to hold still first (a long
-// press), because a finger moving straight away is scrolling the list. A
-// finger moving sideways instead swipes the row out of the queue.
+// press), because a finger moving straight away is scrolling the list; let go
+// where it was held, the row's menu opens. A finger moving sideways instead
+// swipes the row out of the queue.
 //
 // Touch events rather than pointer events on a touch screen: once a row is
 // being dragged the list must stop scrolling, and cancelling `touchmove` is
@@ -75,6 +76,8 @@ if (!window.stellyQueueGesturesInstalled) {
       from,
       to: from,
       startY: y,
+      // The furthest it went, wherever it ends up.
+      moved: 0,
       rows,
       // Measured once: re-measuring per move would read rows this drag has
       // already translated.
@@ -91,6 +94,7 @@ if (!window.stellyQueueGesturesInstalled) {
 
   function moveDrag(y) {
     const offset = y - drag.startY;
+    drag.moved = Math.max(drag.moved, Math.abs(offset));
     shift(drag.rows[drag.from], offset);
 
     // Walk outward from the original slot, consuming neighbour heights, until
@@ -236,14 +240,28 @@ if (!window.stellyQueueGesturesInstalled) {
     }
   };
 
-  const touchEnd = () => {
+  // Android has a long press of its own, reported a little after the row is
+  // lifted: its menu would open over the drag. It opens on letting go.
+  window.addEventListener(
+    "contextmenu",
+    (event) => {
+      if (!touch) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    },
+    true
+  );
+
+  const touchEnd = (event) => {
     if (!touch) return;
     clearTimeout(touch.timer);
-    const { row, mode, dx = 0 } = touch;
+    const { row, mode, x, y, dx = 0 } = touch;
     touch = null;
 
     if (mode === "drag" && drag) {
+      const held = event.type === "touchend" && drag.moved < SLOP_PX;
       endDrag();
+      if (held) row.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, clientX: x, clientY: y }));
       swallowClick = true;
       setTimeout(() => { swallowClick = false; }, 300);
     } else if (mode === "swipe") {

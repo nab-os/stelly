@@ -256,8 +256,7 @@ fn Row(row: usize, track: RemoteTrack, side: String, #[props(default)] by_hand: 
                     play_at(player, row);
                 }
             },
-            // Right-click only: a long press here starts a drag, see
-            // queue-drag.js.
+            // From a right-click, or a row held and let go, see queue-drag.js.
             oncontextmenu: move |event: Event<MouseData>| {
                 event.prevent_default();
                 open_menu(&mut menu, &event, MenuTarget::QueueEntry(row));
