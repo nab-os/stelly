@@ -142,6 +142,8 @@ impl Tracker {
                 open.listened += (heard_to - open.position).clamp(0.0, passed + CLOCK_SLACK);
             }
             let starts_over = match op {
+                // A radio from the song playing, which plays on.
+                Op::Load { on: true, .. } if after.track_id() == Some(open.track_id) => after.position < before.position,
                 Op::Load { .. } | Op::Jump { .. } | Op::Clear => true,
                 Op::Step { .. } => after.index != before.index,
                 Op::Ended { index } => *index == before.index,
@@ -472,6 +474,18 @@ mod tests {
         // Stopped by someone, it is over at once.
         let stopped = clock.op(310.0, Op::Output { device_id: None }, at(1, Some((8, None)), true, 10.0), at(1, Some((8, None)), false, 10.0)).unwrap();
         assert_eq!((stopped.track_id, stopped.ended), (8, Ended::Stopped));
+    }
+
+    #[test]
+    fn a_radio_from_the_song_playing_leaves_it_one_listen() {
+        let load = |on| Op::Load { tracks: vec![], index: 0, group: None, what: None, on };
+        let mut clock = Clock::new();
+        clock.op(0.0, Op::Play, at(3, SONG, false, 0.0), at(3, SONG, true, 0.0));
+        assert!(clock.op(50.0, load(true), at(3, SONG, true, 50.0), at(0, SONG, true, 50.0)).is_none());
+        // Played again from its start, it is another.
+        let first = clock.op(120.0, load(false), at(0, SONG, true, 120.0), at(0, SONG, true, 0.0)).unwrap();
+        assert_eq!((first.started_at, first.listened_seconds.round()), (1000, 120.0));
+        assert!(clock.op(150.0, load(true), at(0, SONG, true, 30.0), at(0, SONG, true, 0.0)).is_some(), "it could not play on");
     }
 
     #[test]
