@@ -14,7 +14,7 @@ use diesel::sql_types::{BigInt, Double, Nullable, Text};
 use crate::mix::{MixService, Reason};
 use std::sync::Arc;
 use std::time::Instant;
-use stelly_core::session::{Clocked, Op};
+use stelly_core::session::{Clocked, Op, Played};
 
 /// Within this of the end, or a tenth of the track when that is less, a
 /// track was heard to its end.
@@ -162,12 +162,14 @@ impl Tracker {
         }
         if self.open.is_none() && after.sounding {
             if let Some((track_id, track_seconds)) = after.track {
+                // Playing for a while already, with nobody told.
+                let since = if matches!(op, Op::Resume { .. } | Op::Restore { .. }) { after.position } else { 0.0 };
                 self.open = Some(Open {
                     track_id,
                     device_id: after.output,
-                    started_at: unix,
+                    started_at: unix - since as i64,
                     track_seconds,
-                    listened: 0.0,
+                    listened: since,
                     position: after.position,
                     at: now,
                     sounding: true,
@@ -175,6 +177,73 @@ impl Tracker {
             }
         }
         closed
+    }
+}
+
+/// What an output played with its connection gone, see `Played`, told apart
+/// from what the session noted by itself: its commands of then may have been
+/// carried out all at once when it was back, or not at all.
+#[derive(Default)]
+pub struct Untold {
+    /// The last `Played::number` taken, by device and run of its app.
+    taken: std::collections::HashMap<i64, (u64, u64)>,
+    /// Listens over as soon as begun, kept until it is known that the output
+    /// does not say otherwise.
+    brief: Vec<(Instant, Listen)>,
+    /// The last ones noted: track and start.
+    noted: std::collections::VecDeque<(i64, i64)>,
+}
+
+/// A listen shorter than this may be a command carried out late.
+const BRIEF: f64 = 2.0;
+/// Two starts this close, seconds, are the same one.
+const SAME_START: i64 = 30;
+/// How long a brief listen waits for the output to say otherwise, and how
+/// many listens are remembered to tell what it says from.
+const WAITS: std::time::Duration = std::time::Duration::from_secs(30);
+const NOTED: usize = 50;
+
+impl Untold {
+    /// Note a command `op` of this `run` of `device`'s app, one that tells
+    /// what it played, and leave out of that what it told already.
+    pub fn take(&mut self, device: i64, run: u64, op: &mut Op) {
+        let taken = self.taken.entry(device).or_insert((run, 0));
+        if taken.0 != run {
+            *taken = (run, 0);
+        }
+        if let Op::Resume { played, .. } | Op::Restore { played, .. } = op {
+            played.retain(|past| past.number > taken.1);
+            taken.1 = played.iter().map(|past| past.number).max().unwrap_or(taken.1);
+        }
+    }
+
+    /// The listens to keep now that `closed` ended, if one did, and the
+    /// output `device` has `played` these, their lengths by `seconds`.
+    pub fn settle(&mut self, closed: Option<Listen>, played: &[Played], device: i64, seconds: impl Fn(i64) -> Option<f64>, now: Instant, unix: i64) -> Vec<Listen> {
+        let mut found: Vec<Listen> = Vec::new();
+        for past in played {
+            let started_at = unix - past.ago as i64;
+            self.brief.retain(|(_, listen)| listen.track_id != past.track);
+            let known = |&(track, at): &(i64, i64)| track == past.track && (at - started_at).abs() < SAME_START;
+            if !self.noted.iter().any(known) {
+                let ended = if past.ended { Ended::Finished } else { Ended::Skipped };
+                found.push(Listen { user_id: 0, device_id: Some(device), track_id: past.track, started_at, listened_seconds: past.seconds, track_seconds: seconds(past.track), ended });
+            }
+        }
+        if let Some(listen) = closed.filter(|listen| !played.iter().any(|past| past.track == listen.track_id)) {
+            if listen.listened_seconds < BRIEF && listen.device_id == Some(device) && self.taken.contains_key(&device) {
+                self.brief.push((now, listen));
+            } else {
+                found.push(listen);
+            }
+        }
+        let (over, waiting) = self.brief.drain(..).partition(|(since, _)| now.duration_since(*since) > WAITS);
+        self.brief = waiting;
+        let over: Vec<(Instant, Listen)> = over;
+        found.extend(over.into_iter().map(|(_, listen)| listen));
+        self.noted.extend(found.iter().map(|listen| (listen.track_id, listen.started_at)));
+        self.noted.drain(..self.noted.len().saturating_sub(NOTED));
+        found
     }
 }
 

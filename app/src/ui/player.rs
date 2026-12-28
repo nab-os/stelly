@@ -12,7 +12,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, May, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, length_at};
+use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, May, MixRun, MixSegment, Op, Output, Pick, Played, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, length_at};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -276,6 +276,11 @@ struct Mirror {
     placed: u64,
     resumed: u64,
     restored: u64,
+    /// What this device plays, as the output, and what it played before that
+    /// the server may not know of, see `Played`, with when each started.
+    song: Option<Song>,
+    past: Vec<(Played, Instant)>,
+    pasts: u64,
     /// The queue as the server last sent it, and its `queue_version`: what an
     /// update that leaves the queue out, or sends a splice of it, is read
     /// against. This copy's own may have moved on since.
@@ -365,6 +370,9 @@ impl Default for Mirror {
             placed: 0,
             resumed: 0,
             restored: 0,
+            song: None,
+            past: Vec::new(),
+            pasts: 0,
             confirmed: None,
             loaded: None,
             streamed: 0.0,
@@ -421,6 +429,27 @@ impl Mirror {
         Some(Stamp { run: *RUN, number: self.said, seen: Some(self.seen) })
     }
 
+    /// Count what is heard here, after any change: more of the song playing,
+    /// or another in its place, the one before having `ended` or been left.
+    fn tally(&mut self, ended: bool) {
+        let sounds = self.should_sound() && self.silence.is_none();
+        let current = self.session().current().filter(|_| self.is_output()).map(|track| track.id);
+        if let Some(song) = &mut self.song {
+            if song.sounds {
+                song.seconds += song.at.elapsed().as_secs_f64();
+            }
+            (song.sounds, song.at) = (sounds, Instant::now());
+        }
+        if self.song.as_ref().map(|song| song.track) == current {
+            return;
+        }
+        if let Some(song) = self.song.take().filter(|song| song.seconds > 0.0) {
+            self.pasts += 1;
+            self.past.push((Played { number: self.pasts, track: song.track, ago: 0.0, seconds: song.seconds, ended }, song.started));
+        }
+        self.song = current.filter(|_| sounds).map(|track| Song { track, started: Instant::now(), seconds: 0.0, sounds, at: Instant::now() });
+    }
+
     /// Whether a later command says all that `op`, of number `number` and
     /// still to be sent, does: a pile of them waits after a connection was
     /// gone, each older than what plays.
@@ -454,6 +483,10 @@ impl Mirror {
     fn take(&mut self, session: Session) {
         let here = self.place().filter(|_| self.is_output());
         let position = self.clocked.position();
+        // It has all that was said here, and so what played.
+        if session.reached_by(self.me, *RUN).is_none_or(|number| number >= self.said) {
+            self.past.clear();
+        }
         self.seen = session.version;
         self.clocked = Clocked::new(session);
         let Some((was, now)) = here.zip(self.place()).filter(|(was, now)| was.1 == now.1 && self.is_output()) else { return };
@@ -532,6 +565,16 @@ impl Mirror {
         self.mark = self.fresh_mark();
         self.mark
     }
+}
+
+/// The song this device plays, see `Mirror::tally`.
+struct Song {
+    track: i64,
+    started: Instant,
+    /// How much of it was heard by `at`, and whether it sounds since.
+    seconds: f64,
+    at: Instant,
+    sounds: bool,
 }
 
 /// What the audio element holds: the session's cue and track it was
@@ -616,6 +659,7 @@ fn commit(player: Player, op: Op) {
         let me = mirror.me;
         // A copy cannot be stale against itself.
         let _ = mirror.clocked.apply(op.clone(), queue_version, me);
+        mirror.tally(matches!(op, Op::Ended { .. }));
         if mirror.shared {
             mirror.pending += 1;
             let stamp = mirror.stamp(&op);
@@ -736,6 +780,7 @@ fn enter(mirror: &mut Mirror, room: Option<(i64, String)>) {
         marks: left.marks,
         tickets: left.tickets,
         said: left.said,
+        pasts: left.pasts,
         stay: left.stay + 1,
         room: room.as_ref().map(|(id, _)| *id),
         joining: room.is_some(),
@@ -820,7 +865,10 @@ fn receive(player: Player, update: Update) {
         if std::mem::take(&mut mirror.outage) && place(mirror.session()) == place(&session) {
             resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here);
         }
-        if let Some(resume) = resumed {
+        if let Some(mut resume) = resumed {
+            if let Op::Resume { played, .. } | Op::Restore { played, .. } = &mut resume {
+                *played = mirror.past.iter().map(|(past, started)| Played { ago: started.elapsed().as_secs_f64(), ..*past }).collect();
+            }
             // A server started again counts from nothing, and none of what it
             // has been asked since was heard of here.
             if session.version < mirror.seen {
@@ -946,6 +994,7 @@ fn show(mut player: Player) {
     let (session, position, me, shared, volume, may) = {
         let mut mirror = mirror();
         mirror.settle();
+        mirror.tally(false);
         let volume = if mirror.is_remote() {
             mirror.session().volume.filter(|_| !mirror.volume_refused)
         } else {
@@ -3071,6 +3120,7 @@ pub fn use_session(player: Player) {
             *mirror = Mirror {
                 local: mirror.local,
                 said: mirror.said,
+                pasts: mirror.pasts,
                 ..Mirror::default()
             };
         }

@@ -963,6 +963,8 @@ pub enum Op {
         playing: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         row: Option<Box<RemoteTrack>>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        played: Vec<Played>,
     },
     /// The output is back to a server that was started again, whose session
     /// is empty: here is the one that was playing, set and all. Taken only
@@ -975,6 +977,8 @@ pub enum Op {
         session: Box<Session>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         over: bool,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        played: Vec<Played>,
     },
     /// Send the sound to another device, or nowhere.
     Output { device_id: Option<i64> },
@@ -1141,6 +1145,21 @@ pub struct Stamp {
     /// The `version` of the last session it had taken from the server.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub seen: Option<u64>,
+}
+
+/// A track the output played and left with the connection gone, for the set's
+/// record and the history, neither of which heard of it.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Played {
+    /// Which of those of this run of the app it is: told again until the
+    /// server has answered, it is taken once.
+    pub number: u64,
+    pub track: i64,
+    /// How long ago it started, and how much of it was heard, seconds.
+    pub ago: f64,
+    pub seconds: f64,
+    /// It ended, rather than being left for another.
+    pub ended: bool,
 }
 
 /// How far the server has got with the commands of `device`, see `Stamp`.
@@ -1514,6 +1533,9 @@ impl Session {
                     }
                     if index + 1 < self.queue.len() {
                         self.jump(index + 1, from);
+                        // Paused elsewhere as it ended, which it has not heard.
+                        let asked = self.unheard.iter().rev().find_map(|(_, asked)| if let Asked::Playing(playing) = asked { Some(*playing) } else { None });
+                        self.playing &= asked.unwrap_or(true);
                     } else {
                         self.playing = false;
                     }
@@ -1533,9 +1555,6 @@ impl Session {
             Op::Pause => self.playing = false,
             Op::Seek { position } => {
                 self.position = position.max(0.0);
-                        // Paused elsewhere as it ended, which it has not heard.
-                        let asked = self.unheard.iter().rev().find_map(|(_, asked)| if let Asked::Playing(playing) = asked { Some(*playing) } else { None });
-                        self.playing &= asked.unwrap_or(true);
                 self.cue += 1;
             }
             Op::Report {
@@ -1554,7 +1573,7 @@ impl Session {
                     self.trouble = trouble;
                 }
             }
-            Op::Resume { track, index, position, playing, row } => {
+            Op::Resume { track, index, position, playing, row, played } => {
                 // Unless another device took the sound meanwhile, or someone
                 // wants another queue.
                 let free = self.output.is_none_or(|output| output == from) && self.may_sound(from);
@@ -1566,6 +1585,13 @@ impl Session {
                         Some(at)
                     });
                     if let Some(at) = at {
+                        if let Some(set) = self.set_on() {
+                            for past in played {
+                                if !set.played.contains(&past.track) {
+                                    set.played.push(past.track);
+                                }
+                            }
+                        }
                         self.output = Some(from);
                         self.index = at;
                         self.position = position.max(0.0);
@@ -1574,7 +1600,7 @@ impl Session {
                     }
                 }
             }
-            Op::Restore { session, over } => {
+            Op::Restore { session, over, played: _ } => {
                 let free = self.output.is_none_or(|output| output == from);
                 if (self.is_fresh() || (over && free)) && !session.queue.is_empty() && self.may_sound(from) {
                     let queue_version = self.queue_version.max(session.queue_version) + 1;
@@ -1868,17 +1894,17 @@ impl Session {
             return None;
         }
         if server.is_fresh() || begun_here {
-            return Some(Op::Restore { session: Box::new(self.clone()), over: begun_here });
+            return Some(Op::Restore { session: Box::new(self.clone()), over: begun_here, played: Vec::new() });
         }
         if knows {
             let row = Some(Box::new(track.clone()));
-            return Some(Op::Resume { track: track.id, index: self.index, position: self.position, playing: self.playing, row });
+            return Some(Op::Resume { track: track.id, index: self.index, position: self.position, playing: self.playing, row, played: Vec::new() });
         }
         // Silent, it is still where the sound stopped, and the server's clock
         // ran on.
         let right = server.output == Some(me) && self.trouble != Some(Trouble::Silent) && server.playing && same;
         let index = server.nearest(track.id, self.index).filter(|_| !right)?;
-        Some(Op::Resume { track: track.id, index, position: self.position, playing: true, row: None })
+        Some(Op::Resume { track: track.id, index, position: self.position, playing: true, row: None, played: Vec::new() })
     }
 
     /// The set playing, while it is and has not ended.
@@ -3320,7 +3346,7 @@ mod tests {
         assert_eq!(clocked.position(), 40.0);
         // Back to a server whose clock ran on: from where the sound stopped.
         let server = Session { position: 90.0, trouble: None, ..clocked.session.clone() };
-        assert_eq!(clocked.snapshot().resume_of(&server, PHONE, false), Some(Op::Resume { track: 1, index: 0, position: 40.0, playing: true, row: None }));
+        assert_eq!(clocked.snapshot().resume_of(&server, PHONE, false), Some(Op::Resume { track: 1, index: 0, position: 40.0, playing: true, row: None, played: vec![] }));
         clocked.apply(report(None), 0, PHONE).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(clocked.position() > 40.0);
@@ -3393,7 +3419,7 @@ mod tests {
         let kept = copy.room.as_mut().unwrap();
         (kept.name, kept.host, kept.added) = ("Old name".into(), Some(5), vec![(1, 5)]);
         let mut session = room(&[SPEAKER]);
-        let restore = Op::Restore { session: Box::new(copy), over: false };
+        let restore = Op::Restore { session: Box::new(copy), over: false, played: vec![] };
         session.apply(restore.clone(), 0, PHONE).unwrap();
         assert!(session.queue.is_empty(), "only a speaker's copy counts");
         session.apply(restore, 0, SPEAKER).unwrap();
@@ -4965,7 +4991,7 @@ mod tests {
         apply(&mut mine, Op::Ended { index: 1 });
         mine.position = 42.0;
         let said = mine.resume_of(&server, ME, false).expect("it played on");
-        assert_eq!(said, Op::Resume { track: 3, index: 2, position: 42.0, playing: true, row: None });
+        assert_eq!(said, Op::Resume { track: 3, index: 2, position: 42.0, playing: true, row: None, played: vec![] });
         let cue = server.cue;
         apply(&mut server, said);
         assert_eq!((server.index, server.position, server.playing, server.output), (2, 42.0, true, Some(ME)));
@@ -4993,7 +5019,7 @@ mod tests {
         apply(&mut cleared, Op::Clear);
         assert_eq!(mine.resume_of(&Session { output: None, ..cleared.clone() }, ME, false), None);
         let before = cleared.clone();
-        apply(&mut cleared, Op::Restore { session: Box::new(mine), over: false });
+        apply(&mut cleared, Op::Restore { session: Box::new(mine), over: false, played: vec![] });
         assert_eq!(cleared.queue, before.queue);
     }
 
@@ -5025,7 +5051,7 @@ mod tests {
         // Another device picked it up meanwhile.
         apply(&mut server, Op::Output { device_id: Some(PHONE) });
         assert_eq!(mine.resume_of(&server, ME, false), None);
-        apply(&mut server, Op::Resume { track: 2, index: 1, position: 9.0, playing: true, row: None });
+        apply(&mut server, Op::Resume { track: 2, index: 1, position: 9.0, playing: true, row: None, played: vec![] });
         assert_eq!((server.output, server.index), (Some(PHONE), 0), "nor when it is said all the same");
         // Paused here while it was out: the server is right that it stopped.
         let mut paused = mine.clone();
@@ -5041,7 +5067,7 @@ mod tests {
         let mut moved = mine.clone();
         moved.queue = tracks(&[9, 1, 2, 3]);
         apply(&mut moved, Op::Output { device_id: None });
-        assert_eq!(mine.resume_of(&moved, ME, false), Some(Op::Resume { track: 1, index: 1, position: mine.position, playing: true, row: None }));
+        assert_eq!(mine.resume_of(&moved, ME, false), Some(Op::Resume { track: 1, index: 1, position: mine.position, playing: true, row: None, played: vec![] }));
     }
 
     #[test]

@@ -814,7 +814,7 @@ fn a_place_told_late_is_the_place_it_is_sent_at() {
     });
     // Three wait: a place, an end, and the place since, then what puts it
     // all right.
-    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None }));
+    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None, played: vec![] }));
     let (outbox, commands) = tokio::sync::mpsc::unbounded_channel();
     while let Ok(sending) = sent.try_recv() {
         let _ = outbox.send(sending);
@@ -867,4 +867,78 @@ fn a_file_held_here_is_left_for_the_line_only_when_it_must_be() {
     assert!(!hands(&scene), "it is on its way here too, see `hold_ahead`");
     mirror().streamed = 260.0;
     assert!(hands(&scene), "too late to wait for it");
+}
+
+#[test]
+fn a_server_started_again_is_followed_though_its_count_starts_over() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(40.0);
+    let (server, mut sent) = scene.joins();
+    scene.pushes(&Session { version: 5000, ..server.clone() });
+    // A report gets to the new one before the stream is open again.
+    scene.with(report_position);
+    mirror().outage = true;
+    let empty = Session { version: 1, reached: scene.reached(mirror().said), ..Session::default() };
+    scene.pushes(&empty);
+    let restore = std::iter::from_fn(|| sent.try_recv().ok()).last().unwrap().command;
+    assert!(matches!(restore.op, Op::Restore { .. }), "{:?}", restore.op);
+    assert_eq!(restore.stamp.unwrap().seen, Some(0), "nothing of this one was taken");
+    // It has it now, and another device pauses.
+    mirror().pending = 0;
+    let (said, mine) = {
+        let mirror = mirror();
+        (mirror.said, mirror.session().clone())
+    };
+    let has = Session { version: 2, reached: scene.reached(said), ..mine };
+    scene.pushes(&has);
+    scene.pushes(&Session { version: 3, playing: false, ..has.clone() });
+    assert!(!mirror().session().playing);
+    // Or takes the sound.
+    scene.pushes(&Session { version: 4, output: Some(8), cue: has.cue + 1, ..has });
+    assert!(!mirror().is_output());
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn a_session_fetched_slowly_does_not_replace_one_pushed_since() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let old = Session { version: 7, queue: (1..=3).map(track).collect(), queue_version: 1, output: Some(8), ..Session::default() };
+    scene.pushes(&old);
+    let answer = serde_json::to_string(&old).unwrap();
+    scene.answers(move |_| {
+        std::thread::sleep(Duration::from_millis(400));
+        Some((200, answer.clone()))
+    });
+    scene.with(|player| spawn_forever(catch_up(player)));
+    scene.waits(Duration::from_millis(150));
+    // This device has sent nothing: no number of its own to tell by.
+    scene.pushes(&Session { version: 8, index: 2, cue: 1, ..old });
+    scene.waits(SECOND);
+    assert_eq!((scene.row(), mirror().session().version), (2, 8));
+}
+
+#[test]
+fn what_played_with_the_connection_gone_is_told_once_it_is_back() {
+    let mut scene = Scene::new();
+    let (server, mut sent) = scene.cut_off_over_a_change();
+    let told = scene.urls().len();
+    scene.does(Op::Step { delta: 1 });
+    assert!(scene.given_after(told, "/audio/3", 3 * SECOND));
+    scene.pushes(&server);
+    let Some(Op::Resume { played, .. }) = ops(&mut sent).pop() else { panic!("it says where it is") };
+    assert_eq!(played.iter().map(|past| (past.track, past.ended)).collect::<Vec<_>>(), [(1, true), (2, false)]);
+    assert!(played[0].number < played[1].number && played[0].ago >= played[1].ago);
+    // Taken, it is not told another time.
+    mirror().pending = 0;
+    let said = mirror().said;
+    scene.pushes(&Session { version: 60, index: 2, reached: scene.reached(said), ..server.clone() });
+    mirror().outage = true;
+    scene.pushes(&Session { version: 61, index: 2, reached: scene.reached(said), ..server });
+    let Some(Op::Resume { played, .. }) = ops(&mut sent).pop() else { panic!("it says where it is") };
+    assert!(played.is_empty(), "{played:?}");
+    *OUTBOX.lock().unwrap() = None;
 }
