@@ -1033,11 +1033,22 @@ impl Remote {
     /// listener is at, keeps the render going ahead of it. `None` when the
     /// server has no such render, having thrown it away: ask for it again.
     pub async fn mix_render_status(&self, key: &str, at: Option<f64>) -> Result<Option<MixRender>> {
-        let path = match at {
+        self.render_status(&match at {
             Some(at) => format!("/api/mix/render/{key}?at={:.1}", at.max(0.0)),
             None => format!("/api/mix/render/{key}"),
-        };
-        match self.get(&path).await {
+        })
+        .await
+    }
+
+    /// `mix_render_status`, the render asked to go on to its end wherever
+    /// the listener is, to be kept on this device. An older server renders
+    /// on only as the listener does.
+    pub async fn mix_render_whole(&self, key: &str) -> Result<Option<MixRender>> {
+        self.render_status(&format!("/api/mix/render/{key}?whole=true")).await
+    }
+
+    async fn render_status(&self, path: &str) -> Result<Option<MixRender>> {
+        match self.get(path).await {
             Ok(render) => Ok(Some(render)),
             Err(err) if err.downcast_ref::<NotFound>().is_some() => Ok(None),
             Err(err) => Err(err),

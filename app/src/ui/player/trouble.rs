@@ -9,6 +9,9 @@
 //!   again until it plays: it is not the track's fault, and the next would
 //!   fare no better. What the element held meanwhile is hushed, being
 //!   another song than the one on the screen.
+//! - What follows is held on this device ahead of being played, see
+//!   `hold_ahead`, and once that has run out too, a set kept here goes on
+//!   from its copy.
 
 use super::*;
 use crate::offline::{self, What};
@@ -61,6 +64,9 @@ const FAULTS: u32 = 3;
 const FAULTS_APART: Duration = Duration::from_secs(60);
 /// Between two tries of what does not load.
 const TRY_EVERY: Duration = Duration::from_secs(2);
+/// How long the server is given to answer again before a set kept on this
+/// device goes on from its copy: a restart of it is shorter.
+const COPY_AFTER: Duration = Duration::from_secs(4);
 /// How many tries of a track the server is unsure of before the ones after
 /// it are asked for, and how many of those.
 const UNSURE_TRIES: u32 = 3;
@@ -106,6 +112,7 @@ fn wanted(ticket: u64) -> bool {
 /// `mixed`, else itself, and see to it when that fails, see the module.
 pub(super) async fn start(mut player: Player, track: RemoteTrack, index: usize, ticket: u64, mixed: bool) {
     let from = mirror().clocked.position();
+    let mut failing: Option<Instant> = None;
     let mut unsure = 0;
     loop {
         let broken = !mixed && keeps_failing(&mirror());
@@ -134,6 +141,7 @@ pub(super) async fn start(mut player: Player, track: RemoteTrack, index: usize, 
             }
             continue;
         }
+        let since = failing.get_or_insert_with(Instant::now).elapsed();
         match &fault {
             Fault::Refused(_) => match next_that_plays(player, index, usize::MAX).await {
                 Next::Row(row) => return go_past(player, ticket, index, row),
@@ -152,6 +160,7 @@ pub(super) async fn start(mut player: Player, track: RemoteTrack, index: usize, 
                     }
                 }
             }
+            Fault::Unreachable if since >= COPY_AFTER && go_on_from_copy(player, ticket) => return,
             Fault::Unreachable => {}
         }
         if !wanted(ticket) {
@@ -336,9 +345,165 @@ pub(super) fn gone_quiet(player: Player) {
     });
 }
 
+/// With the server gone, a set kept on this device goes on from its copy, at
+/// its next track that has not played, whatever the queue had been made into
+/// since it started. False with no copy, or nothing of the set left. The
+/// server is given this queue once it is back, as for a set started with it
+/// gone, see `Session::resume_of`.
+fn go_on_from_copy(mut player: Player, ticket: u64) -> bool {
+    {
+        let mut mirror = mirror();
+        if mirror.loading != Some(ticket) {
+            return false;
+        }
+        let Some(set) = mirror.session().set.clone().filter(|set| !set.ended) else { return false };
+        let Some(kept) = offline::of(set.id) else { return false };
+        let Some(row) = next_unplayed(&kept.doc, &set.played) else { return false };
+        let (pieces, at) = crate::ui::sets::copy_from(&kept, row);
+        let locked = kept.doc.tracks[row..].iter().filter(|row| !row.open).map(|row| row.id).collect();
+        let op = Op::StartSet { playing: Playing { played: Vec::new(), ..set.clone() }, pieces, at, locked };
+        let (version, me) = (mirror.session().queue_version, mirror.me);
+        // Not sent: the server is not there, and is told of it all at once.
+        let _ = mirror.clocked.apply(op, version, me);
+        let going_on = mirror.clocked.session.set.as_mut();
+        if let Some(going_on) = going_on {
+            let first = std::mem::replace(&mut going_on.played, set.played);
+            going_on.played.extend(first);
+        }
+        mirror.outage = true;
+        mirror.silent = false;
+    }
+    eprintln!("the server is gone: the set goes on from the copy on this device");
+    show(player);
+    player.status.set(Some("Playing from the copy on this device".into()));
+    true
+}
+
+/// The set's first row, after the last of its tracks that played, that has
+/// not and is not gone.
+fn next_unplayed(doc: &stelly_core::sets::SetDoc, played: &[i64]) -> Option<usize> {
+    let from = doc.tracks.iter().rposition(|row| played.contains(&row.id)).map_or(0, |last| last + 1);
+    (from..doc.tracks.len()).find(|&row| !doc.gone.contains(&doc.tracks[row].id))
+}
+
+/// How much of what follows is held on this device, seconds and bytes: about
+/// as much as a prepared set's one stream has the element fetch ahead, and on
+/// the disk rather than in memory. Lossless tracks played on their own are
+/// what the bytes are for.
+const HOLD: f64 = 3600.0;
+const HOLD_BYTES: u64 = 600_000_000;
+const HOLD_EVERY: Duration = Duration::from_secs(3);
+
+/// Hold what follows on the output, for as long as a set or a mixed queue
+/// plays there: the prepared set is one long stream, which the element
+/// fetches ahead by itself, but an edit cuts it into short ones, each fetched
+/// only as it is reached. The connection lost, the element is moved to this
+/// device's own file of the stream it is in, before what it fetched runs out.
+pub(super) async fn hold_ahead(player: Player) {
+    loop {
+        tokio::time::sleep(HOLD_EVERY).await;
+        move_here(player);
+        let (following, playing, gone) = {
+            let mirror = mirror();
+            (following(&mirror), mirror.session().playing, mirror.outage)
+        };
+        let whats: Vec<What> = following.iter().map(|(what, _)| what.clone()).collect();
+        offline::hold_only(&whats);
+        if !playing || gone {
+            continue;
+        }
+        let mut asked = false;
+        for (what, mix) in following {
+            if offline::ahead_bytes() >= HOLD_BYTES {
+                break;
+            }
+            if offline::url(&what).is_some() {
+                continue;
+            }
+            let render = match (&what, mix) {
+                // One at a time goes on to its end, the soonest.
+                (What::Mix(key), Some(mix)) => {
+                    let status = if asked { backend().mix_render_status(key, None).await } else { backend().mix_render_whole(key).await };
+                    match status {
+                        Ok(Some(render)) if render.done => Some(render),
+                        Ok(None) if !asked => {
+                            let _ = render_of(&mix, None).await;
+                            asked = true;
+                            continue;
+                        }
+                        Ok(_) => {
+                            asked = true;
+                            continue;
+                        }
+                        Err(_) => break,
+                    }
+                }
+                _ => None,
+            };
+            // The queue may have changed meanwhile: looked at again after each.
+            if let Err(err) = offline::hold(&what, render).await {
+                eprintln!("what follows is not held here: {err:#}");
+            }
+            break;
+        }
+    }
+}
+
+/// What the output plays from the current row on, up to `HOLD` seconds from
+/// now, each once: the streams, and the tracks that play on their own.
+fn following(mirror: &Mirror) -> Vec<(What, Option<MixSegment>)> {
+    let session = mirror.session();
+    let set_on = session.set.as_ref().is_some_and(|set| !set.ended);
+    if !mirror.is_output() || !(set_on || session.mixed) {
+        return Vec::new();
+    }
+    let mut following: Vec<(What, Option<MixSegment>)> = Vec::new();
+    let starts = session.row_starts(mirror.clocked.position());
+    for (row, _) in (session.index..session.queue.len()).zip(starts).take_while(|(_, start)| *start < HOLD) {
+        let next = match session.streamed(row) {
+            Some(streamed) => (What::Mix(streamed.render.key.clone()), Some(streamed.render.clone())),
+            None if session.queue[row].streamable => (What::Track(session.queue[row].id), None),
+            None => continue,
+        };
+        if !following.iter().any(|(what, _)| *what == next.0) {
+            following.push(next);
+        }
+    }
+    following
+}
+
+/// The connection lost, hand the element over to this device's own file of
+/// the stream it is in, when it holds one: the same sound, so nothing is
+/// heard of it. What it goes on to is looked up again too.
+fn move_here(player: Player) {
+    let (url, until) = {
+        let mut mirror = mirror();
+        if !mirror.outage {
+            mirror.moved_here = None;
+            return;
+        }
+        let in_stream = mirror.loaded.is_some_and(|loaded| loaded.mix.is_some()) && mirror.standing_in.is_none();
+        if !mirror.is_output() || !mirror.sounding || mirror.loading.is_some() || !in_stream {
+            return;
+        }
+        let Some(held) = mirror.held.as_ref().filter(|held| mirror.moved_here.as_ref() != Some(&held.key)) else { return };
+        let (key, until) = (held.key.clone(), held.seconds - NEAR);
+        let Some(url) = offline::url(&What::Mix(key.clone())) else { return };
+        mirror.moved_here = Some(key);
+        mirror.queued = None;
+        (url, until)
+    };
+    document::eval(&format!(
+        "window.stellyHandOver && window.stellyHandOver({}, {until});",
+        serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
+    ));
+    follow(player);
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use stelly_core::sets::{SetDoc, SetTrack};
 
     #[test]
     fn a_fault_is_the_tracks_or_the_servers() {
@@ -348,11 +513,33 @@ mod tests {
         assert_eq!(Fault::Refused("gone".into()).words(), "gone");
     }
 
+    #[test]
+    fn a_set_goes_on_after_the_last_of_its_tracks_that_played() {
+        let doc = SetDoc { tracks: (1..=6).map(|id| SetTrack { id, ..SetTrack::default() }).collect(), gone: vec![5], ..SetDoc::default() };
+        // Started at 3 by the clock, then a request, 40, and 4.
+        assert_eq!(next_unplayed(&doc, &[3, 40, 4]), Some(5), "neither 1 nor 2, passed by the clock, nor 5, gone");
+        assert_eq!(next_unplayed(&doc, &[]), Some(0));
+        assert_eq!(next_unplayed(&doc, &[6]), None);
+    }
+
     fn output(ids: &[i64]) -> Mirror {
         let mut mirror = Mirror { me: 7, ..Mirror::default() };
         let track = |&id: &i64| RemoteTrack { id, title: format!("t{id}"), duration: Some(1000), streamable: true, ..Default::default() };
         mirror.clocked.session = Session { queue: ids.iter().map(track).collect(), output: Some(7), mixed: true, ..Session::default() };
         mirror
+    }
+
+    #[test]
+    fn an_hour_of_what_follows_is_held_and_only_where_it_sounds() {
+        let mut mirror = output(&[1, 2, 3, 4, 5, 6]);
+        let whats = |mirror: &Mirror| following(mirror).into_iter().map(|(what, _)| what).collect::<Vec<_>>();
+        assert_eq!(whats(&mirror), [1, 2, 3, 4].map(What::Track), "4 starts within the hour, 5 does not");
+        mirror.clocked.session.mixed = false;
+        assert!(whats(&mirror).is_empty(), "an album is left to the element");
+        mirror.clocked.session.set = Some(Playing::default());
+        assert_eq!(whats(&mirror).len(), 4);
+        mirror.me = 8;
+        assert!(whats(&mirror).is_empty(), "the sound is another device's");
     }
 
     #[test]

@@ -373,18 +373,23 @@ async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usiz
 }
 
 /// What starting the set `kept` on this device at the unix time `unix`
-/// loads: as with the server, the copy's pieces from the one holding the
-/// track the clock is at. A copy that is not whole may lack that track, and
-/// starts at the next one it has, or its last.
+/// loads: as with the server, from the track the clock is at.
 fn from_copy(kept: crate::offline::Kept, unix: i64) -> (Playing, Vec<SetPiece>, usize, Vec<i64>) {
     let starting = starting(&kept.doc, unix);
+    let (pieces, at) = copy_from(&kept, starting.from);
+    (kept.playing, pieces, at, starting.locked)
+}
+
+/// The pieces of the copy `kept` from the one holding the set's row `row`,
+/// and which of their rows it is. A copy that is not whole may lack that
+/// track, and goes from the next one it has, or its last.
+pub(super) fn copy_from(kept: &crate::offline::Kept, row: usize) -> (Vec<SetPiece>, usize) {
     let place = |row: &SetTrack| {
         kept.pieces.iter().enumerate().find_map(|(piece, held)| Some((piece, held.tracks.iter().position(|track| track.id == row.id)?)))
     };
-    let (before, after) = kept.doc.tracks.split_at(starting.from.min(kept.doc.tracks.len()));
+    let (before, after) = kept.doc.tracks.split_at(row.min(kept.doc.tracks.len()));
     let (piece, at) = after.iter().find_map(place).or_else(|| before.iter().rev().find_map(place)).unwrap_or_default();
-    let pieces = kept.pieces.into_iter().skip(piece).collect();
-    (kept.playing, pieces, at, starting.locked)
+    (kept.pieces[piece..].to_vec(), at)
 }
 
 /// `runs` of the set `doc` as pieces, each of more than one track rendered

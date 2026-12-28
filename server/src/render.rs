@@ -1528,6 +1528,14 @@ impl RenderService {
         Ok(started)
     }
 
+    /// Have the render of `key` go on to its end if it is going, rather than
+    /// stop `AHEAD` of its listener.
+    pub fn go_to_the_end(&self, key: &str) {
+        if let Some(job) = lock(&self.live).get(key) {
+            job.asked(Mode::Whole);
+        }
+    }
+
     /// Where the render of `key` stands, if there is one. `at`, the stream's
     /// second the listener is at, keeps the render ahead of it.
     pub fn status(&self, key: &str, at: Option<f64>) -> Option<MixRender> {

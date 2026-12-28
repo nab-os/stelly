@@ -1597,6 +1597,10 @@ struct RenderQuery {
     /// The stream's second the listener is at, which the render keeps ahead
     /// of.
     at: Option<f64>,
+    /// Render it to the end, for a listener that keeps what follows on its
+    /// own device.
+    #[serde(default)]
+    whole: bool,
 }
 
 // ------------------------------------------------------------ saved mixes
@@ -2137,7 +2141,12 @@ async fn mix_render_status(
     Query(query): Query<RenderQuery>,
 ) -> Reply<stelly_core::api::MixRender> {
     let render = state.hub.render().clone();
-    let found = tokio::task::spawn_blocking(move || render.status(&key, query.at).ok_or(key))
+    let found = tokio::task::spawn_blocking(move || {
+        if query.whole {
+            render.go_to_the_end(&key);
+        }
+        render.status(&key, query.at).ok_or(key)
+    })
         .await
         .map_err(anyhow::Error::from)?;
     found.map(Json).map_err(|key| Failure::not_found(format!("no render {key}; ask for the mix again")))

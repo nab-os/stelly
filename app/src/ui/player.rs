@@ -280,6 +280,9 @@ struct Mirror {
     skipped: Option<(Vec<String>, Instant)>,
     /// How often in a row the element failed on what it was given.
     faults: Option<Faults>,
+    /// The render the element was moved to this device's own file of when
+    /// the connection was lost, see `trouble::hold_ahead`.
+    moved_here: Option<String>,
     /// The volume slider is held. This device's level follows it, but is
     /// only told to the others, or overruled by them, once it is let go.
     turning: bool,
@@ -317,6 +320,7 @@ impl Default for Mirror {
             silent: false,
             skipped: None,
             faults: None,
+            moved_here: None,
             turning: false,
         }
     }
@@ -2768,6 +2772,7 @@ pub fn use_session(player: Player) {
     });
 
     use_future(move || watch_render(player));
+    use_future(move || trouble::hold_ahead(player));
 }
 
 /// How often the render of the mix playing is asked about, telling the
