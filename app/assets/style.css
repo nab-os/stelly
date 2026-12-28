@@ -1289,6 +1289,12 @@ button.adding:disabled {
   .app:has(.playing-now) .player > :is(.seek-line, .now, .transport),
   .playing-head .icon-btn[aria-label="Queue"], .playing-does .output-picker { visibility: hidden; }
 }
+@media (max-width: 900px) {
+  .app:has(.playing-now) :is(.player, .tab-bar) { visibility: hidden; }
+}
+/* Nor does the keyboard get to the page under it, whose chips are shown by
+   rules of their own. */
+.app:has(.playing-now) :is(.side-nav, .main, .main :is(.chip, .search-history-remove)) { visibility: hidden !important; }
 
 /* -------------------------------------------------------------- the player
    What plays, over the page, which stays as it is under it. On a computer it
