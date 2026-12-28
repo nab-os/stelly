@@ -32,7 +32,7 @@ impl From<anyhow::Error> for Fault {
     fn from(err: anyhow::Error) -> Self {
         if crate::backend::is_unreachable(&err) {
             Fault::Unreachable
-        } else if crate::backend::is_refused(&err) {
+        } else if crate::backend::is_unplayable(&err) {
             Fault::Refused(format!("{err:#}"))
         } else {
             Fault::Unsure(format!("{err:#}"))

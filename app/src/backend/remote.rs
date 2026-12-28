@@ -1468,7 +1468,7 @@ pub fn is_unreachable(err: &anyhow::Error) -> bool {
 
 /// The server looked at what was asked for and will not have it: not there,
 /// or not to be done, whenever it is asked again.
-pub fn is_refused(err: &anyhow::Error) -> bool {
+pub fn is_unplayable(err: &anyhow::Error) -> bool {
     err.downcast_ref::<NotFound>().is_some() || err.downcast_ref::<Unprocessable>().is_some()
 }
 
