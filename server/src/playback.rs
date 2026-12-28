@@ -423,7 +423,9 @@ impl Playback {
         let version = inner.clocked.session.queue_version;
         self.apply(&mut inner, Op::Clear, version, device.id, None)?;
         let here = &inner.clocked.session;
-        let output = output.or(here.output).filter(|&id| here.may_sound(id)).or_else(|| here.claimant(device.id));
+        // One that is gone would sound nothing.
+        let kept = here.output.filter(|id| inner.connected.contains_key(id));
+        let output = output.or(kept).filter(|&id| here.may_sound(id)).or_else(|| here.claimant(device.id));
         let was = music.room.clone();
         let session = Session {
             version: here.version + 1,
@@ -1011,6 +1013,22 @@ mod tests {
         own.bring(&sam, room.snapshot(), Some(sam.id), true).unwrap();
         let back = own.snapshot();
         assert_eq!((back.output, back.playing, back.room), (Some(sam.id), true, None));
+    }
+
+    #[tokio::test]
+    async fn music_brought_back_is_not_left_with_an_output_that_is_gone() {
+        let playback = Playback::new();
+        let (first, phone) = (device(1), device(2));
+        let (_, speaks) = playback.connect(&first);
+        let (_, _follows) = playback.connect(&phone);
+        let load = Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false };
+        send(&playback, &first, load).unwrap();
+        let music = playback.snapshot();
+        playback.bring(&phone, music.clone(), None, true).unwrap();
+        assert_eq!(playback.snapshot().output, Some(1), "there, it is kept");
+        drop(speaks);
+        playback.bring(&phone, music, None, true).unwrap();
+        assert_eq!((playback.snapshot().output, playback.snapshot().playing), (Some(2), true));
     }
 
     #[tokio::test]

@@ -1473,11 +1473,8 @@ impl Session {
         let output = self.output;
         let back = matches!(op, Op::Resume { .. } | Op::Restore { .. });
         let asked = Some(&op).filter(|_| from != 0 && output != Some(from)).and_then(asks);
-        if self.output_gone(&op, from) {
-            self.output = Some(from);
-            self.volume = None;
-            self.cue += 1;
-        }
+        let gone = self.output_gone(from);
+        let puts_on = matches!(op, Op::Load { .. } | Op::StartSet { .. });
         // The queue as it was, for how far steering got to follow its row.
         let steered_row = self
             .steered_to
@@ -1876,6 +1873,11 @@ impl Session {
                     }
                 }
             }
+        }
+        if gone && self.output == output && self.playing && (puts_on || !playback.1) {
+            self.output = Some(from);
+            self.volume = None;
+            self.cue += 1;
         }
         let cued = self.cue != playback.0;
         if self.output != output && self.output.is_some() && !back {
@@ -3136,15 +3138,14 @@ impl Session {
         self.cue += 1;
     }
 
-    /// Whether `op`, from `from`, puts music on while the output is not
-    /// connected, so that it is to sound where it was asked for: waiting for
-    /// the output, it would sound nowhere. Not while a set is live, nor in a
-    /// room, where the output may only have lost its line and still sounds.
-    fn output_gone(&self, op: &Op, from: i64) -> bool {
-        let starts = matches!(op, Op::Load { .. } | Op::StartSet { .. }) || (matches!(op, Op::Play) && !self.playing);
+    /// Whether the output is not connected and `from` is, so that music `from`
+    /// starts is to sound there: waiting for the output, it would sound
+    /// nowhere. Not while a set is live, nor in a room, where the output may
+    /// only have lost its line and still sounds.
+    fn output_gone(&self, from: i64) -> bool {
         let here = |id: i64| self.devices.iter().any(|device| device.device_id == id);
         let live = self.set.as_ref().is_some_and(|set| !set.ended);
-        starts && !live && self.room.is_none() && here(from) && self.output.is_some_and(|output| !here(output))
+        !live && self.room.is_none() && here(from) && self.output.is_some_and(|output| !here(output))
     }
 
     /// Drop one entry, keeping `index` on whatever is playing.
@@ -3596,6 +3597,25 @@ mod tests {
         // The server itself may.
         session.apply(Op::Ended { index: 1 }, 0, 0).unwrap();
         assert_eq!(session.index, 2);
+    }
+
+    #[test]
+    fn with_nothing_playing_whatever_starts_music_starts_it_where_it_was_asked() {
+        let silent = || Session { playing: false, volume: Some(0.4), ..left_by_the_output() };
+        for op in [Op::Jump { index: 2 }, Op::Step { delta: 1 }, Op::Play] {
+            let mut session = silent();
+            session.apply(op, session.queue_version, PHONE).unwrap();
+            assert_eq!((session.output, session.playing, session.volume), (Some(PHONE), true, None));
+        }
+        for op in [put_next(&[4]), Op::Append { tracks: tracks(&[4]), group: None }] {
+            let mut session = Session { queue: vec![], index: 0, ..silent() };
+            session.apply(op.clone(), session.queue_version, PHONE).unwrap();
+            assert_eq!((session.output, session.playing), (Some(PHONE), true));
+            // Put in a queue there is, it starts nothing.
+            let mut session = silent();
+            session.apply(op, session.queue_version, PHONE).unwrap();
+            assert_eq!((session.output, session.playing), (Some(ME), false));
+        }
     }
 
     #[test]
