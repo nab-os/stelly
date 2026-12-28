@@ -27,7 +27,7 @@ use super::{icons, Cover};
 use crate::api::SpaceSort;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{request_spot, Command, Gap, Op, Playing, Session, Steer};
+use crate::session::{request_spot, Command, Gap, Op, Playing, Session, Steer, Trouble};
 use dioxus::prelude::*;
 use super::mix_next::level_words;
 use stelly_core::mixing::{level, level_why, Level};
@@ -112,6 +112,28 @@ pub fn coming_words(up: &ComingUp, now: Option<f64>) -> (String, Option<String>,
         (None, why) => format!(" \u{b7} {}", why.as_deref().unwrap_or_default()),
     };
     (tracks, at, level)
+}
+
+/// What Live says large when the output says something keeps it from playing,
+/// and what is done about it: whether it is a silence, and the words.
+/// `here` on the output itself.
+pub fn trouble_words(trouble: &Trouble, here: bool) -> Option<(bool, String, &'static str)> {
+    Some(match trouble {
+        Trouble::Silent if here => (true, "No sound".into(), "Still trying: it starts again by itself."),
+        Trouble::Silent => (true, "No sound".into(), "The device that plays is still trying: it starts again by itself."),
+        Trouble::NothingPlays => (true, "Nothing in the queue can play".into(), "Queue something else, or press play to try again."),
+        Trouble::Skipped { titles } => (false, skipped_words(titles)?, ""),
+        Trouble::Other => return None,
+    })
+}
+
+/// "“Gone Song” can't play, skipped", the first named when there are more.
+fn skipped_words(titles: &[String]) -> Option<String> {
+    let first = titles.first()?;
+    Some(match titles.len() - 1 {
+        0 => format!("\u{201c}{first}\u{201d} can't play, skipped"),
+        more => format!("\u{201c}{first}\u{201d} and {more} more can't play, skipped"),
+    })
 }
 
 /// Whether the way from Now into Next is ready to be heard.
@@ -251,6 +273,7 @@ pub fn Live() -> Element {
 
     rsx! {
         div { class: "live",
+            TroubleNote {}
             if let Some(doc) = night {
                 super::prep::NightStrip { doc }
             }
@@ -293,6 +316,30 @@ pub fn Live() -> Element {
             } else {
                 LiveControls {}
                 ComingUpList {}
+            }
+        }
+    }
+}
+
+/// What keeps the queue from playing, over everything else, see
+/// `trouble_words`.
+#[component]
+fn TroubleNote() -> Element {
+    let player = use_context::<Player>();
+    let here = *player.output.read() == *player.me.read();
+    let cut_off = use_context::<super::Space>().offline.read().is_some();
+    let said = if !here && cut_off && *player.playing.read() {
+        // What the output last said may have changed since.
+        Some((false, "Can't tell if it plays".to_string(), "The server doesn't answer this device."))
+    } else {
+        player.trouble.read().as_ref().and_then(|trouble| trouble_words(trouble, here))
+    };
+    let Some((silent, words, more)) = said else { return rsx! {} };
+    rsx! {
+        div { class: if silent { "live-trouble silent" } else { "live-trouble" }, role: "alert",
+            p { class: "live-trouble-words", "{words}" }
+            if !more.is_empty() {
+                p { class: "live-trouble-more", "{more}" }
             }
         }
     }
@@ -804,6 +851,16 @@ fn Request(asking: ReadSignal<bool>, ask: EventHandler<RemoteTrack>) -> Element 
 mod tests {
     use super::*;
     use crate::session::request_rows;
+
+    #[test]
+    fn a_silence_and_a_skipped_track_are_said() {
+        let words = |trouble: Trouble| trouble_words(&trouble, true).map(|(silent, words, _)| (silent, words));
+        assert_eq!(words(Trouble::Silent), Some((true, "No sound".into())));
+        let skipped = |titles: &[&str]| Trouble::Skipped { titles: titles.iter().map(|title| title.to_string()).collect() };
+        assert_eq!(words(skipped(&["Gone Song"])), Some((false, "\u{201c}Gone Song\u{201d} can't play, skipped".into())));
+        assert_eq!(words(skipped(&["A", "B", "C"])), Some((false, "\u{201c}A\u{201d} and 2 more can't play, skipped".into())));
+        assert_eq!(words(Trouble::Other), None, "a word from a newer output");
+    }
 
     /// Live offers to start the set open in Prep unless it is the one
     /// started and still playing; an ended one can be started again.

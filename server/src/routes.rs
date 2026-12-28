@@ -382,15 +382,21 @@ struct StreamUrl {
 /// Where the provider says a track's audio is. The client streams it from
 /// there; audio never proxies through here. A provider whose URLs only this
 /// machine can reach is the case that would have to start proxying.
+///
+/// A track nobody plays is not found, told apart from a provider that does
+/// not answer for now: a player goes on past the one, and waits for the
+/// other.
 async fn file_url(
     State(state): State<AppState>,
     _: PlayAuth,
     Path(id): Path<i64>,
     Query(query): Query<QualityQuery>,
 ) -> Reply<StreamUrl> {
-    Ok(Json(StreamUrl {
-        url: state.hub.file_url(id, query.quality).await?,
-    }))
+    match state.hub.file_url(id, query.quality).await {
+        Ok(url) => Ok(Json(StreamUrl { url })),
+        Err(err) if state.hub.plays(id).await == crate::provider::Plays::No => Err(Failure::not_found(format!("no provider plays track {id}: {err:#}"))),
+        Err(err) => Err(err.into()),
+    }
 }
 
 fn names(list: Option<&str>) -> Vec<String> {

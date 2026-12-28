@@ -184,6 +184,27 @@ pub struct Session {
     /// queue, as it holds text. Absent from servers older than rooms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room: Option<InRoom>,
+    /// What keeps the output from playing as it should, as it last said:
+    /// for the screens of the others too. Absent from servers and outputs
+    /// older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trouble: Option<Trouble>,
+}
+
+/// What the output has to say of the sound, when it is not simply playing.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "kebab-case")]
+pub enum Trouble {
+    /// No sound comes out while the queue should play: the output keeps
+    /// trying, and the position holds still until it does.
+    Silent,
+    /// The tracks of these titles could not play, and the queue went on past
+    /// them.
+    Skipped { titles: Vec<String> },
+    /// No track left in the queue can play, so it stopped.
+    NothingPlays,
+    #[serde(other)]
+    Other,
 }
 
 /// What a room's session says of the room. The server's own.
@@ -901,7 +922,13 @@ pub enum Op {
     Seek { position: f64 },
     /// What the output's audio element is actually doing. Ignored from any
     /// other device.
-    Report { index: usize, playing: bool, position: f64 },
+    Report {
+        index: usize,
+        playing: bool,
+        position: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        trouble: Option<Trouble>,
+    },
     /// The output is back after its connection was gone, and played on
     /// meanwhile: it is still the output, and here is where it is. What it
     /// went through was never heard of, and the session had let it go and
@@ -1204,6 +1231,8 @@ impl Session {
         }
         let queue_version = self.queue_version;
         let index = self.index;
+        let playback = (self.cue, self.playing);
+        let reported = matches!(op, Op::Report { .. });
         // The queue as it was, for how far steering got to follow its row.
         let steered_row = self
             .steered_to
@@ -1429,10 +1458,12 @@ impl Session {
                 index,
                 playing,
                 position,
+                trouble,
             } => {
                 if self.output == Some(from) && index == self.index {
                     self.playing = playing;
                     self.position = position.max(0.0);
+                    self.trouble = trouble;
                 }
             }
             Op::Resume { track, index, position } => {
@@ -1542,6 +1573,10 @@ impl Session {
             }
         }
         self.note_played();
+        // Of what played before: the output says so again if it is still so.
+        if !reported && playback != (self.cue, self.playing) {
+            self.trouble = None;
+        }
         if self.queue_version != queue_version || self.index != index {
             let kept = std::mem::take(&mut self.crate_tracks);
             self.crate_tracks = kept.into_iter().filter(|track| !self.to_come(track.id)).collect();
@@ -1654,7 +1689,9 @@ impl Session {
         if server.is_fresh() || begun_here {
             return Some(Op::Restore { session: Box::new(self.clone()), over: begun_here });
         }
-        let right = server.output == Some(me) && server.playing && server.current().is_some_and(|current| current.id == track);
+        // Silent, it is still where the sound stopped, and the server's clock
+        // ran on.
+        let right = server.output == Some(me) && self.trouble != Some(Trouble::Silent) && server.playing && server.current().is_some_and(|current| current.id == track);
         let index = server.nearest(track, self.index).filter(|_| !right)?;
         Some(Op::Resume { track, index, position: self.position })
     }
@@ -2624,7 +2661,7 @@ impl Clocked {
     /// Where the current track is now.
     pub fn position(&self) -> f64 {
         let session = &self.session;
-        if !session.playing {
+        if !session.playing || session.trouble == Some(Trouble::Silent) {
             return session.position;
         }
         let moved = session.position + self.since.elapsed().as_secs_f64();
@@ -2869,19 +2906,44 @@ mod tests {
     fn only_the_output_reports_its_position() {
         let mut session = loaded(&[1, 2], 0);
         session
-            .apply(Op::Report { index: 0, playing: true, position: 40.0 }, 0, PHONE)
+            .apply(Op::Report { index: 0, playing: true, position: 40.0, trouble: None }, 0, PHONE)
             .unwrap();
         assert_eq!(session.position, 0.0);
 
-        apply(&mut session, Op::Report { index: 0, playing: true, position: 40.0 });
+        apply(&mut session, Op::Report { index: 0, playing: true, position: 40.0, trouble: None });
         assert_eq!(session.position, 40.0);
+    }
+
+    #[test]
+    fn a_silent_output_holds_the_position_until_it_plays_again() {
+        let mut clocked = Clocked::new(loaded(&[1, 2], 0));
+        clocked.session.output = Some(PHONE);
+        let report = |trouble| Op::Report { index: 0, playing: true, position: 40.0, trouble };
+        clocked.apply(report(Some(Trouble::Silent)), 0, PHONE).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert_eq!(clocked.position(), 40.0);
+        // Back to a server whose clock ran on: from where the sound stopped.
+        let server = Session { position: 90.0, trouble: None, ..clocked.session.clone() };
+        assert_eq!(clocked.snapshot().resume_of(&server, PHONE, false), Some(Op::Resume { track: 1, index: 0, position: 40.0 }));
+        clocked.apply(report(None), 0, PHONE).unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        assert!(clocked.position() > 40.0);
+
+        // A change of track leaves the word behind, and one of a newer
+        // output reads.
+        clocked.apply(report(Some(Trouble::Silent)), 0, PHONE).unwrap();
+        clocked.apply(Op::Step { delta: 1 }, 0, PHONE).unwrap();
+        assert_eq!(clocked.session.trouble, None);
+        assert_eq!(serde_json::from_str::<Trouble>(r#"{"is":"louder"}"#).unwrap(), Trouble::Other);
+        let old = r#"{"op":"report","index":0,"playing":true,"position":1.0}"#;
+        assert_eq!(serde_json::from_str::<Op>(old).unwrap(), Op::Report { index: 0, playing: true, position: 1.0, trouble: None });
     }
 
     #[test]
     fn a_report_does_not_move_the_cue() {
         let mut session = loaded(&[1], 0);
         let cue = session.cue;
-        apply(&mut session, Op::Report { index: 0, playing: false, position: 3.0 });
+        apply(&mut session, Op::Report { index: 0, playing: false, position: 3.0, trouble: None });
         assert_eq!(session.cue, cue);
     }
 
@@ -4590,7 +4652,7 @@ mod tests {
         // The output's reports and the transport leave what undo said; the
         // next edit clears it.
         session.output = Some(ME);
-        apply(&mut session, Op::Report { index: 0, playing: true, position: 12.0 });
+        apply(&mut session, Op::Report { index: 0, playing: true, position: 12.0, trouble: None });
         apply(&mut session, Op::Volume { level: 0.5 });
         apply(&mut session, Op::Pause);
         assert_eq!(session.undone.as_deref(), Some("undone: replace 3"));

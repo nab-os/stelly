@@ -1424,6 +1424,12 @@ pub fn is_unreachable(err: &anyhow::Error) -> bool {
         .any(|err| err.is_connect() || err.is_timeout() || err.is_request())
 }
 
+/// The server looked at what was asked for and will not have it: not there,
+/// or not to be done, whenever it is asked again.
+pub fn is_refused(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<NotFound>().is_some() || err.downcast_ref::<Unprocessable>().is_some()
+}
+
 /// reqwest's default verifier is rustls-platform-verifier, which on Android
 /// calls into Java and panics unless it was handed a JNI context at startup,
 /// and the Kotlin half it calls is not in the APK anyway. The panic lands in

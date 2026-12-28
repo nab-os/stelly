@@ -63,6 +63,7 @@ pub fn App() -> Element {
     rsx! {
         style { {include_str!("../assets/fonts.css")} }
         style { {include_str!("../assets/style.css")} }
+        style { {include_str!("../assets/trouble.css")} }
         // The desktop window has no system title bar, so its own sits above
         // whichever screen is showing, the setup one included.
         div { class: "frame",
@@ -381,6 +382,7 @@ fn Shell() -> Element {
         room: Signal::new(None),
         may: Signal::new(crate::session::May::All),
         render: Signal::new(None),
+        trouble: Signal::new(None),
     });
 
     let library = use_context_provider(Library::new);

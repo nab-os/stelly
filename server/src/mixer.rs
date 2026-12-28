@@ -413,7 +413,7 @@ mod tests {
         assert_eq!(fake.renders.lock().unwrap().len(), 1);
 
         // A position report lays nothing out again.
-        send(&playback, Op::Report { index: 0, playing: true, position: 30.0 });
+        send(&playback, Op::Report { index: 0, playing: true, position: 30.0, trouble: None });
         settle().await;
         assert_eq!(fake.renders.lock().unwrap().len(), 1);
 

@@ -311,7 +311,7 @@ mod tests {
     fn heard_to_the_end_is_finished() {
         let mut clock = Clock::new();
         assert!(clock.op(0.0, Op::Play, at(0, SONG, false, 0.0), at(0, SONG, true, 0.0)).is_none());
-        clock.op(100.0, Op::Report { index: 0, playing: true, position: 100.0 }, at(0, SONG, true, 100.0), at(0, SONG, true, 100.0));
+        clock.op(100.0, Op::Report { index: 0, playing: true, position: 100.0, trouble: None }, at(0, SONG, true, 100.0), at(0, SONG, true, 100.0));
         let next = Some((8, Some(180.0)));
         let listen = clock.op(200.0, Op::Ended { index: 0 }, at(0, SONG, true, 200.0), at(1, next, true, 0.0)).unwrap();
         assert_eq!((listen.track_id, listen.ended, listen.started_at), (7, Ended::Finished, 1000));
@@ -337,7 +337,7 @@ mod tests {
         clock.op(30.0, Op::Pause, at(0, SONG, true, 30.0), at(0, SONG, false, 30.0));
         clock.op(500.0, Op::Play, at(0, SONG, false, 30.0), at(0, SONG, true, 30.0));
         // Reckoned 60s in, but the output stalled and says 50.
-        clock.op(530.0, Op::Report { index: 0, playing: true, position: 50.0 }, at(0, SONG, true, 60.0), at(0, SONG, true, 50.0));
+        clock.op(530.0, Op::Report { index: 0, playing: true, position: 50.0, trouble: None }, at(0, SONG, true, 60.0), at(0, SONG, true, 50.0));
         let listen = clock.op(540.0, Op::Clear, at(0, SONG, true, 60.0), at(0, None, false, 0.0)).unwrap();
         assert_eq!(listen.ended, Ended::Stopped);
         assert!((listen.listened_seconds - 60.0).abs() < 0.01, "{}", listen.listened_seconds);
