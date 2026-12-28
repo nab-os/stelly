@@ -449,7 +449,7 @@ mod tests {
     }
 
     fn resume(position: f64) -> Op {
-        Op::Resume { track: 7, index: 0, position, playing: true, row: None, played: vec![] }
+        Op::Resume { track: 7, index: 0, position, playing: true, row: None, played: vec![], over: false }
     }
 
     #[test]

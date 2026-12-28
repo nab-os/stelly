@@ -814,7 +814,7 @@ fn a_place_told_late_is_the_place_it_is_sent_at() {
     });
     // Three wait: a place, an end, and the place since, then what puts it
     // all right.
-    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None, played: vec![] }));
+    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None, played: vec![], over: false }));
     let (outbox, commands) = tokio::sync::mpsc::unbounded_channel();
     while let Ok(sending) = sent.try_recv() {
         let _ = outbox.send(sending);
@@ -899,6 +899,31 @@ fn a_server_started_again_is_followed_though_its_count_starts_over() {
     // Or takes the sound.
     scene.pushes(&Session { version: 4, output: Some(8), cue: has.cue + 1, ..has });
     assert!(!mirror().is_output());
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn what_sounds_here_is_told_to_a_server_another_device_gave_a_queue() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 2, 0.0);
+    assert!(scene.given_after(0, "/audio/3", 3 * SECOND));
+    scene.sounds(40.0);
+    let (server, mut sent) = scene.joins();
+    scene.pushes(&Session { version: 5000, ..server });
+    // Started again: a phone was first, with an older queue, paused, and a
+    // report of this one's was heard before the stream was back.
+    scene.with(report_position);
+    mirror().outage = true;
+    let mut reached = scene.reached(mirror().said);
+    reached.push(crate::session::Reached { device: 8, run: 1, number: 1 });
+    let given = Session { version: 3, queue_version: 2, queue: vec![track(1), track(2)], output: Some(8), playing: false, reached, ..Session::default() };
+    let told = scene.moved();
+    scene.pushes(&given);
+    let said = ops(&mut sent).pop().unwrap();
+    assert!(matches!(said, Op::Resume { track: 3, playing: true, over: true, .. }), "{said:?}");
+    assert!(mirror().is_output() && mirror().session().playing);
+    assert_eq!(scene.moved(), told, "it plays on");
     *OUTBOX.lock().unwrap() = None;
 }
 

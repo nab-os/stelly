@@ -885,7 +885,7 @@ fn receive(player: Player, update: Update) {
         // longer one, what it played is not what plays there.
         let place = |session: &Session| session.room.as_ref().map(|room| room.id);
         if std::mem::take(&mut mirror.outage) && place(mirror.session()) == place(&session) {
-            resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here);
+            resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here, session.version < mirror.seen);
         }
         if let Some(mut resume) = resumed {
             if let Op::Resume { played, .. } | Op::Restore { played, .. } = &mut resume {

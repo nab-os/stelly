@@ -1199,7 +1199,7 @@ mod tests {
     }
 
     fn back(track: i64, position: f64) -> Op {
-        Op::Resume { track, index: track as usize, position, playing: true, row: Some(Box::new(tracks(track..track + 1).remove(0))), played: vec![] }
+        Op::Resume { track, index: track as usize, position, playing: true, row: Some(Box::new(tracks(track..track + 1).remove(0))), played: vec![], over: false }
     }
 
     #[test]
@@ -1279,6 +1279,31 @@ mod tests {
         assert!(playback.snapshot().playing, "and one taken back does not");
     }
 
+    #[tokio::test]
+    async fn music_put_on_while_the_output_is_gone_sounds_where_it_was_asked() {
+        let playback = Playback::new();
+        let (first, phone) = (device(1), device(2));
+        let load = |id| Op::Load { tracks: tracks(id..id + 2), index: 0, group: None, what: None, on: false };
+        let (_, speaks) = playback.connect(&first);
+        let (_, _follows) = playback.connect(&phone);
+        send(&playback, &first, load(1)).unwrap();
+        // While it is there, the sound stays where it is.
+        send(&playback, &phone, load(3)).unwrap();
+        assert_eq!(playback.snapshot().output, Some(1));
+        drop(speaks);
+        send(&playback, &phone, Op::Step { delta: 1 }).unwrap();
+        assert_eq!(playback.snapshot().output, Some(1), "it may still sound");
+        send(&playback, &phone, load(5)).unwrap();
+        assert_eq!((playback.snapshot().output, playback.snapshot().playing), (Some(2), true));
+        // At the end of the grace, and once it is back, nothing changes.
+        playback.release(1);
+        let (_, _back) = playback.connect(&first);
+        let resume = Op::Resume { track: 1, index: 0, position: 9.0, playing: true, row: None, played: vec![], over: false };
+        send(&playback, &first, resume).unwrap();
+        let session = playback.snapshot();
+        assert_eq!((session.output, session.playing, session.current().unwrap().id), (Some(2), true, 5));
+    }
+
     #[test]
     fn a_song_across_an_output_let_go_of_is_in_the_history_once() {
         let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
@@ -1287,7 +1312,7 @@ mod tests {
         stamped(&playback, 1, 1, 0, Op::Load { tracks: vec![song(1), song(2)], index: 0, group: None, what: None, on: false });
         playback.release(1);
         assert_eq!(playback.snapshot().output, None);
-        stamped(&playback, 1, 2, 0, Op::Resume { track: 1, index: 0, position: 30.0, playing: true, row: None, played: vec![] });
+        stamped(&playback, 1, 2, 0, Op::Resume { track: 1, index: 0, position: 30.0, playing: true, row: None, played: vec![], over: false });
         stamped(&playback, 1, 3, playback.snapshot().version, Op::Ended { index: 0 });
         let rows: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|listen| listen.track_id).collect();
         assert_eq!(rows, [1]);
@@ -1308,7 +1333,7 @@ mod tests {
         stamped(&playback, 1, 3, seen, Op::Step { delta: 1 });
         stamped(&playback, 1, 5, seen, Op::Ended { index: 1 });
         let played = vec![past(1, 1, 300.0, 30.0, false), past(2, 2, 270.0, 198.0, true), past(3, 3, 72.0, 12.0, false)];
-        let back = |played| Op::Resume { track: 4, index: 3, position: 60.0, playing: true, row: None, played };
+        let back = |played| Op::Resume { track: 4, index: 3, position: 60.0, playing: true, row: None, played, over: false };
         stamped(&playback, 1, 9, seen, back(played.clone()));
         stamped(&playback, 1, 10, seen, back(played));
         let version = playback.snapshot().version;
