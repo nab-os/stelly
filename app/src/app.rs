@@ -713,6 +713,7 @@ fn Shell() -> Element {
 
     use_effect(|| {
         document::eval(include_str!("../assets/keys.js"));
+        document::eval(include_str!("../assets/typing.js"));
     });
 
     // Long press opens the row menu on a touch screen, where there is no
