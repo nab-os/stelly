@@ -5,7 +5,8 @@
 
 use super::icons;
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
-use super::player::{enqueue, play_list, play_next, Player};
+use super::place::add_to_queue;
+use super::player::{play_list, play_next, Player};
 use super::prefs::{self, Prefs};
 use super::screens::{AlbumScreen, ArtistScreen, TrackScreen};
 use super::search_history::SearchHistory;
@@ -327,6 +328,10 @@ pub enum Grouping {
 #[derive(Clone, Default, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct Shelf {
     pub tracks: Vec<RemoteTrack>,
+    /// The tracks with those `stand_in` took off, for playing the view as a
+    /// whole. Empty when it took none off.
+    #[serde(skip)]
+    whole: Vec<RemoteTrack>,
     pub albums: Vec<crate::catalogue::RemoteAlbum>,
     pub artists: Vec<crate::catalogue::RemoteArtist>,
     pub playlists: Vec<crate::catalogue::RemotePlaylist>,
@@ -912,6 +917,29 @@ impl Library {
         album_tracks_in(views, id)
     }
 
+    /// Hand `then` every track of the view, in its order. A list that stops
+    /// at the cap is asked for whole first; it plays as it is shown when
+    /// that fails.
+    fn with_every_track(self, blocklist: Blocklist, then: impl FnOnce(Vec<RemoteTrack>) + 'static) {
+        let shelf = self.shelf.peek().clone();
+        let seen = move |tracks: &[RemoteTrack]| tracks.iter().filter(|track| !blocklist.hides(track)).cloned().collect::<Vec<_>>();
+        if shelf.every_track().len() < LIST_CAP {
+            return then(seen(shelf.every_track()));
+        }
+        let (view, sort) = (self.view.peek().clone(), *self.sort.peek());
+        spawn_forever(async move {
+            let whole = match view {
+                View::Favourites { .. } => backend().favourite_tracks(WHOLE_CAP).await,
+                View::Playlist { id, .. } => backend().playlist_tracks(id, WHOLE_CAP).await,
+                _ => return then(seen(shelf.every_track())),
+            };
+            match whole {
+                Ok(tracks) => then(seen(&Shelf { tracks, ..Default::default() }.sorted(sort).tracks)),
+                Err(_) => then(seen(shelf.every_track())),
+            }
+        });
+    }
+
     /// Whether a search is looking at the space rather than Qobuz.
     fn searching_space_only(&self) -> bool {
         matches!(&*self.view.read(), View::Search { .. }) && *self.source.read() == Source::Space
@@ -1178,6 +1206,7 @@ impl Shelf {
             self.albums.iter().map(|album| album.id.as_str()).collect();
         let artists: std::collections::HashSet<i64> =
             self.artists.iter().map(|artist| artist.id).collect();
+        self.whole = self.tracks.clone();
         self.tracks.retain(|track| {
             !track.album_id.as_deref().is_some_and(|id| albums.contains(id))
                 && !track.artist_id.is_some_and(|id| artists.contains(&id))
@@ -1188,7 +1217,10 @@ impl Shelf {
     fn drop_liked(&mut self, kind: &str, id: &str) -> bool {
         let before = self.tracks.len() + self.albums.len() + self.artists.len();
         match kind {
-            "track" => self.tracks.retain(|track| track.id.to_string() != id),
+            "track" => {
+                self.tracks.retain(|track| track.id.to_string() != id);
+                self.whole.retain(|track| track.id.to_string() != id);
+            }
             "album" => self.albums.retain(|album| album.id != id),
             "artist" => self.artists.retain(|artist| artist.id.to_string() != id),
             _ => {}
@@ -1406,6 +1438,10 @@ fn page_name(view: &View) -> Option<String> {
     }
     Some(name + ".json")
 }
+
+/// How many tracks of a list are played as a whole, past what a page of it
+/// shows, see `LIST_CAP`.
+const WHOLE_CAP: usize = 10_000;
 
 /// How far back new releases reach.
 const RELEASES_DAYS: u32 = 90;
@@ -1852,8 +1888,9 @@ fn BrowseScreen() -> Element {
     let (any_tracks, has_tracks, has_albums, has_artists, has_playlists) = {
         let shelf = library.shelf.read();
         // The whole shelf, for the bulk actions: "play all" means the view's
-        // tracks, including ones the space section happens to be showing.
-        let any_tracks = shelf.visible_tracks_iter(&blocklist).next().is_some();
+        // tracks, including ones a tile stands in for or the space section
+        // happens to be showing.
+        let any_tracks = shelf.every_track().iter().any(|track| !blocklist.hides(track));
         let has_tracks = shelf
             .visible_tracks_iter(&blocklist)
             .any(|t| !in_space.contains(&t.id) && (!liked_only || liked.tracks.contains(&t.id)));
@@ -1937,26 +1974,17 @@ fn BrowseScreen() -> Element {
                 if any_tracks {
                     button {
                         class: "primary",
-                        onclick: move |_| {
-                            let queue = library.shelf.peek().visible_tracks(&blocklist);
-                            play_list(player, queue, 0);
-                        },
+                        onclick: move |_| library.with_every_track(blocklist, move |tracks| play_list(player, tracks, 0)),
                         "Play all"
                     }
                     button {
                         class: "",
-                        onclick: move |_| {
-                            let queue = library.shelf.peek().visible_tracks(&blocklist);
-                            play_next(player, queue);
-                        },
+                        onclick: move |_| library.with_every_track(blocklist, move |tracks| play_next(player, tracks)),
                         "Play next"
                     }
                     button {
                         class: "",
-                        onclick: move |_| {
-                            let queue = library.shelf.peek().visible_tracks(&blocklist);
-                            enqueue(player, queue);
-                        },
+                        onclick: move |_| library.with_every_track(blocklist, move |tracks| add_to_queue(player, tracks)),
                         "Add to queue"
                     }
                 }
@@ -2677,7 +2705,7 @@ fn in_order(shelf: &Arc<Shelf>, sort: Sort) -> Arc<Shelf> {
 /// only then, as it is shared with whatever else holds it.
 fn without(shelf: &Shelf, kind: &str, id: &str) -> Option<Arc<Shelf>> {
     let on = match kind {
-        "track" => shelf.tracks.iter().any(|track| track.id.to_string() == id),
+        "track" => shelf.every_track().iter().any(|track| track.id.to_string() == id),
         "album" => shelf.albums.iter().any(|album| album.id == id),
         "artist" => shelf.artists.iter().any(|artist| artist.id.to_string() == id),
         _ => false,
@@ -2696,16 +2724,18 @@ impl Shelf {
             SortKey::Title | SortKey::Artist => text(&artist.name),
             _ => None,
         };
+        let track = |track: &RemoteTrack, key: SortKey| match key {
+            SortKey::Default => None,
+            SortKey::Liked => track.liked_at.map(SortValue::Number),
+            SortKey::Title => text(&track.title),
+            SortKey::Artist => text(&track.artist),
+            SortKey::Album => text(&track.album),
+            SortKey::Released => track.released.as_deref().and_then(text),
+            SortKey::Duration => track.duration.map(SortValue::Number),
+        };
         Shelf {
-            tracks: sort.apply(self.tracks, |track, key| match key {
-                SortKey::Default => None,
-                SortKey::Liked => track.liked_at.map(SortValue::Number),
-                SortKey::Title => text(&track.title),
-                SortKey::Artist => text(&track.artist),
-                SortKey::Album => text(&track.album),
-                SortKey::Released => track.released.as_deref().and_then(text),
-                SortKey::Duration => track.duration.map(SortValue::Number),
-            }),
+            tracks: sort.apply(self.tracks, track),
+            whole: sort.apply(self.whole, track),
             albums: sort.apply(self.albums, |album, key| match key {
                 SortKey::Liked => album.liked_at.map(SortValue::Number),
                 SortKey::Title | SortKey::Album => text(&album.title),
@@ -2721,6 +2751,12 @@ impl Shelf {
             similar: sort.apply(self.similar, artist),
             about: self.about,
         }
+    }
+
+    /// Every track of the view, those a liked album's or artist's tile stands
+    /// in for too.
+    fn every_track(&self) -> &[RemoteTrack] {
+        if self.whole.is_empty() { &self.tracks } else { &self.whole }
     }
 
     /// The rows a blocklist leaves visible, in display order. Rendering and
@@ -2795,6 +2831,7 @@ fn TrackRows() -> Element {
     };
     let now_playing = player.current().map(|t| t.id);
     let grid = library.layout() == TracksView::Grid;
+    let searching = matches!(&*library.view.read(), View::Search { .. });
     // The tempo and key of the listed tracks, as an album's are said: what a
     // track is chosen by. A server from before them answers nothing.
     let briefs = use_resource(move || async move {
@@ -2821,7 +2858,7 @@ fn TrackRows() -> Element {
             // Qobuz's own cap, not this shelf's, see `SEARCH_LIMIT` where
             // the request is made. Worth saying so a short list here does
             // not read as "the space has no more of these".
-            if count >= SEARCH_LIMIT {
+            if searching && count >= SEARCH_LIMIT {
                 span { class: "spacer" }
                 span { class: "muted", "first {SEARCH_LIMIT}" }
             }
@@ -3180,6 +3217,23 @@ mod tests {
         assert_eq!(shelf.tracks.len(), 2);
         shelf.stand_in(Scope::Everything);
         assert_eq!(shelf.tracks.len(), 1);
+        assert_eq!(shelf.every_track().len(), 2, "played whole, the tile's too");
+    }
+
+    #[test]
+    fn a_view_played_whole_goes_in_its_order_and_forgets_an_unlike() {
+        let mut shelf = tracks(&[1, 2, 3]);
+        for (track, title) in shelf.tracks.iter_mut().zip(["b", "c", "a"]) {
+            track.title = title.into();
+        }
+        shelf.tracks[2].artist_id = Some(7);
+        shelf.artists.push(RemoteArtist { id: 7, ..Default::default() });
+        shelf.stand_in(Scope::Everything);
+        let shelf = shelf.sorted(Sort { key: SortKey::Title, descending: false });
+        let whole = |shelf: &Shelf| shelf.every_track().iter().map(|track| track.id).collect::<Vec<_>>();
+        assert_eq!(whole(&shelf), vec![3, 1, 2]);
+        let without = without(&shelf, "track", "3").expect("held, though a tile stands in for it");
+        assert_eq!(whole(&without), vec![1, 2]);
     }
 
     #[test]
