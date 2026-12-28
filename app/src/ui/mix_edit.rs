@@ -111,7 +111,9 @@ fn run_between(session: &Session, mix: &MixSegment, keep: usize, row: usize, at:
     let from = mix.cues.get(keep)?.track_id;
     let to = session.queue.get(at)?.id;
     let (pin, _) = mix.span_of(to).filter(|(pin, _)| *pin > keep)?;
-    Some(ToPin { from, to, between: at.saturating_sub(row + 1), avoid: outside(session, row, at), pin })
+    // A request among them is not of the mix, and stays as well.
+    let between = session.queue[(row + 1).min(at)..at].iter().filter(|track| mix.span_of(track.id).is_some()).count();
+    Some(ToPin { from, to, between, avoid: outside(session, row, at), pin })
 }
 
 /// The tracks the queue holds before the row at `row` or after the row at
@@ -1739,7 +1741,9 @@ mod tests {
         // 1, 11 playing, 12, 13, 14, 15, 5 pinned.
         let mut session = pinned_at(&[5]);
         session.picks = vec![Pick { from: 12, to: 13, way: None }];
-        let op = Op::Fill { from: 1, to: 6, tracks: rows(&[21, 22]), kind: Some(GroupKind::Mix(MixSegment::default())) };
+        let cue = |track_id| crate::api::MixCue { own: None, track_id, enters: 0.0, leaves: 0.0, transition: None, swap: None };
+        let mix = MixSegment { cues: vec![cue(21), cue(22)], ..MixSegment::default() };
+        let op = Op::Fill { from: 1, to: 6, tracks: rows(&[21, 22]), kind: Some(GroupKind::Mix(mix)) };
         let label = "fill to 5 — the old rows come back ungrouped".to_string();
         let undo = undo_of(&session, &op, label.clone()).expect("undoable");
         assert_eq!(undo.label, label);

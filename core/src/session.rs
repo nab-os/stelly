@@ -2253,6 +2253,7 @@ impl Session {
                 .cloned()
                 .collect()
         };
+        let new = self.with_strays(&upcoming[at..], |id| old.contains(&id), new);
         let mut placed = keep(&upcoming[..at]);
         placed.extend(new.iter().cloned());
         placed.extend(keep(&upcoming[at..]));
@@ -2261,6 +2262,37 @@ impl Session {
         // group with it, below; the played ones stay in it.
         self.group(kind, into, ids(&new));
         self.queue_changed();
+    }
+
+    /// `new`, which takes the place of those of `rows` that are `leaving`,
+    /// with the strays among them, see `is_stray`, kept: each after the track
+    /// it followed, or as many rows in when that one goes. What someone asked
+    /// for stays when the list around it is planned anew.
+    fn with_strays(&self, rows: &[RemoteTrack], leaving: impl Fn(i64) -> bool, mut new: Vec<RemoteTrack>) -> Vec<RemoteTrack> {
+        let old: Vec<&RemoteTrack> = rows.iter().filter(|track| leaving(track.id)).collect();
+        for (row, stray) in old.iter().enumerate().filter(|(_, track)| self.is_stray(track.id)) {
+            let position = |id: i64| new.iter().position(|track| track.id == id);
+            if position(stray.id).is_some() {
+                continue;
+            }
+            let at = match row.checked_sub(1) {
+                Some(before) => position(old[before].id).map_or(row.min(new.len()), |at| at + 1),
+                None => 0,
+            };
+            new.insert(at, (*stray).clone());
+        }
+        new
+    }
+
+    /// Whether the track was put by hand into a segment something else made:
+    /// it is in a mix whose plan does not have it, a request say, or locked
+    /// in a generated list.
+    fn is_stray(&self, track_id: i64) -> bool {
+        self.group_of(track_id).is_some_and(|group| match &group.kind {
+            GroupKind::Mix(mix) => mix.span_of(track_id).is_none(),
+            GroupKind::Generated { .. } => self.locked.contains(&track_id),
+            _ => false,
+        })
     }
 
     /// Where in `upcoming` a new generated group goes: after the last
@@ -2535,6 +2567,7 @@ impl Session {
         let anchor = self.queue[from].id;
         let mut kept = self.kept_by_fill(from, to);
         let new = unduplicated(tracks, &mut kept);
+        let new = self.with_strays(&self.queue[from + 1..to], |_| true, new);
         self.queue.splice(from + 1..to, new.iter().cloned());
         match kind {
             Some(kind) => self.group(kind, None, ids(&new)),
@@ -3611,6 +3644,12 @@ mod tests {
         }
     }
 
+    /// A mix whose plan is these tracks.
+    fn mix_of(ids: &[i64]) -> GroupKind {
+        let cues = ids.iter().map(|&track_id| MixCue { own: None, track_id, enters: 0.0, leaves: 0.0, transition: None, swap: None }).collect();
+        GroupKind::Mix(MixSegment { cues, ..MixSegment::default() })
+    }
+
     /// Tracks 1 and 2 played whole, then the mix, playing its first track.
     fn mixing() -> Session {
         let mut session = loaded(&[1, 2], 1);
@@ -4076,6 +4115,62 @@ mod tests {
         apply(&mut session, Op::Section { tracks: tracks(&[12, 14]), kind: GroupKind::Mix(new), replace: Some(group) });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 14]);
         assert_eq!(mixed_rows(&session), vec![None, None, Some(0), Some(1), Some(2)]);
+    }
+
+    /// A request goes into a mix's rows without being of its plan: whatever
+    /// the mix is planned into later, it stays, and an undo puts all back.
+    #[test]
+    fn a_request_outlives_any_later_edit_of_the_mix() {
+        let mut session = mixing();
+        let group = session.group_of(12).unwrap().id;
+        let version = session.queue_version;
+        session.apply(Op::Place { track: track(50), at: 4, replace: false }, version, 7).unwrap();
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 50, 13, 14]);
+        let asked = session.clone();
+        let edit = |rows: &[i64], mix: MixSegment| Op::Section { tracks: tracks(rows), kind: GroupKind::Mix(mix), replace: Some(group) };
+
+        // 13 dropped: it stays after 12, which it followed.
+        let mut without = mix();
+        without.key = "without 13".into();
+        without.cues.remove(2);
+        without.ways.remove(2);
+        let drop = edit(&[11, 12, 14], without.clone());
+        let undo = crate::mix_edit::undo_of(&session, &drop, "drop 13".into()).unwrap();
+        session.apply(Op::Edit { edit: Box::new(drop), undo }, session.queue_version, 7).unwrap();
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 50, 14]);
+        assert_eq!(session.group_of(50).unwrap().id, group);
+        apply(&mut session, Op::Undo);
+        assert_eq!(ids(&session), ids(&asked), "undone, it is still there, once");
+
+        // Dropped with it the one it followed: as far in as it was.
+        let mut without = mix();
+        without.cues.remove(1);
+        without.ways.remove(1);
+        let mut session = asked.clone();
+        apply(&mut session, edit(&[11, 13, 14], without));
+        assert_eq!(ids(&session), vec![1, 2, 11, 13, 50, 14]);
+
+        // Taken into the plan, it is where the plan has it.
+        let mut session = asked.clone();
+        apply(&mut session, edit(&[11, 12, 13, 50], replanned(13, &[50])));
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 50]);
+
+        // Taken out by hand, it goes.
+        let mut session = asked;
+        apply(&mut session, Op::Remove { at: 4 });
+        assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14]);
+    }
+
+    #[test]
+    fn a_request_outlives_a_reroll_and_a_fill() {
+        let mut session = loaded(&[1], 0);
+        apply(&mut session, Op::Append { tracks: tracks(&[2, 3, 4]), group: Some(radio(1)) });
+        let group = session.group_of(2).unwrap().id;
+        session.apply(Op::Place { track: track(50), at: 2, replace: false }, session.queue_version, 7).unwrap();
+        apply(&mut session, Op::Section { tracks: tracks(&[5, 6, 7]), kind: radio(2), replace: Some(group) });
+        assert_eq!(ids(&session), vec![1, 5, 50, 6, 7]);
+        apply(&mut session, Op::Fill { from: 0, to: 4, tracks: tracks(&[8, 9, 10]), kind: Some(radio(3)) });
+        assert_eq!(ids(&session), vec![1, 8, 50, 9, 10, 7]);
     }
 
     #[test]
@@ -4772,7 +4867,7 @@ mod tests {
             assert_eq!(session.refuses(&fill(2, 4, &[7, queued], Some(GroupKind::Mix(mix())))), Some(QUEUE_CHANGED));
         }
         // A track of the rows it replaces may come back in it.
-        apply(&mut session, fill(2, 5, &[7, 4], Some(GroupKind::Mix(mix()))));
+        apply(&mut session, fill(2, 5, &[7, 4], Some(mix_of(&[7, 4]))));
         assert_eq!(ids(&session), vec![1, 2, 3, 7, 4, 6]);
         // Anything but a mix goes on without the track queued elsewhere.
         apply(&mut session, fill(3, 5, &[8, 6], Some(radio(1))));
@@ -4785,7 +4880,7 @@ mod tests {
     fn an_edit_of_a_fill_is_kept_to_undo() {
         let mut session = loaded(&[1, 2, 3, 4, 5], 0);
         let back = vec![fill(1, 4, &[3, 4], None)];
-        let edit = Op::Edit { edit: Box::new(fill(1, 4, &[7, 8], Some(GroupKind::Mix(mix())))), undo: undo("fill to 5", back, vec![(1, 2), (4, 5)]) };
+        let edit = Op::Edit { edit: Box::new(fill(1, 4, &[7, 8], Some(mix_of(&[7, 8])))), undo: undo("fill to 5", back, vec![(1, 2), (4, 5)]) };
         apply(&mut session, edit);
         assert_eq!(ids(&session), vec![1, 2, 7, 8, 5]);
         assert_eq!((session.undo.len(), session.undo_top.as_deref()), (1, Some("fill to 5")));
