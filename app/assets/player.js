@@ -74,6 +74,7 @@
         return;
       }
       element.currentTime = at;
+      lastAt = Infinity;
       if (then) then();
     };
     settle();
@@ -90,6 +91,7 @@
     dropPending();
     const swap = ++swaps;
     looks = 0;
+    lastAt = Infinity;
     const asked = performance.now();
     audio.src = url;
     // A start a moment in is the session's clock running while the URL was
@@ -150,6 +152,7 @@
       dioxus.send({ type: "handover-failed" });
     }
     audio.currentTime = Math.max(0, seconds);
+    lastAt = Infinity;
   };
 
   // A mix edited while it plays is another render, whose stream sounds the
@@ -351,7 +354,7 @@
   if ("mediaSession" in navigator) {
     // Play/pause stay local, the audio element's own events below already
     // tell Rust when they fire, the same as a click on the transport bar.
-    // With nothing in it to play, the wish to is passed on.
+    // With nothing in it to play or to pause, the wish to is passed on.
     navigator.mediaSession.setActionHandler("play", () => {
       if (ticketed === null) dioxus.send({ type: "transport", action: "play" });
       else audio.play().catch(() => {});
@@ -379,7 +382,8 @@
   // hand-over has left goes quiet before it is paused, so its pause is
   // nobody's.
   let lastSent = 0;
-  let lastAt = 0;
+  // Where it was then, none since it was sent elsewhere.
+  let lastAt = Infinity;
   const events = {
     volumechange: volume,
     ended: () => {
@@ -410,9 +414,11 @@
         return;
       }
       const now = performance.now();
-      if (now - lastSent < 500) return;
+      const passed = (now - lastSent) / 1000;
+      if (passed < 0.5) return;
       lastSent = now;
-      // On from where it was, and not sent there: sound comes out.
+      // On from where it was, by no more than the time that passed: sound
+      // comes out. In the background that may be many seconds.
       const moved = audio.currentTime - lastAt;
       lastAt = audio.currentTime;
       dioxus.send({
@@ -420,7 +426,7 @@
         position: audio.currentTime || 0,
         duration: Number.isFinite(audio.duration) ? audio.duration : 0,
         mark: marked,
-        moves: moved > 0 && moved < 2,
+        moves: moved > 0 && moved < passed + 1,
       });
     },
   };
