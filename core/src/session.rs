@@ -1766,6 +1766,10 @@ impl Session {
                                 }
                             }
                         }
+                        if self.output != Some(from) {
+                            // The other one's, until this one says its own.
+                            self.volume = None;
+                        }
                         self.output = Some(from);
                         self.index = at;
                         self.position = position.max(0.0);
@@ -3616,6 +3620,18 @@ mod tests {
             session.apply(op, session.queue_version, PHONE).unwrap();
             assert_eq!((session.output, session.playing), (Some(ME), false));
         }
+    }
+
+    #[test]
+    fn a_sound_taken_back_does_not_bring_the_other_ones_volume() {
+        let take = Op::Resume { track: 1, index: 0, position: 9.0, playing: true, row: None, played: vec![], over: true };
+        let mut session = Session { playing: false, output: Some(PHONE), volume: Some(0.4), ..loaded(&[1, 2], 0) };
+        apply(&mut session, take.clone());
+        assert_eq!((session.output, session.volume), (Some(ME), None));
+        // Its own is kept.
+        let mut session = Session { volume: Some(0.4), ..loaded(&[1, 2], 0) };
+        apply(&mut session, take);
+        assert_eq!(session.volume, Some(0.4));
     }
 
     #[test]
