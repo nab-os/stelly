@@ -314,17 +314,18 @@ pub(super) fn gone_quiet(player: Player) {
         let since = Instant::now();
         let mut patience = STALLED_FOR;
         loop {
-            let (what, at) = {
+            let (what, at, given_here) = {
                 let mirror = mirror();
                 if !mirror.silent || !mirror.is_output() || !mirror.session().playing {
                     return;
                 }
                 let Some(loaded) = mirror.loaded else { return };
                 let render = mirror.held.as_ref().filter(|_| loaded.mix.is_some() && mirror.standing_in.is_none());
-                (render.map_or(What::Track(loaded.track), |render| What::Mix(render.key.clone())), mirror.streamed)
+                (render.map_or(What::Track(loaded.track), |render| What::Mix(render.key.clone())), mirror.streamed, mirror.given_here)
             };
             let lost = match &what {
-                _ if offline::url(&what).is_some() => true,
+                // Given it already, it is only slow to start.
+                _ if offline::url(&what).is_some() => !given_here,
                 What::Mix(key) => backend().mix_render_status(key, Some(at)).await.is_err(),
                 What::Track(_) => backend().rooms().await.is_err(),
             };
@@ -412,11 +413,15 @@ pub(super) async fn hold_ahead(player: Player) {
     loop {
         tokio::time::sleep(HOLD_EVERY).await;
         move_here(player);
-        let (following, playing, gone) = {
+        let (following, given, playing, gone) = {
             let mirror = mirror();
-            (following(&mirror), mirror.session().playing, mirror.outage)
+            // The mix may have been edited since into other renders than the
+            // element was given.
+            let given = mirror.held.iter().chain(mirror.queued.iter().filter_map(|queued| queued.held.as_ref()));
+            let given: Vec<What> = given.map(|render| What::Mix(render.key.clone())).collect();
+            (following(&mirror), given, mirror.session().playing, mirror.outage)
         };
-        let whats: Vec<What> = following.iter().map(|(what, _)| what.clone()).collect();
+        let whats: Vec<What> = following.iter().map(|(what, _)| what.clone()).chain(given).collect();
         offline::hold_only(&whats);
         if !playing || gone {
             continue;
@@ -494,14 +499,26 @@ fn following(mirror: &Mirror) -> Vec<(What, Option<MixSegment>)> {
 
 /// The connection lost, hand the element over to this device's own file of
 /// the stream it is in, when it holds one: the same sound, so nothing is
-/// heard of it. What it goes on to is looked up again too.
+/// heard of it. What it goes on to is looked up again once.
 fn move_here(player: Player) {
-    let (url, until) = {
+    let first = {
         let mut mirror = mirror();
         if !mirror.outage {
             mirror.moved_here = None;
             return;
         }
+        let first = mirror.moved_here.is_none();
+        if first {
+            mirror.moved_here = Some(String::new());
+            mirror.queued = None;
+        }
+        first
+    };
+    if first {
+        follow(player);
+    }
+    let (url, until) = {
+        let mut mirror = mirror();
         let in_stream = mirror.loaded.is_some_and(|loaded| loaded.mix.is_some()) && mirror.standing_in.is_none();
         if !mirror.is_output() || !mirror.sounding || mirror.loading.is_some() || !in_stream {
             return;
@@ -510,14 +527,12 @@ fn move_here(player: Player) {
         let (key, until) = (held.key.clone(), held.seconds - NEAR);
         let Some(url) = offline::url(&What::Mix(key.clone())) else { return };
         mirror.moved_here = Some(key);
-        mirror.queued = None;
         (url, until)
     };
     document::eval(&format!(
         "window.stellyHandOver && window.stellyHandOver({}, {until});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
     ));
-    follow(player);
 }
 
 #[cfg(test)]

@@ -317,6 +317,11 @@ pub fn url(what: &What) -> Option<String> {
     Some(format!("http://127.0.0.1:{port}/{secret}/{name}"))
 }
 
+/// Whether `url` is one of `url`'s, read from this device.
+pub fn is_here(url: &str) -> bool {
+    url.starts_with("http://127.0.0.1:") && listener().is_some_and(|(_, secret)| url.contains(&secret))
+}
+
 /// The listener's port and the first part of every path it answers, started
 /// the first time something is played from here.
 fn listener() -> Option<(u16, String)> {

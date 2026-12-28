@@ -280,9 +280,12 @@ struct Mirror {
     skipped: Option<(Vec<String>, Instant)>,
     /// How often in a row the element failed on what it was given.
     faults: Option<Faults>,
-    /// The render the element was moved to this device's own file of when
-    /// the connection was lost, see `trouble::hold_ahead`.
+    /// Since the connection was lost, the render the element was moved to this
+    /// device's own file of, empty when there was none to move it to, see
+    /// `trouble::move_here`.
     moved_here: Option<String>,
+    /// The element was last given a file of this device.
+    given_here: bool,
     /// The volume slider is held. This device's level follows it, but is
     /// only told to the others, or overruled by them, once it is let go.
     turning: bool,
@@ -321,6 +324,7 @@ impl Default for Mirror {
             skipped: None,
             faults: None,
             moved_here: None,
+            given_here: false,
             turning: false,
         }
     }
@@ -974,7 +978,10 @@ fn next_source(session: &Session, loaded: Loaded) -> Option<Queued> {
 /// let go.
 fn queue_next(mirror: &mut Mirror) -> Option<(Queued, RemoteTrack)> {
     let wanted = mirror.loaded.and_then(|loaded| next_source(mirror.session(), loaded));
-    let same = |a: &Queued, b: &Queued| a.after == b.after && a.track == b.track && a.mix == b.mix;
+    // Another render of the same run is another source: the one before may no
+    // longer be there when it is gone on to.
+    let key = |queued: &Queued| queued.held.as_ref().map(|held| held.key.clone());
+    let same = |a: &Queued, b: &Queued| a.after == b.after && a.track == b.track && a.mix == b.mix && key(a) == key(b);
     match (&mirror.queued, wanted) {
         (Some(queued), Some(wanted)) if same(queued, &wanted) => None,
         (_, Some(mut wanted)) => {
@@ -1088,6 +1095,7 @@ async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64
     player.status.set(None);
     // The signed URL is short-lived and this is the app's own webview, so
     // there is nothing to proxy it away from.
+    mirror().given_here = crate::offline::is_here(&url);
     document::eval(&format!(
         "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {ticket}, undefined, {starts}, {until});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
@@ -1144,6 +1152,7 @@ async fn load_mix(mut player: Player, track: &RemoteTrack, index: usize, ticket:
             return Ok(());
         };
         let mark = mirror.remark();
+        mirror.given_here = crate::offline::is_here(&url);
         mirror.streamed = start;
         (start, mirror.session().playing, mark)
     };
@@ -1214,6 +1223,7 @@ async fn stand_in(mut player: Player, track: &RemoteTrack, mix: &MixSegment, tic
         mirror.standing_in = Some(StandIn { own, mark: None });
         let start = element_time(&mirror, at);
         let mark = mirror.remark();
+        mirror.given_here = crate::offline::is_here(&url);
         mirror.streamed = at;
         (start, mirror.session().playing, mark)
     };
