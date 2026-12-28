@@ -1343,8 +1343,12 @@
     dragging = false;
   });
 
+  // When a finger last picked something: the click the webview makes of that
+  // tap is the same one, and is not to play it twice.
+  let touchedAt = -Infinity;
+
   canvas.addEventListener("click", (e) => {
-    if (dragMoved) return;
+    if (dragMoved || performance.now() - touchedAt < 800) return;
     const { point: found, group } = pick(e.offsetX, e.offsetY);
     if (group >= 0) {
       zoomTo(clusters[group]);
@@ -1357,7 +1361,7 @@
       // click.
       placeCard();
       // Small message: exactly what eval is for.
-      dioxus.send({ type: "select", track_id: ids[found] });
+      dioxus.send({ type: "select", track_id: ids[found], label: meta.label(found) });
     } else if (selected >= 0) {
       // Clicking the background clears the selection, the way clicking beside
       // a list clears that. Guarded on there being one, so an idle click on
@@ -1531,6 +1535,7 @@
       return;
     }
     if (dragMoved || !touchStart) return;
+    touchedAt = performance.now();
 
     const { point: found, group } = pick(touchStart.x, touchStart.y, 22, 8);
     if (group >= 0) {
@@ -1544,7 +1549,7 @@
       hover = found;
       schedule();
       placeCard();
-      dioxus.send({ type: "select", track_id: ids[found] });
+      dioxus.send({ type: "select", track_id: ids[found], label: meta.label(found) });
     } else if (selected >= 0) {
       selected = -1;
       hover = -1;

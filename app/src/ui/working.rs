@@ -171,6 +171,7 @@ impl WorkingSet {
             } else {
                 super::prep::reload_if_open(set);
                 if let Put::Track(track) = put {
+                    super::kept::placed_in_a_set(track);
                     let mut recent = this.recent.write();
                     recent.retain(|(id, _, _)| *id != track);
                     recent.insert(0, (track, title.clone(), None));
@@ -201,6 +202,7 @@ impl WorkingSet {
         this.hold(&added.put, false);
         if let Put::Track(track) = added.put {
             this.recent.write().retain(|(id, _, _)| *id != track);
+            super::kept::out_of_the_set(track);
         }
         spawn_forever(async move {
             let done = async {

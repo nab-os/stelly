@@ -117,6 +117,7 @@ impl Pairing {
 /// to. The disk caches are per pairing already and need nothing.
 fn forget_server_state() {
     crate::ui::discover::forget();
+    crate::ui::kept::forget();
     crate::ui::gone::forget();
     crate::ui::forget_known();
     *POINTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -715,7 +716,6 @@ fn Shell() -> Element {
     let can_back = move || {
         crate::ui::set_guard::HELD.read().is_some()
             || menu.read().is_some()
-            || crate::ui::station::TUNING()
             || crate::ui::gone::OPEN()
             || *player.queue_open.read()
             || *player.full_open.read()
@@ -747,8 +747,6 @@ fn Shell() -> Element {
                         menu.set(None);
                     } else if *crate::ui::gone::OPEN.peek() {
                         *crate::ui::gone::OPEN.write() = false;
-                    } else if *crate::ui::station::TUNING.peek() {
-                        *crate::ui::station::TUNING.write() = false;
                     } else if *queue_open.peek() && narrow {
                         // A drawer over the page on a phone. Docked beside
                         // the page on a wide screen it is never in the way.
@@ -857,6 +855,16 @@ fn Shell() -> Element {
         }
     };
 
+    // Gone on to the next, what a dig plays is what the map shows.
+    use_effect(move || {
+        let index = *player.index.read();
+        let playing = player.queue.read().get(index).map(|track| track.id);
+        let digs = player.what.read().as_ref().is_some_and(|what| what.kind == crate::session::Kind::Dig);
+        if digs && map_open() && *selected.peek() != playing {
+            selected.set(playing);
+        }
+    });
+
     // Long-lived eval: runs the map, then waits for selection messages.
     use_future(move || async move {
         let script = format!("{}{}", crate::timings::script_flag(), include_str!("../assets/map.js"));
@@ -896,7 +904,17 @@ fn Shell() -> Element {
             // selection by accident. Selecting stays on the map: the point's
             // card is the way on to its page.
             if let Some(value) = message.get("track_id") {
-                select_from_map(value.as_f64().map(|id| id as i64));
+                let id = value.as_f64().map(|id| id as i64);
+                select_from_map(id);
+                // Heard as it is picked, by its best part. Not over a set,
+                // which a look at the map is not to ask about.
+                let live = player.set.peek().as_ref().is_some_and(|set| !set.ended);
+                if let Some(id) = id.filter(|_| *player.digs.peek() && !live && *player.may.peek() == crate::session::May::All) {
+                    // "Artist - Title", or the title alone.
+                    let label = message.get("label").and_then(|v| v.as_str()).unwrap_or("it");
+                    let title = label.split_once(" - ").map_or(label, |(_, title)| title);
+                    crate::ui::station::dig_near(player, Weights(generator.weights), id, title, true);
+                }
             }
         }
     });
@@ -1160,6 +1178,7 @@ fn Shell() -> Element {
 
 
             crate::ui::place::RoomLine {}
+            crate::ui::playing::BackTo {}
             PlayerBar {}
             crate::ui::nav::TabBar {}
             crate::ui::working::AddedLine {}
@@ -1170,6 +1189,7 @@ fn Shell() -> Element {
 
             crate::ui::offline_copy::OfflineKeeper {}
             crate::ui::discover::DiscoverKeeper {}
+            crate::ui::kept::KeptKeeper {}
             crate::ui::gone::GoneKeeper {}
             crate::ui::gone::GoneSheet {}
 

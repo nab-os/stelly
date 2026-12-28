@@ -498,7 +498,7 @@ fn the_place_stands_still_and_no_sound_stays_said_whatever_the_server_pushes() {
     let at = scene.position();
     // A server that does not know of trouble, whose clock ran on.
     let session = Session { position: at + 60.0, trouble: None, version: 99, ..mirror().session().clone() };
-    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, session }));
+    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, session }));
     scene.waits(Duration::from_millis(300));
     assert!((scene.position() - at).abs() < 0.01, "at {} rather than {at}", scene.position());
     assert_eq!(scene.trouble(), Some(Trouble::Silent));
@@ -691,7 +691,7 @@ impl Scene {
     }
 
     fn pushes(&self, session: &Session) {
-        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, session: session.clone() };
+        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, session: session.clone() };
         self.with(|player| receive(player, update));
     }
 
@@ -955,6 +955,53 @@ fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
         heard_volume(player, 0.3);
         assert_eq!((player.queue.peek().len(), *player.volume.peek()), (1, Some(0.3)));
     });
+}
+
+fn dig(ids: &[i64]) -> Op {
+    let part = |&track: &i64| Part { track, from: 60.0, until: 90.0, why: String::new() };
+    Op::Dig { tracks: ids.iter().map(|&id| track(id)).collect(), parts: ids.iter().map(part).collect(), name: "New to you".into(), recipe: crate::api::Recipe::Other }
+}
+
+/// The element is given a part and nothing else, sets up the next one's, and
+/// plays the track to its end once it is asked for whole.
+#[test]
+fn a_dig_gives_the_element_the_part_of_each() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 1, 40.0);
+    scene.does(dig(&[7, 8]));
+    assert!(scene.given_after(0, "/audio/7", 2 * SECOND));
+    let given = scene.urls().pop().unwrap();
+    assert!(given.contains(", 60, true,") && given.contains("60, 90, true);"), "{given}");
+    scene.sounds(60.0);
+    scene.waits(SECOND / 2);
+    let told = |scene: &Scene, what: &str| scene.told.0.borrow().iter().any(|js| js.contains(what));
+    assert!(told(&scene, "stellyQueueNext(\"") && told(&scene, "/audio/8"), "the next one's part is set up");
+    // Whole, it is the same file, from its start and with no end but its own.
+    scene.does(Op::Whole);
+    assert!(told(&scene, "stellyEndsAt(0)") && told(&scene, "stellySeekTo(0."));
+    assert_eq!(mirror().past.len(), 0, "a part is not told of as a listen");
+    // Back, where the album was.
+    scene.does(Op::Back);
+    assert!(scene.given_after(1, "/audio/2", 2 * SECOND));
+    let row = scene.row();
+    assert_eq!((row, mirror().session().playing), (1, true));
+    assert!((scene.position() - 40.0).abs() < 2.0);
+}
+
+/// The server's word of a dig says only what to come back to: this copy
+/// still has it.
+#[test]
+fn what_a_dig_took_the_place_of_is_kept_here_through_a_push() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 1, 40.0);
+    scene.does(dig(&[7, 8]));
+    let pushed = { let mirror = mirror(); Session { back: None, version: 90, ..mirror.session().clone() } };
+    scene.pushes(&pushed);
+    scene.does(Op::Back);
+    let ids: Vec<i64> = mirror().session().queue.iter().map(|track| track.id).collect();
+    assert_eq!(ids, [1, 2, 3, 4]);
 }
 
 #[test]

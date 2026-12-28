@@ -202,8 +202,6 @@ pub enum View {
     Releases,
     /// What Stelly suggests, see `super::discover`.
     Discover,
-    /// Going through one of its sources by ear, see `super::dig`.
-    Dig { source: crate::api::Source },
 }
 
 /// Where a search looks: the analysed space, or the provider's whole
@@ -233,7 +231,6 @@ impl View {
             View::Dj => "Live".into(),
             View::Releases => "new releases".into(),
             View::Discover => "discover".into(),
-            View::Dig { .. } => "dig".into(),
         }
     }
 
@@ -278,7 +275,7 @@ impl View {
             View::Playlist { .. } => ViewKind::Playlist,
             View::Releases => ViewKind::Albums,
             View::Artist(_) => ViewKind::Artist,
-            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover | View::Dig { .. } => return None,
+            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover => return None,
         })
     }
 }
@@ -1305,7 +1302,6 @@ fn timing_name(view: &View) -> &'static str {
         View::Dj => "dj",
         View::Releases => "releases",
         View::Discover => "discover",
-        View::Dig { .. } => "dig",
     }
 }
 
@@ -1567,7 +1563,7 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
         View::Album(album) => shelf.tracks = backend().album_tracks(&album.id).await?,
         View::Artist(artist) => shelf = artist_page(artist.id, LIST_CAP).await?,
         // Pages that carry what they show, or fetch it themselves.
-        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover | View::Dig { .. } => {}
+        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover => {}
     }
 
     Ok(shelf)
@@ -1748,7 +1744,7 @@ pub fn MainScreen() -> Element {
 
             // On a phone, the set being worked on, under the bar, where the
             // sidebar's card would be; not where it is beside the point.
-            if !sets && !matches!(view, View::Dj | View::Settings | View::Dig { .. }) {
+            if !sets && !matches!(view, View::Dj | View::Settings) {
                 super::working::WorkingPill {}
             }
             div {
@@ -1767,7 +1763,6 @@ pub fn MainScreen() -> Element {
                     View::SavedMix { id, .. } => rsx! { super::mixes::SavedMixScreen { key: "{id}", id } },
                     View::Sets => rsx! { super::sets::SetsScreen {} },
                     View::Discover => rsx! { super::discover::DiscoverScreen {} },
-                    View::Dig { source } => rsx! { super::dig::DigScreen { key: "{source:?}", source } },
                     _ => rsx! { BrowseScreen {} },
                 }
             }

@@ -75,9 +75,14 @@
   }
   //
   // A track cut into and out of starts at `from` and ends at `until`, with
-  // its music rather than its silences; neither for one played whole.
+  // its music rather than its silences; neither for one played whole. With
+  // `exact`, a dig's, it is heard from `start` and nowhere before or after,
+  // however long the file takes to come.
   let endsAt = null;
-  window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until) => {
+  window.stellyEndsAt = (until) => {
+    endsAt = until || null;
+  };
+  window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until, exact) => {
     endsAt = until || null;
     if (mark !== undefined) marked = mark;
     ticketed = ticket;
@@ -92,7 +97,7 @@
     // signed, not a place to seek to: played from the top at once. Waiting
     // to seek there held every first play up by seekSoon's five seconds.
     const top = from || 0;
-    const fromTop = !(start >= top + NEAR_THE_TOP);
+    const fromTop = !(exact && start > 0) && !(start >= top + NEAR_THE_TOP);
     // Set even when it is 0: a previous track's position survives a src swap
     // in some webviews.
     audio.currentTime = fromTop ? 0 : start;
@@ -110,7 +115,7 @@
     if (!autoplay) setTimeout(loaded, 0);
     // Never past the end of a track, which ends there.
     const last = () => (mark === undefined && audio.duration > 0 ? audio.duration : Infinity);
-    const there = () => Math.min(last(), autoplay ? start + (performance.now() - asked) / 1000 : start);
+    const there = () => Math.min(last(), autoplay && !exact ? start + (performance.now() - asked) / 1000 : start);
     seekSoon(audio, there, () => swap === swaps, () => {
       if (autoplay) audio.play().then(loaded, loaded);
     });

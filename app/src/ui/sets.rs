@@ -317,7 +317,7 @@ fn refusal(name: &str, start: &str, end: &str) -> Option<&'static str> {
     (start == end).then_some("start and end are the same time")
 }
 
-fn now_unix() -> i64 {
+pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
 }
 
@@ -477,6 +477,7 @@ pub fn SetsScreen() -> Element {
         if creating() {
             NewSetForm { done: move |_| creating.set(false) }
         }
+        super::kept::KeptList {}
         match &*list.read() {
             None => rsx! { p { class: "muted", "loading…" } },
             Some(Err(message)) => rsx! {
@@ -980,6 +981,7 @@ pub fn AddToSet(track_id: i64, #[props(default)] opened: bool) -> Element {
             let note = match result {
                 Ok(_) => {
                     super::prep::reload_if_open(id);
+                    super::kept::placed_in_a_set(track_id);
                     (format!("in My tracks of {name}"), false)
                 }
                 Err(err) => (failure(&err), true),

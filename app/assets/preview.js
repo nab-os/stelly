@@ -104,18 +104,7 @@
     audio.play().catch((error) => {
       if (error.name !== "AbortError") stop("failed", "the preview could not start");
     });
-  // Held where it is, and on again: Dig's own play and pause.
-  const toggle = () => {
-    if (over) return;
-    halted = !halted;
-    if (halted) {
-      audio.pause();
-      dioxus.send({ type: "paused" });
-    } else if (ready) {
-      play();
-    }
-  };
-  const preview = { id, stop, toggle };
+  const preview = { id, stop };
   window.stellyPreview = preview;
   if (session) session.addEventListener("play", taken);
 

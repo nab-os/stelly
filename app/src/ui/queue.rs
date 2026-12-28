@@ -211,8 +211,10 @@ fn Everyday(name: String) -> Element {
                     }
                 }
             }
-            if *player.endless.read() {
+            if *player.endless.read() && !rest.is_empty() {
                 p { class: "muted queue-end", "It goes on by itself." }
+            } else if session.what.as_ref().is_some_and(|what| what.kind == Kind::Dig) {
+                p { class: "muted queue-end", "Nothing more of it for now." }
             } else if rest.is_empty() {
                 p { class: "muted queue-end", "Nothing more. The music stops here." }
             }
@@ -226,12 +228,15 @@ fn Rows(rows: ReadSignal<Range<usize>>, #[props(default)] by_hand: bool) -> Elem
     let player = use_context::<Player>();
     let queue = player.queue.read();
     let rows = rows();
+    // Of a dig's, the part that is heard.
+    let parts = player.parts.read();
+    let long = |track: &RemoteTrack| parts.iter().find(|part| part.track == track.id).map_or(track.duration_label(), |part| super::player::clock(part.length().round()));
     let tracks = &queue[rows.start.min(queue.len())..rows.end.min(queue.len())];
     let keys = row_keys(tracks.iter().map(|track| track.id));
     rsx! {
         ol { class: if by_hand { "queue-rows by-hand" } else { "queue-rows" },
             for ((row, track), key) in rows.zip(tracks.iter().cloned()).zip(keys) {
-                Row { key: "{key}", row, side: track.duration_label(), track, by_hand }
+                Row { key: "{key}", row, side: long(&track), track, by_hand }
             }
         }
     }

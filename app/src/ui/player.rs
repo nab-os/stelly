@@ -12,7 +12,7 @@ use super::{icons, Cover, Library};
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, Kind, May, MixRun, MixSegment, Op, Output, Pick, Played, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, What, length_at};
+use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, Kind, May, MixRun, MixSegment, Op, Output, Part, Pick, Played, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, What, length_at};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -76,6 +76,12 @@ pub struct Player {
     /// and `Session::next`.
     pub what: Signal<Option<What>>,
     pub next: Signal<Vec<i64>>,
+    /// What of the queue's tracks is heard, and what a dig is to give way
+    /// to again, see `Session::parts` and `Session::back_to`.
+    pub parts: Signal<Vec<Part>>,
+    pub back_to: Signal<Option<String>>,
+    /// The server digs, see `Update::digs`.
+    pub digs: Signal<bool>,
     pub index: Signal<usize>,
     pub playing: Signal<bool>,
     /// (position, duration) in seconds. From the audio element on the output,
@@ -153,6 +159,9 @@ impl Player {
             undone: Signal::new(None),
             what: Signal::new(None),
             next: Signal::new(Vec::new()),
+            parts: Signal::new(Vec::new()),
+            back_to: Signal::new(None),
+            digs: Signal::new(false),
             index: Signal::new(0),
             playing: Signal::new(false),
             position: Signal::new((0.0, 0.0)),
@@ -201,6 +210,7 @@ impl Player {
             set: self.set.read().clone(),
             what: self.what.read().clone(),
             next: self.next.read().clone(),
+            parts: self.parts.read().clone(),
             index: *self.index.read(),
             position: self.position.peek().0,
             queue_version: self.laid.read().0,
@@ -229,6 +239,7 @@ impl Player {
             set: self.set.peek().clone(),
             what: self.what.peek().clone(),
             next: self.next.peek().clone(),
+            parts: self.parts.peek().clone(),
             index: *self.index.peek(),
             position: self.position.peek().0,
             queue_version: self.laid.peek().0,
@@ -272,6 +283,8 @@ struct Mirror {
     /// it until then.
     joining: bool,
     may: May,
+    /// See `Update::digs`.
+    digs: bool,
     /// Whether changes go to a server. Off until the session is joined, and
     /// for good against a server that has none.
     shared: bool,
@@ -318,6 +331,8 @@ struct Mirror {
     /// against. The session's mix may have been edited into another render
     /// since, which the element is handed over to, see `hand_over`.
     held: Option<MixSegment>,
+    /// The second of the track it stops at, 0 at its end, see `played_part`.
+    until: f64,
     /// The one it is being handed over from, for as long as that may fail.
     handed_from: Option<MixSegment>,
     /// What the element is to go on to when it ends, while the queue is
@@ -379,6 +394,7 @@ impl Default for Mirror {
             stay: 0,
             joining: false,
             may: May::All,
+            digs: false,
             shared: false,
             pending: 0,
             said: 0,
@@ -396,6 +412,7 @@ impl Default for Mirror {
             mark: 0,
             marks: 0,
             held: None,
+            until: 0.0,
             handed_from: None,
             queued: None,
             taken: None,
@@ -450,7 +467,9 @@ impl Mirror {
     /// or another in its place, the one before having `ended` or been left.
     fn tally(&mut self, ended: bool) {
         let sounds = self.should_sound() && self.silence.is_none();
-        let current = self.session().current().filter(|_| self.is_output()).map(|track| track.id);
+        // A part heard in a dig is no listen.
+        let whole = self.session().part_at(self.session().index).is_none();
+        let current = self.session().current().filter(|_| self.is_output() && whole).map(|track| track.id);
         if let Some(song) = &mut self.song {
             if song.sounds {
                 song.seconds += song.at.elapsed().as_secs_f64();
@@ -505,6 +524,11 @@ impl Mirror {
             self.past.clear();
         }
         self.seen = session.version;
+        let mut session = session;
+        // What it took the place of, which only this copy saw go.
+        if session.back_to.is_some() && session.back_to == self.session().back_to {
+            session.back = self.clocked.session.back.take();
+        }
         self.clocked = Clocked::new(session);
         let Some((was, now)) = here.zip(self.place()).filter(|(was, now)| was.1 == now.1 && self.is_output()) else { return };
         let here = was.0 == now.0;
@@ -839,6 +863,7 @@ fn receive(player: Player, update: Update) {
         }
         mirror.me = update.you;
         mirror.may = update.may;
+        mirror.digs = update.digs;
         mirror.joining = false;
         // The queue here is not the one the server last sent, and nobody has
         // changed that one: what was done with the connection gone.
@@ -1001,9 +1026,9 @@ async fn catch_up(player: Player) {
         // One pushed meanwhile was taken, which is no older.
         _ if mirror().seen != seen => {}
         Ok(session) => {
-            let (you, may) = {
+            let (you, may, digs) = {
                 let mirror = mirror();
-                (mirror.me, mirror.may)
+                (mirror.me, mirror.may, mirror.digs)
             };
             receive(
                 player,
@@ -1012,6 +1037,7 @@ async fn catch_up(player: Player) {
                     same_queue: false,
                     splice: None,
                     may,
+                    digs,
                     session,
                 },
             );
@@ -1029,7 +1055,7 @@ fn set_if_changed<T: PartialEq + 'static>(mut signal: Signal<T>, value: T) {
 
 /// Bring the signals, and the audio element, into line with the mirror.
 fn show(mut player: Player) {
-    let (session, position, me, shared, volume, may) = {
+    let (session, position, me, shared, volume, may, digs) = {
         let mut mirror = mirror();
         mirror.settle();
         mirror.tally(false);
@@ -1045,6 +1071,7 @@ fn show(mut player: Player) {
             mirror.shared || mirror.joining,
             volume,
             mirror.may,
+            mirror.digs,
         )
     };
 
@@ -1069,6 +1096,9 @@ fn show(mut player: Player) {
     set_if_changed(player.undone, session.undone.clone().map(|said| (session.undone_at, said)));
     set_if_changed(player.what, session.what.clone());
     set_if_changed(player.next, session.next.clone());
+    set_if_changed(player.parts, session.parts.clone());
+    set_if_changed(player.back_to, session.back_to.clone());
+    set_if_changed(player.digs, digs);
     set_if_changed(player.index, session.index);
     set_if_changed(player.playing, session.playing);
     set_if_changed(player.output, session.output);
@@ -1167,6 +1197,12 @@ fn follow(player: Player) {
             }
         }
         Some(loaded) if loaded.mix.is_none() && mix.is_none() && loaded.track == track.id => {
+            // Heard whole from now on, or by a part.
+            let (_, until) = played_part(&mirror, track.id);
+            if mirror.loading.is_none() && until != mirror.until {
+                mirror.until = until;
+                document::eval(&format!("window.stellyEndsAt && window.stellyEndsAt({until});"));
+            }
             if mirror.loading.is_none() && loaded.cue != cue {
                 mirror.loaded = Some(Loaded { cue, ..loaded });
                 let position = mirror.clocked.position();
@@ -1183,6 +1219,7 @@ fn follow(player: Player) {
             mirror.held = taken.held;
             mirror.mark = taken.mark;
             mirror.streamed = taken.start;
+            mirror.until = if mix.is_none() { played_part(&mirror, track.id).1 } else { 0.0 };
             mirror.loading = None;
             mirror.standing_in = None;
             describe_now(&track);
@@ -1240,7 +1277,8 @@ fn follow(player: Player) {
 /// stream goes on into it. With the queue not mixed, or nothing after, or
 /// the same as already set up, nothing.
 fn next_source(session: &Session, loaded: Loaded) -> Option<Queued> {
-    if !session.mixed {
+    // Mixed, or a dig, whose parts follow each other.
+    if !session.mixed && session.part_at(session.index + 1).is_none() {
         return None;
     }
     let next = session.queue.get(session.index + 1)?;
@@ -1337,12 +1375,20 @@ fn upcoming(session: &Session) -> Option<&RemoteTrack> {
 
 /// Where a track played on its own starts and ends, 0 for its own start and
 /// end: while a set or a mixed queue plays, with its music, the tracks either
-/// side being cut into each other. An album plays as it is.
+/// side being cut into each other. An album plays as it is, a dig by the part
+/// of each.
 fn played_part(mirror: &Mirror, track: i64) -> (f64, f64) {
     let session = mirror.session();
+    if let Some(part) = session.parts.iter().find(|part| part.track == track) {
+        return (part.from, part.until);
+    }
     let cut = session.mixed || session.set.as_ref().is_some_and(|set| !set.ended);
     signed().heard.get(&track).copied().filter(|_| cut).unwrap_or_default()
 }
+
+/// How long the file of a part may take before the clock that runs meanwhile
+/// is taken for a place someone went to, seconds.
+const FROM_ITS_START: f64 = 8.0;
 
 /// The row the element is being given by the load `ticket`, as the session
 /// had it when it was looked at.
@@ -1425,7 +1471,15 @@ async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
         }
         (mirror.clocked.position(), mirror.session().playing)
     };
-    let (starts, until) = played_part(&mirror(), track.id);
+    let (starts, until, exact) = {
+        let mut mirror = mirror();
+        let (starts, until) = played_part(&mirror, track.id);
+        mirror.until = until;
+        (starts, until, mirror.session().part_at(row.index).is_some())
+    };
+    // A part is heard from its start, however long its file took to come.
+    let exact = exact && start - starts < FROM_ITS_START;
+    let start = if exact { starts } else { start };
     if !autoplay {
         // Cued paused, as at startup: the next press of play is its own span.
         crate::timings::end("play-cued", "play", "");
@@ -1435,7 +1489,7 @@ async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
     // The signed URL is short-lived and this is the app's own webview, so
     // there is nothing to proxy it away from.
     document::eval(&format!(
-        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, undefined, {starts}, {until});",
+        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, undefined, {starts}, {until}, {exact});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
         row.ticket,
     ));
@@ -1815,6 +1869,22 @@ fn report_position(player: Player) {
     commit(player, op);
 }
 
+/// The part of the track playing that is heard, if not all of it is.
+#[cfg(target_os = "android")]
+fn heard_part() -> Option<Part> {
+    let mirror = mirror();
+    mirror.session().part_at(mirror.session().index).cloned()
+}
+
+/// `track` as long as what is heard of it, and `position` in that.
+#[cfg(target_os = "android")]
+fn as_heard(mirror: &Mirror, track: Option<RemoteTrack>, position: f64) -> (Option<RemoteTrack>, f64) {
+    match mirror.session().part_at(mirror.session().index) {
+        Some(part) => (track.map(|track| RemoteTrack { duration: Some(part.length().round() as i64), ..track }), (position - part.from).clamp(0.0, part.length())),
+        None => (track, position),
+    }
+}
+
 /// Tell the system what the element holds, for the notification and the lock
 /// screen. Only Android needs telling, see `now_playing`.
 ///
@@ -1827,7 +1897,7 @@ fn announce() {
         if mirror.is_remote() {
             let track = mirror.session().current().cloned();
             let playing = mirror.session().playing;
-            let position = mirror.clocked.position();
+            let (track, position) = as_heard(&mirror, track, mirror.clocked.position());
             // Until the output has said, the keys stay on this device's own.
             let volume = mirror.session().volume.filter(|_| !mirror.volume_refused);
             drop(mirror);
@@ -1842,7 +1912,8 @@ fn announce() {
             .current()
             .filter(|track| mirror.loaded.is_some_and(|loaded| loaded.track == track.id))
             .cloned();
-        let (playing, heard) = (mirror.sounding, mirror.heard);
+        let playing = mirror.sounding;
+        let (track, heard) = as_heard(&mirror, track, mirror.heard);
         drop(mirror);
         super::now_playing::show(track.as_ref(), playing, heard, None);
     }
@@ -2038,21 +2109,6 @@ pub(super) async fn stream_of(player: Player, id: i64) -> anyhow::Result<String>
     stream_url(id, quality).await
 }
 
-/// Have the URLs of `ids` ready for when they are played next.
-pub(super) fn sign_ahead(player: Player, ids: &[i64]) {
-    let quality = *player.quality.peek();
-    for &id in ids {
-        let key = (id, quality);
-        let wanted = {
-            let mut signed = signed();
-            signed.fresh(key).is_none() && signed.signing.insert(key)
-        };
-        if wanted {
-            sign(key);
-        }
-    }
-}
-
 async fn stream_url(track_id: i64, quality: Quality) -> anyhow::Result<String> {
     if let Some(url) = crate::offline::url(&crate::offline::What::Track(track_id)) {
         return Ok(url);
@@ -2149,6 +2205,7 @@ fn transport(command: &str) {
 /// Make `op`, which replaces the whole queue, or hold it and ask first when
 /// a set is playing, see `set_guard`.
 fn replacing(player: Player, op: Op) {
+    super::place::wish();
     if *player.may.peek() == May::Request {
         match op {
             Op::Load { mut tracks, index, .. } if index < tracks.len() => super::place::ask(player, tracks.swap_remove(index)),
@@ -2156,10 +2213,17 @@ fn replacing(player: Player, op: Op) {
         }
         return;
     }
-    let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
-    match ends {
-        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op, then: Vec::new() }),
-        None => commit(player, op),
+    put_on(player, op, Vec::new());
+}
+
+/// `op`, and `then`, unless it is asked about first.
+fn put_on(player: Player, op: Op, then: Vec<Op>) {
+    let over = super::set_guard::over(mirror().session(), &op);
+    match over {
+        // What follows waits for the answer too: keeping what plays changes
+        // nothing.
+        Some(over) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { over, op, then }),
+        None => std::iter::once(op).chain(then).for_each(|op| commit(player, op)),
     }
 }
 
@@ -2169,20 +2233,30 @@ fn replacing(player: Player, op: Op) {
 /// Asks first while a set plays; where someone else's does, it says only
 /// requests are taken.
 pub fn play_made(player: Player, tracks: Vec<RemoteTrack>, kind: GroupKind, name: Option<String>) {
+    super::place::wish();
     if *player.may.peek() == May::Request {
         return super::place::only_requests(player);
     }
     let titles: HashMap<i64, String> = tracks.iter().map(|track| (track.id, track.title.clone())).collect();
     let what = What::made(&kind, |id| titles.get(&id).cloned()).map(|what| What { name: name.unwrap_or(what.name), ..what });
-    let op = Op::Load { tracks, index: 0, group: Some(kind), what, on: true };
-    let then = vec![Op::Steer { steer: None }];
-    let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
-    match ends {
-        // What follows waits for the answer too: keeping the set changes
-        // nothing.
-        Some(set) => *super::set_guard::HELD.write() = Some(super::set_guard::Held { set, op, then }),
-        None => std::iter::once(op).chain(then).for_each(|op| commit(player, op)),
-    }
+    put_on(player, Op::Load { tracks, index: 0, group: Some(kind), what, on: true }, vec![Op::Steer { steer: None }]);
+}
+
+/// Dig through what `recipe` found, each track by its part, called `name`.
+/// Asks first over a set, and in a room, where everyone hears it.
+pub fn play_dig(player: Player, tracks: Vec<RemoteTrack>, parts: Vec<Part>, name: String, recipe: crate::api::Recipe) {
+    replacing(player, Op::Dig { tracks, parts, name, recipe });
+}
+
+/// Hear the track playing whole, from its start.
+pub fn play_whole(player: Player) {
+    commit(player, Op::Whole);
+}
+
+/// Back to what the dig took the place of.
+pub fn go_back(player: Player) {
+    super::place::wish();
+    commit(player, Op::Back);
 }
 
 /// `replacing`, answered: the set ends. For `set_guard` alone.
@@ -2314,6 +2388,7 @@ pub fn set_steer(player: Player, steer: Option<Steer>) {
 /// Start a saved set: `pieces` become the queue, played from row `at`,
 /// and `locked` its tracks not marked open, see `Op::StartSet`.
 pub fn start_set(player: Player, playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>) {
+    super::place::wish();
     commit(player, Op::StartSet { playing, pieces, at, locked });
 }
 
@@ -2422,12 +2497,6 @@ pub fn toggle_pin(player: Player, track: &RemoteTrack) {
     commit_undoable(player, Op::Pin { track: track.id, on }, label);
 }
 
-/// Put `track` in the crate, see `Session::crate_tracks`: not an edit of
-/// the queue, so not one to undo.
-pub fn to_crate(player: Player, track: RemoteTrack) {
-    commit(player, Op::Crate { track });
-}
-
 /// Take track `track_id` out of the crate.
 pub fn uncrate(player: Player, track_id: i64) {
     commit(player, Op::Uncrate { track_id });
@@ -2510,6 +2579,17 @@ fn timeline(position: f64, duration: f64, listed: f64, held: Option<f64>) -> (f6
     (position, total, progress)
 }
 
+/// Where the track playing is, how long it is, and the second of it both are
+/// counted from: a dig's from the start of the part heard.
+fn place(player: Player) -> (f64, f64, f64) {
+    let (position, duration) = *player.position.read();
+    let part = player.queue.read().get(*player.index.read()).and_then(|track| player.parts.read().iter().find(|part| part.track == track.id).cloned());
+    match part {
+        Some(part) => ((position - part.from).clamp(0.0, part.length()), part.length(), part.from),
+        None => (position, duration, 0.0),
+    }
+}
+
 /// Where the track is and, when it is known, how long it is: "5:07 / 7:00",
 /// or "5:07" alone while no length is.
 fn time_words(position: f64, total: f64) -> String {
@@ -2526,7 +2606,7 @@ fn time_words(position: f64, total: f64) -> String {
 #[component]
 pub fn SeekLine(seeking: Signal<Option<f64>>, listed: f64, #[props(default = "seek-line")] class: &'static str) -> Element {
     let player = use_context::<Player>();
-    let (position, duration) = *player.position.read();
+    let (position, duration, from) = place(player);
     let (position, total, progress) = timeline(position, duration, listed, seeking());
     let filled = progress / 10.0;
     // The end of a drag. A range input says so with `change`, but not when
@@ -2534,7 +2614,7 @@ pub fn SeekLine(seeking: Signal<Option<f64>>, listed: f64, #[props(default = "se
     // pointer and touch ends say it too; whichever comes first sends.
     let mut released = move || {
         if let Some(held) = seeking.take() {
-            seek(player, held / 1000.0 * total);
+            seek(player, from + held / 1000.0 * total);
         }
     };
 
@@ -2567,7 +2647,7 @@ pub fn SeekLine(seeking: Signal<Option<f64>>, listed: f64, #[props(default = "se
 #[component]
 fn Clock(seeking: Signal<Option<f64>>, listed: f64) -> Element {
     let player = use_context::<Player>();
-    let (position, duration) = *player.position.read();
+    let (position, duration, _) = place(player);
     let (position, total, _) = timeline(position, duration, listed, seeking());
 
     rsx! {
@@ -2580,7 +2660,7 @@ fn Clock(seeking: Signal<Option<f64>>, listed: f64) -> Element {
 #[component]
 pub fn Times(seeking: Signal<Option<f64>>, listed: f64) -> Element {
     let player = use_context::<Player>();
-    let (position, duration) = *player.position.read();
+    let (position, duration, _) = place(player);
     let (position, total, _) = timeline(position, duration, listed, seeking());
 
     rsx! {
@@ -2889,7 +2969,7 @@ pub fn use_transport(player: Player) {
                 Button::Pause => commit(player, Op::Pause),
                 Button::Next => step(player, 1),
                 Button::Previous => step(player, -1),
-                Button::Seek(position) => seek(player, position),
+                Button::Seek(position) => seek(player, position + heard_part().map_or(0.0, |part| part.from)),
                 Button::Volume(level) => set_volume(player, level),
                 Button::SystemVolume(level) => heard_volume(player, level),
             }

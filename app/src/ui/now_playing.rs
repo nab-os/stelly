@@ -40,6 +40,8 @@ pub enum Button {
 
 struct Shown {
     id: i64,
+    /// What is heard of it: a dig's part played whole is as long as the track.
+    seconds: Option<i64>,
     playing: bool,
     position: f64,
     at: Instant,
@@ -69,7 +71,7 @@ pub fn show(track: Option<&RemoteTrack>, playing: bool, position: f64, remote: O
     };
 
     let same = shown.as_mut().filter(|last| {
-        last.id == track.id && last.playing == playing && last.remote.is_some() == remote.is_some()
+        (last.id, last.seconds) == (track.id, track.duration) && last.playing == playing && last.remote.is_some() == remote.is_some()
     });
     if let Some(last) = same {
         let moved = if playing { last.at.elapsed().as_secs_f64() } else { 0.0 };
@@ -87,6 +89,7 @@ pub fn show(track: Option<&RemoteTrack>, playing: bool, position: f64, remote: O
     }
     *shown = Some(Shown {
         id: track.id,
+        seconds: track.duration,
         playing,
         position,
         at: Instant::now(),

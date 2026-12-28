@@ -40,34 +40,21 @@
     open.click();
   }, { capture: true });
 
-  // A page whose buttons have keys of their own, Dig's: each carries its
-  // key, and is pressed by it.
+  // The player's buttons have keys of their own while it is open: each
+  // carries its own, and is pressed by it.
   window.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const at = event.target;
     if (at && (at.isContentEditable || TYPING.includes(at.tagName))) return;
-    if (event.key === " " && window.stellyPresses(at)) return;
     if (backdrop() || document.querySelector(".guard, .tour")) return;
-    // Under the map, nobody sees what they would answer for.
-    if (document.querySelector(".map-wrap:not(.hidden)")) return;
+    // Space has a use everywhere, below.
+    if (event.key === " ") return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    const button = [...document.querySelectorAll(".dig [data-key]")].find((each) => each.dataset.key === key);
+    const button = [...document.querySelectorAll(".playing-now [data-key]")].find((each) => each.dataset.key.split(" ").includes(key));
     if (!button || button.disabled) return;
     event.preventDefault();
     // Once per press, however long.
     if (!event.repeat) button.click();
-  });
-
-  // Out of sight, Dig stops and gives the music back: nobody is listening to
-  // choose. Android tells it itself, see MainActivity's `OnScreen`, as the
-  // page there is kept believing it shows.
-  window.stellyAway = () => {
-    if (!document.querySelector(".dig")) return;
-    if (window.stellyPreview) window.stellyPreview.stop("left");
-    if (window.stellyHeld) window.stellyHeld.resume();
-  };
-  document.addEventListener("visibilitychange", () => {
-    if (document.hidden) window.stellyAway();
   });
 
   // On the window, after the document's own listeners, so that Prep, which

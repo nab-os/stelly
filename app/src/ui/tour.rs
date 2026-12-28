@@ -38,15 +38,15 @@ const STEPS: &[Step] = &[
     Step {
         title: "A set to work on",
         body: "Pick a set with Work on this, and each track gets a + that puts it there, in \
-               one click, with an Undo. Its card says how full the night is, and closes it.",
+               one click, with an Undo. With none picked, Keep puts a track in Kept, over your sets.",
         targets: &[".working-card", ".working-pill"],
     },
     Step {
         title: "Start something",
-        body: "Open a track from your space: More like this for radios, Take me somewhere \
-               to drift towards words or somewhere new, Make a mix for one continuous \
-               stream. Whatever you start plays in place of what was on.",
-        targets: &[".start-box"],
+        body: "Discover is one list: what is new to you, your styles, or your own words, heard \
+               whole or by the best 30 seconds of each. A track's ⋯ starts a radio from it, and \
+               a star on the map plays its best part. Back to brings your music back.",
+        targets: &[],
     },
     Step {
         title: "Every row",

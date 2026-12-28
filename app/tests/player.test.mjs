@@ -163,3 +163,21 @@ test("a pause key with nothing playing is passed on, and an end is no pause", as
   keys.pause();
   assert.deepEqual(said("transport"), [{ type: "transport", action: "pause" }]);
 });
+
+test("a part is heard from its start however late the file, and stops where it ends", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1, undefined, 60, 90, true);
+  await passes(4);
+  assert.ok(audio.paused, "nothing of its beginning meanwhile");
+  audio.ready(200);
+  await passes(0.2);
+  assert.ok(!audio.paused && audio.time === 60, `at ${audio.time}`);
+  // Heard whole after all, its end is the file's.
+  window.stellyEndsAt(0);
+  audio.time = 95;
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 0);
+  window.stellyEndsAt(90);
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 1);
+});

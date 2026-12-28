@@ -3,9 +3,8 @@
 //! hear and to put in. Finding both is the server's, see its `gone`. Nothing
 //! is put in a set from here but by a press.
 
-use super::dig::hear;
 use super::generate::failure;
-use super::player::Player;
+use super::player::{stream_of, Player};
 use super::{icons, Cover, Library};
 use crate::api::{Offer, SetAlert};
 use crate::backend::{backend, is_no_route};
@@ -131,6 +130,19 @@ pub fn GoneSheet() -> Element {
 /// What stops a part being heard, and gives the music back.
 const HUSH: &str = "window.stellyPreview && window.stellyPreview.stop('left');";
 
+/// Play `track` from second `from` of it to `until`, beside the player and on
+/// this device alone, until it is over or something else takes its place.
+async fn hear(player: Player, track: i64, from: f64, until: f64) {
+    let Ok(url) = stream_of(player, track).await else { return };
+    let url = serde_json::to_string(&url).unwrap_or_else(|_| "''".into());
+    let mut eval = document::eval(&format!("{}({url}, {from}, {until}, 'gone-{track}', false);", include_str!("../../assets/preview.js").trim_end()));
+    while let Ok(message) = eval.recv::<serde_json::Value>().await {
+        if message["type"] == "over" {
+            return;
+        }
+    }
+}
+
 #[component]
 fn Alert(alert: SetAlert) -> Element {
     let library = use_context::<Library>();
@@ -176,7 +188,7 @@ fn Alert(alert: SetAlert) -> Element {
         }
         heard.set(Some(id));
         let task = spawn(async move {
-            hear(player, id, offer.from, offer.until, &format!("gone-{id}"), false, |_| {}).await;
+            hear(player, id, offer.from, offer.until).await;
             if heard() == Some(id) {
                 heard.set(None);
             }

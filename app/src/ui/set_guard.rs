@@ -9,13 +9,22 @@
 use super::dj::local_seconds;
 use super::player::{replace_queue, request, Player};
 use crate::catalogue::RemoteTrack;
-use crate::session::{GroupKind, Op, Playing};
+use crate::session::{GroupKind, Kind, Op, Playing, Session};
 use dioxus::prelude::*;
 
-/// What is held until answered: the op, and the set it would end.
+/// Why something is asked about first.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Over {
+    /// It would end this set.
+    Set(String),
+    /// It is a dig, and everyone in this room would hear it.
+    Room(String),
+}
+
+/// What is held until answered: the op, and why.
 #[derive(Clone, PartialEq)]
 pub struct Held {
-    pub set: String,
+    pub over: Over,
     pub op: Op,
     /// What goes with it, once it is made.
     pub then: Vec<Op>,
@@ -40,13 +49,25 @@ const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 /// The set `op` would end, if there is one playing: it has not ended, paused
 /// or not. Only for the ops that replace the whole queue.
 pub fn would_end<'a>(set: Option<&'a Playing>, op: &Op) -> Option<&'a str> {
-    matches!(op, Op::Load { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
+    matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
+}
+
+/// What `op`, on `session`, is to be asked about for: a set it would end, or
+/// a room where a dig starts. One dig after the other is asked about once.
+pub fn over(session: &Session, op: &Op) -> Option<Over> {
+    if let Some(set) = would_end(session.set.as_ref(), op) {
+        return Some(Over::Set(set.to_string()));
+    }
+    let digging = session.what.as_ref().is_some_and(|what| what.kind == Kind::Dig);
+    let room = session.room.as_ref().filter(|_| matches!(op, Op::Dig { .. }) && !digging)?;
+    Some(Over::Room(room.name.clone()))
 }
 
 /// What `op` would put on that nobody chose a track of, by its name: a radio,
 /// a mix.
 fn made(op: &Op) -> Option<&str> {
     match op {
+        Op::Dig { name, .. } => Some(name),
         Op::Load { group: Some(GroupKind::Generated { .. } | GroupKind::Mix(_)), what: Some(what), .. } => Some(&what.name),
         _ => None,
     }
@@ -80,6 +101,7 @@ pub fn SetGuard() -> Element {
     };
     let asking = ASKING();
     let track = pressed(&held.op).cloned();
+    let room = matches!(held.over, Over::Room(_));
     let clearing = matches!(held.op, Op::Clear);
 
     rsx! {
@@ -96,11 +118,18 @@ pub fn SetGuard() -> Element {
                 class: "guard-card",
                 role: "alertdialog",
                 "aria-modal": "true",
-                "aria-label": "A set is on",
+                "aria-label": match held.over { Over::Set(_) => "A set is on", Over::Room(_) => "Everyone would hear it" },
                 onclick: move |event| event.stop_propagation(),
-                h2 { if *player.playing.read() { "“{held.set}” is playing" } else { "“{held.set}” is paused" } }
+                h2 {
+                    match &held.over {
+                        Over::Set(set) if *player.playing.read() => format!("“{set}” is playing"),
+                        Over::Set(set) => format!("“{set}” is paused"),
+                        Over::Room(room) => format!("Everyone in {room} would hear it"),
+                    }
+                }
                 p {
                     match track.as_ref().map(|track| track.title.as_str()).or(made(&held.op)) {
+                        _ if room => "A dig plays the best 30 seconds of one track after the other.".to_string(),
                         Some(name) => format!("Playing “{name}” now would end the set."),
                         None if clearing => "Emptying the queue would end the set and stop the music.".to_string(),
                         None => "This would end the set.".to_string(),
@@ -116,7 +145,7 @@ pub fn SetGuard() -> Element {
                             let _ = button.set_focus(true).await;
                         },
                         onclick: move |_| keep(),
-                        "Keep the set"
+                        if room { "Leave the room as it is" } else { "Keep the set" }
                     }
                     if let Some(track) = track {
                         button {
@@ -138,7 +167,7 @@ pub fn SetGuard() -> Element {
                         }
                     }
                     button {
-                        class: "danger",
+                        class: if room { "" } else { "danger" },
                         disabled: asking,
                         onclick: move |_| {
                             let held = HELD.write().take();
@@ -146,7 +175,7 @@ pub fn SetGuard() -> Element {
                                 replace_queue(player, op);
                             }
                         },
-                        if clearing { "End the set and clear" } else { "End the set and play" }
+                        if room { "Dig there" } else if clearing { "End the set and clear" } else { "End the set and play" }
                     }
                 }
             }
@@ -171,6 +200,19 @@ mod tests {
         let op = of(Some(GroupKind::Generated { recipe }));
         assert_eq!((made(&op), pressed(&op)), (Some("Trance radio"), None));
         assert!(made(&of(None)).is_none() && pressed(&of(None)).is_some());
+    }
+
+    #[test]
+    fn a_dig_is_asked_about_in_a_room_and_over_a_set() {
+        let dig = || Op::Dig { tracks: vec![RemoteTrack::default()], parts: vec![], name: "New to you".into(), recipe: Recipe::Other };
+        let room = Session { room: Some(crate::session::InRoom { name: "Salon".into(), ..Default::default() }), ..Session::default() };
+        assert_eq!(over(&room, &dig()), Some(Over::Room("Salon".into())));
+        assert_eq!(over(&room, &load()), None);
+        assert_eq!(over(&Session { what: Some(What::new(Kind::Dig, "Just out")), ..room.clone() }, &dig()), None);
+        let live = Session { set: Some(Playing { name: "Friday".into(), ..Playing::default() }), ..room };
+        assert_eq!(over(&live, &dig()), Some(Over::Set("Friday".into())));
+        assert_eq!((made(&dig()), pressed(&dig())), (Some("New to you"), None));
+        assert_eq!(over(&Session::default(), &dig()), None);
     }
 
     #[test]

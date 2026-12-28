@@ -1,20 +1,22 @@
-//! A station: its tile in Discover, and the two sliders that tune it, there
-//! and on its card in the queue. What it plays is the server's to choose, see
-//! `Recipe::Station`.
+//! What goes on by itself: a station or one of Discover's sources put on, and
+//! the two sliders that tune a station, in the player. What it plays is the
+//! server's to choose, see `Recipe::Station` and `Recipe::Source`.
 
 use super::generate::{failure, Generator, ARTIST_PENALTY};
-use super::player::{drop_group, play_made, queue_section, Player};
-use super::{icons, sky, Weights};
-use crate::api::{GenerateRequest, Recipe, Station};
+use super::player::{drop_group, play_dig, play_made, queue_section, Player};
+use super::Weights;
+use crate::api::{GenerateRequest, Recipe, Source};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{GroupKind, May, Session};
+use crate::session::{GroupKind, May, Part, Session};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 /// How many tracks a station has queued at a time; it plays on from there.
 const TRACKS: usize = 20;
+/// And a dig, gone through fast and chosen by what was heard by then.
+const PARTS: usize = 8;
 
 /// `recipe` opened somewhere else each time: the same track first every time
 /// is a playlist.
@@ -25,10 +27,13 @@ fn anywhere(mut recipe: Recipe) -> Recipe {
     recipe
 }
 
-async fn tracks_of(recipe: Recipe, exclude: Vec<i64>, weights: Weights) -> Result<Vec<RemoteTrack>, String> {
-    let asked = GenerateRequest { recipe, count: TRACKS, penalty: ARTIST_PENALTY, weights: weights.0.peek().clone(), exclude };
+/// The tracks `recipe` finds and, with `best`, the part to hear of each.
+async fn found(recipe: Recipe, exclude: Vec<i64>, best: bool, weights: Weights) -> Result<(Vec<RemoteTrack>, Vec<Part>), String> {
+    let count = if best { PARTS } else { TRACKS };
+    let asked = GenerateRequest { recipe, count, penalty: ARTIST_PENALTY, weights: weights.0.peek().clone(), exclude, best };
     let steps = backend().generate(&asked).await.map_err(|err| failure(&err))?;
-    Ok(steps.iter().map(|step| step.track.as_remote()).collect())
+    super::remember(steps.iter().map(|step| &step.track));
+    Ok((steps.iter().map(|step| step.track.as_remote()).collect(), steps.into_iter().filter_map(|step| step.part).collect()))
 }
 
 /// Which station, or change to one, is the last asked for: one still on its
@@ -36,136 +41,56 @@ async fn tracks_of(recipe: Recipe, exclude: Vec<i64>, weights: Weights) -> Resul
 static ASKED: AtomicU64 = AtomicU64::new(0);
 /// The name of the station on its way, for its tile to say so.
 static STARTING: GlobalSignal<Option<String>> = Signal::global(|| None);
-/// How the sliders were left, while what they ask for is on its way: both
-/// places they show in, and the next slide, go by it.
+/// How the sliders were left, while what they ask for is on its way: they,
+/// and the next slide, go by it.
 static WANTED: GlobalSignal<Option<Recipe>> = Signal::global(|| None);
 
-/// Put a station on. Not tied to its tile: leaving the page loses nothing.
-fn start(player: Player, weights: Weights, name: String, recipe: Recipe) {
-    let mut status = player.status;
+/// Something that goes on by itself, to put on: what it is called, what finds
+/// its tracks, and whether they are heard whole or by their best part.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Start {
+    pub name: String,
+    pub recipe: Recipe,
+    pub best: bool,
+    /// Tracks not to bring.
+    pub without: Vec<i64>,
+}
+
+/// Put `it` on. Not tied to what was pressed: leaving the page loses nothing.
+pub fn start(player: Player, weights: Weights, it: Start) {
     let mine = ASKED.fetch_add(1, Relaxed) + 1;
-    *TUNING.write() = false;
-    *STARTING.write() = Some(name.clone());
+    *STARTING.write() = Some(it.name.clone());
     *WANTED.write() = None;
     let since = super::place::Since::now(player);
     spawn_forever(async move {
+        let Start { name, recipe, best, without } = it;
         let recipe = anywhere(recipe);
-        let found = tracks_of(recipe.clone(), Vec::new(), weights).await;
-        if ASKED.load(Relaxed) != mine {
-            return;
+        let found = found(recipe.clone(), without, best, weights).await;
+        if ASKED.load(Relaxed) == mine {
+            *STARTING.write() = None;
         }
-        *STARTING.write() = None;
         match found {
-            Ok(tracks) if tracks.is_empty() => status.set(Some(format!("“{name}” has nothing to play yet"))),
-            Ok(_) if !since.holds(player) => {}
-            Ok(tracks) => play_made(player, tracks, GroupKind::Generated { recipe }, None),
-            Err(message) => status.set(Some(message)),
+            Ok((tracks, _)) if tracks.is_empty() && since.wanted() => super::place::say(player, format!("“{name}” has nothing to play now")),
+            Err(message) if since.wanted() => super::place::say(player, message),
+            Ok((tracks, parts)) if !tracks.is_empty() && since.holds(player) => match best {
+                true => play_dig(player, tracks, parts, name, recipe),
+                false => play_made(player, tracks, GroupKind::Generated { recipe }, Some(name)),
+            },
+            _ => {}
         }
     });
 }
 
-/// Whether the faders of the station playing are open, over the page: the
-/// phone's Back shuts them too.
-pub static TUNING: GlobalSignal<bool> = Signal::global(|| false);
-
-/// A station to put on, the `place`th: the first few show, and the others
-/// when all are asked for. `on`, its group and how it is tuned, while it
-/// plays: it has a button then for its faders, which open over the page, so
-/// that a tap never moves what is under it.
-#[component]
-pub fn StationTile(station: Station, place: usize, on: Option<(u64, Recipe)>, removable: bool, again: EventHandler<()>) -> Element {
-    let player = use_context::<Player>();
-    let weights = use_context::<Weights>();
-    let starting = STARTING.read().as_ref() == Some(&station.name);
-    let name = station.name.clone();
-    let recipe = station.recipe.clone();
-    let mark = match &station.recipe {
-        _ if station.marks.len() > 1 => rsx! { Mark { marks: station.marks.clone() } },
-        Recipe::Station { new, .. } if *new >= 1.0 => icons::excursion(),
-        Recipe::Station { new, .. } if *new <= 0.0 => icons::heart(true),
-        _ => icons::constellation(),
-    };
-    rsx! {
-        div {
-            class: match (on.is_some(), place) {
-                (true, _) => "station on",
-                (_, 0..2) => "station",
-                (_, 2..4) => "station third",
-                _ => "station third fifth",
-            },
-            button {
-                class: "station-play",
-                "aria-current": on.is_some().then_some("true"),
-                onclick: move |_| {
-                    if !starting {
-                        start(player, weights, name.clone(), recipe.clone());
-                    }
-                },
-                span { class: "station-mark", {mark} }
-                span { class: "station-text",
-                    span { class: "station-name", "{station.name}" }
-                    span { class: "muted", if starting { "starting…" } else if on.is_some() { "playing" } else { "{station.why}" } }
-                }
-            }
-            if let Some((group, recipe)) = on.clone().filter(|_| *player.may.read() != May::Request) {
-                button {
-                    class: "station-tune",
-                    "aria-label": "tune {station.name}",
-                    aria_expanded: TUNING(),
-                    onclick: move |_| {
-                        let open = *TUNING.peek();
-                        *TUNING.write() = !open;
-                    },
-                    {icons::faders()}
-                    span { "Tune" }
-                }
-                if TUNING() {
-                    div { class: "menu-backdrop tune-back", onclick: move |_| *TUNING.write() = false }
-                    // From the side with room for it.
-                    div { class: if place % 2 == 1 { "tune-sheet right" } else { "tune-sheet" }, role: "dialog", "aria-label": "tune {station.name}", tabindex: "-1",
-                        onmounted: move |sheet| async move {
-                            let _ = sheet.set_focus(true).await;
-                        },
-                        div { class: "tune-head",
-                            h3 { class: "ellipsis", "{station.name}" }
-                            button { class: "icon-btn", title: "close", "aria-label": "close", onclick: move |_| *TUNING.write() = false, {icons::close()} }
-                        }
-                        Tuner { group, recipe, says: true }
-                    }
-                }
-            }
-            if let Some(id) = station.made.filter(|_| removable) {
-                button {
-                    class: "icon-btn station-remove",
-                    title: "remove this station",
-                    onclick: move |_| {
-                        spawn(async move {
-                            if backend().drop_station(id).await.is_ok() {
-                                again.call(());
-                            }
-                        });
-                    },
-                    {icons::close()}
-                }
-            }
-        }
-    }
+/// Dig around `track`, called `title`: itself first when it was asked to be
+/// heard, as a star on the map is.
+pub fn dig_near(player: Player, weights: Weights, track: i64, title: &str, itself: bool) {
+    let recipe = Recipe::Source { source: Source::Near { track }, name: String::new() };
+    start(player, weights, Start { name: format!("Near {title}"), recipe, best: true, without: if itself { vec![] } else { vec![track] } });
 }
 
-/// A few of a station's tracks as they are on the map, joined up.
-#[component]
-fn Mark(marks: Vec<(f32, f32)>) -> Element {
-    let place = sky::fit(&marks);
-    let at: Vec<(f64, f64)> = marks.iter().map(|&mark| place(mark)).collect();
-    let line = at.iter().map(|(x, y)| format!("{x:.1},{y:.1}")).collect::<Vec<_>>().join(" ");
-    rsx! {
-        svg { class: "icon", view_box: "0 0 100 100", "aria-hidden": "true",
-            polyline { points: "{line}", fill: "none", stroke: "currentColor", stroke_width: "3", stroke_opacity: "0.6" }
-            for (i, (x, y)) in at.iter().enumerate() {
-                circle { key: "{i}", cx: "{x:.1}", cy: "{y:.1}", r: "8", fill: "currentColor" }
-            }
-        }
-    }
+/// What is on its way, by name.
+pub fn starting() -> Option<String> {
+    STARTING()
 }
 
 /// The steps of a fader, and what each is called: enough to hear one from the
@@ -174,10 +99,10 @@ const NEW: [&str; 5] = ["only what I know", "mostly what I know", "half and half
 const ENERGY: [&str; 5] = ["calmest", "calmer", "as it is", "more energy", "most energy"];
 
 /// A station's two faders. Sent on letting go; what is playing plays on, and
-/// what the station has still to come is chosen again. With `says`, what
-/// comes next is named under them, which is what they change.
+/// what the station has still to come is chosen again, and what comes next is
+/// named under them, which is what they change.
 #[component]
-pub fn Tuner(group: u64, recipe: Recipe, #[props(default)] says: bool) -> Element {
+pub fn Tuner(group: u64, recipe: Recipe) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let recipe = WANTED.read().clone().filter(|wanted| wanted.same_station(&recipe)).unwrap_or(recipe);
@@ -209,16 +134,14 @@ pub fn Tuner(group: u64, recipe: Recipe, #[props(default)] says: bool) -> Elemen
         div { class: "tuner",
             Fader { name: "what I know or new to me", ends: ("what I know", "new to me"), steps: NEW, at: step_of(new), onset: more_new }
             Fader { name: "energy", ends: ("calmer", "more energy"), steps: ENERGY, at: step_of((energy + 1.0) / 2.0), onset: more_energy }
-            if says {
-                p { class: if about && *generator.failed.read() { "tuner-next error" } else { "tuner-next" }, role: "status",
-                    if choosing {
-                        span { class: "muted", "choosing what comes next…" }
-                    } else if let Some(status) = status {
-                        "{status}"
-                    } else if let Some(next) = after {
-                        span { class: "muted", "next " }
-                        "{next}"
-                    }
+            p { class: if about && *generator.failed.read() { "tuner-next error" } else { "tuner-next" }, role: "status",
+                if choosing {
+                    span { class: "muted", "choosing what comes next…" }
+                } else if let Some(status) = status {
+                    "{status}"
+                } else if let Some(next) = after {
+                    span { class: "muted", "next " }
+                    "{next}"
                 }
             }
         }
@@ -329,7 +252,7 @@ pub fn replace(generator: Generator, group: u64, recipe: Recipe, afresh: bool) {
     generator.failed.set(false);
     generator.busy.set(true);
     spawn_forever(async move {
-        let found = tracks_of(recipe.clone(), asked.exclude, weights).await;
+        let found = found(recipe.clone(), asked.exclude, false, weights).await.map(|(tracks, _)| tracks);
         if ASKED.load(Relaxed) != mine {
             return;
         }

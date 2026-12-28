@@ -17,6 +17,7 @@ use crate::catalogue::RemoteTrack;
 use crate::session::{InRoom, May};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -25,19 +26,45 @@ const LOOKS_EVERY: Duration = Duration::from_secs(4);
 
 /// How long a word said stays.
 const SAID_FOR: Duration = Duration::from_secs(6);
+const UNDO_FOR: Duration = Duration::from_secs(10);
 
 pub const ONLY_REQUESTS: &str = "someone else's set is playing: you can request tracks";
 
-/// The last word said over the player bar, and which it was.
-static SAID: GlobalSignal<Option<(u64, String)>> = Signal::global(|| None);
+/// What takes back what was just done.
+type TakeBack = Rc<dyn Fn()>;
+
+/// The last word said over the player bar, which it was, and a way to take
+/// back what it says was done.
+#[derive(Clone)]
+struct Said {
+    turn: u64,
+    words: String,
+    undo: Option<TakeBack>,
+}
+
+static SAID: GlobalSignal<Option<Said>> = Signal::global(|| None);
 
 /// Say `words` over the player bar, for a few seconds.
 pub fn say(_: Player, words: impl Into<String>) {
-    let turn = SAID.peek().as_ref().map_or(0, |(turn, _)| *turn) + 1;
-    *SAID.write() = Some((turn, words.into()));
+    said_for(words.into(), None, SAID_FOR);
+}
+
+/// `say`, where no player is at hand.
+pub fn say_failed(words: String) {
+    said_for(words, None, SAID_FOR);
+}
+
+/// `say`, with an Undo that does `undo`.
+pub fn say_undo(words: String, undo: TakeBack) {
+    said_for(words, Some(undo), UNDO_FOR);
+}
+
+fn said_for(words: String, undo: Option<TakeBack>, time: Duration) {
+    let turn = SAID.peek().as_ref().map_or(0, |said| said.turn) + 1;
+    *SAID.write() = Some(Said { turn, words, undo });
     spawn_forever(async move {
-        tokio::time::sleep(SAID_FOR).await;
-        if SAID.peek().as_ref().is_some_and(|(at, _)| *at == turn) {
+        tokio::time::sleep(time).await;
+        if SAID.peek().as_ref().is_some_and(|said| said.turn == turn) {
             *SAID.write() = None;
         }
     });
@@ -56,10 +83,15 @@ pub struct Since {
     queue: u64,
 }
 
+/// Something was asked for: whatever slow was, before, is not wanted any more.
+pub fn wish() -> u64 {
+    WISHES.fetch_add(1, Relaxed) + 1
+}
+
 impl Since {
     pub fn now(player: Player) -> Self {
         let (room, queue) = Self::place(player);
-        Since { wish: WISHES.fetch_add(1, Relaxed) + 1, room, queue }
+        Since { wish: wish(), room, queue }
     }
 
     fn place(player: Player) -> (Option<i64>, u64) {
@@ -87,14 +119,14 @@ impl Since {
 
 /// Take `words` down, if they are what is said.
 pub fn unsay(words: &str) {
-    if SAID.peek().as_ref().is_some_and(|(_, said)| said == words) {
+    if SAID.peek().as_ref().is_some_and(|said| said.words == words) {
         *SAID.write() = None;
     }
 }
 
 #[cfg(test)]
 pub fn said() -> Option<String> {
-    SAID.peek().as_ref().map(|(_, words)| words.clone())
+    SAID.peek().as_ref().map(|said| said.words.clone())
 }
 
 /// Say that only requests are taken here now.
@@ -479,8 +511,20 @@ pub fn RoomLine() -> Element {
             // a wide screen.
             div { class: "room-line here", "{room.name}" }
         }
-        if let Some((_, words)) = SAID() {
-            div { class: "added-line", role: "status", span { "{words}" } }
+        if let Some(Said { words, undo, .. }) = SAID() {
+            div { class: "added-line", role: "status",
+                span { "{words}" }
+                if let Some(undo) = undo {
+                    button {
+                        class: "link",
+                        onclick: move |_| {
+                            *SAID.write() = None;
+                            undo();
+                        },
+                        "Undo"
+                    }
+                }
+            }
         }
     }
 }
