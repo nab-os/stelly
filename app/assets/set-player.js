@@ -182,7 +182,7 @@ if (!window.stellySetPlayer) {
 
   document.addEventListener("keydown", (event) => {
     if (!keysOn) return;
-    if (event.ctrlKey || event.metaKey || event.altKey || event.repeat) return;
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     const key = event.key === " " ? "space" : event.key === "n" || event.key === "N" ? "note" : null;
     if (!key) return;
     const target = event.target;
@@ -192,6 +192,7 @@ if (!window.stellySetPlayer) {
     // Left to the button it presses, see keys.js.
     if (key === "space" && window.stellyPresses(target)) return;
     event.preventDefault();
+    if (event.repeat) return;
     send({ type: "key", key, tag, editable });
   });
 

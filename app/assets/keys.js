@@ -73,7 +73,7 @@
   // On the window, after the document's own listeners, so that Prep, which
   // plays the set it has open with space, has had it.
   window.addEventListener("keydown", (event) => {
-    if (event.key !== " " || event.defaultPrevented || event.repeat) return;
+    if (event.key !== " " || event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const at = event.target;
     if (at && (at.isContentEditable || TYPING.includes(at.tagName))) return;
@@ -81,8 +81,10 @@
     if (backdrop() || document.querySelector(".guard, .tour")) return;
     const play = document.querySelector(".player .icon-btn.play");
     if (!play || play.disabled) return;
-    // Before the page takes it as "scroll down".
+    // Before the page takes it as "scroll down", and the button clicked
+    // before as a press: held, each repeat too, but playing goes on or stops
+    // once.
     event.preventDefault();
-    play.click();
+    if (!event.repeat) play.click();
   });
 })();
