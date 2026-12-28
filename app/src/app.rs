@@ -435,7 +435,7 @@ fn Shell() -> Element {
     // The map, opened on purpose, over the main area, by its floating button.
     // Most of the time you know what you are looking for and type it; the map
     // is for the times you do not.
-    let mut map_open = use_signal(|| false);
+    let map_open = use_signal(|| false);
 
     // Whether the map is showing a route, which is also what decides the
     // dimming. Opened from the toolbar it is a place to browse and every

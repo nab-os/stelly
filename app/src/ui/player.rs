@@ -2794,9 +2794,10 @@ pub fn PlayerBar() -> Element {
 /// button itself whenever it is not this device, so a silent screen says why.
 ///
 /// Absent against a server without a session, where this device is the only
-/// output there is.
+/// output there is. With `words`, in the player, it names the device whichever
+/// it is, this one too.
 #[component]
-pub fn OutputPicker() -> Element {
+pub fn OutputPicker(#[props(default)] words: bool) -> Element {
     let player = use_context::<Player>();
     let mut open = use_signal(|| false);
 
@@ -2816,20 +2817,26 @@ pub fn OutputPicker() -> Element {
             .and_then(|id| devices.iter().find(|device| device.device_id == id))
             .map(|device| device.name.clone())
     });
+    let here = match output {
+        Some(_) if cfg!(target_os = "android") => "This phone",
+        Some(_) => "This device",
+        None => "Play on…",
+    };
+    let name = elsewhere.clone().or(words.then(|| here.to_string()));
 
     rsx! {
         div { class: if in_room { "output-picker in-room" } else { "output-picker" },
             button {
                 class: if elsewhere.is_some() { "icon-btn output-btn active" } else { "icon-btn output-btn" },
                 // Not while its list is open, where the tooltip would cover it.
-                title: match (&elsewhere, open()) {
+                title: match (&elsewhere, open() || words) {
                     (_, true) => String::new(),
                     (Some(name), false) => format!("playing on {name}"),
                     (None, false) => "play on…".to_string(),
                 },
                 onclick: move |_| open.set(!open()),
                 {icons::speaker()}
-                if let Some(name) = elsewhere.clone() {
+                if let Some(name) = name {
                     span { class: "output-name", "{name}" }
                 }
             }

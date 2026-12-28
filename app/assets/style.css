@@ -1360,8 +1360,9 @@ button.adding:disabled {
 .playing-does > button { min-height: 44px; padding: 0 16px; font-weight: 600; }
 .playing-does .liked { color: var(--accent); }
 .playing-does .output-picker { margin-left: auto; }
-.playing-does .output-btn { height: 44px; min-width: 44px; }
-.playing-does .output-name { display: inline; }
+.playing-does .output-btn { width: auto; max-width: 100%; height: 44px; padding: 0 14px; border-radius: 6px; background: var(--row); color: var(--text); }
+.playing-does .output-btn.active { color: var(--accent); }
+.playing-does .output-name { display: inline; font-size: 13px; font-weight: 600; }
 .playing-next { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: var(--row); }
 .playing-next .thumb { width: 52px; height: 52px; }
 .playing-next .title { font-weight: 600; font-size: 15px; }

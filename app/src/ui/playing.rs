@@ -252,7 +252,7 @@ fn Shape() -> Element {
                     if live {
                         button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
                     }
-                    OutputPicker {}
+                    OutputPicker { words: true }
                 }
             }
         }
