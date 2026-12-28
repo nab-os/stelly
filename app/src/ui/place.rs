@@ -65,16 +65,18 @@ pub fn ask(player: Player, track: RemoteTrack) {
 /// moved up or left where it is: nothing on the page shows it.
 pub fn play_next(player: Player, generator: Generator, track: RemoteTrack) {
     let session = player.peek_session();
-    if *player.may.peek() == May::Request || session.row_of(&track).is_none() {
-        return put_next(player, generator, track);
-    }
+    let row = session.row_of(&track).filter(|_| *player.may.peek() == May::All);
+    let Some(row) = row else { return put_next(player, generator, track) };
+    // The queue may hold it under another release's id, which is the one its
+    // row and the mixes know it by.
+    let track = session.queue[row].clone();
     let title = track.title.clone();
     if let Some(why) = session.stays(&track, true) {
         return say(player, format!("“{title}” {why}"));
     }
     // A mix playing takes it in by its own edit, and says how that went.
     if session.mixed(session.index).is_some() {
-        if session.to_come(track.id) {
+        if row > session.index {
             put_next(player, generator, track);
         } else {
             say(player, format!("“{title}” has played already, and the mix playing can't take it in again"));
