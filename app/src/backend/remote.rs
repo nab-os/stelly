@@ -6,7 +6,7 @@
 
 use crate::api::{
     ApiError, BlockedArtist, Corpus, CrawlStatus, Device, ExportJob, ExportRequest, ExportTarget, GenerateRequest, MixBridge, MixBrief, MixFillRequest, MixFitsRequest, MixOnward, MixOnwardRequest, MixPlan, MixQueue, MixRender,
-    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, OrderRequest, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetSummary, SpaceIndex,
+    MixSelect, MixSetRequest, MixSpot, MixState, MixWay, Mine, NewSet, PairingGrant, PipelineStatus, SaveMix, SavedMix, Scope, SetSummary, SpaceIndex,
     SpaceInfo, SpaceSearch, SpaceSort, Stage, Step, Target, TrackMeta, TracksRequest, User, Word,
 };
 use crate::session::{Command, Session, Update};
@@ -1237,12 +1237,6 @@ impl Remote {
         // this takes, and a walk the server can do at all is done in seconds.
         self.post_within("/api/space/generate", request, std::time::Duration::from_secs(30))
             .await
-    }
-
-    /// The queue's upcoming tracks in an order that flows, those the space
-    /// does not hold left out.
-    pub async fn order(&self, request: &OrderRequest) -> Result<Vec<i64>> {
-        self.post("/api/space/order", request).await
     }
 
     // ------------------------------------------------------------ devices
