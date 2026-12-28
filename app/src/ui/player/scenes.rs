@@ -529,3 +529,110 @@ fn a_render_made_again_is_placed_by_its_own_cues() {
     let asked = scene.asked.lock().unwrap().iter().filter(|path| *path == "/api/mix/render").count();
     assert_eq!((asked, mirror().session().render_for(1).map(|render| render.key.clone())), (1, Some("new".into())));
 }
+
+#[test]
+fn a_pause_while_a_song_is_on_its_way_holds_when_it_starts() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 60.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.does(Op::Pause);
+    // It was told to play before that, and only gets to it now.
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "playing", "playing": true, "position": 60.0, "ticket": ticket }));
+    scene.element(serde_json::json!({ "type": "loaded", "ticket": ticket }));
+    assert!(!mirror().session().playing);
+    assert!(scene.told.0.borrow().iter().any(|js| js.contains("stellyPause")));
+    scene.element(serde_json::json!({ "type": "playing", "playing": false, "position": 60.0, "ticket": ticket }));
+    scene.does(Op::Play);
+    assert!(scene.told.0.borrow().last().is_some_and(|js| js.contains("stellyResume")) && mirror().session().playing);
+}
+
+#[test]
+fn a_pause_while_the_next_is_looked_for_is_kept() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    scene.answers(move |path| {
+        if path.starts_with("/api/tracks/2/") {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        Scene::given(&base, path, &[1])
+    });
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    scene.waits(Duration::from_millis(400));
+    scene.does(Op::Pause);
+    scene.waits(SECOND);
+    assert_eq!((scene.row(), mirror().session().playing), (0, false));
+    scene.does(Op::Play);
+    assert!(scene.given_after(0, "/audio/2", 6 * SECOND));
+}
+
+#[test]
+fn one_request_lost_does_not_give_up_the_queue_for_the_copy() {
+    let mut scene = Scene::new();
+    let set = scene.keeps(5, &[mix("kept", &[1, 2, 3])]);
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(9), track(3)], vec![mix("edited", &[1, 9, 3])], 0, 20.0);
+    mirror().clocked.session.set = Some(Playing { played: vec![1], ..set });
+    assert!(scene.given_after(0, "/stream/edited", 3 * SECOND));
+    scene.sounds(30.0);
+    let (base, once) = (scene.base.clone(), std::sync::atomic::AtomicBool::new(true));
+    scene.answers(move |path| match once.swap(false, std::sync::atomic::Ordering::SeqCst) {
+        true => json(502, "no"),
+        false => Scene::given(&base, path, &[]),
+    });
+    for _ in 0..6 {
+        scene.stalls();
+        scene.waits(SECOND);
+    }
+    assert!(scene.urls().iter().all(|url| url.contains("/stream/edited")), "told: {:?}", scene.urls());
+    assert_eq!(scene.urls().len(), 2, "taken up again");
+}
+
+#[test]
+fn a_pause_of_the_element_during_no_sound_is_a_pause() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(30.0);
+    scene.stands_still(true);
+    assert_eq!(scene.trouble(), Some(Trouble::Silent));
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "playing", "playing": false, "position": 30.0, "ticket": ticket }));
+    assert!(!mirror().session().playing);
+    assert_eq!(scene.trouble(), None);
+    // The key again, with nothing in the element to pause.
+    scene.does(Op::Play);
+    scene.element(serde_json::json!({ "type": "transport", "action": "pause" }));
+    assert!(!mirror().session().playing);
+}
+
+#[test]
+fn a_render_that_is_damaged_is_left_alone_while_the_track_plays_itself() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let mut bad = mix("bad", &[1, 2]);
+    bad.cues.iter_mut().for_each(|cue| cue.own = Some((cue.enters, 1.0)));
+    scene.plays(vec![track(1), track(2)], vec![bad], 0, 20.0);
+    assert!(scene.given_after(0, "/stream/bad", 3 * SECOND));
+    for _ in 0..3 {
+        let (told, ticket) = (scene.urls().len(), scene.ticket());
+        scene.element(serde_json::json!({ "type": "failed", "ticket": ticket }));
+        scene.given_after(told, "", 3 * SECOND);
+    }
+    assert!(scene.urls().last().unwrap().contains("/audio/1"));
+    scene.sounds(30.0);
+    scene.moves(40.0);
+    // As `watch_render` does every few seconds, and as after a stall.
+    scene.with(|player| stand_down(player, &Scene::render("bad", true)));
+    assert!(!scene.told.0.borrow().iter().any(|js| js.contains("stellyHandOver(")), "handed over to what failed");
+    let told = scene.urls().len();
+    scene.with(reload_stream);
+    assert!(scene.given_after(told, "/audio/1", 3 * SECOND), "told: {:?}", scene.urls().last());
+    // The next row is another part of it.
+    scene.sounds(40.0);
+    let told = scene.urls().len();
+    scene.does(Op::Jump { index: 1 });
+    assert!(scene.given_after(told, "/stream/bad", 3 * SECOND));
+}

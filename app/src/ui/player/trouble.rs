@@ -72,10 +72,11 @@ pub(super) struct Silence {
     /// and how long it is left from then to get there by itself.
     given: Instant,
     patience: Duration,
-    /// When the server was last asked whether it is there.
+    /// When the server was last asked whether it is there, and since when it
+    /// has given no answer.
     asked: Option<Instant>,
-}
     unreached: Option<Instant>,
+}
 
 impl Silence {
     pub(super) fn new(at: (u64, i64), position: f64) -> Self {
@@ -221,8 +222,8 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
         }
         fall_silent(player, &row);
         patience = (patience * 2).min(ANSWER_LATEST);
-        match fault {
         let gone = !reached(fault != Fault::Unreachable);
+        match fault {
             Fault::Unreachable => {
                 if gone && row.is_now(&mirror()) && go_on_from_copy(player) {
                     return;
@@ -309,11 +310,11 @@ async fn plays(player: Player, session: &Session, row: usize, track: &RemoteTrac
 
 /// Go on from `row` to the row `next`, the ones from the first to before the
 /// other not playing. False when the queue is no longer the one that was
-/// asked about.
+/// asked about, or was paused, which going there would undo.
 fn go_past(player: Player, row: &Row, next: usize) -> bool {
     let titles = {
         let mut mirror = mirror();
-        if !row.is_now(&mirror) {
+        if !row.is_now(&mirror) || !mirror.session().playing {
             return false;
         }
         let titles: Vec<String> = mirror.session().queue[row.index..next].iter().map(|track| track.title.clone()).collect();
@@ -360,7 +361,6 @@ fn silent_at(player: Player, position: f64) {
     report_position(player);
 }
 
-/// The element's time moves, as sound does: heard again when it was silent.
 /// Note that the server answered during this silence, or that it did not.
 /// False once it has not for `COPY_AFTER`: one request lost says little.
 fn reached(answered: bool) -> bool {
@@ -373,6 +373,7 @@ fn reached(answered: bool) -> bool {
     silence.unreached.get_or_insert_with(Instant::now).elapsed() < COPY_AFTER
 }
 
+/// The element's time moves, as sound does: heard again when it was silent.
 pub(super) fn moves_on(player: Player) {
     {
         let mut mirror = mirror();

@@ -1583,7 +1583,16 @@ fn sounding(player: Player, ticket: Option<u64>, playing: bool, position: f64) {
         if !mirror.is_output() || (mirror.loading.is_some() && !playing) {
             return;
         }
-        mirror.loading = None;
+        // A load that has only now got to play, not someone pressing it.
+        let started = mirror.loading.take().is_some();
+        if started && !mirror.session().playing {
+            drop(mirror);
+            // Paused meanwhile, which is what stands.
+            return follow(player);
+        }
+        if !playing {
+            mirror.silence = None;
+        }
         mirror.session().playing != playing
     };
     if report {
@@ -2843,8 +2852,9 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             Some("previous") => step(player, -1),
             Some("next") => step(player, 1),
             Some("seek") => seek(player, number("position")),
-            // With nothing in the element to play itself.
+            // With nothing in the element to play or pause itself.
             Some("play") if mirror().is_output() => commit(player, Op::Play),
+            Some("pause") if mirror().is_output() => commit(player, Op::Pause),
             _ => {}
         },
         _ => {}

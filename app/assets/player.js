@@ -359,7 +359,10 @@
       if (ticketed === null) dioxus.send({ type: "transport", action: "play" });
       else audio.play().catch(() => {});
     });
-    navigator.mediaSession.setActionHandler("pause", () => audio.pause());
+    navigator.mediaSession.setActionHandler("pause", () => {
+      if (audio.paused) dioxus.send({ type: "transport", action: "pause" });
+      else audio.pause();
+    });
     // Previous/next change *which track*, which only Rust knows how to pick
     // (the queue, not this element), so these cross back over the channel
     // rather than touching `audio` directly.
@@ -397,7 +400,9 @@
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
       dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0, ticket: ticketed });
     },
+    // At its end it pauses too, which is nobody's wish.
     pause: () => {
+      if (audio.ended) return;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
       dioxus.send({ type: "playing", playing: false, position: audio.currentTime || 0, ticket: ticketed });
     },
