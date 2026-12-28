@@ -56,6 +56,20 @@ impl Kept {
     pub fn bytes(&self) -> u64 {
         self.files.iter().map(|(_, bytes)| bytes).sum()
     }
+
+    /// How many of the set's tracks it holds, of those that play. All of
+    /// them, but in a copy an older app made while the set was on, which
+    /// left out what the clock had passed.
+    pub fn holds(&self) -> (usize, usize) {
+        let held: HashSet<i64> = self.pieces.iter().flat_map(|piece| &piece.tracks).map(|track| track.id).collect();
+        let playing = self.doc.tracks.iter().filter(|row| !self.doc.gone.contains(&row.id));
+        playing.fold((0, 0), |(there, all), row| (there + usize::from(held.contains(&row.id)), all + 1))
+    }
+
+    pub fn is_whole(&self) -> bool {
+        let (there, all) = self.holds();
+        there == all
+    }
 }
 
 /// What is kept, read from the disk the first time, for one pairing.
@@ -77,7 +91,7 @@ fn kept() -> MutexGuard<'static, Held> {
     held
 }
 
-/// Every set kept, whole ones only.
+/// Every set kept, those with all their files only.
 pub fn all() -> Vec<Kept> {
     kept().as_ref().map(|(_, sets)| sets.values().cloned().collect()).unwrap_or_default()
 }
@@ -130,7 +144,7 @@ fn needs(pieces: &[SetPiece]) -> Vec<What> {
 /// disk lacks is fetched, `progress` told how much of it there is, 0..1. The
 /// copy counts only once all of it is there; what was fetched before a
 /// failure is taken up where it stopped the next time.
-pub async fn keep(doc: SetDoc, playing: Playing, pieces: Vec<SetPiece>, progress: impl Fn(f32)) -> Result<()> {
+pub async fn keep(playing: Playing, doc: SetDoc, pieces: Vec<SetPiece>, progress: impl Fn(f32)) -> Result<()> {
     let folder = folder();
     std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
     let needs = needs(&pieces);
@@ -392,6 +406,18 @@ mod tests {
             assert!(ask(&format!("GET {path} HTTP/1.1\r\n\r\n")).starts_with("HTTP/1.1 404"), "{path}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_copy_missing_what_the_clock_had_passed_is_not_whole() {
+        use stelly_core::sets::SetTrack;
+        let piece = |ids: &[i64]| SetPiece { tracks: ids.iter().map(|&id| RemoteTrack { id, ..RemoteTrack::default() }).collect(), kind: None };
+        let doc = SetDoc { tracks: (1..=5).map(|id| SetTrack { id, ..SetTrack::default() }).collect(), gone: vec![2], ..SetDoc::default() };
+        let kept = |pieces: &[&[i64]]| Kept { doc: doc.clone(), playing: Playing::of(&doc), pieces: pieces.iter().map(|ids| piece(ids)).collect(), files: Vec::new() };
+        assert!(kept(&[&[1], &[3, 4, 5]]).is_whole(), "a track gone is missed by nobody");
+        let part = kept(&[&[3, 4, 5]]);
+        assert!(!part.is_whole());
+        assert_eq!(part.holds(), (3, 4));
     }
 
     #[test]

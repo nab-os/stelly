@@ -5,11 +5,13 @@
 use super::generate::failure;
 use crate::backend::backend;
 use crate::offline;
+use crate::session::Playing;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::api::SetSummary;
 use stelly_core::checklist::{checklist, Check, Item, Mark};
+use stelly_core::sets::render_runs;
 
 /// What is under way or went wrong for a set: with nothing here, a set
 /// either has its copy or none.
@@ -26,15 +28,17 @@ static CHANGED: GlobalSignal<u64> = Signal::global(|| 0);
 /// How often the copies are looked at for sets edited since.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
 
-/// Where set `id`'s copy stands, as the last item of its checklist.
-fn item(kept: bool, doing: Option<&Doing>) -> Item {
+/// Where a set's copy stands, as the last item of its checklist: `kept`,
+/// how many of its tracks the copy holds, of how many.
+fn item(kept: Option<(usize, usize)>, doing: Option<&Doing>) -> Item {
     let (mark, words) = match (doing, kept) {
         // One there already still plays while the new one comes.
         (Some(Doing::Getting(share)), _) => (Mark::Waiting, format!("copying to this device {:.0}%", (share * 100.0).floor())),
         (Some(Doing::Failed(_)), _) => (Mark::Todo, "the offline copy failed".to_string()),
-        (None, true) => (Mark::Done, "plays offline".to_string()),
+        (None, Some((there, all))) if there < all => (Mark::Todo, format!("only {there} of {all} tracks play offline")),
+        (None, Some(_)) => (Mark::Done, "plays offline".to_string()),
         // Not something left to do: a set plays without one.
-        (None, false) => (Mark::Unavailable, "no offline copy".to_string()),
+        (None, None) => (Mark::Unavailable, "no offline copy".to_string()),
     };
     Item { check: Check::Offline, mark, words }
 }
@@ -46,7 +50,7 @@ pub fn with_copy(summary: &SetSummary) -> Vec<Item> {
     let doing = DOING.read();
     checklist(summary)
         .into_iter()
-        .map(|each| if each.check == Check::Offline { item(offline::of(summary.id).is_some(), doing.get(&summary.id)) } else { each })
+        .map(|each| if each.check == Check::Offline { item(offline::of(summary.id).map(|copy| copy.holds()), doing.get(&summary.id)) } else { each })
         .collect()
 }
 
@@ -59,8 +63,9 @@ fn get(id: i64) {
     spawn_forever(async move {
         let got = async {
             let doc = backend().set(id).await?;
-            let (playing, pieces, _, _) = super::sets::loaded_of(&doc).await?;
-            offline::keep(doc, playing, pieces, |share| {
+            // The whole set, whatever the clock says it has got to.
+            let pieces = super::sets::pieces_of(&doc, render_runs(&doc)).await;
+            offline::keep(Playing::of(&doc), doc, pieces, |share| {
                 // A hundredth at a time: each step redraws what shows it.
                 let moved = !matches!(DOING.peek().get(&id), Some(Doing::Getting(was)) if share - was < 0.01);
                 if moved {
@@ -83,6 +88,15 @@ fn size_words(bytes: u64) -> String {
     match bytes as f64 / 1e6 {
         mb if mb >= 1000.0 => format!("{:.1} GB", mb / 1000.0),
         mb => format!("{mb:.0} MB"),
+    }
+}
+
+/// What a copy holding `there` of a set's `all` tracks plays with no server.
+fn copy_words((there, all): (usize, usize)) -> String {
+    if there < all {
+        format!("only {there} of {all} tracks play with no network")
+    } else {
+        format!("{all} tracks · plays with no network")
     }
 }
 
@@ -127,8 +141,9 @@ pub fn CopyButton(id: i64, rendered: bool) -> Element {
 }
 
 /// Keeps the copies up to date while the app runs: a set edited since its
-/// copy was made gets a new one as soon as it is rendered, only its changed
-/// runs fetched, and a set deleted lets its copy go.
+/// copy was made, or not all in it, gets a new one as soon as it is
+/// rendered, only the runs it lacks fetched, and a set deleted lets its copy
+/// go.
 #[component]
 pub fn OfflineKeeper() -> Element {
     use_future(move || async move {
@@ -149,7 +164,7 @@ pub fn OfflineKeeper() -> Element {
                         *CHANGED.write() += 1;
                     }
                     Some(set) if set.render.is_some_and(|done| done >= 1.0) && !DOING.peek().contains_key(&id) => {
-                        if backend().set(id).await.is_ok_and(|doc| (doc.revision, &doc.gone) != (copy.doc.revision, &copy.doc.gone)) {
+                        if backend().set(id).await.is_ok_and(|doc| !copy.is_whole() || (doc.revision, &doc.gone) != (copy.doc.revision, &copy.doc.gone)) {
                             get(id);
                         }
                     }
@@ -178,7 +193,7 @@ pub fn KeptSets() -> Element {
                     div { class: "row",
                         div { class: "set-open",
                             span { class: "title ellipsis", "{copy.doc.name}" }
-                            span { class: "muted set-size", "{copy.doc.tracks.len()} tracks · plays with no network" }
+                            span { class: "muted set-size", "{copy_words(copy.holds())}" }
                         }
                     }
                     div { class: "actions",
@@ -197,11 +212,14 @@ mod tests {
 
     #[test]
     fn a_copy_is_optional_until_it_is_asked_for() {
-        assert!(all_done(&[item(false, None)]), "a set is ready without one");
-        assert_eq!(item(true, None).words, "plays offline");
-        let getting = item(true, Some(&Doing::Getting(0.437)));
+        assert!(all_done(&[item(None, None)]), "a set is ready without one");
+        assert_eq!(item(Some((8, 8)), None).words, "plays offline");
+        let part = item(Some((60, 105)), None);
+        assert_eq!((part.mark, part.words.as_str()), (Mark::Todo, "only 60 of 105 tracks play offline"));
+        assert_eq!(copy_words((60, 105)), "only 60 of 105 tracks play with no network");
+        let getting = item(Some((8, 8)), Some(&Doing::Getting(0.437)));
         assert_eq!((getting.mark, getting.words.as_str()), (Mark::Waiting, "copying to this device 43%"));
-        assert_eq!(item(false, Some(&Doing::Failed("x".into()))).mark, Mark::Todo);
+        assert_eq!(item(None, Some(&Doing::Failed("x".into()))).mark, Mark::Todo);
         assert_eq!(size_words(571_400_000), "571 MB");
         assert_eq!(size_words(1_240_000_000), "1.2 GB");
     }

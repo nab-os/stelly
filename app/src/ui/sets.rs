@@ -359,24 +359,41 @@ pub fn start_set(player: Player, library: Library, id: i64, then: impl FnOnce(Op
 async fn loaded(id: i64) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i64>)> {
     match backend().set(id).await {
         Ok(doc) => loaded_of(&doc).await,
-        Err(err) => {
-            let kept = crate::offline::of(id).ok_or(err)?;
-            let starting = starting(&kept.doc, now_unix());
-            Ok((kept.playing, kept.pieces, starting.at, starting.locked))
-        }
+        Err(err) => Ok(from_copy(crate::offline::of(id).ok_or(err)?, now_unix())),
     }
 }
 
 /// `loaded`, of the set as `doc` has it.
-pub(super) async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i64>)> {
+async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usize, Vec<i64>)> {
     if doc.tracks.is_empty() {
         anyhow::bail!("the set has no tracks yet");
     }
     let starting = starting(doc, now_unix());
-    let ids: Vec<i64> = starting.runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
+    Ok((Playing::of(doc), pieces_of(doc, starting.runs).await, starting.at, starting.locked))
+}
+
+/// What starting the set `kept` on this device at the unix time `unix`
+/// loads: as with the server, the copy's pieces from the one holding the
+/// track the clock is at. A copy that is not whole may lack that track, and
+/// starts at the next one it has, or its last.
+fn from_copy(kept: crate::offline::Kept, unix: i64) -> (Playing, Vec<SetPiece>, usize, Vec<i64>) {
+    let starting = starting(&kept.doc, unix);
+    let place = |row: &SetTrack| {
+        kept.pieces.iter().enumerate().find_map(|(piece, held)| Some((piece, held.tracks.iter().position(|track| track.id == row.id)?)))
+    };
+    let (before, after) = kept.doc.tracks.split_at(starting.from.min(kept.doc.tracks.len()));
+    let (piece, at) = after.iter().find_map(place).or_else(|| before.iter().rev().find_map(place)).unwrap_or_default();
+    let pieces = kept.pieces.into_iter().skip(piece).collect();
+    (kept.playing, pieces, at, starting.locked)
+}
+
+/// `runs` of the set `doc` as pieces, each of more than one track rendered
+/// as a mix.
+pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>) -> Vec<SetPiece> {
+    let ids: Vec<i64> = runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
     let mut rows = with_lengths(mix_rows(&ids, &[]).await, doc).into_iter();
-    let mut pieces = Vec::with_capacity(starting.runs.len());
-    for run in starting.runs {
+    let mut pieces = Vec::with_capacity(runs.len());
+    for run in runs {
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
         let render = if run.tracks.len() > 1 { backend().mix_render(&run).await.ok() } else { None };
         let kind = render.map(|render| {
@@ -392,7 +409,7 @@ pub(super) async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetP
         });
         pieces.push(SetPiece { tracks, kind });
     }
-    Ok((Playing::of(doc), pieces, starting.at, starting.locked))
+    pieces
 }
 
 /// `rows` with the length `doc` knows of each, where the row has none: a
@@ -1020,6 +1037,38 @@ mod tests {
         ];
         let rows = with_lengths(rows, &doc);
         assert_eq!(rows.iter().map(|row| row.duration).collect::<Vec<_>>(), vec![Some(307), None, Some(199)]);
+    }
+
+    /// Started from the copy on this device, a set begins where it would
+    /// with the server: at the track the clock is at, whenever the copy was
+    /// made.
+    #[test]
+    fn a_copy_starts_where_the_clock_says() {
+        use crate::catalogue::RemoteTrack;
+        // Five tracks of 200 s from midnight UTC, cut between 2 and 3.
+        let way = |to| stelly_core::api::MixWay { to, out_at: (195.0, 205.0), into_at: (0.0, 10.0), ..Default::default() };
+        let doc = SetDoc {
+            tracks: (1..=5).map(|id| SetTrack { id, ..SetTrack::default() }).collect(),
+            lengths: vec![Some(200.0); 5],
+            plan: MixPlan { tracks: (1..=5).collect(), ways: vec![way(2), way(4), way(5)], ..MixPlan::default() },
+            slot: Some(Slot { start: 0, end: 60, ..Slot::default() }),
+            ..SetDoc::default()
+        };
+        let pieces = |all: &[&[i64]]| -> Vec<SetPiece> {
+            all.iter().map(|ids| SetPiece { tracks: ids.iter().map(|&id| RemoteTrack { id, ..RemoteTrack::default() }).collect(), kind: None }).collect()
+        };
+        let kept = |all| crate::offline::Kept { doc: doc.clone(), playing: Playing::of(&doc), pieces: pieces(all), files: Vec::new() };
+        let started = |all, unix| {
+            let (_, pieces, at, _) = from_copy(kept(all), unix);
+            let rows: Vec<i64> = pieces.iter().flat_map(|piece| &piece.tracks).map(|track| track.id).collect();
+            (rows[at], rows)
+        };
+        let whole: &[&[i64]] = &[&[1, 2], &[3, 4, 5]];
+        assert_eq!(started(whole, 0), (1, vec![1, 2, 3, 4, 5]));
+        assert_eq!(started(whole, 11 * 60), (4, vec![3, 4, 5]), "as the server loads it");
+        // One an older app made late, without what the clock had passed.
+        assert_eq!(started(&[&[3, 4, 5]], 11 * 60).0, 4);
+        assert_eq!(started(&[&[3, 4, 5]], 0).0, 3, "the first it has");
     }
 
     /// One new set at a time, whichever form asks and however often: a
