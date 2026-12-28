@@ -1310,6 +1310,8 @@ fn asks(op: &Op) -> Option<Asked> {
         Op::Step { delta } => Asked::Step(*delta),
         Op::Seek { position } => Asked::Seek(0, *position),
         Op::Play | Op::Pause | Op::Output { device_id: None } => Asked::Playing(false),
+        // A copy of the queue given back is nobody's choice.
+        Op::Restore { over: false, .. } => return None,
         Op::Load { .. } | Op::StartSet { .. } | Op::Clear | Op::Restore { .. } => Asked::Queue,
         // A row picked, or whatever else went to another track.
         _ => Asked::Track(0),
@@ -1747,11 +1749,12 @@ impl Session {
                 // Unless another device took the sound meanwhile, or someone
                 // wants another queue.
                 let free = self.output.is_none_or(|output| output == from) || (over && !self.playing);
-                if over && free && !self.playing {
+                let chosen = self.unheard.iter().any(|(_, asked)| *asked == Asked::Queue);
+                if over && free && !chosen && !self.playing {
                     // Asked of a queue that was not the one heard.
                     self.unheard.clear();
                 }
-                if free && self.may_sound(from) && !self.unheard.iter().any(|(_, asked)| *asked == Asked::Queue) {
+                if free && !chosen && self.may_sound(from) {
                     let at = self.nearest(track, index).or_else(|| {
                         let at = index.min(self.queue.len());
                         self.queue.insert(at, *row?);
@@ -3632,6 +3635,17 @@ mod tests {
         let mut session = Session { volume: Some(0.4), ..loaded(&[1, 2], 0) };
         apply(&mut session, take);
         assert_eq!(session.volume, Some(0.4));
+    }
+
+    #[test]
+    fn a_queue_chosen_since_wins_over_what_sounds() {
+        let mut server = Session::default();
+        let chosen = Session { queue: tracks(&[5, 6]), output: Some(PHONE), ..Session::default() };
+        server.apply(Op::Restore { session: Box::new(chosen), over: true, played: vec![] }, 0, PHONE).unwrap();
+        let mine = Session { position: 40.0, ..loaded(&[1, 2], 0) };
+        let said = mine.resume_of(&server, ME, false, true).expect("it sounds");
+        apply(&mut server, said);
+        assert_eq!((server.output, server.playing, ids(&server)), (Some(PHONE), false, vec![5, 6]));
     }
 
     #[test]
