@@ -14,6 +14,7 @@ use crate::catalogue::RemoteTrack;
 use crate::session::{Kind, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::collections::HashSet;
 use std::rc::Rc;
 use stelly_core::api::{NewSet, SetEditRequest};
 use stelly_core::sets::SetEdit;
@@ -74,16 +75,16 @@ fn placed(track: i64, set: Option<(String, bool)>, mapped: bool, kept: Option<&[
     }
 }
 
-/// Whether the map holds `track`: listed there, or found on it by the server
-/// before the list was here.
-fn mapped(track: i64, listed: bool) -> bool {
-    listed || super::space_track(track).is_some()
+/// Whether the map holds `track`: listed there, or found on it by the server.
+/// Taken to while there is no list, as after a start: the server knows.
+fn mapped(track: i64, list: &HashSet<i64>) -> bool {
+    list.is_empty() || list.contains(&track) || super::space_track(track).is_some()
 }
 
 /// `placed`, read, so that what asks is drawn again as it changes.
 pub fn place_of(track: i64, working: WorkingSet, local: LocalIds) -> Place {
     let name = working.id.read().and(working.summary.read().as_ref().map(|set| set.name.clone()));
-    placed(track, name.map(|name| (name, working.holds_track(track))), mapped(track, local.0.read().contains(&track)), KEPT.read().as_deref())
+    placed(track, name.map(|name| (name, working.holds_track(track))), mapped(track, &local.0.read()), KEPT.read().as_deref())
 }
 
 /// Keep `track`, or let it go again when it is kept already. `from` is what
@@ -91,7 +92,7 @@ pub fn place_of(track: i64, working: WorkingSet, local: LocalIds) -> Place {
 pub fn keep(working: WorkingSet, local: LocalIds, track: RemoteTrack, from: String) {
     let place = {
         let name = working.id.peek().and(working.summary.peek().as_ref().map(|set| set.name.clone()));
-        placed(track.id, name.map(|name| (name, working.holds.peek().contains(&track.id))), mapped(track.id, local.0.peek().contains(&track.id)), KEPT.peek().as_deref())
+        placed(track.id, name.map(|name| (name, working.holds.peek().contains(&track.id))), mapped(track.id, &local.0.peek()), KEPT.peek().as_deref())
     };
     let title = track.title.clone();
     match place {
@@ -276,7 +277,7 @@ fn KeptRow(one: Kept, now: i64, hear: EventHandler<()>) -> Element {
     let mut picking = use_signal(|| None::<(f64, f64)>);
     let Kept { track, at, from } = one;
     let id = track.id;
-    let mapped = mapped(id, local.0.read().contains(&id));
+    let mapped = mapped(id, &local.0.read());
     let set = working.id.read().and(working.summary.read().as_ref().map(|set| set.name.clone()));
     let when = ago_words(now - at);
     let playing = player.current().is_some_and(|current| current.id == id);
@@ -306,7 +307,7 @@ fn KeptRow(one: Kept, now: i64, hear: EventHandler<()>) -> Element {
                         }
                     },
                     {icons::plus()}
-                    span { class: "ellipsis", if let Some(set) = &set { "{set}" } else { "Set" } }
+                    span { class: "kept-where ellipsis", if let Some(set) = &set { "{set}" } else { "Set" } }
                 }
             } else {
                 button {

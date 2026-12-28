@@ -500,7 +500,7 @@ button.danger:hover:not(:disabled),
 .map-card::after {
   content: "";
   position: absolute;
-  left: 50%;
+  left: calc(50% + var(--tip, 0px));
   bottom: -6px;
   width: 10px;
   height: 10px;
@@ -509,6 +509,7 @@ button.danger:hover:not(:disabled),
   border-bottom: 1px solid var(--row-hover);
   transform: translateX(-50%) rotate(45deg);
 }
+.map-card.under::after { bottom: auto; top: -6px; transform: translateX(-50%) rotate(225deg); }
 .map-card:hover::after { border-color: var(--accent); }
 .map-card .thumb { width: 48px; height: 48px; }
 .map-card-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.35; }
@@ -2095,6 +2096,9 @@ button.adding:disabled {
   .playing-now .playing-art { width: min(100%, 42dvh); justify-self: center; }
   /* With more under it, all of it still fits. */
   .playing-body:has(.tuner, .playing-next) .playing-art { width: min(100%, 28dvh); }
+  .playing-body:has(.playing-dig) .playing-art { width: min(100%, 21dvh); }
+  .playing-body:has(.playing-dig) { gap: 12px; padding-bottom: 12px; }
+  .playing-body:has(.playing-dig) .playing-side { gap: 10px; }
   .playing-side { gap: 14px; }
   .playing-name { font-size: 23px; }
   .playing-now .fader { flex-wrap: wrap; justify-content: space-between; row-gap: 0; }
@@ -3571,10 +3575,12 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
   .playing-does > button { flex: 1 1 auto; justify-content: center; }
   .playing-side .phone-only { display: flex !important; }
   .kept { padding: 12px; }
-  .kept-head .spacer { display: none; }
+  /* The buttons on a line of their own. */
+  .kept-head .spacer { flex: 1 0 100%; height: 0; }
+  .kept-where { display: none; }
   .kept-head button { min-height: 44px; flex: 1; justify-content: center; }
   .kept-rows { grid-template-columns: minmax(0, 1fr); }
-  .kept-set { min-height: 44px; max-width: 120px; }
+  .kept-set { min-width: 44px; min-height: 44px; max-width: 120px; justify-content: center; }
   .kept-row .icon-btn { width: 44px; height: 44px; }
   .kept > .link { min-height: 44px; }
 }

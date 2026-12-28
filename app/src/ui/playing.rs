@@ -284,10 +284,13 @@ fn Shape() -> Element {
                     if live {
                         button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
                     }
-                    OutputPicker { words: true }
+                    if !digging {
+                        OutputPicker { words: true }
+                    }
                 }
                 if digging {
                     DigDoes { track: track.clone(), part }
+                    div { class: "playing-does", OutputPicker { words: true } }
                 }
                 // The bar and what is over it are out of sight there.
                 div { class: "phone-only", BackTo {} }
