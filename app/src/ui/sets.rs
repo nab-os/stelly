@@ -463,6 +463,7 @@ pub fn SetsScreen() -> Element {
     let now = now_unix();
 
     rsx! {
+        super::kept::KeptList {}
         div { class: "actions",
             button { class: if creating() { "on" } else { "" }, onclick: move |_| creating.toggle(), "New set" }
             // What the marks after each set say, in the night's own marks.
@@ -477,7 +478,6 @@ pub fn SetsScreen() -> Element {
         if creating() {
             NewSetForm { done: move |_| creating.set(false) }
         }
-        super::kept::KeptList {}
         match &*list.read() {
             None => rsx! { p { class: "muted", "loading…" } },
             Some(Err(message)) => rsx! {

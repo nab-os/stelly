@@ -1517,7 +1517,7 @@ impl Suggestion {
 
     /// Why, in words: "You like Tiral, and it sounds close to Night ferry."
     pub fn words(&self) -> String {
-        let near = self.near.first().map(|near| near.title.as_str());
+        let near = self.near.first().map(|near| near.title.trim());
         match (&self.why, near) {
             (Why::ArtistYouLike { artist }, Some(near)) => format!("You like {artist}, and it sounds close to {near}."),
             (Why::ArtistYouLike { artist }, None) => format!("You like {artist}."),
@@ -1525,7 +1525,7 @@ impl Suggestion {
             (Why::Released { on }, _) => format!("{} released it on {on}.", self.track.artist),
             (Why::Liked { .. }, _) => "You like it, and have not played it for a month or more.".into(),
             (Why::Yours, _) => "You like it.".into(),
-            (Why::CloseTo { title }, _) => format!("It sounds close to {title}."),
+            (Why::CloseTo { title }, _) => format!("It sounds close to {}.", title.trim()),
             (Why::Mixes { with, after, smooth, liked }, _) => format!(
                 "{} {} “{with}”{}.",
                 if *smooth { "Smooth" } else { "Ok" },

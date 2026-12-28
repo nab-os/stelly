@@ -7,7 +7,7 @@ use super::player::{toggle, Player};
 use super::station::{self, Start};
 use super::working::WorkingSet;
 use super::{icons, prefs, Library, View, Weights};
-use crate::api::{Discover, Recipe, Source, TrackMeta};
+use crate::api::{Discover, Recipe, Source, SourceNow, TrackMeta};
 use crate::backend::{backend, is_no_route};
 use crate::session::{Kind, What};
 use dioxus::core::spawn_forever;
@@ -84,6 +84,12 @@ struct Offer {
     made: Option<i64>,
 }
 
+/// `words` with a capital.
+fn titled(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
 /// What a station with no style and no words, of only what they never heard,
 /// is: `Source::New` by another name.
 fn is_all_new(recipe: &Recipe) -> bool {
@@ -106,7 +112,11 @@ fn offers(page: &Discover, best: bool, digs: bool, playing: Option<(i64, &str)>,
         Start { name: recipe.name(title), recipe, best, without }
     };
     let mut offers = Vec::new();
-    for now in page.sources.iter().filter(|_| digs) {
+    // Its place is kept while nothing plays, so that no line moves as
+    // something does.
+    let near = page.sources.iter().any(|now| matches!(now.source, Source::Near { .. }));
+    let nothing = SourceNow { source: Source::Near { track: 0 }, first: None };
+    for now in page.sources.iter().chain((!near && !page.sources.is_empty()).then_some(&nothing)).filter(|_| digs) {
         let why = match &now.source {
             Source::New => "Nothing you have heard".to_string(),
             Source::Out => "This month, by artists you like".to_string(),
@@ -115,7 +125,11 @@ fn offers(page: &Discover, best: bool, digs: bool, playing: Option<(i64, &str)>,
             _ => String::new(),
         };
         let empty = now.first.is_none().then(|| used_up(&now.source));
-        offers.push(Offer { start: of(&now.source, ""), why, empty, made: None });
+        let start = match &now.source {
+            Source::Near { track: 0 } => Start { name: "Near what plays".into(), ..of(&now.source, "") },
+            source => of(source, ""),
+        };
+        offers.push(Offer { start, why, empty, made: None });
     }
     if let Some((id, name)) = set.filter(|_| digs) {
         let why = "Each mixes with one of its tracks".to_string();
@@ -125,7 +139,7 @@ fn offers(page: &Discover, best: bool, digs: bool, playing: Option<(i64, &str)>,
         // Dug, it is not a radio.
         let name = if best { station.name.clone() } else { station.recipe.name(|_| None) };
         let start = Start { name, recipe: station.recipe.clone(), best, without: Vec::new() };
-        offers.push(Offer { start, why: station.why.clone(), empty: None, made: station.made });
+        offers.push(Offer { start, why: titled(&station.why), empty: None, made: station.made });
     }
     offers
 }
@@ -137,6 +151,7 @@ pub fn used_up(source: &Source) -> &'static str {
         Source::Out => "Nothing else has come out this month by the artists you like.",
         Source::Forgotten => "You have been through all of them for now.",
         Source::Set { .. } => "Nothing else mixes with the set for now.",
+        Source::Near { track: 0 } => "Play something, and what sounds like it is here.",
         _ => "That is all there is here for now.",
     }
 }
@@ -159,7 +174,7 @@ pub fn DiscoverScreen() -> Element {
     // Read again as another track plays: "near what plays" is about it.
     let playing = use_memo(move || {
         let index = *player.index.read();
-        player.queue.read().get(index).map(|track| (track.id, track.title.clone())).filter(|_| *player.playing.read())
+        player.queue.read().get(index).map(|track| (track.id, track.title.clone()))
     });
     use_effect(move || {
         let _ = again();
@@ -315,8 +330,7 @@ fn Words(parts: bool, again: EventHandler<()>) -> Element {
                 Ok(()) => {
                     words.set(String::new());
                     again.call(());
-                    let mut letters = phrase.chars();
-                    let name: String = letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default();
+                    let name = titled(&phrase);
                     let recipe = Recipe::Station { name: name.clone(), styles: vec![], phrase: Some(phrase.clone()), new: 0.5, energy: 0.0, seed: None, skip: 0 };
                     let name = if parts { name } else { recipe.name(|_| None) };
                     station::start(player, weights, Start { name, recipe, best: parts, without: vec![] });
@@ -443,7 +457,7 @@ pub fn NotForMe() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{SourceNow, Station, Suggestion, Why};
+    use crate::api::{Station, Suggestion, Why};
 
     fn now(source: Source, full: bool) -> SourceNow {
         let first = full.then(|| Suggestion {
@@ -477,6 +491,9 @@ mod tests {
         assert_eq!(names(true, true), ["New to you", "Just out", "Near Lone", "For Friday", "Techno"]);
         assert_eq!(names(false, true), ["New to you", "Just out", "Lone radio", "For Friday", "Techno radio"]);
         assert_eq!(names(false, false), ["Techno radio", "Somewhere new radio"], "a server from before digs");
+        let quiet = Discover { sources: vec![now(Source::New, true)], ..Discover::default() };
+        let waits = super::offers(&quiet, true, true, None, None).pop().unwrap();
+        assert_eq!((waits.start.name.as_str(), waits.empty.is_some()), ("Near what plays", true), "in its place");
         let offers = offers(&page, true, true, Some((4, "Lone")), None);
         assert_eq!((offers[0].empty, offers[1].empty.is_some()), (None, true));
         assert!(plays(Some(&What::new(Kind::Dig, "Near Lone")), &offers[2].start) && !plays(Some(&What::new(Kind::Radio, "Near Lone")), &offers[2].start));

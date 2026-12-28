@@ -2585,7 +2585,8 @@ fn place(player: Player) -> (f64, f64, f64) {
     let (position, duration) = *player.position.read();
     let part = player.queue.read().get(*player.index.read()).and_then(|track| player.parts.read().iter().find(|part| part.track == track.id).cloned());
     match part {
-        Some(part) => ((position - part.from).clamp(0.0, part.length()), part.length(), part.from),
+        // In whole seconds, as it is cut to fit the track by less than one.
+        Some(part) => ((position - part.from).clamp(0.0, part.length()), part.length().round(), part.from),
         None => (position, duration, 0.0),
     }
 }

@@ -3539,6 +3539,9 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .back-to .icon { width: 16px; height: 16px; flex: none; }
 .playing-side .back-to { min-height: 44px; border-radius: 6px; }
 
+.app:has(> .back-to) .added-line { bottom: 150px; }
+@media (max-width: 900px) { .app:has(> .back-to) .added-line { bottom: 192px; } }
+
 /* A dig in the player: why it is suggested, and the keys that answer. */
 .playing-why { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--row); font-size: 14px; line-height: 1.45; }
 .key-name { min-width: 20px; padding: 1px 5px; border-radius: 4px; background: var(--bg); color: var(--muted); font: inherit; font-size: 11px; line-height: 16px; text-align: center; }
@@ -3550,7 +3553,7 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .kept-head h3 { margin: 0; font-size: 18px; font-weight: 700; }
 .kept-rows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 28px; margin: 0; padding: 0; list-style: none; }
 .kept-row { display: flex; align-items: center; gap: 8px; min-width: 0; border-bottom: 1px solid var(--row); }
-.kept-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 60px; padding: 6px 4px; background: none; text-align: left; }
+.kept-open { display: flex; align-items: center; gap: 12px; flex: 1; min-width: 0; min-height: 60px; padding: 6px 4px; justify-content: flex-start; background: none; text-align: left; }
 .kept-open:hover:not(:disabled) { background: var(--row); }
 .kept-open .thumb { width: 44px; height: 44px; flex: none; }
 .kept-text { display: flex; flex-direction: column; min-width: 0; line-height: 1.4; }

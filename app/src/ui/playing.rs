@@ -258,9 +258,6 @@ fn Shape() -> Element {
                         button { class: "icon-btn", "aria-label": "Next", disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
                     }
                 }
-                if digging {
-                    DigDoes { track: track.clone(), part }
-                }
                 if let Some((group, recipe)) = station {
                     Tuner { group, recipe }
                 }
@@ -288,6 +285,9 @@ fn Shape() -> Element {
                         button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
                     }
                     OutputPicker { words: true }
+                }
+                if digging {
+                    DigDoes { track: track.clone(), part }
                 }
                 // The bar and what is over it are out of sight there.
                 div { class: "phone-only", BackTo {} }
