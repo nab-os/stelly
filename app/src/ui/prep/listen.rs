@@ -21,10 +21,6 @@ pub const LIVE_NOW: &str = "a set is live: listening here would pause it";
 /// The elements a key pressed in is typing, not a command to the player.
 pub const TYPING_TAGS: [&str; 3] = ["INPUT", "TEXTAREA", "SELECT"];
 
-/// The elements space presses: left to them rather than playing or
-/// pausing. N in them still drops a note, as after clicking play.
-pub const PRESSABLE_TAGS: [&str; 2] = ["BUTTON", "A"];
-
 /// Why a track a run needs rendered is skipped when the summary lists it
 /// as unplayable.
 const CANT_FETCH: &str = "can't be fetched to render";
@@ -217,15 +213,15 @@ pub fn blocked(live: Option<&Playing>) -> Option<&'static str> {
 }
 
 /// The key a press of `key` in an element tagged `tag` is, if any: none
-/// while typing, in one of `TYPING_TAGS` or a contenteditable, and no
-/// space in one of `PRESSABLE_TAGS`, which presses it.
+/// while typing, in one of `TYPING_TAGS` or a contenteditable. A space that
+/// presses a button come to by the keyboard is not sent here, see
+/// set-player.js.
 pub fn key_action(key: &str, tag: &str, editable: bool) -> Option<Key> {
-    let among = |tags: &[&str]| tags.iter().any(|listed| listed.eq_ignore_ascii_case(tag));
-    if editable || among(&TYPING_TAGS) {
+    if editable || TYPING_TAGS.iter().any(|listed| listed.eq_ignore_ascii_case(tag)) {
         return None;
     }
     match key {
-        "space" if !among(&PRESSABLE_TAGS) => Some(Key::Toggle),
+        "space" => Some(Key::Toggle),
         "note" => Some(Key::Note),
         _ => None,
     }
@@ -470,10 +466,8 @@ mod tests {
             assert_eq!(key_action("note", tag, false), None, "{tag}");
             assert_eq!(key_action("space", tag, false), None, "{tag}");
         }
-        for tag in PRESSABLE_TAGS {
-            assert_eq!(key_action("space", tag, false), None, "space presses the {tag}");
-            assert_eq!(key_action("note", tag, false), Some(Key::Note), "a note after clicking play, focus on the {tag}");
-        }
+        assert_eq!(key_action("space", "BUTTON", false), Some(Key::Toggle), "after clicking one, which keeps the focus");
+        assert_eq!(key_action("note", "BUTTON", false), Some(Key::Note));
         assert_eq!(key_action("note", "DIV", true), None, "contenteditable");
         assert_eq!(key_action("space", "DIV", true), None, "contenteditable");
         assert_eq!(key_action("other", "BODY", false), None);

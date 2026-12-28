@@ -34,8 +34,6 @@ window.stellySetPlayerSend = (message) => dioxus.send(message);
 if (!window.stellySetPlayer) {
   // Pressed in these, a key is typing, not a command to the player.
   const TYPING = ["INPUT", "TEXTAREA", "SELECT"];
-  // Space presses these: it is left to them.
-  const PRESSABLE = ["BUTTON", "A"];
 
   const send = (message) => window.stellySetPlayerSend && window.stellySetPlayerSend(message);
   const session = () => (window.stellySession ? window.stellySession() : document.getElementById("player"));
@@ -191,7 +189,8 @@ if (!window.stellySetPlayer) {
     const tag = (target && target.tagName) || "";
     const editable = !!(target && target.isContentEditable);
     if (editable || TYPING.includes(tag)) return;
-    if (key === "space" && PRESSABLE.includes(tag)) return;
+    // Left to the button it presses, see keys.js.
+    if (key === "space" && window.stellyPresses(target)) return;
     event.preventDefault();
     send({ type: "key", key, tag, editable });
   });
