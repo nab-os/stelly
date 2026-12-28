@@ -229,7 +229,10 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
                     match next_that_plays(player, &row, UNSURE_ROWS, true).await {
                         Next::Row(next) if go_past(player, &row, next) => return,
                         // No reason to blame the track: given again.
-                        _ => mirror().faults = None,
+                        _ => {
+                            let mut mirror = mirror();
+                            (mirror.faults, mirror.damaged) = (None, None);
+                        }
                     }
                 }
             }

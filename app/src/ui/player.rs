@@ -321,6 +321,9 @@ struct Mirror {
     skipped: Option<(Vec<String>, Instant)>,
     /// How often in a row the element failed on what it was given.
     faults: Option<Faults>,
+    /// The track playing itself as its render, of this key, failed over and
+    /// over: not gone back to while it plays.
+    damaged: Option<(i64, String)>,
     /// The renders the server had thrown away and made again as another, by
     /// the key the session has them under, see `take_render`.
     renewed: HashMap<String, MixSegment>,
@@ -365,6 +368,7 @@ impl Default for Mirror {
             silence: None,
             skipped: None,
             faults: None,
+            damaged: None,
             renewed: HashMap::new(),
             moved_here: None,
             turning: false,
@@ -394,6 +398,12 @@ impl Mirror {
     /// The session's place: its cue and the track playing.
     fn place(&self) -> Option<(u64, i64)> {
         self.session().current().map(|track| (self.session().cue, track.id))
+    }
+
+    /// Whether the render `key` is not to be given to the element for the
+    /// track playing.
+    fn is_damaged(&self, key: &str) -> bool {
+        self.damaged.as_ref().is_some_and(|(track, bad)| bad == key && self.session().current().is_some_and(|now| now.id == *track))
     }
 
     /// Whatever the element holds or is being given is of no use any more:
@@ -1260,7 +1270,13 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         let mirror = mirror();
         held_place(&mirror, mirror.clocked.position())
     };
-    let broken = trouble::keeps_failing(&mirror());
+    let broken = {
+        let mut mirror = mirror();
+        if trouble::keeps_failing(&mirror) {
+            mirror.damaged = Some((row.track.id, mix.key.clone()));
+        }
+        mirror.is_damaged(&mix.key)
+    };
     let render = match render_of(&mix, place).await {
         Ok(render) => render,
         // With no server the track itself plays only when it is held here.
@@ -1373,7 +1389,8 @@ async fn stand_in(mut player: Player, row: &Row, mix: &MixSegment) -> Result<boo
     if !autoplay {
         crate::timings::end("play-cued", "play", "");
     }
-    player.status.set(Some(MIXING_IN.into()));
+    let comes = !mirror().is_damaged(&mix.key);
+    player.status.set(comes.then(|| MIXING_IN.into()));
     document::eval(&format!(
         "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
@@ -1404,6 +1421,9 @@ fn stand_down(player: Player, render: &MixRender) {
         let Some(wanted) = mirror.session().render_for(anchor).filter(|wanted| wanted.key == render.key).cloned() else {
             return;
         };
+        if mirror.is_damaged(&render.key) {
+            return;
+        }
         if render.failed.is_some() || !(render.done || render.rendered >= mirror.streamed + HANDOVER_AHEAD) {
             return;
         }
