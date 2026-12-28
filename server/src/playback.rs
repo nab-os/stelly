@@ -508,8 +508,9 @@ impl Playback {
         let hosts = matches!(op, Op::Load { .. } | Op::StartSet { .. });
         let undoes = matches!(op, Op::Undo);
         let was = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
+        let ignored = matches!(op, Op::Ended { .. }) && from != 0 && inner.clocked.session.output != Some(from);
         // An edit sent with its undo is the edit, to the tracker too.
-        let watched = self.listens.as_ref().map(|_| match &op {
+        let watched = self.listens.as_ref().filter(|_| !ignored).map(|_| match &op {
             Op::Edit { edit, .. } => (**edit).clone(),
             op => op.clone(),
         });
@@ -1302,6 +1303,17 @@ mod tests {
         send(&playback, &first, resume).unwrap();
         let session = playback.snapshot();
         assert_eq!((session.output, session.playing, session.current().unwrap().id), (Some(2), true, 5));
+    }
+
+    #[test]
+    fn an_end_told_by_another_device_is_not_in_the_history() {
+        let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let playback = Playback::listened(Place::Person(1), Some(listens));
+        send(&playback, &device(1), Op::Load { tracks: tracks(1..3), index: 0, group: None, what: None, on: false }).unwrap();
+        send(&playback, &device(2), Op::Ended { index: 0 }).unwrap();
+        assert!(heard.try_recv().is_err());
+        send(&playback, &device(1), Op::Ended { index: 0 }).unwrap();
+        assert!(heard.try_recv().is_ok());
     }
 
     #[test]

@@ -1698,7 +1698,8 @@ impl Session {
                 }
             }
             Op::Ended { index } => {
-                if index == self.index {
+                // One that comes back after another took over says it too.
+                if index == self.index && (from == 0 || self.output == Some(from)) {
                     let ending = self.current().map(|track| track.id);
                     if let Some(set) = self.set_on().filter(|set| set.last.is_some() && set.last == ending) {
                         set.ended = true;
@@ -3583,6 +3584,18 @@ mod tests {
         assert_eq!((session.output, session.playing, session.position), (Some(PHONE), true, 30.0));
         // The old one, back, finds that and stops.
         assert_eq!(left_by_the_output().resume_of(&session, ME, false, false), None);
+    }
+
+    #[test]
+    fn only_the_output_says_a_track_ended() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        session.apply(Op::Ended { index: 0 }, 0, PHONE).unwrap();
+        assert_eq!((session.index, session.playing), (0, true));
+        session.apply(Op::Ended { index: 0 }, 0, ME).unwrap();
+        assert_eq!(session.index, 1);
+        // The server itself may.
+        session.apply(Op::Ended { index: 1 }, 0, 0).unwrap();
+        assert_eq!(session.index, 2);
     }
 
     #[test]
