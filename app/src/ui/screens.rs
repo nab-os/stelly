@@ -1444,6 +1444,7 @@ pub(super) fn play_artist(player: Player, id: i64, name: String) {
             status.set(None);
         }
         match found {
+            _ if !since.wanted() => {}
             Ok(tracks) if tracks.is_empty() => super::place::say(player, format!("Nothing of {name} can be played here")),
             Ok(tracks) if since.holds(player) => play_list(player, tracks, 0, What::new(Kind::Artist { id }, name)),
             Ok(_) => {}

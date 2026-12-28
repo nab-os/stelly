@@ -5,6 +5,9 @@
 use super::*;
 use crate::api::MixCue;
 use crate::offline::{Kept, What};
+use crate::ui::place::Since;
+use crate::ui::library::Shelf;
+use crate::ui::{Blocklist, Library, LIST_CAP};
 use dioxus::document::{Document, Eval, NoOpDocument};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -942,6 +945,41 @@ fn what_is_slow_to_make_leaves_a_queue_changed_since() {
     let since = scene.with(crate::ui::place::Since::now);
     scene.with(|player| { let mut room = player.room; room.set(Some(InRoom { id: 3, ..InRoom::default() })) });
     assert!(!scene.with(|player| since.holds(player)));
+}
+
+#[test]
+fn of_two_things_slow_to_come_the_last_asked_for_plays() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    let (first, last) = scene.with(|player| (Since::now(player), Since::now(player)));
+    let said = scene.with(|_| crate::ui::place::said());
+    assert!(!scene.with(|player| first.holds(player)));
+    assert_eq!(scene.with(|_| crate::ui::place::said()), said, "it goes without a word");
+    assert!(scene.with(|player| last.holds(player)));
+}
+
+/// A list so long that a tap on it asks for the rest, of which the server
+/// says nothing.
+#[test]
+fn a_tap_on_a_long_list_plays_what_is_listed_when_the_rest_does_not_come() {
+    let mut scene = Scene::new();
+    scene.plays(vec![], vec![], 0, 0.0);
+    scene.no_answer();
+    let library = scene.with(|_| Library::new());
+    let mut listed = Shelf::default();
+    listed.tracks = (1..=LIST_CAP as i64).map(track).collect();
+    scene.with(|player| {
+        let mut shelf = library.shelf;
+        shelf.set(Arc::new(listed));
+        let blocklist = Blocklist { artists: Signal::new(vec![]), block: Callback::new(|_| {}), unblock: Callback::new(|_| {}), editable: Memo::new(|| false) };
+        library.play_from(player, &blocklist, 4);
+    });
+    scene.waits(SECOND);
+    assert!(mirror().session().queue.is_empty(), "the rest may still come");
+    scene.waits(3 * SECOND);
+    let queued = mirror().session().queue.len();
+    assert_eq!((queued, scene.row()), (LIST_CAP, 4));
 }
 
 #[test]

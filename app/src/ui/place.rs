@@ -17,6 +17,7 @@ use crate::catalogue::RemoteTrack;
 use crate::session::{InRoom, May};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 /// How often the open menu asks what plays in the rooms.
@@ -42,23 +43,41 @@ pub fn say(_: Player, words: impl Into<String>) {
     });
 }
 
-/// The queue as it was when something slow to make was asked for: made, it is
-/// played only if nothing was put on or changed since, here or in the room
-/// gone to.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// How many things slow to come were asked for, to know the last.
+static WISHES: AtomicU64 = AtomicU64::new(0);
+
+/// The queue as it was when something slow to come was asked for, to take its
+/// place: here, it is played only if nothing was put on or changed since, here
+/// or in the room gone to, and nothing else was asked for.
+#[derive(Clone, Copy, Debug)]
 pub struct Since {
+    wish: u64,
     room: Option<i64>,
     queue: u64,
 }
 
 impl Since {
     pub fn now(player: Player) -> Self {
-        Since { room: player.room.peek().as_ref().map(|room| room.id), queue: player.laid.peek().0 }
+        let (room, queue) = Self::place(player);
+        Since { wish: WISHES.fetch_add(1, Relaxed) + 1, room, queue }
     }
 
-    /// Whether the queue is still that one. Says so when it is not.
+    fn place(player: Player) -> (Option<i64>, u64) {
+        (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0)
+    }
+
+    /// Whether it is the last thing asked for.
+    pub fn wanted(self) -> bool {
+        self.wish == WISHES.load(Relaxed)
+    }
+
+    /// Whether it may be played. Says so when the queue is another, but not
+    /// when something else was asked for, which will be seen to come.
     pub fn holds(self, player: Player) -> bool {
-        let holds = self == Since::now(player);
+        if !self.wanted() {
+            return false;
+        }
+        let holds = (self.room, self.queue) == Self::place(player);
         if !holds {
             say(player, "The queue changed meanwhile, so it was left as it is");
         }

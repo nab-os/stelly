@@ -321,16 +321,21 @@ impl Generator {
                 Ok(steps) => Ok(dedup_by_recording(steps)),
                 Err(err) => Err(failure(&err)),
             };
-            generator.busy.set(false);
+            // Unless another is being made by now, which is what is said.
+            let another = generator.pending.peek().as_ref().is_some_and(|now| *now != pending);
+            if !another {
+                generator.busy.set(false);
+                generator.pending.set(None);
+            }
             match done {
                 Ok(steps) => {
                     super::remember(steps.iter().map(|step| &step.track));
-                    generator.pending.set(None);
                     if since.holds(generator.player) {
                         generator.land(selected, &steps, recipe);
                     }
                 }
-                Err(why) => generator.pending.set(Some(pending.failed_with(why))),
+                Err(why) if since.wanted() => generator.pending.set(Some(pending.failed_with(why))),
+                Err(_) => {}
             }
         });
     }
