@@ -6180,6 +6180,7 @@ dependencies = [
  "sha2",
  "stelly-core",
  "tokio",
+ "unicode-normalization",
 ]
 
 [[package]]

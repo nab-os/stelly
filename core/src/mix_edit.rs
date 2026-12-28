@@ -14,7 +14,7 @@
 use crate::api::{MixBridge, MixPlan, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, MixSegment, Op, Session, Undo};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 impl MixSegment {
     /// The plan its render was made from.
@@ -330,12 +330,22 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         Op::Section { replace: Some(group), .. } => inverse_of_section(session, &after, *group, label),
         Op::Place { at, replace, .. } => inverse_of_place(session, &after, *at, *replace, label)?,
         Op::PlayNext { tracks, group: None } if tracks.len() == 1 && !session.queue.is_empty() => {
-            let id = tracks[0].id;
-            if session.queue.iter().any(|track| track.id == id) {
-                return None;
-            }
-            let at = after.queue.iter().position(|track| track.id == id)?;
-            Undo { label, ops: vec![Op::Remove { at }], expect: vec![(at, id)] }
+            let at = after.index + 1;
+            let id = after.queue.get(at)?.id;
+            // One that had played goes back among those played, its row and
+            // not its segment, so only when that is the one it joined; one
+            // taken from further on is put back there below.
+            let back = match session.queue[..session.index].iter().position(|track| track.id == id) {
+                Some(to) => {
+                    let back = Op::Move { from: at, to };
+                    if !same_groups(&applied(&after, std::slice::from_ref(&back))?, session) {
+                        return None;
+                    }
+                    back
+                }
+                None => Op::Remove { at },
+            };
+            Undo { label, ops: vec![back], expect: vec![(at, id)] }
         }
         Op::Remove { at } => inverse_of_remove(session, *at, label)?,
         Op::Fill { from, to, .. } => inverse_of_fill(session, &after, *from, *to, label)?,
@@ -367,6 +377,13 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         undo.ops.push(Op::Crate { track: track.clone() });
     }
     Some(undo)
+}
+
+/// Whether the two hold the same segments of the same tracks, in whatever
+/// order each lists its own: the queue says that.
+fn same_groups(a: &Session, b: &Session) -> bool {
+    let held = |session: &Session| -> HashMap<u64, HashSet<i64>> { session.groups.iter().map(|group| (group.id, group.tracks.iter().copied().collect())).collect() };
+    held(a) == held(b)
 }
 
 /// `session` with `ops` applied one after the other, each against the queue
@@ -931,6 +948,42 @@ mod tests {
         // A track not from the crate leaves it as it was.
         let undo = undo_of(&before, &Op::PlayNext { tracks: rows(&[7]), group: None }, "put next 7".into()).unwrap();
         assert!(!undo.ops.iter().any(|op| matches!(op, Op::Crate { .. })));
+    }
+
+    #[test]
+    fn undoing_a_queued_track_put_next_puts_it_back_where_it_was() {
+        // From further on, in another segment, with its pin and its pick.
+        let mut before = with_six_and_seven();
+        before.pins = vec![7];
+        before.picks = vec![Pick { from: 6, to: 7, way: None }];
+        let mut session = before.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[7]), group: None }, "put next 7");
+        assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
+        assert_eq!((&session.picks, &session.pins), (&before.picks, &before.pins));
+
+        // From among those played, of the segment playing.
+        let segment = |id, tracks: &[i64]| crate::session::Group { id, kind: GroupKind::Added, tracks: tracks.to_vec(), continued: false };
+        let before = Session { queue: rows(&[1, 2, 3, 4]), index: 2, groups: vec![segment(1, &[1, 2, 3, 4])], ..Session::default() };
+        let mut session = before.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[1]), group: None }, "put next 1");
+        assert_eq!((&session.queue, session.index), (&before.queue, 2));
+        assert!(same_groups(&session, &before));
+
+        // Of another segment, it would come back in the wrong one: not kept
+        // to undo.
+        for groups in [vec![segment(1, &[1, 2]), segment(2, &[3, 4])], vec![segment(1, &[1]), segment(2, &[2, 3, 4])]] {
+            let split = Session { groups, ..before.clone() };
+            assert_eq!(undo_of(&split, &Op::PlayNext { tracks: rows(&[1]), group: None }, "put next 1".into()), None);
+        }
+
+        // Not once it plays.
+        let op = Op::PlayNext { tracks: rows(&[1]), group: None };
+        let undo = undo_of(&session, &op, "put next 1".into()).unwrap();
+        apply(&mut session, Op::Edit { edit: Box::new(op), undo });
+        apply(&mut session, Op::Step { delta: 1 });
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.queue.iter().map(|track| track.id).collect::<Vec<_>>(), vec![2, 3, 1, 4]);
+        assert!(session.undone.as_deref().is_some_and(|said| said.starts_with("can't undo")));
     }
 
     #[test]

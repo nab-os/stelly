@@ -981,12 +981,10 @@ mod tests {
     }
 
     #[test]
-    fn the_script_ignores_the_same_elements_rust_does() {
+    fn the_script_ignores_the_same_fields_rust_does() {
         let script = include_str!("../../../assets/set-player.js");
-        let listed = |name: &str, tags: &[&str]| format!("const {name} = [{}];", tags.iter().map(|tag| format!("\"{tag}\"")).collect::<Vec<_>>().join(", "));
-        for listed in [listed("TYPING", &TYPING_TAGS), listed("PRESSABLE", &PRESSABLE_TAGS)] {
-            assert!(script.contains(&listed), "{listed}");
-        }
+        let listed = format!("const TYPING = [{}];", TYPING_TAGS.map(|tag| format!("\"{tag}\"")).join(", "));
+        assert!(script.contains(&listed), "{listed}");
         assert!(script.contains("event.repeat") && script.contains("isContentEditable"));
     }
 

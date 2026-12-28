@@ -7,7 +7,23 @@
   window.stellyKeys = true;
 
   const TYPING = ["INPUT", "TEXTAREA", "SELECT"];
-  const PRESSABLE = ["BUTTON", "SUMMARY", "A"];
+  const PRESSABLE = "button, summary, a, [role=button]";
+
+  // The button last clicked, for as long as it keeps the focus the click gave
+  // it. Not `:focus-visible`: the browser says that of a clicked button too,
+  // from the first key pressed on it.
+  let clicked = null;
+  // A press by the keyboard is a click as well, of no detail.
+  window.addEventListener("click", (event) => {
+    if (event.detail) clicked = event.target.closest?.(PRESSABLE) ?? null;
+  }, { capture: true });
+  document.addEventListener("focusin", (event) => {
+    if (event.target !== clicked) clicked = null;
+  });
+
+  // Whether space is to press `at`: a button come to by the keyboard. On one
+  // clicked before, it would press it again when what is wanted is a pause.
+  window.stellyPresses = (at) => !!at?.closest?.(PRESSABLE) && at !== clicked;
 
   // The menu on top, if any: every one of them, the row's, the sort's and the
   // sets to add to, sits on a backdrop that shuts it when pressed.
@@ -30,9 +46,7 @@
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const at = event.target;
     if (at && (at.isContentEditable || TYPING.includes(at.tagName))) return;
-    // Space on a button come to by the keyboard presses that one; on one
-    // clicked before, it would answer for the next track.
-    if (event.key === " " && at && PRESSABLE.includes(at.tagName) && at.matches(":focus-visible")) return;
+    if (event.key === " " && window.stellyPresses(at)) return;
     if (backdrop() || document.querySelector(".guard, .tour")) return;
     // Under the map, nobody sees what they would answer for.
     if (document.querySelector(".map-wrap:not(.hidden)")) return;
@@ -59,15 +73,18 @@
   // On the window, after the document's own listeners, so that Prep, which
   // plays the set it has open with space, has had it.
   window.addEventListener("keydown", (event) => {
-    if (event.key !== " " || event.defaultPrevented || event.repeat) return;
+    if (event.key !== " " || event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const at = event.target;
-    if (at && (at.isContentEditable || TYPING.includes(at.tagName) || PRESSABLE.includes(at.tagName) || at.closest?.("[role=button]"))) return;
+    if (at && (at.isContentEditable || TYPING.includes(at.tagName))) return;
+    if (window.stellyPresses(at)) return;
     if (backdrop() || document.querySelector(".guard, .tour")) return;
     const play = document.querySelector(".player .icon-btn.play");
     if (!play || play.disabled) return;
-    // Before the page takes it as "scroll down".
+    // Before the page takes it as "scroll down", and the button clicked
+    // before as a press: held, each repeat too, but playing goes on or stops
+    // once.
     event.preventDefault();
-    play.click();
+    if (!event.repeat) play.click();
   });
 })();

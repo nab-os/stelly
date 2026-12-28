@@ -12,10 +12,10 @@
 //! since gone.
 
 use super::generate::{Generator, Mode};
-use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, put_next, remove_row, replaceable, Spot};
+use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, enqueue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, to_crate, toggle_pin,
+    clear_queue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, to_crate, toggle_pin,
     uncrate, Player,
 };
 use crate::session::{GroupKind, Session};
@@ -251,7 +251,7 @@ fn ShelfTrackItems(index: usize) -> Element {
             class: "menu-item",
             onclick: move |_| {
                 if let Some(track) = library.shelf.peek().visible_tracks(&blocklist).get(index) {
-                    put_next(player, generator, track.clone());
+                    super::place::play_next(player, generator, track.clone());
                 }
                 menu.set(None);
             },
@@ -261,7 +261,7 @@ fn ShelfTrackItems(index: usize) -> Element {
             class: "menu-item",
             onclick: move |_| {
                 if let Some(track) = library.shelf.peek().visible_tracks(&blocklist).get(index) {
-                    enqueue(player, vec![track.clone()]);
+                    super::place::add_to_queue(player, vec![track.clone()]);
                 }
                 menu.set(None);
             },
@@ -968,7 +968,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             class: "menu-item",
             onclick: move |_| {
                 if let Some(track) = space_track(track_id) {
-                    put_next(player, generator, track);
+                    super::place::play_next(player, generator, track);
                 }
                 menu.set(None);
             },
@@ -978,7 +978,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
             class: "menu-item",
             onclick: move |_| {
                 if let Some(track) = space_track(track_id) {
-                    enqueue(player, vec![track]);
+                    super::place::add_to_queue(player, vec![track]);
                 }
                 menu.set(None);
             },

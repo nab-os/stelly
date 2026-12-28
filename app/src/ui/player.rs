@@ -2740,6 +2740,13 @@ pub fn use_session(player: Player) {
                         status.set(Some("the server is older than this app".into()));
                         catch_up(player).await;
                     }
+                    // No outage: this copy sent whole to make up for one
+                    // would be refused too, again and again. Said over the
+                    // bar, as the track coming back takes the status.
+                    Err(err) if crate::backend::is_refused(&err) => {
+                        super::place::say(player, crate::ui::generate::failure(&err));
+                        catch_up(player).await;
+                    }
                     Err(err) => {
                         // What it said may never have got there.
                         mirror().outage = true;
