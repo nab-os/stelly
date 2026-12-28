@@ -10,7 +10,7 @@ use stelly_core::mixing::{level_of_score, Level};
 use super::library::Library;
 use super::mix_preview::{use_previews, Hear, HearLine};
 use super::generate::Generator;
-use super::mix_edit::put_next;
+use super::place::play_next;
 use super::player::Player;
 use super::{Cover, Selection};
 use crate::api::{MixBrief, MixWay, TrackMeta};
@@ -150,7 +150,7 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
                     onclick: move |event: Event<MouseData>| {
                         event.stop_propagation();
                         if let Some(track) = &track {
-                            put_next(player, generator, super::generate::as_remote(track));
+                            play_next(player, generator, super::generate::as_remote(track));
                         }
                     },
                     {icons::queue()}

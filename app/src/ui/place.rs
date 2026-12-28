@@ -8,11 +8,13 @@
 
 use super::dj::local_seconds;
 use super::family::Family;
-use super::player::{go, request, send_output, Player};
+use super::generate::Generator;
+use super::mix_edit::put_next;
+use super::player::{enqueue, go, request, send_output, Player};
 use crate::api::{Room, RoomEdit, RoomNow, Scope};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{InRoom, May};
+use crate::session::{InRoom, May, Session};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::time::Duration;
@@ -57,6 +59,62 @@ pub fn ask(player: Player, track: RemoteTrack) {
             Err(why) => say(player, format!("“{title}” could not be requested: {why}")),
         }
     });
+}
+
+fn queued(session: &Session, track: &RemoteTrack) -> bool {
+    session.queue.iter().any(|queued| queued.identity() == track.identity())
+}
+
+/// *Play next* of one track, saying so when it was in the queue already,
+/// moved up or left where it is: nothing on the page shows it.
+pub fn play_next(player: Player, generator: Generator, track: RemoteTrack) {
+    let session = player.peek_session();
+    if *player.may.peek() == May::Request || !queued(&session, &track) {
+        return put_next(player, generator, track);
+    }
+    let title = track.title.clone();
+    if let Some(why) = session.stays(&track, true) {
+        return say(player, format!("“{title}” {why}"));
+    }
+    // A mix playing takes it in by its own edit, and says how that went.
+    if session.mixed(session.index).is_some() {
+        if session.to_come(track.id) {
+            put_next(player, generator, track);
+        } else {
+            say(player, format!("“{title}” has played already, and the mix playing can't take it in again"));
+        }
+        return;
+    }
+    put_next(player, generator, track);
+    say(player, format!("“{title}” plays next"));
+}
+
+/// *Add to queue*, saying what of `tracks` was in it already.
+pub fn add_to_queue(player: Player, tracks: Vec<RemoteTrack>) {
+    if *player.may.peek() == May::Request {
+        return enqueue(player, tracks);
+    }
+    let session = player.peek_session();
+    let said = match &tracks[..] {
+        [track] => match session.stays(track, false) {
+            Some(why) => Some(format!("“{}” {why}", track.title)),
+            // It has played, or it would stay.
+            None if queued(&session, track) => Some(format!("“{}” plays again at the end", track.title)),
+            None => None,
+        },
+        _ => {
+            let stay = tracks.iter().filter(|track| session.stays(track, false).is_some()).count();
+            match tracks.len() - stay {
+                _ if stay == 0 => None,
+                0 => Some("all of these are in the queue already".into()),
+                added => Some(format!("{added} added, {stay} in the queue already")),
+            }
+        }
+    };
+    enqueue(player, tracks);
+    if let Some(said) = said {
+        say(player, said);
+    }
 }
 
 /// What the menu says of a room.
