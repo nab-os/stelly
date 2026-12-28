@@ -1793,11 +1793,28 @@ impl Session {
     /// else added to the end: words to go after its title. `None` when it
     /// goes there, moved or not queued yet.
     pub fn stays(&self, track: &RemoteTrack, next: bool) -> Option<&'static str> {
-        let row = self.queue.iter().position(|queued| queued.identity() == track.identity())?;
+        let row = self.row_of(track)?;
         if next && row == self.index + 1 {
             return Some("plays next already");
         }
         self.stays_at(row, next)
+    }
+
+    /// How many of `tracks` are queued already and stay where they are when
+    /// added to the end.
+    pub fn staying(&self, tracks: &[RemoteTrack]) -> usize {
+        let rows = self.rows_by_identity();
+        tracks.iter().filter_map(|track| rows.get(&track.identity())).filter(|&&row| self.stays_at(row, false).is_some()).count()
+    }
+
+    /// The row that holds `track`'s recording, under whichever id.
+    pub fn row_of(&self, track: &RemoteTrack) -> Option<usize> {
+        let identity = track.identity();
+        self.queue.iter().position(|queued| queued.identity() == identity)
+    }
+
+    fn rows_by_identity(&self) -> HashMap<TrackIdentity, usize> {
+        self.queue.iter().enumerate().map(|(row, track)| (track.identity(), row)).collect()
     }
 
     /// `stays`, of the track at `row`, but for one next already, which a
@@ -1827,7 +1844,7 @@ impl Session {
     /// taken out of the queue and given as they were, picks and pins knowing
     /// them by those ids.
     fn take_again(&mut self, tracks: Vec<RemoteTrack>, next: bool) -> Vec<RemoteTrack> {
-        let rows: HashMap<TrackIdentity, usize> = self.queue.iter().enumerate().map(|(row, track)| (track.identity(), row)).collect();
+        let rows = self.rows_by_identity();
         let mut seen = HashSet::new();
         let mut taken = HashSet::new();
         let mut going = Vec::new();
@@ -2902,6 +2919,17 @@ mod tests {
         assert_eq!(session.stays(&track(4), false), Some("is in the queue already"));
         apply(&mut session, append(&[1]));
         assert_eq!((ids(&session), session.index), (vec![2, 3, 4, 1], 0));
+    }
+
+    #[test]
+    fn a_list_added_counts_what_was_queued_already() {
+        let mut session = loaded(&[1, 2, 3, 4], 1);
+        assert_eq!(session.staying(&tracks(&[1, 2, 3, 9])), 2, "1 has played, 9 is new");
+        assert_eq!(session.staying(&tracks(&[8, 9])), 0);
+        // One recording on two releases is one track.
+        let release = |id| RemoteTrack { isrc: Some("GBAAA9100123".into()), ..track(id) };
+        apply(&mut session, Op::Append { tracks: vec![release(50)], group: None });
+        assert_eq!((session.staying(&[release(51)]), session.row_of(&release(51))), (1, Some(4)));
     }
 
     #[test]

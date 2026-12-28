@@ -14,7 +14,7 @@ use super::player::{enqueue, go, request, send_output, Player};
 use crate::api::{Room, RoomEdit, RoomNow, Scope};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{InRoom, May, Session};
+use crate::session::{InRoom, May};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::time::Duration;
@@ -61,15 +61,11 @@ pub fn ask(player: Player, track: RemoteTrack) {
     });
 }
 
-fn queued(session: &Session, track: &RemoteTrack) -> bool {
-    session.queue.iter().any(|queued| queued.identity() == track.identity())
-}
-
 /// *Play next* of one track, saying so when it was in the queue already,
 /// moved up or left where it is: nothing on the page shows it.
 pub fn play_next(player: Player, generator: Generator, track: RemoteTrack) {
     let session = player.peek_session();
-    if *player.may.peek() == May::Request || !queued(&session, &track) {
+    if *player.may.peek() == May::Request || session.row_of(&track).is_none() {
         return put_next(player, generator, track);
     }
     let title = track.title.clone();
@@ -99,11 +95,11 @@ pub fn add_to_queue(player: Player, tracks: Vec<RemoteTrack>) {
         [track] => match session.stays(track, false) {
             Some(why) => Some(format!("“{}” {why}", track.title)),
             // It has played, or it would stay.
-            None if queued(&session, track) => Some(format!("“{}” plays again at the end", track.title)),
+            None if session.row_of(track).is_some() => Some(format!("“{}” plays again at the end", track.title)),
             None => None,
         },
         _ => {
-            let stay = tracks.iter().filter(|track| session.stays(track, false).is_some()).count();
+            let stay = session.staying(&tracks);
             match tracks.len() - stay {
                 _ if stay == 0 => None,
                 0 => Some("all of these are in the queue already".into()),
