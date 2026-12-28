@@ -143,7 +143,12 @@ fn Shape() -> Element {
     });
     let live = session.set.as_ref().is_some_and(|set| !set.ended);
     let here = player.output.read().zip(*player.me.read()).is_none_or(|(output, me)| output == me);
-    let trouble = player.trouble.read().as_ref().and_then(|trouble| trouble_words(trouble, here));
+    let cut_off = use_context::<super::Space>().offline.read().is_some();
+    let trouble = match player.trouble.read().as_ref().and_then(|trouble| trouble_words(trouble, here)) {
+        _ if cut_off && !here => Some((false, "The server doesn't answer".to_string(), "This device can't tell if it still plays.")),
+        None if cut_off => Some((false, "The server doesn't answer".to_string(), "The music goes on for as long as this device holds it.")),
+        said => said,
+    };
     let words = kind_words(&what, session.set.as_ref());
     let guest = *player.may.read() == May::Request;
 
