@@ -25,7 +25,7 @@ use crate::session::{mixed_at, GroupKind, Kind, May, Session};
 use dioxus::core::Task;
 use dioxus::prelude::*;
 use std::ops::Range;
-use stelly_core::mixing::{Level, UNKNOWN_LENGTH};
+use stelly_core::mixing::Level;
 
 /// How long the drawer takes to slide shut, `.queue-drawer`'s transition on
 /// a phone.
@@ -324,7 +324,9 @@ fn Under(row: usize, track_id: i64) -> Element {
 #[derive(Clone, Debug, PartialEq)]
 pub struct NightRow {
     pub track: RemoteTrack,
-    /// When it comes in, on the clock, once that is known.
+    /// When it comes in, on the clock, once that is known. Not said of those
+    /// before the one playing: a night skipped through or begun further on
+    /// did not play them when their lengths would say.
     pub at: Option<String>,
     /// The way into it is one to look at. Only said of what is to come.
     pub risky: bool,
@@ -333,15 +335,14 @@ pub struct NightRow {
 }
 
 /// The night's rows, `position` seconds into the one playing, at `now`
-/// seconds since midnight. Those played are placed back by their lengths.
+/// seconds since midnight.
 pub fn night_rows(session: &Session, position: f64, now: Option<f64>) -> Vec<NightRow> {
     let asked = session.set.as_ref().map(|set| set.asked.as_slice()).unwrap_or_default();
-    let lengths: Vec<f64> = (0..session.queue.len()).map(|row| session.length(row).unwrap_or(UNKNOWN_LENGTH)).collect();
-    let mut start = -position - lengths.iter().take(session.index).sum::<f64>();
-    let rows = session.queue.iter().zip(lengths).enumerate();
-    rows.map(|(row, (track, length))| {
-        let at = now.map(|now| super::dj::clock_at((now + start).rem_euclid(86_400.0), 0.0));
-        start += length;
+    let starts = session.row_starts(position);
+    let rows = session.queue.iter().enumerate();
+    rows.map(|(row, track)| {
+        let start = row.checked_sub(session.index).and_then(|ahead| starts.get(ahead));
+        let at = now.zip(start).map(|(now, start)| super::dj::clock_at((now + start).rem_euclid(86_400.0), 0.0));
         let way_in = row.checked_sub(1).filter(|_| row > session.index).and_then(|before| gap_level(session.gap(before)).0);
         NightRow { track: track.clone(), at, risky: way_in == Some(Level::Risky), asked: asked.contains(&track.id) }
     })
@@ -399,8 +400,8 @@ mod tests {
         let session = Session { queue: (1..=4).map(track).collect(), index: 1, set: Some(set), ..Session::default() };
         // Five minutes past midnight, five into the second.
         let rows = night_rows(&session, 300.0, Some(300.0));
-        let at: Vec<_> = rows.iter().map(|row| row.at.clone().unwrap()).collect();
-        assert_eq!(at, ["23:50", "00:00", "00:10", "00:20"]);
+        let at: Vec<_> = rows.iter().map(|row| row.at.as_deref()).collect();
+        assert_eq!(at, [None, Some("00:00"), Some("00:10"), Some("00:20")]);
         assert_eq!(rows.iter().map(|row| row.asked).collect::<Vec<_>>(), [false, false, false, true]);
         assert!(!rows[1].risky, "it is playing");
         assert!(night_rows(&session, 0.0, None).iter().all(|row| row.at.is_none()));

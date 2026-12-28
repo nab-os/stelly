@@ -1056,10 +1056,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                             key: "{key}",
                             class: if now_playing == Some(track.id) { "row playing" } else { "row" },
                             "data-track": "{track.id}",
-                            onclick: {
-                                let group = group.clone();
-                                move |_| play_album(player, library.shelf.peek().visible_tracks(&blocklist), index, group.clone())
-                            },
+                            onclick: move |_| library.play_from(player, &blocklist, index),
                             "data-menu": MenuTarget::ShelfTrack(index).tag(),
                             oncontextmenu: move |event: Event<MouseData>| {
                                 event.prevent_default();

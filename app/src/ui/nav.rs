@@ -248,7 +248,7 @@ pub fn ServerWork() -> Element {
         section { class: "panel setting", role: "status",
             h2 { "The server now" }
             if lines.is_empty() {
-                p { class: "muted", "Nothing to do." }
+                p { class: "muted", "Nothing is running." }
             } else {
                 div { class: "activity-lines", Lines { lines } }
             }

@@ -5,8 +5,8 @@
 
 use super::icons;
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
-use crate::session::{Kind, What};
-use super::player::{play_list, play_track, Player};
+use crate::session::{GroupKind, Kind, What};
+use super::player::{play_album, play_list, play_track, Player};
 use super::prefs::{self, Prefs};
 use super::screens::{AlbumScreen, ArtistScreen, TrackScreen};
 use super::search_history::SearchHistory;
@@ -954,8 +954,17 @@ impl Library {
         });
     }
 
+    /// Play the tracks listed from the one at `index`, as a tap on it does.
+    pub(crate) fn play_from(&self, player: Player, blocklist: &Blocklist, index: usize) {
+        let tracks = self.shelf.peek().visible_tracks(blocklist);
+        match &*self.view.peek() {
+            View::Album(album) => play_album(player, tracks, index, GroupKind::album(album)),
+            _ => play_list(player, tracks, index, self.what()),
+        }
+    }
+
     /// What the tracks listed are, for the player to say what they are from.
-    pub(crate) fn what(&self) -> What {
+    fn what(&self) -> What {
         match &*self.view.peek() {
             View::Favourites { .. } => What::new(Kind::Likes, "Liked tracks"),
             View::Playlist { id, name } => What::new(Kind::Playlist { id: *id }, name.clone()),
@@ -2325,7 +2334,7 @@ fn MixedRows() -> Element {
                     // The highlight follows the track from here, see
                     // `use_playing_highlight`.
                     "data-track": "{track.id}",
-                    onclick: move |_| play_list(player, library.shelf.peek().visible_tracks(&blocklist), index, library.what()),
+                    onclick: move |_| library.play_from(player, &blocklist, index),
                     "data-menu": MenuTarget::ShelfTrack(index).tag(),
                     oncontextmenu: move |event: Event<MouseData>| {
                         event.prevent_default();
@@ -2842,7 +2851,7 @@ fn TrackRows() -> Element {
                         }
                     },
                     "data-track": "{track.id}",
-                    onclick: move |_| play_list(player, library.shelf.peek().visible_tracks(&blocklist), index, library.what()),
+                    onclick: move |_| library.play_from(player, &blocklist, index),
                     "data-menu": MenuTarget::ShelfTrack(index).tag(),
                     oncontextmenu: move |event: Event<MouseData>| {
                         event.prevent_default();

@@ -957,7 +957,7 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
     }
 }
 
-/// "Add to set …" in a track's menu: opens to the sets, and puts the track
+/// "Add to a set…" in a track's menu: opens to the sets, and puts the track
 /// in the one picked as a crate track with no anchor.
 #[component]
 pub fn AddToSet(track_id: i64, #[props(default)] opened: bool) -> Element {
@@ -989,7 +989,7 @@ pub fn AddToSet(track_id: i64, #[props(default)] opened: bool) -> Element {
     };
 
     rsx! {
-        button { class: "menu-item", onclick: move |_| open.toggle(), "Add to set …" }
+        button { class: "menu-item", onclick: move |_| open.toggle(), "Add to a set…" }
         if open() {
             match &*sets.read() {
                 Some(Some(Ok(sets))) => rsx! {

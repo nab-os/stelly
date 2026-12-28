@@ -1080,8 +1080,8 @@ button.adding:disabled {
 .bio p { margin: 0 0 8px; }
 .bio-toggle { align-self: flex-start; margin-top: -8px; }
 
-/* An album's tracklist: play and + on every row. */
-.album-tracks .row { padding: 4px 7px; }
+/* An album's tracklist: as tall with a + on its rows as without. */
+.album-tracks .row { min-height: 38px; box-sizing: border-box; padding: 4px 7px; }
 .album-tracks .title .muted { font-size: 12px; }
 /* Tempo and key, lined up down the list. */
 .mix-brief { font-size: 12px; font-variant-numeric: tabular-nums; min-width: 64px; text-align: right; }

@@ -15,7 +15,7 @@ use super::generate::{Generator, Mode};
 use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, move_by, play_album, play_album_next, play_at, play_list, play_track, to_crate, toggle_pin, uncrate,
+    clear_queue, move_by, play_album, play_album_next, play_at, play_track, to_crate, toggle_pin, uncrate,
     Player,
 };
 use crate::session::{GroupKind, Session};
@@ -214,7 +214,7 @@ fn ShelfTrackItems(index: usize) -> Element {
         if let Some(track) = track {
             TrackItems {
                 track,
-                play: move |_| play_list(player, library.shelf.peek().visible_tracks(&blocklist), index, library.what()),
+                play: move |_| library.play_from(player, &blocklist, index),
             }
         }
     }
