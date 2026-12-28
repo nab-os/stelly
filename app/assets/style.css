@@ -1425,7 +1425,7 @@ button.adding:disabled {
 .queue-title { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.3; }
 .queue-title h2 { font-size: 18px; font-weight: 700; letter-spacing: 0; text-transform: none; }
 .queue-title .muted { font-size: 12px; }
-.queue-head .chip.more { visibility: visible; opacity: 1; color: var(--text); width: 36px; height: 36px; font-size: 16px; }
+.queue-head .chip.more { visibility: inherit; opacity: 1; color: var(--text); width: 36px; height: 36px; font-size: 16px; }
 .queue-does { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 6px; }
 
 /* Something being made: a stretch of the bar that sweeps across while it
