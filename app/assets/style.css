@@ -1283,6 +1283,13 @@ button.adding:disabled {
   z-index: 5;
 }
 
+/* The player open, it has what the bar has, but for the volume, the speaker
+   and the queue, which stay where they are. */
+@media (min-width: 901px) {
+  .app:has(.playing-now) .player > :is(.seek-line, .now, .transport),
+  .playing-head .icon-btn[aria-label="Queue"], .playing-does .output-picker { visibility: hidden; }
+}
+
 /* -------------------------------------------------------------- the player
    What plays, over the page, which stays as it is under it. On a computer it
    ends at the bar, and beside the queue when that is open; on a phone it
