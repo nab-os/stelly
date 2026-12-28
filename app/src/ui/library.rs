@@ -24,6 +24,7 @@ use crate::catalogue::{RemoteAlbum, RemoteArtist, RemoteTrack};
 use std::cell::Cell;
 use std::rc::Rc;
 use std::sync::Arc;
+use unicode_normalization::{char::is_combining_mark, UnicodeNormalization};
 
 /// Which kinds of result a search shows. Every search starts with all of
 /// them; the tracks/albums/artists chips narrow it, and tapping the lit one
@@ -145,6 +146,27 @@ impl Sort {
 /// album, whose name happens to match is not a search for a track.
 pub(crate) fn names_track(terms: &[String], title: &str) -> bool {
     terms.iter().all(|term| title.contains(term))
+}
+
+/// Whether a track a search found is one searched for, and not only one of
+/// the artist or album named, whose tile shows it. Its title has a part in
+/// the search: the words that are not the artist's name, as in "midnight
+/// city m83", or one that is in neither name.
+fn searched_for(terms: &[String], track: &RemoteTrack) -> bool {
+    let (title, artist, album) = (plain(&track.title), plain(&track.artist), plain(&track.album));
+    if names_track(terms, &title) {
+        return true;
+    }
+    let others: Vec<String> = terms.iter().filter(|term| !artist.contains(*term)).cloned().collect();
+    // A word in neither name is the title's, or one the provider matched
+    // more loosely than this can: the track stays either way.
+    others.iter().any(|term| !album.contains(term)) || (!others.is_empty() && names_track(&others, &title))
+}
+
+/// `text` as it is searched: in lower case and without accents, which few
+/// type.
+fn plain(text: &str) -> String {
+    text.nfd().filter(|c| !is_combining_mark(*c)).collect::<String>().to_lowercase()
 }
 
 /// Which screen the main area is showing. Every page is one of these, and
@@ -1408,24 +1430,15 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
             crate::timings::span("search-sent", "search", "catalogue");
             let found = backend().search(&query, SEARCH_LIMIT, only.as_deref()).await?;
             if scope.tracks() {
-                shelf.tracks = found.tracks;
-            }
-            // Only what the artist's or album's name brought in: those are
-            // the artist and album tiles' to show. Qobuz matches more loosely
-            // than a substring test (accents, for one), so a track this test
-            // cannot place at all stays.
-            if scope.tracks() {
-                let terms: Vec<String> =
-                    query.to_lowercase().split_whitespace().map(str::to_string).collect();
-                shelf.tracks.retain(|track| {
-                    let artist = track.artist.to_lowercase();
-                    let title = track.title.to_lowercase();
-                    let album = track.album.to_lowercase();
-                    names_track(&terms, &title)
-                        || !terms.iter().all(|term| {
-                            artist.contains(term) || title.contains(term) || album.contains(term)
-                        })
-                });
+                // Without what only the artist's or album's name brought in:
+                // those are the artist and album tiles' to show. Asked for
+                // tracks alone, with none left, there is no tile, and they
+                // are the answer.
+                let terms: Vec<String> = plain(&query).split_whitespace().map(str::to_string).collect();
+                shelf.tracks = found.tracks.iter().filter(|track| searched_for(&terms, track)).cloned().collect();
+                if shelf.tracks.is_empty() && scope == Scope::Tracks {
+                    shelf.tracks = found.tracks;
+                }
             }
             if scope.albums() {
                 shelf.albums = found.albums;
@@ -3167,6 +3180,31 @@ mod tests {
         assert_eq!(shelf.tracks.len(), 2);
         shelf.stand_in(Scope::Everything);
         assert_eq!(shelf.tracks.len(), 1);
+    }
+
+    #[test]
+    fn a_search_shows_the_track_named_with_its_artist() {
+        let found = |query: &str, title: &str, artist: &str, album: &str| {
+            let terms: Vec<String> = plain(query).split_whitespace().map(str::to_string).collect();
+            searched_for(&terms, &RemoteTrack { title: title.into(), artist: artist.into(), album: album.into(), ..Default::default() })
+        };
+        for query in ["one more time daft punk", "daft punk one more time", "One More Time", "one more time discovery"] {
+            assert!(found(query, "One More Time", "Daft Punk", "Discovery"), "{query}");
+        }
+        // The single, on a record of its own name.
+        assert!(found("midnight city m83", "Midnight City", "M83", "Midnight City"));
+        assert!(found("midnight city m83", "Midnight City (Tribute to M83)", "A Quartet", "Hits"));
+        assert!(found("beyonce halo", "Halo", "Beyoncé", "Halo"));
+        // Only an artist or an album: their tiles show it.
+        assert!(!found("daft punk", "One More Time", "Daft Punk", "Discovery"));
+        assert!(!found("the beatles", "Here Comes the Sun", "The Beatles", "Abbey Road"));
+        assert!(!found("beyonce", "Halo", "Beyoncé", "Halo"));
+        assert!(!found("discovery daft punk", "One More Time", "Daft Punk", "Discovery"));
+        // One word, a title and an artist.
+        assert!(found("justice", "Justice", "Someone", "Else"));
+        assert!(!found("justice", "D.A.N.C.E.", "Justice", "Justice"));
+        // Not placed by its names: the provider knows better.
+        assert!(found("daft punk", "Giorgio by Moroder", "Thomas Bangalter", "Random Access Memories"));
     }
 
     #[test]
