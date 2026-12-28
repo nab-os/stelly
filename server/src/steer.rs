@@ -221,7 +221,7 @@ mod tests {
 
     fn send(playback: &Playback, op: Op) {
         let queue_version = playback.snapshot().queue_version;
-        playback.command(&device(), Command { op, queue_version }).unwrap();
+        playback.command(&device(), Command { op, queue_version, stamp: None }).unwrap();
     }
 
     type Meanwhile = Box<dyn FnOnce() + Send>;

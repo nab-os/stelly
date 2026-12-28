@@ -12,7 +12,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, May, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Steer, Trouble, Update, length_at};
+use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, May, MixRun, MixSegment, Op, Output, Pick, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, length_at};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -265,6 +265,16 @@ struct Mirror {
     /// Commands sent and not yet answered. While there are any, this copy
     /// may be ahead of what the server has pushed.
     pending: usize,
+    /// The number of the last command made here, see `Stamp`.
+    said: u64,
+    /// The `version` of the last session taken from the server.
+    seen: Option<u64>,
+    /// The last command that said where this device is, by its number: a
+    /// report, and what it said after a connection lost, whole or not, see
+    /// `overtaken`.
+    placed: u64,
+    resumed: u64,
+    restored: u64,
     /// The queue as the server last sent it, and its `queue_version`: what an
     /// update that leaves the queue out, or sends a splice of it, is read
     /// against. This copy's own may have moved on since.
@@ -347,6 +357,11 @@ impl Default for Mirror {
             may: May::All,
             shared: false,
             pending: 0,
+            said: 0,
+            seen: None,
+            placed: 0,
+            resumed: 0,
+            restored: 0,
             confirmed: None,
             loaded: None,
             streamed: 0.0,
@@ -388,6 +403,65 @@ impl Mirror {
     /// Whether the sound is another device's, whose volume is the session's.
     fn is_remote(&self) -> bool {
         self.session().output.is_some_and(|output| output != self.me)
+    }
+
+    /// The stamp of `op`, a command made now.
+    fn stamp(&mut self, op: &Op) -> Option<Stamp> {
+        self.said += 1;
+        match op {
+            Op::Report { .. } => self.placed = self.said,
+            Op::Resume { .. } => self.resumed = self.said,
+            Op::Restore { .. } => self.restored = self.said,
+            _ => {}
+        }
+        Some(Stamp { run: *RUN, number: self.said, seen: self.seen })
+    }
+
+    /// Whether a later command says all that `op`, of number `number` and
+    /// still to be sent, does: a pile of them waits after a connection was
+    /// gone, each older than what plays.
+    fn overtaken(&self, number: u64, op: &Op) -> bool {
+        let of_the_place = matches!(
+            op,
+            Op::Report { .. } | Op::Ended { .. } | Op::Step { .. } | Op::Jump { .. } | Op::SkipGroup { .. } | Op::Seek { .. } | Op::Play | Op::Pause | Op::Resume { .. }
+        );
+        number < self.restored || (of_the_place && number < self.resumed) || (matches!(op, Op::Report { .. }) && number < self.placed)
+    }
+
+    /// `op`, which says where this device is, said as it is sent: it may have
+    /// waited, and played on.
+    fn brought_up(&self, mut op: Op) -> Op {
+        let here = self.session();
+        let same = match &op {
+            Op::Report { index, .. } => *index == here.index,
+            Op::Resume { track, .. } => here.current().is_some_and(|current| current.id == *track),
+            _ => false,
+        };
+        if let Op::Report { position, .. } | Op::Resume { position, .. } = &mut op {
+            if same && self.is_output() {
+                *position = self.clocked.position();
+            }
+        }
+        op
+    }
+
+    /// Take `session`, the server's, for this device's own. Where the sound
+    /// is, the device that makes it knows, unless it was sent elsewhere.
+    fn take(&mut self, session: Session) {
+        let here = self.place().filter(|_| self.is_output());
+        let position = self.clocked.position();
+        self.seen = Some(session.version);
+        self.clocked = Clocked::new(session);
+        let Some((was, now)) = here.zip(self.place()).filter(|(was, now)| was.1 == now.1 && self.is_output()) else { return };
+        let here = was.0 == now.0;
+        // Another cue of the place it is at already, its own word gone round.
+        let near = (self.session().position - position).abs() < NEAR;
+        if here || near {
+            self.clocked.session.position = position;
+        }
+        if let Some(loaded) = self.loaded.as_mut().filter(|loaded| near && !here && (loaded.cue, loaded.track) == was) {
+            loaded.cue = now.0;
+        }
     }
 
     /// Whether sound is to come out here.
@@ -490,6 +564,13 @@ struct Queued {
 /// the next track just as the stream gets there, is not worth a skip back.
 const NEAR: f64 = 1.5;
 
+/// This run of the app, see `Stamp`: the standard hasher is keyed from the
+/// system's randomness.
+static RUN: LazyLock<u64> = LazyLock::new(|| {
+    use std::hash::{BuildHasher, Hasher};
+    std::collections::hash_map::RandomState::new().build_hasher().finish()
+});
+
 static MIRROR: LazyLock<Mutex<Mirror>> = LazyLock::new(Default::default);
 
 /// Where commands wait to be sent, one at a time, so they reach the server in
@@ -505,6 +586,7 @@ struct Sending {
     /// The place it was made in, see `Mirror::room` and `Mirror::stay`.
     room: Option<i64>,
     stay: u64,
+    made: Instant,
 }
 
 /// What a refused edit says when the queue it named rows of has changed.
@@ -532,7 +614,8 @@ fn commit(player: Player, op: Op) {
         let _ = mirror.clocked.apply(op.clone(), queue_version, me);
         if mirror.shared {
             mirror.pending += 1;
-            Some(Sending { command: Command { queue_version, op }, reply: None, room: mirror.room, stay: mirror.stay })
+            let stamp = mirror.stamp(&op);
+            Some(Sending { command: Command { queue_version, op, stamp }, reply: None, room: mirror.room, stay: mirror.stay, made: Instant::now() })
         } else {
             None
         }
@@ -564,7 +647,7 @@ fn send(sending: Sending) -> bool {
 /// and nothing changed, when the queue has moved on since, here or on the
 /// server, and that said. Waits for the server's answer.
 async fn commit_undoable_at(player: Player, command: Command, label: String) -> Result<(), String> {
-    let Command { queue_version, op } = command;
+    let Command { queue_version, op, .. } = command;
     let (sending, answer) = {
         let mut mirror = mirror();
         if mirror.joining || !op.within(mirror.may) {
@@ -583,7 +666,8 @@ async fn commit_undoable_at(player: Player, command: Command, label: String) -> 
         if mirror.shared {
             mirror.pending += 1;
             let (reply, answer) = tokio::sync::oneshot::channel();
-            (Some(Sending { command: Command { queue_version, op }, reply: Some(reply), room: mirror.room, stay: mirror.stay }), Some(answer))
+            let stamp = mirror.stamp(&op);
+            (Some(Sending { command: Command { queue_version, op, stamp }, reply: Some(reply), room: mirror.room, stay: mirror.stay, made: Instant::now() }), Some(answer))
         } else {
             (None, None)
         }
@@ -619,7 +703,7 @@ fn commit_undoable(player: Player, op: Op, label: String) {
 /// only not undoable. `None` for any other command or answer.
 fn bare_edit(command: &Command, sent: &anyhow::Result<Sent>) -> Option<Command> {
     match (&command.op, sent) {
-        (Op::Edit { edit, .. }, Ok(Sent::Unknown)) => Some(Command { queue_version: command.queue_version, op: (**edit).clone() }),
+        (Op::Edit { edit, .. }, Ok(Sent::Unknown)) => Some(Command { queue_version: command.queue_version, op: (**edit).clone(), stamp: command.stamp }),
         _ => None,
     }
 }
@@ -647,6 +731,7 @@ fn enter(mirror: &mut Mirror, room: Option<(i64, String)>) {
         mark: left.mark,
         marks: left.marks,
         tickets: left.tickets,
+        said: left.said,
         stay: left.stay + 1,
         room: room.as_ref().map(|(id, _)| *id),
         joining: room.is_some(),
@@ -723,6 +808,10 @@ fn receive(player: Player, update: Update) {
             }
         }
 
+        // Fetched before one that was taken since, of the same server.
+        if session.reached_by(mirror.me, *RUN).is_some() && mirror.seen.is_some_and(|seen| session.version < seen) {
+            return;
+        }
         // Back after the connection was gone: this device is what is heard,
         // and says where it is rather than going where the server was.
         // Not when it is another place now: made a room's speaker, or no
@@ -734,7 +823,12 @@ fn receive(player: Player, update: Update) {
         if let Some(resume) = resumed {
             let volume = mirror.session().volume.filter(|_| session.volume.is_none());
             mirror.shared = true;
+            let was = mirror.place();
+            let cue = session.cue;
             mirror.clocked = Clocked::new(session);
+            if let Some(loaded) = mirror.loaded.as_mut().filter(|loaded| Some((loaded.cue, loaded.track)) == was) {
+                loaded.cue = cue;
+            }
             drop(mirror);
             // Made here before anything is shown, so the element is never
             // sent where the server had it.
@@ -748,9 +842,14 @@ fn receive(player: Player, update: Update) {
             return;
         }
 
-        // With commands still in flight this copy is ahead, and an older
-        // push would only undo them for a moment.
-        if mirror.pending > 0 && session.version < mirror.session().version {
+        // With commands still in flight this copy is ahead, and a push from
+        // before them would only undo them for a moment, or for good what
+        // this device did with the connection gone.
+        let behind = match session.reached_by(mirror.me, *RUN) {
+            Some(number) => number < mirror.said,
+            None => session.version < mirror.session().version,
+        };
+        if mirror.pending > 0 && behind {
             return;
         }
         let first = !mirror.shared;
@@ -758,7 +857,7 @@ fn receive(player: Player, update: Update) {
         if mirror.room.is_none() && session.room.is_none() && (first || moved(mirror.session(), &session)) {
             crate::cache::write_soon(SESSION_CACHE, CachedSession::of(&session));
         }
-        mirror.clocked = Clocked::new(session);
+        mirror.take(session);
     }
     show(player);
     if resync {
@@ -2865,11 +2964,25 @@ fn is_asked(op: &Op) -> bool {
     !matches!(op, Op::Report { .. } | Op::Ended { .. } | Op::Resume { .. } | Op::Restore { .. } | Op::Volume { .. } | Op::PlanUntil { .. })
 }
 
+/// A command that took this long says a place that was.
+const LATE: Duration = Duration::from_secs(2);
+
 /// Send the server what is done here, one command at a time in order, and
 /// see to what comes of each.
 async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedReceiver<Sending>) {
     let mut status = player.status;
-    while let Some(Sending { command, reply, room, stay }) = commands.recv().await {
+    while let Some(Sending { mut command, reply, room, stay, made }) = commands.recv().await {
+        {
+            let mut mirror = mirror();
+            if mirror.stay == stay && command.stamp.is_some_and(|stamp| mirror.overtaken(stamp.number, &command.op)) {
+                mirror.pending = mirror.pending.saturating_sub(1);
+                if let Some(reply) = reply {
+                    let _ = reply.send(Ok(()));
+                }
+                continue;
+            }
+            command.op = mirror.brought_up(command.op);
+        }
         let mut sent = backend().session_command(room, &command).await;
         if let Some(bare) = bare_edit(&command, &sent) {
             mirror().edit_refused = true;
@@ -2899,7 +3012,14 @@ async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedRecei
             Err(err) => Err(crate::ui::generate::failure(err)),
         };
         match sent {
-            Ok(Sent::Applied) => super::place::unsay(crate::ui::generate::UNREACHED),
+            Ok(Sent::Applied) => {
+                super::place::unsay(crate::ui::generate::UNREACHED);
+                // It took a while, by which the server's clock is now behind.
+                let caught_up = mirror().pending == 0;
+                if caught_up && made.elapsed() > LATE && !matches!(command.op, Op::Report { .. }) {
+                    report_position(player);
+                }
+            }
             Ok(Sent::Stale) => catch_up(player).await,
             Ok(Sent::Unknown) if volume => catch_up(player).await,
             Ok(Sent::Unknown) => {
@@ -2920,7 +3040,9 @@ async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedRecei
                 if reply.is_none() && is_asked(&command.op) {
                     super::place::say(player, crate::ui::generate::failure(&err));
                 }
-                catch_up(player).await;
+                // Not waited for: it may take as long to fail, and what comes
+                // next is what puts the server right.
+                spawn_forever(catch_up(player));
             }
         }
         if let Some(reply) = reply {
@@ -3415,13 +3537,13 @@ mod tests {
     #[test]
     fn an_edit_an_older_server_cannot_read_goes_again_bare() {
         let undo = crate::session::Undo { label: "drop 3".into(), ops: vec![], expect: vec![] };
-        let edit = Command { queue_version: 4, op: Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo } };
+        let edit = Command { queue_version: 4, op: Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo }, stamp: None };
         let bare = bare_edit(&edit, &Ok(Sent::Unknown)).expect("sent again");
         assert_eq!((bare.queue_version, bare.op), (4, Op::Remove { at: 3 }));
         // Read, or refused for another reason: nothing to send again.
         assert!(bare_edit(&edit, &Ok(Sent::Applied)).is_none());
         assert!(bare_edit(&edit, &Ok(Sent::Stale)).is_none());
-        assert!(bare_edit(&Command { queue_version: 4, op: Op::Volume { level: 0.5 } }, &Ok(Sent::Unknown)).is_none());
+        assert!(bare_edit(&Command { queue_version: 4, op: Op::Volume { level: 0.5 }, stamp: None }, &Ok(Sent::Unknown)).is_none());
     }
 
     #[test]

@@ -213,7 +213,7 @@ pub fn lit(auto: bool, steer: Option<Steer>) -> Vec<(&'static str, Op)> {
 /// changed since, by Auto, Steer or another device, refuses it as stale.
 pub fn request_command(scored: &Session, position: f64, track: RemoteTrack, fits: &[(usize, f64)]) -> (Command, bool) {
     let (at, mixes) = request_spot(scored, position, fits);
-    (Command { queue_version: scored.queue_version, op: Op::Place { track, at, replace: false } }, mixes)
+    (Command { queue_version: scored.queue_version, op: Op::Place { track, at, replace: false }, stamp: None }, mixes)
 }
 
 /// Where a request went, put in at row `at` of `session` as it was just

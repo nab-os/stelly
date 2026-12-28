@@ -665,3 +665,162 @@ fn a_server_out_of_reach_is_said_only_to_who_asked_something_of_it() {
     *OUTBOX.lock().unwrap() = None;
     assert_eq!(said(&scene), (None, None));
 }
+
+type Sent = tokio::sync::mpsc::UnboundedReceiver<Sending>;
+
+impl Scene {
+    /// Joined to a server that has all that was done so far, whose session
+    /// it is given back, with what is sent on to it from here.
+    fn joins(&self) -> (Session, Sent) {
+        let (outbox, sent) = tokio::sync::mpsc::unbounded_channel();
+        *OUTBOX.lock().unwrap() = Some(outbox);
+        let mut mirror = mirror();
+        mirror.shared = true;
+        mirror.pending = 0;
+        let session = Session { version: 50, position: mirror.clocked.position(), reached: self.reached(mirror.said), ..mirror.session().clone() };
+        drop(mirror);
+        self.pushes(&session);
+        (session, sent)
+    }
+
+    fn reached(&self, number: u64) -> Vec<crate::session::Reached> {
+        vec![crate::session::Reached { device: ME, run: *RUN, number }]
+    }
+
+    fn pushes(&self, session: &Session) {
+        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, session: session.clone() };
+        self.with(|player| receive(player, update));
+    }
+
+    /// How often the element was sent somewhere, or given something.
+    fn moved(&self) -> usize {
+        self.told.0.borrow().iter().filter(|js| js.contains("stellySeekTo(") || js.contains("stellyPlayUrl(")).count()
+    }
+
+    /// Playing track 1 of 1 to 4, the connection dies, and 2 plays on its own
+    /// by the time it is back: what the server had, and what was sent.
+    fn cut_off_over_a_change(&mut self) -> (Session, Sent) {
+        self.serves(&[]);
+        self.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+        assert!(self.given_after(0, "/audio/1", 3 * SECOND));
+        self.sounds(150.0);
+        let (server, sent) = self.joins();
+        let told = self.urls().len();
+        self.moves(199.0);
+        self.with(report_position);
+        let ticket = self.ticket();
+        self.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+        assert!(self.given_after(told, "/audio/2", 3 * SECOND));
+        self.sounds(80.0);
+        self.with(report_position);
+        mirror().outage = true;
+        (server, sent)
+    }
+}
+
+fn ops(sent: &mut Sent) -> Vec<Op> {
+    std::iter::from_fn(|| sent.try_recv().ok()).map(|sending| sending.command.op).collect()
+}
+
+#[test]
+fn what_a_server_back_from_a_freeze_says_of_before_moves_nothing() {
+    let mut scene = Scene::new();
+    let (server, mut sent) = scene.cut_off_over_a_change();
+    let said = mirror().said;
+    let moved = scene.moved();
+    // As it was, its clock having run on, then with what was sent meanwhile
+    // carried out late, one by one.
+    let ran = Session { position: 200.0, ..server.clone() };
+    let reported = Session { version: 51, position: 199.0, reached: scene.reached(said - 2), ..server.clone() };
+    let ended = Session { version: 52, index: 1, cue: server.cue + 1, position: 0.0, reached: scene.reached(said - 1), ..server.clone() };
+    let again = Session { version: 53, position: 30.0, reached: scene.reached(said), ..ended.clone() };
+    for session in [ran, reported, ended, again.clone()] {
+        scene.pushes(&session);
+        scene.waits(Duration::from_millis(100));
+        assert_eq!((scene.row(), scene.moved()), (1, moved), "by version {}", session.version);
+        assert!(scene.position() >= 80.0, "at {}", scene.position());
+    }
+    // The server is told, and says so: nothing moves for that either.
+    let ops = ops(&mut sent);
+    assert!(matches!(ops.last(), Some(Op::Resume { track: 2, position, playing: true, .. }) if *position >= 80.0), "{ops:?}");
+    mirror().pending = 0;
+    let reached = scene.reached(said + 1);
+    assert_eq!(mirror().said, said + 1);
+    scene.pushes(&Session { version: 54, position: 79.0, cue: again.cue + 1, reached, ..again });
+    assert_eq!((scene.row(), scene.moved()), (1, moved));
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn paused_here_while_cut_off_it_stays_so() {
+    let mut scene = Scene::new();
+    let (server, mut sent) = scene.cut_off_over_a_change();
+    scene.does(Op::Pause);
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "playing", "playing": false, "position": 81.0, "ticket": ticket }));
+    let moved = scene.moved();
+    scene.pushes(&server);
+    assert_eq!((scene.row(), mirror().session().playing, scene.moved()), (1, false, moved));
+    assert!(matches!(ops(&mut sent).last(), Some(Op::Resume { track: 2, playing: false, .. })));
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn what_plays_is_put_back_when_the_queue_lost_it_meanwhile() {
+    let mut scene = Scene::new();
+    let (mut server, mut sent) = scene.cut_off_over_a_change();
+    let moved = scene.moved();
+    // Auto swapped it for another, as nothing said it was playing.
+    server.queue[1] = track(9);
+    (server.queue_version, server.version) = (server.queue_version + 1, 51);
+    scene.pushes(&server);
+    let playing = mirror().session().current().map(|track| track.id);
+    assert_eq!((playing, scene.moved()), (Some(2), moved));
+    assert!(matches!(ops(&mut sent).last(), Some(Op::Resume { track: 2, row: Some(_), .. })));
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn what_another_device_asked_is_done_once_the_server_has_put_it_right() {
+    let mut scene = Scene::new();
+    let (server, _sent) = scene.cut_off_over_a_change();
+    let told = scene.urls().len();
+    // Next, pressed elsewhere while the server still had track 1.
+    let next = Session { version: 51, index: 1, cue: server.cue + 1, position: 0.0, ..server.clone() };
+    scene.pushes(&next);
+    assert_eq!((scene.row(), scene.urls().len()), (1, told));
+    mirror().pending = 0;
+    let done = Session { version: 53, index: 2, cue: server.cue + 2, position: 0.0, reached: scene.reached(mirror().said), ..server };
+    scene.pushes(&done);
+    assert!(scene.given_after(told, "/audio/3", 3 * SECOND));
+    // And the same song sought elsewhere is.
+    scene.sounds(10.0);
+    let moved = scene.moved();
+    scene.pushes(&Session { version: 54, cue: done.cue + 1, position: 120.0, ..done });
+    assert_eq!((scene.moved(), scene.position().round()), (moved + 1, 120.0));
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn a_place_told_late_is_the_place_it_is_sent_at() {
+    let mut scene = Scene::new();
+    let (_, mut sent) = scene.cut_off_over_a_change();
+    let base = scene.base.clone();
+    let posted: Arc<Mutex<usize>> = Arc::default();
+    let count = posted.clone();
+    scene.answers(move |path| {
+        *count.lock().unwrap() += usize::from(path == "/api/session");
+        Scene::given(&base, path, &[])
+    });
+    // Three wait: a place, an end, and the place since, then what puts it
+    // all right.
+    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None }));
+    let (outbox, commands) = tokio::sync::mpsc::unbounded_channel();
+    while let Ok(sending) = sent.try_recv() {
+        let _ = outbox.send(sending);
+    }
+    scene.with(|player| spawn_forever(send_on(player, commands)));
+    scene.waits(SECOND);
+    assert_eq!((*posted.lock().unwrap(), mirror().pending), (1, 0), "only the last is worth sending");
+    *OUTBOX.lock().unwrap() = None;
+}

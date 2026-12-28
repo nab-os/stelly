@@ -430,6 +430,8 @@ impl Playback {
             cue: here.cue + 1,
             devices: here.devices.clone(),
             volume: here.volume.filter(|_| output == here.output),
+            reached: here.reached.clone(),
+            unheard: Vec::new(),
             playing: music.playing && output.is_some(),
             output,
             undo: Vec::new(),
@@ -751,6 +753,12 @@ impl Playback {
             }
         }
 
+        // Given up on by its device, which has done more since.
+        if command.stamp.is_some_and(|stamp| !inner.clocked.session.reaches(device.id, &stamp)) {
+            return Ok(());
+        }
+        inner.clocked.session.hears(device.id, &command.op, command.stamp.and_then(|stamp| stamp.seen));
+
         let who = Some((device.user_id, device.user.as_str()));
         self.apply(&mut inner, command.op, command.queue_version, device.id, who)?;
         self.publish(&mut inner);
@@ -867,7 +875,7 @@ mod tests {
 
     fn command(playback: &Playback, op: Op) {
         let queue_version = playback.snapshot().queue_version;
-        playback.command(&device(1), Command { queue_version, op }).unwrap();
+        playback.command(&device(1), Command { queue_version, op, stamp: None }).unwrap();
     }
 
     /// What a stream sends next, read the way the app reads it.
@@ -896,7 +904,7 @@ mod tests {
 
     fn send(playback: &Playback, device: &Device, op: Op) -> Result<(), Refused> {
         let queue_version = playback.snapshot().queue_version;
-        playback.command(device, Command { queue_version, op })
+        playback.command(device, Command { queue_version, op, stamp: None })
     }
 
     fn set() -> Op {
@@ -1023,7 +1031,7 @@ mod tests {
         let remove = |at| Op::Remove { at };
         let version = playback.snapshot().queue_version;
         let undo = stelly_core::mix_edit::undo_of(&playback.snapshot(), &remove(4), "drop 4".into()).unwrap();
-        playback.command(&device(1), Command { queue_version: version, op: Op::Edit { edit: Box::new(remove(4)), undo } }).unwrap();
+        playback.command(&device(1), Command { queue_version: version, op: Op::Edit { edit: Box::new(remove(4)), undo }, stamp: None }).unwrap();
         let version = playback.snapshot().queue_version;
         assert!(playback.edit(remove(2), "Auto replaced 2".into(), version));
         assert_eq!(playback.snapshot().undo_top.as_deref(), Some("Auto replaced 2"));
@@ -1168,5 +1176,77 @@ mod tests {
         let update = next(&mut receiver, &mut sent, true);
         assert!(update.splice.is_none() && !update.same_queue);
         assert_eq!(update.session.queue, tracks(0..3));
+    }
+
+    /// A command of `from`'s run, its `number`th, made knowing version `seen`.
+    fn stamped(playback: &Playback, from: i64, number: u64, seen: u64, op: Op) {
+        let queue_version = playback.snapshot().queue_version;
+        let stamp = Some(stelly_core::session::Stamp { run: 1, number, seen: Some(seen) });
+        playback.command(&device(from), Command { queue_version, op, stamp }).unwrap();
+    }
+
+    fn back(track: i64, position: f64) -> Op {
+        Op::Resume { track, index: track as usize, position, playing: true, row: Some(Box::new(tracks(track..track + 1).remove(0))) }
+    }
+
+    #[test]
+    fn a_command_carried_out_late_is_left_out_once_a_later_one_was() {
+        let playback = Playback::new();
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let seen = playback.snapshot().version;
+        stamped(&playback, 1, 6, seen, back(2, 40.0));
+        for (number, op) in [(3, Op::Ended { index: 2 }), (4, Op::Step { delta: 1 }), (5, Op::Report { index: 2, playing: true, position: 3.0, trouble: None }), (6, Op::Step { delta: 1 })] {
+            stamped(&playback, 1, number, seen, op);
+        }
+        let session = playback.snapshot();
+        assert_eq!((session.index, session.position.round()), (2, 40.0));
+        let reached = |device| session.reached.iter().find(|reached| reached.device == device).map(|reached| reached.number);
+        assert_eq!((reached(1), reached(2)), (Some(6), None));
+        // Another run of the app counts afresh.
+        let stamp = Some(stelly_core::session::Stamp { run: 2, number: 1, seen: None });
+        playback.command(&device(1), Command { queue_version: 0, op: Op::Pause, stamp }).unwrap();
+        assert!(!playback.snapshot().playing);
+    }
+
+    #[test]
+    fn what_others_asked_while_the_output_was_cut_off_is_done_from_where_it_is() {
+        let asks = |ops: Vec<Op>| {
+            let playback = Playback::new();
+            stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+            let seen = playback.snapshot().version;
+            stamped(&playback, 1, 2, seen, Op::Report { index: 0, playing: true, position: 9.0, trouble: None });
+            for (n, op) in ops.into_iter().enumerate() {
+                stamped(&playback, 2, n as u64 + 1, 0, op);
+            }
+            stamped(&playback, 1, 9, seen, back(2, 40.0));
+            // Said again, as its answer may be lost: the same.
+            stamped(&playback, 1, 10, seen, back(2, 40.0));
+            let session = playback.snapshot();
+            (session.current().unwrap().id, session.position.round(), session.playing)
+        };
+        assert_eq!(asks(vec![]), (2, 40.0, true));
+        assert_eq!(asks(vec![Op::Step { delta: 1 }]), (3, 0.0, true));
+        assert_eq!(asks(vec![Op::Pause]), (2, 40.0, false));
+        assert_eq!(asks(vec![Op::Pause, Op::Play]), (2, 40.0, true));
+        assert_eq!(asks(vec![Op::Jump { index: 4 }]), (4, 0.0, true));
+        assert_eq!(asks(vec![Op::Jump { index: 2 }]), (2, 40.0, true), "there already");
+        assert_eq!(asks(vec![Op::Seek { position: 100.0 }]), (2, 40.0, true), "of a song that is over");
+        assert_eq!(asks(vec![Op::Remove { at: 2 }]), (2, 40.0, true), "it plays, whatever the queue became");
+        assert_eq!(asks(vec![Op::PlayNext { tracks: tracks(8..9), group: None }]), (2, 40.0, true));
+        assert_eq!(asks(vec![Op::Load { tracks: tracks(2..4), index: 1, group: None }]), (3, 0.0, true), "another queue is what they want");
+        assert_eq!(asks(vec![Op::Output { device_id: None }]), (2, 40.0, false));
+    }
+
+    #[test]
+    fn a_report_from_before_a_pause_does_not_undo_it() {
+        let playback = Playback::new();
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        let seen = playback.snapshot().version;
+        stamped(&playback, 2, 1, seen, Op::Pause);
+        let report = |playing| Op::Report { index: 0, playing, position: 9.0, trouble: None };
+        stamped(&playback, 1, 2, seen, report(true));
+        assert!(!playback.snapshot().playing);
+        stamped(&playback, 1, 3, playback.snapshot().version, report(true));
+        assert!(playback.snapshot().playing, "and one from after it says what is");
     }
 }

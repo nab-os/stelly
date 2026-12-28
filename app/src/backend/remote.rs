@@ -1355,7 +1355,11 @@ async fn read_session(
     sender: &tokio::sync::mpsc::UnboundedSender<SessionFeed>,
 ) -> Followed {
     let started = crate::timings::clock();
-    let sent = http.get(url).bearer_auth(token).send().await;
+    // It answers at once, and one that does not is not waited for once the
+    // way there is open again.
+    let Ok(sent) = tokio::time::timeout(SILENCE, http.get(url).bearer_auth(token).send()).await else {
+        return Followed::Dropped { heard: false };
+    };
     let status = sent.as_ref().ok().map(|response| response.status().as_u16());
     crate::timings::http("GET", "/api/session/events", status, started, 0);
     let response = match sent {
@@ -1618,7 +1622,7 @@ mod tests {
                 let _ = socket.read(&mut [0u8; 1024]).await;
                 let _ = socket.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 2\r\n\r\nno").as_bytes()).await;
             });
-            let sent = Remote::new(&base, "token").session_command(None, &Command { queue_version: 0, op: crate::session::Op::Play }).await;
+            let sent = Remote::new(&base, "token").session_command(None, &Command { queue_version: 0, op: crate::session::Op::Play, stamp: None }).await;
             let Err(err) = sent else { panic!("{answer} was taken") };
             assert_eq!(is_refused(&err), refused, "{answer}: {err:#}");
         }
