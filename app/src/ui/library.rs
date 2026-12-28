@@ -1440,8 +1440,10 @@ fn page_name(view: &View) -> Option<String> {
 }
 
 /// How many tracks of a list are played as a whole, past what a page of it
-/// shows, see `LIST_CAP`.
-const WHOLE_CAP: usize = 10_000;
+/// shows, see `LIST_CAP`. A server up to 2.20.0 takes 2 MB of session at
+/// once, about 4,000 tracks with their credits, and what is queued after
+/// them has to go in too.
+const WHOLE_CAP: usize = 3_500;
 
 /// How far back new releases reach.
 const RELEASES_DAYS: u32 = 90;
