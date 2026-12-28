@@ -13,7 +13,7 @@ use super::player::{clock, step, toggle, OutputPicker, Player, SeekLine, Times};
 use super::queue::use_clock;
 use super::screens::toggle_like;
 use super::station::Tuner;
-use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, Selection};
+use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, MapView, Selection};
 use crate::api::Recipe;
 use crate::session::{length_at, GroupKind, Kind, May, Playing, What};
 use dioxus::prelude::*;
@@ -65,17 +65,22 @@ pub fn FromLine(artist: String) -> Element {
     }
 }
 
-/// Escape shuts what is on top: the queue where it is a drawer over the
-/// player, else the player, then the queue.
+/// Escape shuts one thing, the topmost of those over the page: the question
+/// before a set is ended, the queue where it is a drawer over the player, the
+/// player, the queue beside it, and the map under them all. Menus shut
+/// themselves, see keys.js.
 fn use_escape(player: Player) {
     let (mut queue_open, mut full_open) = (player.queue_open, player.full_open);
+    let mut map_open = use_context::<MapView>().map_open;
     use_future(move || async move {
         let mut handle = document::eval(
             r#"document.addEventListener('keydown', (event) => {
                 if (event.key !== 'Escape' || event.defaultPrevented) return;
                 const at = event.target;
                 if (at && (at.isContentEditable || ['TEXTAREA', 'SELECT'].includes(at.tagName) || (at.tagName === 'INPUT' && at.type !== 'range'))) return;
-                if (document.querySelector('.context-menu')) return;
+                const asks = document.querySelector('.guard');
+                if (asks) return asks.click();
+                if (document.querySelector('.context-menu, .tour, .mix-drag-ghost')) return;
                 dioxus.send(window.matchMedia('(max-width: 900px)').matches);
             });"#,
         );
@@ -84,6 +89,8 @@ fn use_escape(player: Player) {
                 full_open.set(false);
             } else if *queue_open.peek() {
                 queue_open.set(false);
+            } else if *map_open.peek() {
+                map_open.set(false);
             }
         }
     });
@@ -95,14 +102,25 @@ pub fn PlayingNow() -> Element {
     let mut open = player.full_open;
     let library = use_context::<Library>();
     use_escape(player);
-    // Gone to a page from it: the page is what is wanted.
-    let view = use_memo(move || library.view.read().clone());
+    let map_open = use_context::<MapView>().map_open;
+    // Gone to a page or the map from it: that is what is wanted, the page
+    // already behind it too, which is written again when it is gone to.
     use_effect(move || {
-        view.read();
+        library.view.read();
         open.set(false);
     });
-    // Emptied, there is nothing to show.
+    use_effect(move || {
+        if map_open() {
+            open.set(false);
+        }
+    });
+    // Emptied, it has nothing to show, nor when something else is put on.
     let playing = use_memo(move || !player.queue.read().is_empty());
+    use_effect(move || {
+        if !playing() {
+            open.set(false);
+        }
+    });
     if !open() || !playing() {
         return rsx! {};
     }

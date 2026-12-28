@@ -689,10 +689,6 @@ fn Shell() -> Element {
         let mut handle = document::eval(include_str!("../assets/long-press.js"));
 
         while let Ok(message) = handle.recv::<serde_json::Value>().await {
-            if message.get("closeMap").is_some() {
-                map_open.set(false);
-                continue;
-            }
             let Some(tag) = message.get("target").and_then(|v| v.as_str()) else {
                 continue;
             };
