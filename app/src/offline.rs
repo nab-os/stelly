@@ -249,17 +249,13 @@ pub fn ahead_bytes() -> u64 {
     ahead().values().map(|(bytes, _)| bytes).sum()
 }
 
-/// Hold `what`, a render with what the server says of it, done, or a track.
-pub async fn hold(what: &What, render: Option<MixRender>) -> Result<()> {
+/// Hold `what`, from `url`: a render, with what the server says of it, done,
+/// or a track.
+pub async fn hold(what: &What, url: &str, render: Option<MixRender>) -> Result<()> {
     let folder = folder();
     std::fs::create_dir_all(&folder).with_context(|| format!("making {}", folder.display()))?;
-    let url = match (&render, what) {
-        (Some(render), _) => format!("{}{}", backend().base(), render.stream),
-        (None, What::Track(id)) => backend().file_url(*id, crate::catalogue::Quality::default()).await?,
-        (None, What::Mix(key)) => bail!("the render {key} is not known"),
-    };
     let name = ahead_file(what);
-    let bytes = fetch(&url, &folder.join(&name), render.is_some(), |_| {}).await?;
+    let bytes = fetch(url, &folder.join(&name), render.is_some(), |_| {}).await?;
     ahead().insert(name, (bytes, render));
     Ok(())
 }

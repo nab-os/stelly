@@ -1001,13 +1001,16 @@ async fn set_up_next(player: Player, queued: Queued, track: RemoteTrack) {
         None => return,
     };
     let Ok(url) = url else { return };
-    if mirror().queued.as_ref().is_none_or(|now| now.mark != queued.mark) {
-        return;
-    }
+    let (starts, until) = {
+        let mirror = mirror();
+        if mirror.queued.as_ref().is_none_or(|now| now.mark != queued.mark) {
+            return;
+        }
+        if queued.held.is_none() { played_part(&mirror, track.id) } else { (queued.start, 0.0) }
+    };
     document::eval(&format!(
-        "window.stellyQueueNext && window.stellyQueueNext({}, {}, {});",
+        "window.stellyQueueNext && window.stellyQueueNext({}, {starts}, {}, {until});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
-        queued.start,
         queued.mark,
     ));
 }
@@ -1029,6 +1032,15 @@ fn stream_place(session: &Session, anchor: i64, position: f64) -> Option<f64> {
 /// The track that plays when the current one ends, `Op::Ended`'s pick.
 fn upcoming(session: &Session) -> Option<&RemoteTrack> {
     session.queue.get(session.index + 1)
+}
+
+/// Where a track played on its own starts and ends, 0 for its own start and
+/// end: while a set or a mixed queue plays, with its music, the tracks either
+/// side being cut into each other. An album plays as it is.
+fn played_part(mirror: &Mirror, track: i64) -> (f64, f64) {
+    let session = mirror.session();
+    let cut = session.mixed || session.set.as_ref().is_some_and(|set| !set.ended);
+    signed().heard.get(&track).copied().filter(|_| cut).unwrap_or_default()
 }
 
 /// Hand the audio element a track, starting from wherever the session is by
@@ -1067,6 +1079,7 @@ async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64
         }
         (mirror.clocked.position(), mirror.session().playing)
     };
+    let (starts, until) = played_part(&mirror(), track.id);
     if !autoplay {
         // Cued paused, as at startup: the next press of play is its own span.
         crate::timings::end("play-cued", "play", "");
@@ -1076,7 +1089,7 @@ async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64
     // The signed URL is short-lived and this is the app's own webview, so
     // there is nothing to proxy it away from.
     document::eval(&format!(
-        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {ticket});",
+        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {ticket}, undefined, {starts}, {until});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
     ));
     describe_now(track);
@@ -1572,6 +1585,9 @@ struct Signed {
     /// What the output signed as the next track. Let go of once the queue
     /// says something else comes next.
     ahead: Option<(i64, Quality)>,
+    /// From where to where a track is played between two cuts, those that
+    /// have silences to leave out, as the server said with their URLs.
+    heard: HashMap<i64, (f64, f64)>,
 }
 
 const SIGNED_FOR: Duration = Duration::from_secs(40 * 60);
@@ -1588,8 +1604,9 @@ impl Signed {
         self.urls.get(&key).map(|(url, _)| url.clone())
     }
 
-    fn keep(&mut self, key: (i64, Quality), url: String) {
+    fn keep(&mut self, key: (i64, Quality), (url, heard): (String, Option<(f64, f64)>)) {
         self.urls.retain(|_, (_, at)| at.elapsed() < SIGNED_FOR);
+        self.heard.extend(heard.map(|heard| (key.0, heard)));
         self.urls.insert(key, (url, Instant::now()));
     }
 
@@ -1657,8 +1674,9 @@ async fn stream_url(track_id: i64, quality: Quality) -> anyhow::Result<String> {
         // Already on its way: a second request would only arrive later.
         done.await;
     }
-    let url = backend().file_url(track_id, quality).await?;
-    signed().keep(key, url.clone());
+    let file = backend().file(track_id, quality).await?;
+    let url = file.0.clone();
+    signed().keep(key, file);
     Ok(url)
 }
 
@@ -1694,12 +1712,12 @@ fn presign_next(player: Player, current: &RemoteTrack, next: Option<&RemoteTrack
 /// Ask for `key`'s URL in the background, already marked as signing.
 fn sign(key: (i64, Quality)) {
     spawn_forever(async move {
-        let url = backend().file_url(key.0, key.1).await;
+        let file = backend().file(key.0, key.1).await;
         {
             let mut signed = signed();
             signed.signing.remove(&key);
-            if let Ok(url) = url {
-                signed.keep(key, url);
+            if let Ok(file) = file {
+                signed.keep(key, file);
             }
         }
         SIGNED_NOW.notify_waiters();
@@ -3190,7 +3208,7 @@ mod tests {
     #[test]
     fn a_track_already_signed_is_not_signed_again() {
         let mut signed = Signed::default();
-        signed.keep((2, LOSSLESS), "two".into());
+        signed.keep((2, LOSSLESS), ("two".into(), None));
         assert!(!signed.ahead(Some((2, LOSSLESS)), Some((1, LOSSLESS))));
         assert_eq!(signed.fresh((2, LOSSLESS)).as_deref(), Some("two"));
     }
@@ -3199,7 +3217,7 @@ mod tests {
     fn a_queue_change_drops_the_old_next() {
         let mut signed = Signed::default();
         signed.ahead(Some((2, LOSSLESS)), Some((1, LOSSLESS)));
-        signed.keep((2, LOSSLESS), "two".into());
+        signed.keep((2, LOSSLESS), ("two".into(), None));
         assert!(signed.ahead(Some((3, LOSSLESS)), Some((1, LOSSLESS))));
         assert_eq!(signed.fresh((2, LOSSLESS)), None);
     }
@@ -3208,7 +3226,7 @@ mod tests {
     fn the_next_track_once_playing_keeps_its_url() {
         let mut signed = Signed::default();
         signed.ahead(Some((2, LOSSLESS)), Some((1, LOSSLESS)));
-        signed.keep((2, LOSSLESS), "two".into());
+        signed.keep((2, LOSSLESS), ("two".into(), None));
         // Track 2 ended up playing, track 3 is next.
         signed.ahead(Some((3, LOSSLESS)), Some((2, LOSSLESS)));
         assert_eq!(signed.fresh((2, LOSSLESS)).as_deref(), Some("two"));
@@ -3218,7 +3236,7 @@ mod tests {
     fn the_end_of_the_queue_has_nothing_to_sign() {
         let mut signed = Signed::default();
         signed.ahead(Some((2, LOSSLESS)), Some((1, LOSSLESS)));
-        signed.keep((2, LOSSLESS), "two".into());
+        signed.keep((2, LOSSLESS), ("two".into(), None));
         assert!(!signed.ahead(None, Some((1, LOSSLESS))));
         assert_eq!(signed.ahead, None);
         assert_eq!(signed.fresh((2, LOSSLESS)), None);

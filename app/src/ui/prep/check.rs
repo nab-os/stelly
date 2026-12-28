@@ -9,7 +9,7 @@
 //! fine as is there, and one of Stelly's picks made the person's.
 
 use super::editor::{at_words, ChosenEditor};
-use super::layout::{focus_on, Bar, Focus, Zoom};
+use super::layout::{focus_on, silence_words, Bar, Focus, Zoom};
 use super::listen_bar::{listening_to, play_here, use_heard, with_skipped, ListenBar, ListenScrub, BUILDING};
 use super::listen_player::Listening;
 use super::steps::{to_check, Step, ToCheck, STEP};
@@ -41,13 +41,15 @@ pub fn note_from(minute: u32) -> f64 {
     (f64::from(minute) * 60.0 - NOTE_LEAD).max(0.0)
 }
 
-/// What is left to check, in words: "«A» → «B» · risky", "«A» is no longer
+/// What is left to check, in words: "«A» → «B» · risky", "«A» → «B» · 3 s of
+/// silence here", "«A» is no longer
 /// available", "«A» at 01:30 is outside the slot", "note at 23:40 · muddy"; a track whose title is
 /// not known yet is "track 9".
 pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackMeta>) -> String {
     let named = |id: i64| titles.get(&id).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {id}"));
     match item {
         ToCheck::Risky { from, to } => format!("{} → {} · risky", named(*from), named(*to)),
+        ToCheck::Silence { from, to, seconds } => format!("{} → {} · {}", named(*from), named(*to), silence_words(*seconds)),
         ToCheck::CantPlay(unplayable) => format!("{} {}", named(unplayable.track), unplayable.why.words()),
         ToCheck::Outside { track, minute } => format!("{} at {} is outside the slot", named(*track), at_words(doc, *minute)),
         ToCheck::CantRender { track, why } => format!("can't render: {}", why.replacen(&format!("track {track}"), &named(*track), 1)),
@@ -244,7 +246,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 /// being listened to, played from `NOTE_LEAD` before it.
 fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64], listening: Listening) {
     let track = match item {
-        ToCheck::Risky { to, .. } => return go_to(zoom, bars, *to),
+        ToCheck::Risky { to, .. } | ToCheck::Silence { to, .. } => return go_to(zoom, bars, *to),
         ToCheck::CantPlay(unplayable) => unplayable.track,
         ToCheck::CantRender { track, .. } => *track,
         ToCheck::Outside { .. } => {
@@ -280,7 +282,7 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], st
 /// render, amber for a note, a plain one for the rest.
 fn mark_of(item: &ToCheck) -> &'static str {
     match item {
-        ToCheck::Risky { .. } => "mark-risky",
+        ToCheck::Risky { .. } | ToCheck::Silence { .. } => "mark-risky",
         ToCheck::CantPlay(_) | ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. } => "mark-gone",
         ToCheck::Note { .. } => "mark-note",
         ToCheck::Outside { .. } => "mark-other",
@@ -328,6 +330,7 @@ mod tests {
             (2, TrackMeta { track_id: 2, title: "Tune".into(), ..TrackMeta::default() }),
         ]);
         assert_eq!(to_check_words(&ToCheck::Risky { from: 1, to: 2 }, &doc, &titles), "«Intro» → «Tune» · risky");
+        assert_eq!(to_check_words(&ToCheck::Silence { from: 1, to: 2, seconds: 3.2 }, &doc, &titles), "«Intro» → «Tune» · 3 s of silence here");
         assert_eq!(to_check_words(&ToCheck::CantPlay(Unplayable { track: 2, why: Unavailable::Gone }), &doc, &titles), "«Tune» is no longer available");
         assert_eq!(to_check_words(&ToCheck::Outside { track: 9, minute: 150 }, &doc, &titles), "track 9 at 01:30 is outside the slot");
         let cant_render = ToCheck::CantRender { track: 2, why: "track 2 has no mix analysis".into() };

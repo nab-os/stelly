@@ -5303,6 +5303,8 @@ mod tests {
         assert_eq!(session.set.as_ref().unwrap().played, vec![3]);
         // A piece before the one it starts in is not loaded.
         let mut seamed = doc.clone();
+        // Cut there, 1 plays out rather than being mixed into 2.
+        seamed.lengths = vec![Some(seamed.plan.ways[0].out_at.1); 6];
         seamed.seams = vec![1];
         let late = crate::sets::starting(&seamed, clock(0, 20));
         assert_eq!((late.at, late.runs.len()), (1, 1));

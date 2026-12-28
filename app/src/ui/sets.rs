@@ -18,7 +18,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::checklist::{all_done, cant_play, checklist, live_warnings, ready_to_start, Check, Mark};
 use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary, Unavailable};
-use stelly_core::sets::{days_of, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{days_of, is_rendered, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 /// A Sunday to Saturday, by days since 1970-01-01, a Thursday.
 const WEEKDAYS: [&str; 7] = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
@@ -350,7 +350,7 @@ pub fn start_set(player: Player, library: Library, id: i64, then: impl FnOnce(Op
 }
 
 /// What starting set `id` now loads: the set as started, its pieces, each
-/// of more than one track rendered as a mix, which finds the render made
+/// rendered as a mix, see `sets::is_rendered`, which finds the render made
 /// ahead of time for the same plan, the row to play from, and the tracks
 /// to lock. A piece whose render is refused plays as plain rows rather
 /// than the set not starting.
@@ -392,15 +392,15 @@ pub(super) fn copy_from(kept: &crate::offline::Kept, row: usize) -> (Vec<SetPiec
     (kept.pieces[piece..].to_vec(), at)
 }
 
-/// `runs` of the set `doc` as pieces, each of more than one track rendered
-/// as a mix.
+/// `runs` of the set `doc` as pieces, each rendered as a mix but a track that
+/// plays alone as it is.
 pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>) -> Vec<SetPiece> {
     let ids: Vec<i64> = runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
     let mut rows = with_lengths(mix_rows(&ids, &[]).await, doc).into_iter();
     let mut pieces = Vec::with_capacity(runs.len());
     for run in runs {
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
-        let render = if run.tracks.len() > 1 { backend().mix_render(&run).await.ok() } else { None };
+        let render = if is_rendered(doc, &run) { backend().mix_render(&run).await.ok() } else { None };
         let kind = render.map(|render| {
             GroupKind::Mix(MixSegment {
                 from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),

@@ -451,7 +451,16 @@ pub(super) async fn hold_ahead(player: Player) {
                 _ => None,
             };
             // The queue may have changed meanwhile: looked at again after each.
-            if let Err(err) = offline::hold(&what, render).await {
+            let url = match (&render, &what) {
+                (Some(render), _) => Ok(format!("{}{}", backend().base(), render.stream)),
+                (None, What::Track(id)) => stream_url(*id, *player.quality.peek()).await,
+                (None, What::Mix(_)) => continue,
+            };
+            let held = match url {
+                Ok(url) => offline::hold(&what, &url, render).await,
+                Err(err) => Err(err),
+            };
+            if let Err(err) = held {
                 eprintln!("what follows is not held here: {err:#}");
                 missed.insert(what, Instant::now());
             }

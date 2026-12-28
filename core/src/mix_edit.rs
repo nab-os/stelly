@@ -39,6 +39,8 @@ impl MixSegment {
             && shared < self.cues.len().min(other.cues.len())
             && self.cues[shared].track_id == other.cues[shared].track_id
             && self.cues[shared].enters == other.cues[shared].enters
+            // The first enters at 0 in both, but maybe from elsewhere in it.
+            && self.cues[shared].own == other.cues[shared].own
             && (shared == 0 || self.cues[shared - 1] == other.cues[shared - 1])
         {
             shared += 1;

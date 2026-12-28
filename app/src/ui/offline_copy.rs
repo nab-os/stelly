@@ -11,7 +11,7 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::api::SetSummary;
 use stelly_core::checklist::{checklist, Check, Item, Mark};
-use stelly_core::sets::render_runs;
+use stelly_core::sets::{render_runs, SetDoc};
 
 /// What is under way or went wrong for a set: with nothing here, a set
 /// either has its copy or none.
@@ -140,6 +140,12 @@ pub fn CopyButton(id: i64, rendered: bool) -> Element {
     }
 }
 
+/// Whether the set as the server has it, `doc`, plays as the one kept: not
+/// edited, and what the server knows of its tracks still the same.
+fn same(doc: &SetDoc, kept: &SetDoc) -> bool {
+    (doc.revision, &doc.gone, &doc.music) == (kept.revision, &kept.gone, &kept.music)
+}
+
 /// Keeps the copies up to date while the app runs: a set edited since its
 /// copy was made, or not all in it, gets a new one as soon as it is
 /// rendered, only the runs it lacks fetched, and a set deleted lets its copy
@@ -164,7 +170,7 @@ pub fn OfflineKeeper() -> Element {
                         *CHANGED.write() += 1;
                     }
                     Some(set) if set.render.is_some_and(|done| done >= 1.0) && !DOING.peek().contains_key(&id) => {
-                        if backend().set(id).await.is_ok_and(|doc| !copy.is_whole() || (doc.revision, &doc.gone) != (copy.doc.revision, &copy.doc.gone)) {
+                        if backend().set(id).await.is_ok_and(|doc| !copy.is_whole() || !same(&doc, &copy.doc)) {
                             get(id);
                         }
                     }

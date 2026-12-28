@@ -1594,11 +1594,13 @@ struct Outcome {
     unreachable: bool,
     /// The waveform, from the same samples, for the track page.
     peaks: Vec<u8>,
+    /// Where its music starts and ends, see `peaks::music_in`.
+    music: Option<(f64, f64)>,
 }
 
 impl Outcome {
     fn failed(err: impl std::fmt::Display) -> Self {
-        Outcome { mix: Err(err.to_string()), features: None, unreachable: false, peaks: Vec::new() }
+        Outcome { mix: Err(err.to_string()), features: None, unreachable: false, peaks: Vec::new(), music: None }
     }
 }
 
@@ -1723,7 +1725,8 @@ fn start_workers(paths: &Paths, n: usize, feed: &Arc<Feed>, report: mpsc::Sender
                     };
                     let features = work.needs_features.then(|| excerpt_features(&pcm, &mut encoder).map_err(|err| format!("{err:#}")));
                     let peaks = crate::peaks::of(&pcm.samples);
-                    Outcome { mix, features, unreachable: false, peaks }
+                    let music = crate::peaks::music_in(&pcm.samples, pcm.rate);
+                    Outcome { mix, features, unreachable: false, peaks, music }
                 }));
                 let outcome = outcome.unwrap_or_else(|_| Outcome::failed("the analysis panicked"));
                 if report.send((work.id, name, outcome)).is_err() {
@@ -1767,6 +1770,9 @@ fn record(conn: &mut SqliteConnection, id: i64, name: &str, outcome: Outcome, jo
             store(conn, id, &track)?;
             if !outcome.peaks.is_empty() {
                 crate::peaks::store(conn, id, &outcome.peaks)?;
+            }
+            if let Some(music) = outcome.music {
+                crate::peaks::store_music(conn, id, music)?;
             }
             let joined = if spaced { ", and its excerpt for the space" } else { "" };
             let drops = track.analysis.drops.as_ref().map_or(0, |d| d.at.len());
@@ -1998,9 +2004,10 @@ mod tests {
     fn an_analysis_is_kept_with_its_waveform_and_a_failure_without() {
         let conn = &mut database("peaks");
         let job = Job::new(|_: &str| {}, Arc::new(AtomicBool::new(false)));
-        let analysed = Outcome { mix: Ok(bare_track()), features: None, unreachable: false, peaks: vec![255, 90] };
+        let analysed = Outcome { mix: Ok(bare_track()), features: None, unreachable: false, peaks: vec![255, 90], music: Some((0.5, 9.0)) };
         assert!(record(conn, 1, "one", analysed, &job).unwrap().ok);
         assert_eq!(crate::peaks::stored(conn, 1).unwrap(), Some(vec![255, 90]));
+        assert_eq!(crate::peaks::music(conn, 1, 10.0).unwrap(), Some((0.5, 9.0)));
         let failed = Outcome { peaks: vec![255, 90], ..Outcome::failed("no tempo") };
         assert!(!record(conn, 2, "two", failed, &job).unwrap().ok);
         assert_eq!(crate::peaks::stored(conn, 2).unwrap(), None);

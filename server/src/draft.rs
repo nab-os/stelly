@@ -1368,8 +1368,8 @@ pub fn fill_dropped(mix: &Mix, scale: SoundScale, before: &SetDoc, after: &mut S
 /// within a quarter run of there, by the curve's energy where it plays,
 /// the one nearer of two as calm; with none there, at the smooth one
 /// nearest it that leaves every run within the cap, or there. The rows
-/// where a run starts go to `seams`; the ways into them stay, for the
-/// set's clock, and `sets::render_runs` starts a run there.
+/// where a run starts go to `seams`; the ways into them stay in the plan,
+/// and `sets::render_runs` starts a run there.
 #[cfg(test)]
 pub fn split_runs(doc: &mut SetDoc) {
     split_runs_at(doc, None);

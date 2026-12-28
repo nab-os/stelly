@@ -365,9 +365,16 @@ pub fn sets(conn: &mut SqliteConnection, user_id: i64, now: i64) -> Result<Vec<S
         }
     });
     for doc in &mut docs {
-        doc.gone = crate::gone::of(conn, doc);
+        known_of(conn, doc)?;
     }
     Ok(docs.iter().map(summary).collect())
+}
+
+/// What the server knows of `doc`'s tracks, which is not part of the set.
+fn known_of(conn: &mut SqliteConnection, doc: &mut SetDoc) -> Result<()> {
+    doc.gone = crate::gone::of(conn, doc);
+    doc.music = crate::peaks::music_of(conn, doc)?;
+    Ok(())
 }
 
 /// One of `user_id`'s sets, `None` when they have no such one. A saved mix is
@@ -375,7 +382,7 @@ pub fn sets(conn: &mut SqliteConnection, user_id: i64, now: i64) -> Result<Vec<S
 pub fn set(conn: &mut SqliteConnection, user_id: i64, id: i64) -> Result<Option<SetDoc>> {
     let row: Option<SetRow> = set_rows!().filter(mixes::id.eq(id).and(mixes::user_id.eq(user_id))).first(conn).optional()?;
     let Some(mut doc) = row.map(SetRow::doc).transpose()? else { return Ok(None) };
-    doc.gone = crate::gone::of(conn, &doc);
+    known_of(conn, &mut doc)?;
     Ok(Some(doc))
 }
 
@@ -430,8 +437,9 @@ fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, plan
     let mut doc = doc.clone();
     doc.id = id;
     doc.revision = revision;
-    // Not the set's to keep: see `gone::of`.
+    // Not the set's to keep: see `known_of`. Its length is as it is heard.
     doc.gone.clear();
+    doc.music = crate::peaks::music_of(conn, &doc)?;
     // Fine pairs no longer neighbours are forgotten, and how short it is
     // is worked out afresh, whatever the document brought.
     doc.tidy();
@@ -442,19 +450,21 @@ fn write(conn: &mut SqliteConnection, id: i64, doc: &SetDoc, revision: u64, plan
     let before: Option<MixPlan> = written.and_then(|json| serde_json::from_str(&json).ok());
     let plan = renderable(&doc, planner, before.as_ref());
     let date = doc.slot.as_ref().and_then(|slot| slot.date.clone());
+    let seconds = played_seconds(&doc);
+    doc.music.clear();
     diesel::update(mixes::table.filter(mixes::id.eq(id)))
         .set((
             mixes::name.eq(&doc.name),
             mixes::plan_json.eq(serde_json::to_string(&plan)?),
             mixes::first_track.eq(doc.tracks.first().map_or(0, |track| track.id)),
             mixes::track_count.eq(doc.tracks.len() as i64),
-            mixes::seconds.eq(played_seconds(&doc)),
+            mixes::seconds.eq(seconds),
             mixes::set_json.eq(serde_json::to_string(&doc)?),
             mixes::revision.eq(revision as i64),
             mixes::set_date.eq(date),
         ))
         .execute(conn)?;
-    doc.gone = crate::gone::of(conn, &doc);
+    known_of(conn, &mut doc)?;
     Ok(doc)
 }
 

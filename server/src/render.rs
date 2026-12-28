@@ -227,6 +227,9 @@ pub struct Plan {
     tracks: Vec<Track>,
     transitions: Vec<Transition>,
     timeline: Timeline,
+    /// Where in the first track the mix starts and in the last it ends, in
+    /// their own seconds, see `cut_at`.
+    heard: (f64, f64),
     key: String,
     /// What each track's part of the render depends on, with the way into
     /// it: two plans whose first marks are the same are laid out alike that
@@ -240,7 +243,10 @@ impl Plan {
         &self.key
     }
 
-    pub fn of(mix: &Mix, request: &RenderRequest) -> Result<Self> {
+    /// `music` says where the music of its first and last tracks starts and
+    /// ends, for those known: the silence outside is left out, what comes
+    /// before and after the mix being cut into it.
+    pub fn of(mix: &Mix, request: &RenderRequest, music: &HashMap<i64, (f64, f64)>) -> Result<Self> {
         let RenderRequest { tracks: ids, ways } = request;
         ensure!(!ids.is_empty(), "a mix wants a track at least");
         ensure!(ids.len() <= MAX_TRACKS, "a mix of {} tracks is over the {MAX_TRACKS} rendered", ids.len());
@@ -254,15 +260,16 @@ impl Plan {
             .iter()
             .map(|&id| mix.track(id).cloned().with_context(|| format!("track {id} has no mix analysis")))
             .collect::<Result<Vec<_>>>()?;
-        Self::new(ids.clone(), tracks, ways)
+        Self::new(ids.clone(), tracks, ways, music)
     }
 
-    fn new(ids: Vec<i64>, tracks: Vec<Track>, ways: &[Way]) -> Result<Self> {
+    fn new(ids: Vec<i64>, tracks: Vec<Track>, ways: &[Way], music: &HashMap<i64, (f64, f64)>) -> Result<Self> {
         let chain: Vec<&Track> = tracks.iter().collect();
-        let (transitions, timeline) = laid_out(&ids, &chain, ways)?;
-        let key = key_of(&ids, ways, &tracks);
-        let marks = marks_of(&ids, ways, &tracks);
-        Ok(Self { ids, tracks, transitions, timeline, key, marks })
+        let heard = cut_at(&ids, &chain, ways, music);
+        let (transitions, timeline) = laid_out(&ids, &chain, ways, heard)?;
+        let key = key_of(&ids, ways, &tracks, heard);
+        let marks = marks_of(&ids, ways, &tracks, heard.0);
+        Ok(Self { ids, tracks, transitions, timeline, heard, key, marks })
     }
 }
 
@@ -276,12 +283,31 @@ pub fn renders(mix: &Mix, request: &RenderRequest) -> Result<()> {
         .iter()
         .map(|&id| mix.track(id).with_context(|| format!("track {id} has no mix analysis")))
         .collect::<Result<Vec<_>>>()?;
-    laid_out(ids, &tracks, ways).map(|_| ())
+    laid_out(ids, &tracks, ways, whole(&tracks)).map(|_| ())
+}
+
+/// From the first track's start to the last one's end.
+fn whole(tracks: &[&Track]) -> (f64, f64) {
+    (0.0, tracks.last().map_or(0.0, |track| track.analysis.seconds))
+}
+
+/// Where in the first of `tracks` a mix starts, and where in the last it
+/// ends: with their music, where that is known, see `sets::heard`, but never
+/// into a way.
+fn cut_at(ids: &[i64], tracks: &[&Track], ways: &[Way], music: &HashMap<i64, (f64, f64)>) -> (f64, f64) {
+    let heard = |k: usize| {
+        let seconds = tracks[k].analysis.seconds;
+        music.get(&ids[k]).map_or((0.0, seconds), |&(starts, ends)| stelly_core::sets::heard(seconds, starts, ends))
+    };
+    let from = ways.first().map_or(f64::INFINITY, |way| way.out_at.0).min(heard(0).0);
+    let to = ways.last().map_or(0.0, |way| way.into_at.1).max(heard(tracks.len() - 1).1);
+    (from, to)
 }
 
 /// A plan's tracks and ways checked against each other and laid out in
-/// time, see `Plan::new`.
-fn laid_out(ids: &[i64], tracks: &[&Track], ways: &[Way]) -> Result<(Vec<Transition>, Timeline)> {
+/// time, from `heard.0` in the first to `heard.1` in the last, see
+/// `Plan::new`.
+fn laid_out(ids: &[i64], tracks: &[&Track], ways: &[Way], heard: (f64, f64)) -> Result<(Vec<Transition>, Timeline)> {
     ensure!(tracks[0].bpm().is_some(), "the first track has no tempo to set the mix's");
     // The plan names phrases by their place in each track's analysis: one
     // analysed again since may have others there.
@@ -298,8 +324,7 @@ fn laid_out(ids: &[i64], tracks: &[&Track], ways: &[Way]) -> Result<(Vec<Transit
         );
     }
     let transitions: Vec<Transition> = ways.iter().enumerate().map(|(k, way)| way.transition(k + 1)).collect();
-    let last_to = tracks.last().map_or(0.0, |t| t.analysis.seconds);
-    let timeline = Timeline::of(tracks, &transitions, 0.0, last_to)?;
+    let timeline = Timeline::of(tracks, &transitions, heard.0, heard.1)?;
     ensure!(timeline.end() >= MIN_SECONDS, "the mix is too short to play");
     // What is before a track's entry goes out once it is rendered: one
     // that came in earlier than the track before it would be too late.
@@ -316,8 +341,10 @@ fn blended(way: &Way) -> String {
 }
 
 /// What a render depends on, hashed: the tracks, their tempos and lengths,
-/// and where each way goes out and in.
-fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
+/// where each way goes out and in, and where it is cut into and out of the
+/// tracks at its ends, `heard`, unless it plays them whole: such a plan keeps
+/// the key it had.
+fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track], heard: (f64, f64)) -> String {
     let mut hasher = Sha256::new();
     hasher.update(format!("v{RENDER_VERSION} {RATE} {LEVEL}"));
     for (id, track) in ids.iter().zip(tracks) {
@@ -326,18 +353,24 @@ fn key_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> String {
     for way in ways {
         hasher.update(format!("|{} {} {:?} {:?}{}", way.out, way.into, way.out_at, way.into_at, blended(way)));
     }
+    if heard != whole(&tracks.iter().collect::<Vec<_>>()) {
+        hasher.update(format!("|heard {:.2} {:.2}", heard.0, heard.1));
+    }
     hex(&hasher.finalize()[..16])
 }
 
 /// What the key hashes, track by track: each with the way into it, the
-/// first with how every render is made.
-fn marks_of(ids: &[i64], ways: &[Way], tracks: &[Track]) -> Vec<String> {
+/// first with how every render is made, and where in it the mix starts when
+/// that is not its own start. Not where it ends: up to there it sounds as
+/// one that goes on.
+fn marks_of(ids: &[i64], ways: &[Way], tracks: &[Track], from: f64) -> Vec<String> {
     ids.iter()
         .zip(tracks)
         .enumerate()
         .map(|(k, (id, track))| {
             let into = match k.checked_sub(1).and_then(|k| ways.get(k)) {
                 Some(way) => format!("{} {} {:?} {:?}{}", way.out, way.into, way.out_at, way.into_at, blended(way)),
+                None if from > 0.0 => format!("v{RENDER_VERSION} {RATE} {LEVEL} from {from:.2}"),
                 None => format!("v{RENDER_VERSION} {RATE} {LEVEL}"),
             };
             format!("{id} {:?} {}|{into}", track.bpm(), track.analysis.seconds)
@@ -536,8 +569,9 @@ fn render_track(plan: &Plan, k: usize, origin: u64, load: impl FnOnce() -> Resul
         let mut anchor = plan.tracks[0].clone();
         anchor.segments = vec![empty_phrase(0.0)];
         anchor.analysis.downbeats.clear();
+        // Handed over into where the mix starts in it.
         let mut playing = plan.tracks[0].clone();
-        playing.segments.push(empty_phrase(0.0));
+        playing.segments.push(empty_phrase(plan.heard.0));
         let handover = Transition {
             to: 1,
             out: 0,
@@ -565,7 +599,7 @@ fn render_track(plan: &Plan, k: usize, origin: u64, load: impl FnOnce() -> Resul
         transitions.push(plan.transitions[k].clone());
         timeline.own(k + 1, timeline.leaves[k])
     } else {
-        plan.tracks[k].analysis.seconds
+        plan.heard.1
     };
 
     let mut load = Some(load);
@@ -2013,18 +2047,18 @@ pub(crate) mod tests {
     #[test]
     fn a_reblended_plan_has_another_key_and_marks() {
         let (ids, tracks, ways, _) = three();
-        let plain = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let plain = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         // The second way, into the third track, blended another way.
         let mut cut = ways.clone();
         cut[1].blend = Some(stelly_mix::transitions::Blend::Cut);
-        let other = Plan::new(ids.clone(), tracks.clone(), &cut).unwrap();
+        let other = Plan::new(ids.clone(), tracks.clone(), &cut, &HashMap::new()).unwrap();
         assert_ne!(other.key, plain.key);
         assert_eq!(other.marks[..2], plain.marks[..2]);
         assert_ne!(other.marks[2], plain.marks[2]);
         // The first way's blend changes the marks from the second track on.
         let mut swap = ways.clone();
         swap[0].blend = Some(stelly_mix::transitions::Blend::BassSwap);
-        let first = Plan::new(ids, tracks, &swap).unwrap();
+        let first = Plan::new(ids, tracks, &swap, &HashMap::new()).unwrap();
         assert_ne!(first.key, plain.key);
         assert_ne!(first.key, other.key);
         assert_eq!(first.marks[0], plain.marks[0]);
@@ -2034,14 +2068,14 @@ pub(crate) mod tests {
     #[test]
     fn an_unblended_plan_keeps_its_old_key() {
         let (ids, tracks, ways, _) = three();
-        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let plan = Plan::new(ids, tracks, &ways, &HashMap::new()).unwrap();
         assert_eq!(plan.key, "8df0cc5ec825d3060aad4699dc61fa29");
     }
 
     #[test]
     fn the_timeline_is_the_renders() {
         let (ids, tracks, ways, _) = three();
-        let plan = Plan::new(ids.clone(), tracks, &ways).unwrap();
+        let plan = Plan::new(ids.clone(), tracks, &ways, &HashMap::new()).unwrap();
         let t = &plan.timeline;
         // The second track enters on the first's third phrase, played at the
         // first's tempo.
@@ -2064,20 +2098,81 @@ pub(crate) mod tests {
     fn a_plan_on_another_analysis_is_refused() {
         let (ids, tracks, mut ways, _) = three();
         ways[1].out_at.0 += 0.5;
-        let refused = Plan::new(ids.clone(), tracks.clone(), &ways).err().unwrap();
+        let refused = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).err().unwrap();
         assert!(format!("{refused:#}").contains("plan the mix again"), "{refused:#}");
         let (_, _, mut ways, _) = three();
         ways[0].to = 99;
-        assert!(Plan::new(ids, tracks, &ways).is_err());
+        assert!(Plan::new(ids, tracks, &ways, &HashMap::new()).is_err());
     }
 
     #[test]
     fn the_same_plan_has_the_same_key_and_another_another() {
         let (ids, tracks, ways, _) = three();
-        let key = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap().key;
-        assert_eq!(key, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap().key);
-        let shorter = Plan::new(ids[..2].to_vec(), tracks[..2].to_vec(), &ways[..1]).unwrap().key;
+        let key = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap().key;
+        assert_eq!(key, Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap().key);
+        let shorter = Plan::new(ids[..2].to_vec(), tracks[..2].to_vec(), &ways[..1], &HashMap::new()).unwrap().key;
         assert_ne!(key, shorter);
+    }
+
+    /// A mix cut into and out of leaves out the silence its first track
+    /// starts with and its last one ends on, and everything said of it before
+    /// it is rendered is of the shorter stream.
+    #[test]
+    fn a_mix_starts_and_ends_with_its_music() {
+        let (ids, tracks, ways, mut audio) = three();
+        let hush = |audio: &mut Stereo, from: f64, to: f64| {
+            let (from, to) = ((from * SOURCE_RATE as f64) as usize, ((to * SOURCE_RATE as f64) as usize).min(audio.len()));
+            audio.left[from..to].fill(0.0);
+            audio.right[from..to].fill(0.0);
+        };
+        hush(audio.get_mut(&11).unwrap(), 0.0, 4.0);
+        hush(audio.get_mut(&13).unwrap(), 70.0, 80.0);
+        let music = HashMap::from([(11, (4.0, 80.0)), (12, (0.0, 80.0)), (13, (0.0, 70.0))]);
+        let whole = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways, &music).unwrap();
+        assert_ne!(plan.key, whole.key, "never the old render with its silences");
+        assert_eq!(plan.marks[1..], whole.marks[1..]);
+        let (from, to) = plan.heard;
+        assert!((3.9..4.0).contains(&from) && (70.1..70.5).contains(&to), "{from} to {to}");
+        let shorter = whole.timeline.end() - plan.timeline.end();
+        let rate = plan.timeline.rates[2];
+        assert!((shorter - (from + (80.0 - to) * rate)).abs() < 1e-9, "{shorter}");
+        // A track's own second is where it was, along a stream that starts later.
+        let (cues, before) = (plan.timeline.cues(&ids), whole.timeline.cues(&ids));
+        for (cue, before) in cues.iter().zip(&before) {
+            assert!((before.own.unwrap().0 - cue.own.unwrap().0 - from).abs() < 1e-9);
+        }
+
+        let mut renderer = Renderer::new(&plan);
+        let mut left = Vec::new();
+        while let Some((l, _)) = renderer.render_next(|k| Ok(audio[&ids[k]].clone())).unwrap() {
+            left.extend(l);
+        }
+        assert_eq!(left.len() as u64, samples(plan.timeline.end()));
+        assert!(rms(&left[RATE as usize / 5..RATE as usize]) > 0.05, "the music at once");
+        let end = left.len() - (0.6 * RATE as f64) as usize;
+        assert!(rms(&left[end..end + RATE as usize / 5]) > 0.05, "to its end");
+        assert!(rms(&left[left.len() - RATE as usize / 10..]) < 0.01, "then a breath");
+
+        // The end of a mix carried on is not marked: up to there the two
+        // sound alike.
+        let short = Plan::new(ids[..2].to_vec(), tracks[..2].to_vec(), &ways[..1], &HashMap::from([(11, (4.0, 80.0)), (12, (0.0, 60.0))])).unwrap();
+        assert_eq!(shared(&short.marks, &plan.marks), 2);
+        // Silences too short to matter leave a mix as it was.
+        let near = HashMap::from([(11, (0.1, 80.0)), (13, (0.0, 79.7))]);
+        assert_eq!(Plan::new(ids, tracks, &ways, &near).unwrap().key, whole.key);
+    }
+
+    /// One track between two cuts is a mix of one.
+    #[test]
+    fn a_track_alone_is_rendered_from_its_music_to_its_end() {
+        let (_, tracks, _, audio) = three();
+        let plan = Plan::new(vec![12], vec![tracks[1].clone()], &[], &HashMap::from([(12, (3.0, 50.0))])).unwrap();
+        assert!((plan.timeline.end() - (50.3 - 2.95)).abs() < 1e-9, "{}", plan.timeline.end());
+        let mut renderer = Renderer::new(&plan);
+        let (left, _) = renderer.render_next(|_| Ok(audio[&12].clone())).unwrap().unwrap();
+        assert_eq!(left.len() as u64, samples(plan.timeline.end()));
+        assert!(rms(&left[..RATE as usize]) > 0.05);
     }
 
     /// Track by track, summed, against `render_chain` over the whole set at
@@ -2086,7 +2181,7 @@ pub(crate) mod tests {
     #[test]
     fn tracks_rendered_one_at_a_time_are_the_whole_set_rendered_at_once() {
         let (ids, tracks, ways, audio) = three();
-        let plan = Plan::new(ids.clone(), tracks, &ways).unwrap();
+        let plan = Plan::new(ids.clone(), tracks, &ways, &HashMap::new()).unwrap();
         let leveled = |k: usize| {
             let mut a = audio[&ids[k]].clone();
             level(&mut a, &plan.tracks[k]);
@@ -2274,7 +2369,7 @@ pub(crate) mod tests {
     async fn a_render_is_served_as_it_goes_and_kept_once_done() {
         let (ids, tracks, ways, audio) = three();
         let (dir, service) = service("served", audio);
-        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         let key = plan.key.clone();
         let started = service.start(plan).unwrap();
         assert_eq!(started.tracks.len(), 3);
@@ -2308,7 +2403,7 @@ pub(crate) mod tests {
         }
         assert!(status.done && status.failed.is_none(), "{status:?}");
         assert_eq!(status.rendered, status.seconds);
-        let again = service.start(Plan::new(ids, tracks, &ways).unwrap()).unwrap();
+        let again = service.start(Plan::new(ids, tracks, &ways, &HashMap::new()).unwrap()).unwrap();
         assert_eq!(again.stream, started.stream);
         assert!(again.done);
 
@@ -2333,7 +2428,7 @@ pub(crate) mod tests {
         let ways: Vec<Way> = (0..7).map(|k| way(&tracks, &ids, k, 12, 0)).collect();
         let audio = ids.iter().map(|&id| (id, audio(128.0, 240.0, 200.0 + id as f64 * 20.0, 0.5))).collect();
         let (dir, service) = service("ahead", audio);
-        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let plan = Plan::new(ids, tracks, &ways, &HashMap::new()).unwrap();
         let key = plan.key.clone();
         let started = service.start(plan).unwrap();
         assert!(started.seconds > AHEAD + 300.0);
@@ -2424,7 +2519,7 @@ pub(crate) mod tests {
     #[test]
     fn a_render_takes_over_late_in_what_it_shares_with_the_old_one() {
         let (ids, tracks, ways, _) = set_of(5, 80.0, 2);
-        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         // Sharing the first three: from the second on, its tail faded out,
         // a second to settle and the encoder's warming, before the third
         // starts mixing out.
@@ -2448,12 +2543,12 @@ pub(crate) mod tests {
     #[test]
     fn a_render_carried_on_takes_the_old_stream_and_sounds_as_a_whole_one() {
         let (ids, tracks, ways, audio) = set_of(5, 80.0, 2);
-        let old = Plan::new(ids[..4].to_vec(), tracks[..4].to_vec(), &ways[..3]).unwrap();
+        let old = Plan::new(ids[..4].to_vec(), tracks[..4].to_vec(), &ways[..3], &HashMap::new()).unwrap();
         let (dir, renders) = service("taken", audio.clone());
         let (old_bytes, _) = rendered(&renders, old);
-        let carried = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let carried = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         let splice = Splice::find(&carried, 4, f64::INFINITY, u64::MAX).unwrap();
-        let (bytes, status) = rendered(&renders, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
+        let (bytes, status) = rendered(&renders, Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap());
 
         let (scratch_dir, scratch) = service("scratch", audio);
         let (whole, whole_status) = rendered(&scratch, carried);
@@ -2502,7 +2597,7 @@ pub(crate) mod tests {
     #[test]
     fn the_render_goes_where_it_is_waited_for() {
         let (ids, tracks, ways, _) = set_of(6, 80.0, 2);
-        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let plan = Plan::new(ids, tracks, &ways, &HashMap::new()).unwrap();
         let mut progress = Progress::default();
         progress.add(0, 100 * FRAME_BYTES);
         let top = [(0, 100 * FRAME_BYTES, 1)];
@@ -2554,7 +2649,7 @@ pub(crate) mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         let counted = Arc::new(Counted { audio: audio.clone(), asked: Mutex::new(Vec::new()) });
         let renders = RenderService::new(dir.clone(), u64::MAX, counted.clone());
-        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         let last = Splice::entry(&plan, 5).unwrap();
         let key = plan.key.clone();
         let started = renders.start(plan).unwrap();
@@ -2585,7 +2680,7 @@ pub(crate) mod tests {
         let bytes = std::fs::read(audio_path(&dir, &key, &secret)).unwrap();
 
         let (scratch_dir, scratch) = service("skip-scratch", audio);
-        let (whole, whole_status) = rendered(&scratch, Plan::new(ids, tracks, &ways).unwrap());
+        let (whole, whole_status) = rendered(&scratch, Plan::new(ids, tracks, &ways, &HashMap::new()).unwrap());
         assert_eq!(bytes.len(), whole.len());
         assert_eq!(status.tracks, whole_status.tracks);
         let at = last.bytes() as usize;
@@ -2622,7 +2717,7 @@ pub(crate) mod tests {
     async fn a_render_ahead_goes_to_the_end_with_nobody_listening() {
         let (ids, tracks, ways, audio) = long_set();
         let (dir, service) = service("whole", audio);
-        let plan = Plan::new(ids, tracks, &ways).unwrap();
+        let plan = Plan::new(ids, tracks, &ways, &HashMap::new()).unwrap();
         let key = plan.key.clone();
         let started = service.start_whole(plan).unwrap();
         assert!(started.seconds > AHEAD + 60.0, "{}s", started.seconds);
@@ -2647,7 +2742,7 @@ pub(crate) mod tests {
     impl Real<'_> {
         fn plan(&self, request: &RenderRequest) -> Result<Plan, String> {
             let tracks = request.tracks.iter().map(|id| self.1.get(id).cloned().ok_or("no such track".to_string())).collect::<Result<Vec<_>, _>>()?;
-            Plan::new(request.tracks.clone(), tracks, &request.ways).map_err(|err| format!("{err:#}"))
+            Plan::new(request.tracks.clone(), tracks, &request.ways, &HashMap::new()).map_err(|err| format!("{err:#}"))
         }
     }
 
@@ -2728,7 +2823,7 @@ pub(crate) mod tests {
         // A track the provider no longer has, as one delisted.
         audio.remove(&ids[2]);
         let (dir, service) = service("failed-ahead", audio);
-        let plan = || Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let plan = || Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         let key = plan().key.clone();
         let first = service.start_whole(plan()).unwrap();
         let deadline = Instant::now() + Duration::from_secs(120);
@@ -2780,19 +2875,19 @@ pub(crate) mod tests {
         let (ids, tracks, ways, audio) = set_of(9, 240.0, 12);
         let (dir, renders) = service("saves", audio.clone());
         let started = Instant::now();
-        rendered(&renders, Plan::new(ids[..8].to_vec(), tracks[..8].to_vec(), &ways[..7]).unwrap());
+        rendered(&renders, Plan::new(ids[..8].to_vec(), tracks[..8].to_vec(), &ways[..7], &HashMap::new()).unwrap());
         println!("8 tracks from the top: {:?}", started.elapsed());
         let started = Instant::now();
-        rendered(&renders, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
+        rendered(&renders, Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap());
         println!("carried on by one: {:?}", started.elapsed());
         let (scratch_dir, scratch) = service("saves-scratch", audio.clone());
         let started = Instant::now();
-        rendered(&scratch, Plan::new(ids.clone(), tracks.clone(), &ways).unwrap());
+        rendered(&scratch, Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap());
         println!("9 tracks from the top: {:?}", started.elapsed());
 
         // A skip to the last track's own part, as soon as the render starts.
         let (skip_dir, skipped) = service("saves-skip", audio.clone());
-        let plan = Plan::new(ids.clone(), tracks.clone(), &ways).unwrap();
+        let plan = Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
         let last = Splice::entry(&plan, 8).unwrap();
         let key = plan.key.clone();
         let started = Instant::now();

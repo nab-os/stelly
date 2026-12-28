@@ -354,14 +354,22 @@ impl Remote {
     // -------------------------------------------------------------- playback
 
     pub async fn file_url(&self, track_id: i64, quality: Quality) -> Result<String> {
+        Ok(self.file(track_id, quality).await?.0)
+    }
+
+    /// `file_url`, with from where to where in it the track is played
+    /// between two cuts, when the server says it leaves silences out.
+    pub async fn file(&self, track_id: i64, quality: Quality) -> Result<(String, Option<(f64, f64)>)> {
         #[derive(serde::Deserialize)]
         struct Url {
             url: String,
+            #[serde(default)]
+            heard: Option<(f64, f64)>,
         }
         let found: Url = self
             .get(&format!("/api/tracks/{track_id}/url?quality={}", quality.as_str()))
             .await?;
-        Ok(found.url)
+        Ok((found.url, found.heard))
     }
 
     // --------------------------------------------------------------- session

@@ -377,6 +377,10 @@ async fn similar_artists(
 #[derive(serde::Serialize)]
 struct StreamUrl {
     url: String,
+    /// From where to where in it a track is played between two cuts, when
+    /// that leaves out the silences around its music, see `sets::heard`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    heard: Option<(f64, f64)>,
 }
 
 /// Where the provider says a track's audio is. The client streams it from
@@ -393,7 +397,7 @@ async fn file_url(
     Query(query): Query<QualityQuery>,
 ) -> Reply<StreamUrl> {
     match state.hub.file_url(id, query.quality).await {
-        Ok(url) => Ok(Json(StreamUrl { url })),
+        Ok(url) => Ok(Json(StreamUrl { url, heard: state.hub.heard(id).await? })),
         Err(err) if state.hub.plays(id).await == crate::provider::Plays::No => Err(Failure::not_found(format!("no provider plays track {id}: {err:#}"))),
         Err(err) => Err(err.into()),
     }
@@ -1562,9 +1566,10 @@ pub(crate) async fn render_plan(
     at: Option<f64>,
 ) -> Result<stelly_core::api::MixRender, Failure> {
     let mix = state.hub.mix().mix().await?;
+    let music = state.hub.music_at_ends(&mix, &request.tracks).await?;
     let render = state.hub.render().clone();
     let started = tokio::task::spawn_blocking(move || {
-        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let plan = crate::render::Plan::of(&mix, &request, &music).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
         let started = render.start(plan).map_err(Failure::from)?;
         Ok::<_, Failure>(match at {
             Some(at) => render.status(&started.key, Some(at)).unwrap_or(started),
@@ -1583,9 +1588,10 @@ pub(crate) async fn render_ahead(
     request: crate::render::RenderRequest,
 ) -> Result<stelly_core::api::MixRender, Failure> {
     let mix = state.hub.mix().mix().await?;
+    let music = state.hub.music_at_ends(&mix, &request.tracks).await?;
     let render = state.hub.render().clone();
     tokio::task::spawn_blocking(move || {
-        let plan = crate::render::Plan::of(&mix, &request).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        let plan = crate::render::Plan::of(&mix, &request, &music).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
         render.start_whole(plan).map_err(Failure::from)
     })
     .await
@@ -2064,7 +2070,8 @@ async fn export_mix(
     let asked = tokio::task::spawn_blocking(move || {
         let render: crate::render::RenderRequest =
             serde_json::from_value(serde_json::to_value(&plan).map_err(anyhow::Error::from)?).map_err(anyhow::Error::from)?;
-        crate::render::Plan::of(&mix, &render).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+        // Refused for its ways alone: the export's own render is whole.
+        crate::render::Plan::of(&mix, &render, &HashMap::new()).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
         let tracks = render.tracks.iter().filter_map(|&track| mix.track(track).cloned()).collect();
         Ok::<_, Failure>(crate::export::Asked {
             user_id: device.user_id,

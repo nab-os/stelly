@@ -74,7 +74,12 @@
     };
     settle();
   }
-  window.stellyPlayUrl = (url, start, autoplay, ticket, mark) => {
+  //
+  // A track cut into and out of starts at `from` and ends at `until`, with
+  // its music rather than its silences; neither for one played whole.
+  let endsAt = null;
+  window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until) => {
+    endsAt = until || null;
     if (mark !== undefined) marked = mark;
     ticketed = ticket;
     dropHanding();
@@ -85,7 +90,8 @@
     // A start a moment in is the session's clock running while the URL was
     // signed, not a place to seek to: played from the top at once. Waiting
     // to seek there held every first play up by seekSoon's five seconds.
-    const fromTop = !(start >= NEAR_THE_TOP);
+    const top = from || 0;
+    const fromTop = !(start >= top + NEAR_THE_TOP);
     // Set even when it is 0: a previous track's position survives a src swap
     // in some webviews.
     audio.currentTime = fromTop ? 0 : start;
@@ -93,6 +99,8 @@
     if (fromTop) {
       if (autoplay) audio.play().then(loaded, loaded);
       else setTimeout(loaded, 0);
+      // On to its music as soon as it can be, if that is not there by then.
+      if (top > 0) seekSoon(audio, () => top, () => swap === swaps && audio.currentTime < top);
       return;
     }
     // Somewhere into the stream: there once the element can seek there,
@@ -235,6 +243,7 @@
         old.load();
         audio = next;
         wire(audio);
+        endsAt = null;
         if (mark !== undefined) {
           marked = mark;
           dioxus.send({ type: "handed", mark });
@@ -261,14 +270,15 @@
     }
     pending = null;
   }
-  window.stellyQueueNext = (url, start, mark) => {
+  window.stellyQueueNext = (url, start, mark, until) => {
     dropPending();
-    if (url) pending = { url, start: start || 0, mark, next: null };
+    if (url) pending = { url, start: start || 0, mark, until: until || null, next: null };
     preload();
   };
   function preload() {
     if (!pending || pending.next) return;
-    const left = Number.isFinite(audio.duration) ? audio.duration - audio.currentTime : Infinity;
+    const end = Math.min(Number.isFinite(audio.duration) ? audio.duration : Infinity, endsAt ?? Infinity);
+    const left = end - audio.currentTime;
     if (left > PRELOAD) return;
     const next = document.createElement("audio");
     next.preload = "auto";
@@ -296,12 +306,14 @@
       dropPending();
       return false;
     }
-    const { next, mark } = pending;
+    const { next, mark, until } = pending;
     pending = null;
+    endsAt = until;
     next.volume = audio.volume;
     next.muted = audio.muted;
     const old = audio;
     unwire(old);
+    old.pause();
     old.removeAttribute("src");
     old.load();
     audio = next;
@@ -365,6 +377,7 @@
   const events = {
     volumechange: volume,
     ended: () => {
+      endsAt = null;
       if (!goOn()) dioxus.send({ type: "ended" });
     },
     // Out of what it has fetched: in a mix, maybe waiting on the render.
@@ -385,6 +398,10 @@
     // messages.
     timeupdate: () => {
       preload();
+      if (endsAt !== null && audio.currentTime >= endsAt) {
+        events.ended();
+        return;
+      }
       const now = performance.now();
       if (now - lastSent < 500) return;
       lastSent = now;
