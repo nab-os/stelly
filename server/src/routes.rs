@@ -2238,7 +2238,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router(state)).await });
 
         let tracks: Vec<RemoteTrack> = (1..=5000).map(|id| RemoteTrack { id, performers: Some("x".repeat(500)), ..Default::default() }).collect();
-        let command = Command { queue_version: 0, op: Op::Load { tracks, index: 0, group: None }, stamp: None };
+        let command = Command { queue_version: 0, op: Op::Load { tracks, index: 0, group: None, what: None, on: false }, stamp: None };
         assert!(serde_json::to_vec(&command).unwrap().len() > 2 * 1024 * 1024);
         let client = reqwest::Client::new();
         let sent = client.post(&url).bearer_auth(&grant.token).json(&command).send().await.unwrap();

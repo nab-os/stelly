@@ -929,7 +929,7 @@ mod tests {
     async fn a_room_is_everyones_and_says_who_added_what() {
         let sessions = Sessions::default();
         let (room, sam, lou, _streams) = room(&sessions);
-        send(&room, &sam, Op::Load { tracks: tracks(0..2), index: 0, group: None }).unwrap();
+        send(&room, &sam, Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false }).unwrap();
         send(&room, &lou, Op::Append { tracks: tracks(2..3), group: None }).unwrap();
         let session = room.snapshot();
         assert_eq!((session.output, session.playing), (Some(SPEAKER), true));
@@ -948,7 +948,7 @@ mod tests {
         send(&room, &lou, Op::Undo).unwrap();
         assert_eq!(room.snapshot().room.unwrap().adder(5), Some("Sam"));
         // The same tracks loaded by Lou are Lou's.
-        send(&room, &lou, Op::Load { tracks: tracks(0..2), index: 0, group: None }).unwrap();
+        send(&room, &lou, Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false }).unwrap();
         let of = room.snapshot().room.unwrap();
         assert_eq!((of.host, of.adder(0), of.adder(1)), (Some(2), Some("Lou"), Some("Lou")));
     }
@@ -960,7 +960,7 @@ mod tests {
         send(&room, &sam, set()).unwrap();
         assert_eq!((room.may(&lou), room.may(&sam), room.host()), (May::Request, May::All, Some((1, 1))));
         let guarded = Err(Refused::Guarded("Friday".into()));
-        for op in [Op::Pause, Op::Clear, Op::Step { delta: 1 }, Op::Volume { level: 0.1 }, Op::EndSet, Op::Undo, Op::Load { tracks: tracks(7..8), index: 0, group: None }] {
+        for op in [Op::Pause, Op::Clear, Op::Step { delta: 1 }, Op::Volume { level: 0.1 }, Op::EndSet, Op::Undo, Op::Load { tracks: tracks(7..8), index: 0, group: None, what: None, on: false }] {
             assert_eq!(send(&room, &lou, op.clone()), guarded, "{op:?}");
         }
         assert!(room.bring(&lou, Session { queue: tracks(7..8), ..Session::default() }, None, true).is_err());
@@ -995,7 +995,7 @@ mod tests {
         let sessions = Sessions::default();
         let (room, sam, _, _streams) = room(&sessions);
         let own = sessions.of(1);
-        send(&own, &sam, Op::Load { tracks: tracks(0..3), index: 1, group: None }).unwrap();
+        send(&own, &sam, Op::Load { tracks: tracks(0..3), index: 1, group: None, what: None, on: false }).unwrap();
         send(&own, &sam, Op::Seek { position: 42.0 }).unwrap();
         room.bring(&sam, own.snapshot(), None, false).unwrap();
         assert_eq!(room.bring(&sam, own.snapshot(), None, false), Err(Refused::Busy));
@@ -1015,7 +1015,7 @@ mod tests {
     async fn a_room_whose_speaker_changes_falls_silent_and_keeps_its_queue() {
         let sessions = Sessions::default();
         let (room, sam, _, _streams) = room(&sessions);
-        send(&room, &sam, Op::Load { tracks: tracks(0..3), index: 0, group: None }).unwrap();
+        send(&room, &sam, Op::Load { tracks: tracks(0..3), index: 0, group: None, what: None, on: false }).unwrap();
         let kept = KeptRoom { room: stelly_core::api::Room { id: 1, name: "Salon".into(), speakers: vec![10], ..Default::default() }, host: None, addresses: vec![] };
         assert!(Arc::ptr_eq(&sessions.room(&kept), &room));
         let session = room.snapshot();
@@ -1037,7 +1037,7 @@ mod tests {
     #[tokio::test]
     async fn a_server_edit_is_undone_first_and_says_so() {
         let playback = Playback::new();
-        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None, what: None, on: false });
         command(&playback, Op::Pause);
         // A device's edit, undoable, then the server's.
         let remove = |at| Op::Remove { at };
@@ -1057,7 +1057,7 @@ mod tests {
     #[tokio::test]
     async fn a_server_edit_whose_check_fails_changes_nothing() {
         let playback = Playback::new();
-        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None, what: None, on: false });
         let before = playback.snapshot();
         assert!(!playback.edit_if(Op::Remove { at: 4 }, "drop 4".into(), before.queue_version, |now| now.index == 1));
         assert_eq!((playback.snapshot().queue, playback.snapshot().undo_len), (before.queue.clone(), 0));
@@ -1068,7 +1068,7 @@ mod tests {
     #[tokio::test]
     async fn a_stale_server_edit_changes_nothing() {
         let playback = Playback::new();
-        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..6), index: 0, group: None, what: None, on: false });
         let stale = playback.snapshot().queue_version;
         command(&playback, Op::Remove { at: 5 });
         let before = playback.snapshot();
@@ -1090,7 +1090,7 @@ mod tests {
         let sessions = Sessions::recording(listens);
         let playback = sessions.of(1);
         let (_receiver, _listening) = playback.connect(&device(1));
-        command(&playback, Op::Load { tracks: tracks(0..3), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..3), index: 0, group: None, what: None, on: false });
         command(&playback, Op::Play);
         command(&playback, Op::Step { delta: 1 });
         let listen = heard.try_recv().unwrap();
@@ -1106,7 +1106,7 @@ mod tests {
     async fn a_stream_sends_the_queue_only_when_it_changed() {
         let playback = Playback::new();
         let (mut receiver, _listening) = playback.connect(&device(1));
-        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         command(&playback, Op::Pause);
         let mut sent = None;
 
@@ -1131,7 +1131,7 @@ mod tests {
     async fn an_app_without_splices_gets_what_it_always_did() {
         let playback = Playback::new();
         let (mut receiver, _listening) = playback.connect(&device(1));
-        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         command(&playback, Op::Pause);
         let mut sent = None;
         next(&mut receiver, &mut sent, false);
@@ -1154,7 +1154,7 @@ mod tests {
         use stelly_core::session::Undo;
         let playback = Playback::new();
         let (mut receiver, _listening) = playback.connect(&device(1));
-        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         let back = vec![Op::Place { track: tracks(3..4).remove(0), at: 3, replace: false }];
         let undo = Undo { label: "drop three".into(), ops: back, expect: vec![(3, 4)] };
         command(&playback, Op::Edit { edit: Box::new(Op::Remove { at: 3 }), undo });
@@ -1177,7 +1177,7 @@ mod tests {
     async fn a_stream_that_missed_a_queue_gets_it_whole() {
         let playback = Playback::new();
         let (mut receiver, _listening) = playback.connect(&device(1));
-        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        command(&playback, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         let mut sent = None;
         next(&mut receiver, &mut sent, true);
 
@@ -1204,7 +1204,7 @@ mod tests {
     #[test]
     fn a_command_carried_out_late_is_left_out_once_a_later_one_was() {
         let playback = Playback::new();
-        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         let seen = playback.snapshot().version;
         stamped(&playback, 1, 6, seen, back(2, 40.0));
         for (number, op) in [(3, Op::Ended { index: 2 }), (4, Op::Step { delta: 1 }), (5, Op::Report { index: 2, playing: true, position: 3.0, trouble: None }), (6, Op::Step { delta: 1 })] {
@@ -1224,7 +1224,7 @@ mod tests {
     fn what_others_asked_while_the_output_was_cut_off_is_done_from_where_it_is() {
         let asks = |ops: Vec<Op>| {
             let playback = Playback::new();
-            stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+            stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
             let seen = playback.snapshot().version;
             stamped(&playback, 1, 2, seen, Op::Report { index: 0, playing: true, position: 9.0, trouble: None });
             for (n, op) in ops.into_iter().enumerate() {
@@ -1245,14 +1245,14 @@ mod tests {
         assert_eq!(asks(vec![Op::Seek { position: 100.0 }]), (2, 40.0, true), "of a song that is over");
         assert_eq!(asks(vec![Op::Remove { at: 2 }]), (2, 40.0, true), "it plays, whatever the queue became");
         assert_eq!(asks(vec![Op::PlayNext { tracks: tracks(8..9), group: None }]), (2, 40.0, true));
-        assert_eq!(asks(vec![Op::Load { tracks: tracks(2..4), index: 1, group: None }]), (3, 0.0, true), "another queue is what they want");
+        assert_eq!(asks(vec![Op::Load { tracks: tracks(2..4), index: 1, group: None, what: None, on: false }]), (3, 0.0, true), "another queue is what they want");
         assert_eq!(asks(vec![Op::Output { device_id: None }]), (2, 40.0, false));
     }
 
     #[test]
     fn a_report_from_before_a_pause_does_not_undo_it() {
         let playback = Playback::new();
-        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         let seen = playback.snapshot().version;
         stamped(&playback, 2, 1, seen, Op::Pause);
         let report = |playing| Op::Report { index: 0, playing, position: 9.0, trouble: None };
@@ -1265,7 +1265,7 @@ mod tests {
     #[test]
     fn a_pause_asked_as_the_song_ends_holds_at_the_next() {
         let playback = Playback::new();
-        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None });
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: tracks(0..5), index: 0, group: None, what: None, on: false });
         let seen = playback.snapshot().version;
         stamped(&playback, 2, 1, seen, Op::Pause);
         stamped(&playback, 1, 2, seen, Op::Ended { index: 0 });

@@ -155,13 +155,13 @@ mod tests {
     use super::*;
 
     fn load() -> Op {
-        Op::Load { tracks: Vec::new(), index: 0, group: None }
+        Op::Load { tracks: Vec::new(), index: 0, group: None, what: None, on: false }
     }
 
     #[test]
     fn a_station_is_named_and_is_no_request() {
         let recipe = Recipe::Station { name: "Trance".into(), styles: Vec::new(), phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 };
-        let of = |group| Op::Load { tracks: vec![RemoteTrack::default()], index: 0, group };
+        let of = |group| Op::Load { tracks: vec![RemoteTrack::default()], index: 0, group, what: None, on: false };
         let op = of(Some(GroupKind::Generated { recipe }));
         assert_eq!((station(&op), pressed(&op)), (Some("Trance"), None));
         assert!(station(&of(None)).is_none() && pressed(&of(None)).is_some());

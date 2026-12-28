@@ -357,7 +357,8 @@ pub fn undo_of(session: &Session, op: &Op, label: String) -> Option<Undo> {
         Op::Section { replace: Some(group), .. } => inverse_of_section(session, &after, *group, label),
         Op::Place { at, replace, .. } => inverse_of_place(session, &after, *at, *replace, label)?,
         Op::PlayNext { tracks, group: None } if tracks.len() == 1 && !session.queue.is_empty() => {
-            let at = after.index + 1;
+            // The last of those put next.
+            let at = after.by_hand().end.checked_sub(1).filter(|&at| at > after.index)?;
             let id = after.queue.get(at)?.id;
             // One that had played goes back among those played, its row and
             // not its segment, so only when that is the one it joined; one
@@ -1013,7 +1014,15 @@ mod tests {
             assert_eq!(undo_of(&split, &Op::PlayNext { tracks: rows(&[1]), group: None }, "put next 1".into()), None);
         }
 
+        // After one put next before it, which stays.
+        let mut session = Session { queue: rows(&[1, 2, 3]), index: 0, groups: vec![segment(1, &[1, 2, 3])], ..Session::default() };
+        apply(&mut session, Op::PlayNext { tracks: rows(&[8]), group: None });
+        let before = session.clone();
+        edit_and_undo(&mut session, Op::PlayNext { tracks: rows(&[9]), group: None }, "put next 9");
+        assert_eq!((&session.queue, session.by_hand()), (&before.queue, 1..2));
+
         // Not once it plays.
+        let mut session = Session { queue: rows(&[1, 2, 3, 4]), index: 2, groups: vec![segment(1, &[1, 2, 3, 4])], ..Session::default() };
         let op = Op::PlayNext { tracks: rows(&[1]), group: None };
         let undo = undo_of(&session, &op, "put next 1".into()).unwrap();
         apply(&mut session, Op::Edit { edit: Box::new(op), undo });

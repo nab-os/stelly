@@ -396,7 +396,7 @@ mod tests {
 
     fn queued(ids: &[i64]) -> Arc<Playback> {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: ids.iter().copied().map(track).collect(), index: 0, group: None });
+        send(&playback, Op::Load { tracks: ids.iter().copied().map(track).collect(), index: 0, group: None, what: None, on: false });
         playback
     }
 

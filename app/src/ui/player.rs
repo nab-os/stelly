@@ -2126,7 +2126,7 @@ pub fn play_station(player: Player, tracks: Vec<RemoteTrack>, recipe: crate::api
     if *player.may.peek() == May::Request {
         return super::place::only_requests(player);
     }
-    let op = Op::Load { tracks, index: 0, group: Some(GroupKind::Generated { recipe }) };
+    let op = Op::Load { tracks, index: 0, group: Some(GroupKind::Generated { recipe }), what: None, on: false };
     let then = vec![Op::Steer { steer: None }];
     let ends = super::set_guard::would_end(mirror().session().set.as_ref(), &op).map(str::to_string);
     match ends {
@@ -2145,7 +2145,7 @@ pub(super) fn replace_queue(player: Player, op: Op) {
 /// Replace the queue and start at `index`, which refers to the caller's
 /// list; see `Op::Load`. Asks first while a set plays.
 pub fn play_list(player: Player, queue: Vec<RemoteTrack>, index: usize) {
-    replacing(player, Op::Load { tracks: queue, index, group: None });
+    replacing(player, Op::Load { tracks: queue, index, group: None, what: None, on: false });
 }
 
 /// `tracks` to add as usual; none where only requests are taken, and one
@@ -2177,7 +2177,7 @@ pub fn play_next(player: Player, tracks: Vec<RemoteTrack>) {
 /// An album's tracks, the three ways in, each shown in the queue as one
 /// group under the album's header.
 pub fn play_album(player: Player, tracks: Vec<RemoteTrack>, index: usize, album: GroupKind) {
-    replacing(player, Op::Load { tracks, index, group: Some(album) });
+    replacing(player, Op::Load { tracks, index, group: Some(album), what: None, on: false });
 }
 
 pub fn play_album_next(player: Player, tracks: Vec<RemoteTrack>, album: GroupKind) {
