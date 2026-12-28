@@ -347,6 +347,10 @@ pub struct Playing {
     /// once: every track that was the one playing.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub played: Vec<i64>,
+    /// The tracks put in by hand since it started: requests. Absent from
+    /// servers older than it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<i64>,
     /// Its last row ended, or it was stopped, see `Op::EndSet`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
@@ -1460,6 +1464,7 @@ impl Session {
                 self.groups.clear();
                 self.leave_live();
                 self.unlend();
+                self.forget_edits();
                 let station = group.as_ref().is_some_and(GroupKind::is_station);
                 match &what {
                     Some(what) => (self.endless, self.lent) = (what.goes_on(), what.goes_on()),
@@ -1605,6 +1610,9 @@ impl Session {
                     self.lock(id);
                     if (by_hand.start..=by_hand.end).contains(&at) {
                         self.next.push(id);
+                    }
+                    if let Some(set) = self.set_on() {
+                        set.asked.push(id);
                     }
                 }
             }
@@ -1932,6 +1940,13 @@ impl Session {
         self.undo.drain(..over);
     }
 
+    /// Another queue is put on: the edits of the one before can't be undone.
+    fn forget_edits(&mut self) {
+        self.undo.clear();
+        self.undo_top = None;
+        self.undo_len = 0;
+    }
+
     fn queue_changed(&mut self) {
         self.queue_version += 1;
     }
@@ -2118,6 +2133,7 @@ impl Session {
         let mut seen = HashSet::new();
         self.groups.clear();
         self.unlend();
+        self.forget_edits();
         self.next.clear();
         self.what = None;
         let mut queue = Vec::new();
@@ -2133,6 +2149,7 @@ impl Session {
         }
         playing.last = queue.last().map(|track| track.id);
         playing.played.clear();
+        playing.asked.clear();
         playing.ended = false;
         self.queue = queue;
         self.queue_changed();
