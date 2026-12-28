@@ -343,6 +343,20 @@ fn a_connection_dead_without_a_word_leads_to_the_copy_in_seconds() {
     assert_eq!(mirror().session().current().map(|track| track.id), Some(2));
 }
 
+#[test]
+fn a_stream_dead_in_a_drop_that_is_over_is_taken_up_again_at_once_and_then_left_to_come() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(30.0);
+    for _ in 0..8 {
+        scene.stalls();
+        scene.waits(SECOND);
+    }
+    assert_eq!(scene.urls().len(), 2, "once, not every few seconds: a poor line needs the time");
+}
+
 // 4.
 #[test]
 fn a_play_key_during_no_sound_leaves_the_retry_going() {

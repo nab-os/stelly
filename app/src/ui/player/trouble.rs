@@ -112,7 +112,7 @@ const UNSURE_ROWS: usize = 3;
 /// How long a track gone past stays said.
 const SKIPPED_FOR: Duration = Duration::from_secs(60);
 /// How long the element is left to get the rest of its stream from a server
-/// that answers before it is sent there again, then twice that each time.
+/// that answers, once it was sent there again, twice that each time.
 const STALLED_FOR: Duration = Duration::from_secs(10);
 /// How near the end of its part a stream that ends has played it, seconds.
 const NEAR_THE_END: f64 = 10.0;
@@ -377,7 +377,7 @@ fn give_afresh(player: Player) {
 /// is to start, by what load `ticket` gave it, `here` when that is a file of
 /// this device: said again every second for as long as it lasts. With the
 /// server gone, or what it needs held here, it is given that afresh, or the
-/// copy; else left a while to get there by itself.
+/// copy; else that once too, then left a while to get there by itself.
 pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool) {
     let position = {
         let mirror = mirror();
@@ -391,36 +391,47 @@ pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool) {
     RENDER_ASK.notify_one();
     let (what, at, load) = {
         let mut mirror = mirror();
-        let Some((loaded, mut silence)) = mirror.loaded.zip(mirror.silence) else { return };
+        let Some((loaded, silence)) = mirror.loaded.zip(mirror.silence) else { return };
         let render = mirror.held.as_ref().filter(|_| loaded.mix.is_some() && mirror.standing_in.is_none());
         let what = render.map_or(What::Track(loaded.track), |render| What::Mix(render.key.clone()));
         if silence.given.elapsed() >= silence.patience || (!here && offline::url(&what).is_some()) {
-            (silence.given, silence.patience) = (Instant::now(), silence.patience * 2);
-            mirror.silence = Some(silence);
             drop(mirror);
-            return give_afresh(player);
+            return give_again(player);
         }
         if here || silence.asked.is_some_and(|at| at.elapsed() < ANSWER) {
             return;
         }
-        silence.asked = Some(Instant::now());
-        mirror.silence = Some(silence);
+        mirror.silence = Some(Silence { asked: Some(Instant::now()), ..silence });
         (what, mirror.streamed, mirror.tickets)
     };
     spawn_forever(async move {
         let answer = match &what {
-            What::Mix(key) => answered(ANSWER, backend().mix_render_status(key, Some(at))).await.err(),
-            What::Track(_) => answered(ANSWER, backend().rooms()).await.err(),
+            What::Mix(key) => answered(ANSWER, backend().mix_render_status(key, Some(at))).await.map(|render| render.is_some_and(|render| !waits_for(&render, at))),
+            What::Track(_) => answered(ANSWER, backend().rooms()).await.map(|_| true),
         };
-        let Some(fault) = answer else { return };
         // It sounds again, or was given something else since.
-        if mirror().silence.is_none() || mirror().tickets != load {
-            return;
-        }
-        if fault != Fault::Unreachable || !go_on_from_copy(player) {
-            give_afresh(player);
+        let now = {
+            let mirror = mirror();
+            mirror.silence.filter(|_| mirror.tickets == load)
+        };
+        let Some(silence) = now else { return };
+        match answer {
+            Err(Fault::Unreachable) if go_on_from_copy(player) => {}
+            Err(_) => give_again(player),
+            // All there, and still nothing comes: its connection most likely
+            // died in a drop that is over. Once, then it is only slow.
+            Ok(true) if silence.patience == STALLED_FOR => give_again(player),
+            Ok(_) => {}
         }
     });
+}
+
+/// `give_afresh` during a silence, and leave it longer to get there.
+fn give_again(player: Player) {
+    if let Some(silence) = mirror().silence.as_mut() {
+        (silence.given, silence.patience) = (Instant::now(), silence.patience * 2);
+    }
+    give_afresh(player);
 }
 
 /// With the server gone, a set kept on this device goes on from its copy, at

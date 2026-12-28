@@ -1206,7 +1206,7 @@ async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
     }
 
     player.status.set(Some(format!("loading {}…", track.title)));
-    player.position.set((0.0, track.duration.unwrap_or(0) as f64));
+    player.position.set((row.position, track.duration.unwrap_or(0) as f64));
     let quality = *player.quality.peek();
 
     let presigned = crate::timings::enabled() && signed().fresh((track.id, quality)).is_some();
@@ -1246,7 +1246,7 @@ async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
 async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
     let mix = {
         let mirror = mirror();
-        player.position.set((0.0, mirror.session().length(row.index).unwrap_or(0.0)));
+        player.position.set((row.position, mirror.session().length(row.index).unwrap_or(0.0)));
         mirror.held.clone()
     };
     let Some(mix) = mix else {

@@ -713,8 +713,10 @@ impl Remote {
         Ok(())
     }
 
+    /// Asked every few seconds, and what says that the server is gone: not
+    /// waited for as long as the rest.
     pub async fn pipeline_status(&self) -> Result<PipelineStatus> {
-        self.get("/api/pipeline").await
+        self.get_within("/api/pipeline", SESSION_TIMEOUT).await
     }
 
     /// The locally mirrored log, filled while it is followed.
