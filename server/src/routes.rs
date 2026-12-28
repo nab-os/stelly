@@ -402,7 +402,10 @@ async fn file_url(
     Query(query): Query<QualityQuery>,
 ) -> Reply<StreamUrl> {
     match state.hub.file_url(id, query.quality).await {
-        Ok(url) => Ok(Json(StreamUrl { url, heard: state.hub.heard(id).await? })),
+        Ok(url) => {
+            // Not known, it plays whole: no reason to refuse it.
+            Ok(Json(StreamUrl { url, heard: state.hub.heard(id).await.unwrap_or(None) }))
+        },
         Err(err) if state.hub.plays(id).await == crate::provider::Plays::No => Err(Failure::not_found(format!("no provider plays track {id}: {err:#}"))),
         Err(err) => Err(err.into()),
     }

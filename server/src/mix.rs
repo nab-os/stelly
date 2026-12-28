@@ -1726,7 +1726,7 @@ fn start_workers(paths: &Paths, n: usize, feed: &Arc<Feed>, report: mpsc::Sender
                     let features = work.needs_features.then(|| excerpt_features(&pcm, &mut encoder).map_err(|err| format!("{err:#}")));
                     let peaks = crate::peaks::of(&pcm.samples);
                     let music = crate::peaks::music_in(&pcm.samples, pcm.rate);
-                    Outcome { mix, features, unreachable: false, peaks, music }
+                    Outcome { mix, features, unreachable: false, peaks, music: Some(music) }
                 }));
                 let outcome = outcome.unwrap_or_else(|_| Outcome::failed("the analysis panicked"));
                 if report.send((work.id, name, outcome)).is_err() {

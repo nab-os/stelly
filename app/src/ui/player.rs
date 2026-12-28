@@ -20,9 +20,11 @@ use std::sync::{LazyLock, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use stelly_core::mixing::CutWhy;
 
+#[cfg(test)]
+mod scenes;
 mod trouble;
 
-use trouble::{element_failed, gone_quiet, sounds_again, start, Fault, Faults};
+use trouble::{element_failed, gone_quiet, moves_on, start, Fault, Faults, Silence};
 
 #[derive(Clone, Copy)]
 pub struct Player {
@@ -121,6 +123,45 @@ pub struct RenderSeen {
 }
 
 impl Player {
+    /// Nothing queued, nor heard of any session yet.
+    pub(crate) fn new() -> Self {
+        Player {
+            queue: Signal::new(Vec::new()),
+            groups: Signal::new(Vec::new()),
+            endless: Signal::new(false),
+            mixed: Signal::new(false),
+            cut: Signal::new(Default::default()),
+            auto: Signal::new(false),
+            steer: Signal::new(None),
+            set: Signal::new(None),
+            mixing: Signal::new(Vec::new()),
+            cuts: Signal::new(Vec::new()),
+            picks: Signal::new(Vec::new()),
+            pins: Signal::new(Vec::new()),
+            crate_tracks: Signal::new(Vec::new()),
+            plan_until: Signal::new(None),
+            cut_why: Signal::new(Vec::new()),
+            unfit: Signal::new(Vec::new()),
+            laid: Signal::new((0, 0)),
+            undo: Signal::new(None),
+            undone: Signal::new(None),
+            index: Signal::new(0),
+            playing: Signal::new(false),
+            position: Signal::new((0.0, 0.0)),
+            quality: Signal::new(super::prefs::Prefs::load().quality()),
+            status: Signal::new(None),
+            volume: Signal::new(None),
+            queue_open: Signal::new(false),
+            devices: Signal::new(Vec::new()),
+            output: Signal::new(None),
+            me: Signal::new(None),
+            room: Signal::new(None),
+            may: Signal::new(May::All),
+            render: Signal::new(None),
+            trouble: Signal::new(None),
+        }
+    }
+
     /// Move the session to `position` seconds into the track playing.
     pub fn seek(self, position: f64) {
         seek(self, position);
@@ -274,18 +315,19 @@ struct Mirror {
     /// than undo, so edits go to it bare from then on.
     edit_refused: bool,
     /// No sound comes out while the queue should play, see `trouble`.
-    silent: bool,
+    silence: Option<Silence>,
     /// The tracks gone past as they could not play, and when: said for a
     /// while.
     skipped: Option<(Vec<String>, Instant)>,
     /// How often in a row the element failed on what it was given.
     faults: Option<Faults>,
+    /// The renders the server had thrown away and made again as another, by
+    /// the key the session has them under, see `take_render`.
+    renewed: HashMap<String, MixSegment>,
     /// Since the connection was lost, the render the element was moved to this
     /// device's own file of, empty when there was none to move it to, see
     /// `trouble::move_here`.
     moved_here: Option<String>,
-    /// The element was last given a file of this device.
-    given_here: bool,
     /// The volume slider is held. This device's level follows it, but is
     /// only told to the others, or overruled by them, once it is let go.
     turning: bool,
@@ -320,11 +362,11 @@ impl Default for Mirror {
             volume_refused: false,
             outage: false,
             edit_refused: false,
-            silent: false,
+            silence: None,
             skipped: None,
             faults: None,
+            renewed: HashMap::new(),
             moved_here: None,
-            given_here: false,
             turning: false,
         }
     }
@@ -342,6 +384,52 @@ impl Mirror {
     /// Whether the sound is another device's, whose volume is the session's.
     fn is_remote(&self) -> bool {
         self.session().output.is_some_and(|output| output != self.me)
+    }
+
+    /// Whether sound is to come out here.
+    fn should_sound(&self) -> bool {
+        self.is_output() && self.session().playing
+    }
+
+    /// The session's place: its cue and the track playing.
+    fn place(&self) -> Option<(u64, i64)> {
+        self.session().current().map(|track| (self.session().cue, track.id))
+    }
+
+    /// Whatever the element holds or is being given is of no use any more:
+    /// the next `follow` gives it the current row afresh.
+    fn let_go(&mut self) {
+        self.loading = None;
+        self.loaded = None;
+        self.sounding = false;
+    }
+
+    /// Put back what this device knows better than whoever last changed the
+    /// session, an op or a push: which render the server made again, and
+    /// that nothing sounds, the place standing still until it does.
+    fn settle(&mut self) {
+        let session = &mut self.clocked.session;
+        let in_groups = session.groups.iter_mut().filter_map(|group| match &mut group.kind {
+            GroupKind::Mix(mix) => Some(mix),
+            _ => None,
+        });
+        for mix in session.mixing.iter_mut().chain(in_groups) {
+            while let Some(renewed) = self.renewed.get(&mix.key) {
+                *mix = renewed.clone();
+            }
+        }
+        let Some((silence, at)) = self.silence.zip(self.place()).filter(|_| self.should_sound()) else {
+            self.silence = None;
+            return;
+        };
+        if silence.at != at {
+            // Sent elsewhere meanwhile, and as silent there.
+            self.silence = Some(Silence::new(at, self.clocked.position()));
+            self.reported = None;
+        }
+        self.heard = self.silence.map_or(self.heard, |silence| silence.position);
+        self.clocked.session.position = self.heard;
+        self.clocked.session.trouble = Some(Trouble::Silent);
     }
 
     /// A mark no element has been sent with before.
@@ -742,7 +830,8 @@ fn set_if_changed<T: PartialEq + 'static>(mut signal: Signal<T>, value: T) {
 /// Bring the signals, and the audio element, into line with the mirror.
 fn show(mut player: Player) {
     let (session, position, me, shared, volume, may) = {
-        let mirror = mirror();
+        let mut mirror = mirror();
+        mirror.settle();
         let volume = if mirror.is_remote() {
             mirror.session().volume.filter(|_| !mirror.volume_refused)
         } else {
@@ -826,17 +915,14 @@ fn follow(player: Player) {
     let mix = mirror.session().streamed(index).map(|streamed| streamed.anchor());
 
     let Some(track) = current.clone().filter(|_| output) else {
-        let stopped = mirror.loaded.take().is_some();
+        let stopped = mirror.loaded.is_some();
+        mirror.let_go();
         mirror.queued = None;
         mirror.taken = None;
         mirror.standing_in = None;
-        if stopped {
-            mirror.loading = None;
-            mirror.sounding = false;
-        }
         drop(mirror);
         if stopped {
-            transport("stellyStop");
+            transport("stellyHush");
             announce();
         }
         // A track in a mix's stream has no URL of its own to sign.
@@ -861,17 +947,16 @@ fn follow(player: Player) {
                 same && held_place(&mirror, 0.0).is_some()
             }) =>
         {
-            if loaded.cue != cue || loaded.track != track.id {
+            // Still loading, it is given the latest place, or sent there
+            // once it has started.
+            if mirror.loading.is_none() && (loaded.cue != cue || loaded.track != track.id) {
                 mirror.loaded = Some(Loaded { cue, track: track.id, ..loaded });
-                // Still loading, it starts from the latest place anyway.
-                if mirror.loading.is_none() {
-                    let wanted = held_place(&mirror, mirror.clocked.position());
-                    if let Some(wanted) = wanted.filter(|wanted| (wanted - mirror.streamed).abs() > NEAR) {
-                        let mark = mirror.remark();
-                        mirror.streamed = wanted;
-                        let time = element_time(&mirror, wanted);
-                        document::eval(&format!("window.stellySeekTo && window.stellySeekTo({time}, {mark});"));
-                    }
+                let wanted = held_place(&mirror, mirror.clocked.position());
+                if let Some(wanted) = wanted.filter(|wanted| (wanted - mirror.streamed).abs() > NEAR) {
+                    let mark = mirror.remark();
+                    mirror.streamed = wanted;
+                    let time = element_time(&mirror, wanted);
+                    document::eval(&format!("window.stellySeekTo && window.stellySeekTo({time}, {mark});"));
                 }
                 if loaded.track != track.id {
                     describe_now(&track);
@@ -879,15 +964,12 @@ fn follow(player: Player) {
             }
         }
         Some(loaded) if loaded.mix.is_none() && mix.is_none() && loaded.track == track.id => {
-            if loaded.cue != cue {
+            if mirror.loading.is_none() && loaded.cue != cue {
                 mirror.loaded = Some(Loaded { cue, ..loaded });
-                // Still loading, it starts from the latest position anyway.
-                if mirror.loading.is_none() {
-                    let position = mirror.clocked.position();
-                    document::eval(&format!(
-                        "window.stellySeekTo && window.stellySeekTo({position});"
-                    ));
-                }
+                let position = mirror.clocked.position();
+                document::eval(&format!(
+                    "window.stellySeekTo && window.stellySeekTo({position});"
+                ));
             }
         }
         // The second element took over at the end of the last one, already
@@ -917,11 +999,12 @@ fn follow(player: Player) {
             mirror.tickets += 1;
             let ticket = mirror.tickets;
             mirror.loading = Some(ticket);
+            mirror.sounding = false;
             drop(mirror);
             if leaves {
                 transport("stellyLeave");
             }
-            spawn_forever(start(player, track, index, ticket, mix.is_some()));
+            spawn_forever(start(player, ticket));
             return;
         }
     }
@@ -1003,7 +1086,14 @@ fn queue_next(mirror: &mut Mirror) -> Option<(Queued, RemoteTrack)> {
 /// fetch ahead of the end, unless something else has been set up since.
 async fn set_up_next(player: Player, queued: Queued, track: RemoteTrack) {
     let url = match &queued.held {
-        Some(render) => render_of(render, None).await.map(|render| source(&render)),
+        Some(mix) => match render_of(mix, None).await {
+            // Set up again, by where that one has the track.
+            Ok(render) if render.key != mix.key => {
+                take_render(&mut mirror(), mix, &render);
+                return show(player);
+            }
+            render => render.map(|render| source(&render)),
+        },
         None if track.streamable && !track.artist_id.is_some_and(is_hidden) => stream_url(track.id, *player.quality.peek()).await,
         None => return,
     };
@@ -1050,20 +1140,65 @@ fn played_part(mirror: &Mirror, track: i64) -> (f64, f64) {
     signed().heard.get(&track).copied().filter(|_| cut).unwrap_or_default()
 }
 
-/// Hand the audio element a track, starting from wherever the session is by
-/// the time its URL is signed. An error when it can't, see `trouble::start`.
-async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64) -> Result<(), Fault> {
+/// The row the element is being given by the load `ticket`, as the session
+/// had it when it was looked at.
+struct Row {
+    ticket: u64,
+    cue: u64,
+    queue_version: u64,
+    index: usize,
+    track: RemoteTrack,
+    /// Second of the track the session was at.
+    position: f64,
+    /// It plays from its mix's stream.
+    mixed: bool,
+}
+
+impl Row {
+    /// The one to give now. None once the load is no longer the one under
+    /// way.
+    fn now(mirror: &Mirror, ticket: u64) -> Option<Row> {
+        let session = mirror.session();
+        let loaded = mirror.loaded.filter(|_| mirror.loading == Some(ticket))?;
+        Some(Row {
+            ticket,
+            cue: session.cue,
+            queue_version: session.queue_version,
+            index: session.index,
+            track: session.current()?.clone(),
+            position: mirror.clocked.position(),
+            mixed: loaded.mix.is_some(),
+        })
+    }
+
+    /// Whether the session is still there with the same queue, and this load
+    /// under way.
+    fn is_now(&self, mirror: &Mirror) -> bool {
+        let same = mirror.session().queue_version == self.queue_version && mirror.place() == Some((self.cue, self.track.id));
+        mirror.loading == Some(self.ticket) && same
+    }
+
+    /// Note that the element is given it. False when it is not to be, the
+    /// session having gone elsewhere meanwhile.
+    fn give(&self, mirror: &mut Mirror) -> bool {
+        let now = self.is_now(mirror);
+        if let Some(loaded) = mirror.loaded.as_mut().filter(|_| now) {
+            (loaded.cue, loaded.track) = (self.cue, self.track.id);
+        }
+        now
+    }
+}
+
+/// Hand the audio element the row's track, starting from wherever the session
+/// is by the time its URL is signed. An error when it can't, and nothing done
+/// when the session has moved on, see `trouble::start`.
+async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
+    let track = &row.track;
     // A queue built before a block still holds the hidden artist's tracks.
     if track.artist_id.is_some_and(is_hidden) {
-        {
-            let mut mirror = mirror();
-            if mirror.loading != Some(ticket) {
-                return Ok(());
-            }
-            mirror.loading = None;
-        }
+        mirror().let_go();
         player.status.set(Some(format!("skipped {}", track.artist)));
-        commit(player, Op::Ended { index });
+        commit(player, Op::Ended { index: row.index });
         return Ok(());
     }
     if !track.streamable {
@@ -1071,7 +1206,7 @@ async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64
     }
 
     player.status.set(Some(format!("loading {}…", track.title)));
-    player.position.set((0.0, track.duration.unwrap_or(0) as f64));
+    player.position.set((row.position, track.duration.unwrap_or(0) as f64));
     let quality = *player.quality.peek();
 
     let presigned = crate::timings::enabled() && signed().fresh((track.id, quality)).is_some();
@@ -1080,8 +1215,8 @@ async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64
 
     // The session may have moved on while the URL was being signed.
     let (start, autoplay) = {
-        let mirror = mirror();
-        if mirror.loading != Some(ticket) {
+        let mut mirror = mirror();
+        if !row.give(&mut mirror) {
             return Ok(());
         }
         (mirror.clocked.position(), mirror.session().playing)
@@ -1095,23 +1230,23 @@ async fn load(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64
     player.status.set(None);
     // The signed URL is short-lived and this is the app's own webview, so
     // there is nothing to proxy it away from.
-    mirror().given_here = crate::offline::is_here(&url);
     document::eval(&format!(
-        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {ticket}, undefined, {starts}, {until});",
+        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, undefined, {starts}, {until});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
+        row.ticket,
     ));
     describe_now(track);
     Ok(())
 }
 
-/// Hand the audio element the stream of mix `group`, at the current track's
+/// Hand the audio element the stream of the mix the row is in, at the row's
 /// place in it and as far into that as the session is by then. An error when
 /// it can't, as `load`: a render that fails is not one, while the track can
 /// play itself.
-async fn load_mix(mut player: Player, track: &RemoteTrack, index: usize, ticket: u64) -> Result<(), Fault> {
+async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
     let mix = {
         let mirror = mirror();
-        player.position.set((0.0, mirror.session().length(index).unwrap_or(0.0)));
+        player.position.set((row.position, mirror.session().length(row.index).unwrap_or(0.0)));
         mirror.held.clone()
     };
     let Some(mix) = mix else {
@@ -1129,30 +1264,37 @@ async fn load_mix(mut player: Player, track: &RemoteTrack, index: usize, ticket:
     let render = match render_of(&mix, place).await {
         Ok(render) => render,
         // With no server the track itself plays only when it is held here.
-        Err(err) => return if stand_in(player, track, &mix, ticket).await? { Ok(()) } else { Err(err.into()) },
+        Err(err) => return if stand_in(player, row, &mix).await? { Ok(()) } else { Err(err.into()) },
+    };
+    let mix = {
+        let mut mirror = mirror();
+        let mix = take_render(&mut mirror, &mix, &render);
+        if row.is_now(&mirror) {
+            mirror.held = Some(mix.clone());
+        }
+        mix
     };
     seen_render(player, &render, None);
     let url = source(&render);
     // Not rendered there yet, or never to be: the track itself plays.
     let unready = place.is_some_and(|at| waits_for(&render, at));
-    if (unready || broken || render.failed.is_some()) && stand_in(player, track, &mix, ticket).await? {
+    if (unready || broken || render.failed.is_some()) && stand_in(player, row, &mix).await? {
         return Ok(());
     }
     if broken {
-        return Err(Fault::Refused("its mix can't be played".into()));
+        return Err(Fault::Broken);
     }
 
     let (start, autoplay, mark) = {
         let mut mirror = mirror();
-        if mirror.loading != Some(ticket) {
+        if !row.give(&mut mirror) {
             return Ok(());
         }
         let position = mirror.clocked.position();
         let Some(start) = held_place(&mirror, position) else {
-            return Ok(());
+            return Err(Fault::Unsure("the track is no longer in the mix".into()));
         };
         let mark = mirror.remark();
-        mirror.given_here = crate::offline::is_here(&url);
         mirror.streamed = start;
         (start, mirror.session().playing, mark)
     };
@@ -1162,10 +1304,11 @@ async fn load_mix(mut player: Player, track: &RemoteTrack, index: usize, ticket:
 
     player.status.set(None);
     document::eval(&format!(
-        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {ticket}, {mark});",
+        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
+        row.ticket,
     ));
-    describe_now(track);
+    describe_now(&row.track);
     Ok(())
 }
 
@@ -1202,13 +1345,14 @@ fn element_time(mirror: &Mirror, at: f64) -> f64 {
     }
 }
 
-/// Play `track` itself where the session is in it, in place of the stream
+/// Play the row's track itself where the session is in it, in place of the stream
 /// of `mix` that is not rendered there yet, so nothing waits on the render:
 /// the server renders there first, and the element is handed over to the
 /// stream once it has, see `stand_down`. False when it cannot: a server that
 /// does not say where a track lies along the stream, or a track that does
 /// not stream here; an error when its file is not to be had.
-async fn stand_in(mut player: Player, track: &RemoteTrack, mix: &MixSegment, ticket: u64) -> Result<bool, Fault> {
+async fn stand_in(mut player: Player, row: &Row, mix: &MixSegment) -> Result<bool, Fault> {
+    let track = &row.track;
     let Some(own) = mix.cues.iter().find(|cue| cue.track_id == track.id).and_then(|cue| cue.own) else { return Ok(false) };
     if !track.streamable || track.artist_id.is_some_and(is_hidden) {
         return Ok(false);
@@ -1216,14 +1360,13 @@ async fn stand_in(mut player: Player, track: &RemoteTrack, mix: &MixSegment, tic
     let url = stream_url(track.id, *player.quality.peek()).await?;
     let (start, autoplay, mark) = {
         let mut mirror = mirror();
-        if mirror.loading != Some(ticket) {
+        if !row.give(&mut mirror) {
             return Ok(true);
         }
-        let Some(at) = held_place(&mirror, mirror.clocked.position()) else { return Ok(true) };
+        let Some(at) = held_place(&mirror, mirror.clocked.position()) else { return Ok(false) };
         mirror.standing_in = Some(StandIn { own, mark: None });
         let start = element_time(&mirror, at);
         let mark = mirror.remark();
-        mirror.given_here = crate::offline::is_here(&url);
         mirror.streamed = at;
         (start, mirror.session().playing, mark)
     };
@@ -1232,8 +1375,9 @@ async fn stand_in(mut player: Player, track: &RemoteTrack, mix: &MixSegment, tic
     }
     player.status.set(Some(MIXING_IN.into()));
     document::eval(&format!(
-        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {ticket}, {mark});",
+        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
+        row.ticket,
     ));
     describe_now(track);
     Ok(true)
@@ -1329,6 +1473,21 @@ async fn render_of(mix: &MixSegment, at: Option<f64>) -> anyhow::Result<MixRende
     }
 }
 
+/// `mix` as `render_of` has it now: itself, or when the server had thrown it
+/// away and what it makes of the plan has changed since, another render, whose
+/// tracks may lie elsewhere. The session takes that in its place, here only,
+/// see `Mirror::settle`.
+fn take_render(mirror: &mut Mirror, mix: &MixSegment, render: &MixRender) -> MixSegment {
+    if render.key == mix.key {
+        return mix.clone();
+    }
+    let made = MixSegment { key: render.key.clone(), stream: render.stream.clone(), seconds: render.seconds, cues: render.tracks.clone(), ..mix.clone() };
+    mirror.renewed.remove(&made.key);
+    mirror.renewed.insert(mix.key.clone(), made.clone());
+    mirror.settle();
+    made
+}
+
 /// What the OS shows as "now playing", see `stellySetMetadata`'s doc comment
 /// in player.js for why this is the same fix as the hardware/mouse
 /// previous-next buttons. Said again at each track of a mix, which the
@@ -1390,10 +1549,15 @@ fn loaded(player: Player, ticket: Option<u64>) {
     follow(player);
 }
 
-/// The element's own play and pause, which on the output are the truth.
-fn sounding(player: Player, playing: bool, position: f64) {
+/// The element's own play and pause, of what load `ticket` gave it, which on
+/// the output are the truth.
+fn sounding(player: Player, ticket: Option<u64>, playing: bool, position: f64) {
     let report = {
         let mut mirror = mirror();
+        // Of what was before the load under way.
+        if mirror.loading.is_some() && mirror.loading != ticket {
+            return;
+        }
         mirror.sounding = playing;
         mirror.heard = position;
         if !mirror.is_output() || (mirror.loading.is_some() && !playing) {
@@ -1417,11 +1581,11 @@ fn report_position(player: Player) {
         mirror.reported = Some(Instant::now());
         // On its way to sounding, or trying to: as playing as it is asked
         // to be.
-        let trying = mirror.silent || mirror.loading.is_some();
+        let trying = mirror.silence.is_some() || mirror.loading.is_some();
         Op::Report {
             index: mirror.session().index,
             playing: if trying { mirror.session().playing } else { mirror.sounding },
-            position: mirror.heard,
+            position: mirror.silence.map_or(mirror.heard, |silence| silence.position),
             trouble: trouble::said(&mirror),
         }
     };
@@ -1719,14 +1883,18 @@ fn presign_next(player: Player, current: &RemoteTrack, next: Option<&RemoteTrack
     }
 }
 
+/// How long a URL asked for ahead may take.
+const SIGNING: Duration = Duration::from_secs(10);
+
 /// Ask for `key`'s URL in the background, already marked as signing.
 fn sign(key: (i64, Quality)) {
     spawn_forever(async move {
-        let file = backend().file(key.0, key.1).await;
+        // Left there by a connection that died, a load would wait for it.
+        let file = tokio::time::timeout(SIGNING, backend().file(key.0, key.1)).await;
         {
             let mut signed = signed();
             signed.signing.remove(&key);
-            if let Ok(file) = file {
+            if let Ok(Ok(file)) = file {
                 signed.keep(key, file);
             }
         }
@@ -2487,139 +2655,11 @@ fn OutputPicker() -> Element {
 /// other device these events are the element being told to stop.
 pub fn use_transport(player: Player) {
     use_future(move || async move {
-        let mut player = player;
         let script = format!("{}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"));
         let mut handle = document::eval(&script);
 
         while let Ok(message) = handle.recv::<serde_json::Value>().await {
-            let number = |key| message.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
-            match message.get("type").and_then(|v| v.as_str()) {
-                Some("time") => {
-                    let (mut position, mut duration) = (number("position"), number("duration"));
-                    let streaming = {
-                        let mirror = mirror();
-                        mirror.is_output() && mirror.loaded.is_some_and(|loaded| loaded.mix.is_some())
-                    };
-                    if streaming {
-                        // The stream's time, which is the mix's, as the
-                        // current track's.
-                        let mark = message.get("mark").and_then(|v| v.as_u64());
-                        match heard_in_stream(player, position, mark) {
-                            Some((into, length)) => (position, duration) = (into, length),
-                            None => continue,
-                        }
-                    }
-                    let due = {
-                        let mut mirror = mirror();
-                        if !mirror.is_output() {
-                            continue;
-                        }
-                        if !streaming {
-                            mirror.heard = position;
-                        }
-                        mirror.sounding
-                            && mirror
-                                .reported
-                                .is_none_or(|at| at.elapsed() >= REPORT_EVERY)
-                    };
-                    player.position.set((position, duration));
-                    sounds_again(player);
-                    if due {
-                        report_position(player);
-                    }
-                    announce();
-                }
-                Some("playing") => {
-                    let playing = message
-                        .get("playing")
-                        .and_then(|v| v.as_bool())
-                        .unwrap_or(false);
-                    // In a mix's stream, as the current track's position.
-                    let position = {
-                        let mirror = mirror();
-                        let at = number("position");
-                        let current = mirror.session().current().map(|track| track.id);
-                        match (mirror.loaded.and_then(|loaded| loaded.mix), &mirror.held, current) {
-                            (Some(_), Some(held), Some(current)) => {
-                                held.place(current, stream_time(&mirror, at)).map_or(mirror.heard, |placed| placed.position)
-                            }
-                            (Some(_), _, _) => mirror.heard,
-                            _ => at,
-                        }
-                    };
-                    sounding(player, playing, position);
-                    announce();
-                }
-                Some("heard") => crate::timings::end("play-heard", "play", ""),
-                // The second element could not take over the stream in time,
-                // see `hand_over`: the element is sent to the new one itself.
-                Some("handover-failed") => reload_stream(player),
-                // The stream has taken over from the track playing itself.
-                Some("handed") => {
-                    if let Some(mark) = message.get("mark").and_then(|v| v.as_u64()) {
-                        stood_down(player, mark);
-                    }
-                }
-                Some("loaded") => {
-                    loaded(player, message.get("ticket").and_then(|v| v.as_u64()));
-                    announce();
-                }
-                // Android's comes from the system instead, the element there
-                // stays at full.
-                #[cfg(not(target_os = "android"))]
-                Some("volume") => heard_volume(player, number("level")),
-                Some("ended") => {
-                    // With `next`, the second element set up by `queue_next`
-                    // has taken over, and plays what the session goes on to.
-                    let next = message.get("next").and_then(|v| v.as_u64());
-                    if next.is_none() && trouble::cut_short(&mirror()) {
-                        element_failed(player);
-                        continue;
-                    }
-                    let index = {
-                        let mut mirror = mirror();
-                        if !mirror.is_output() {
-                            continue;
-                        }
-                        let queued = mirror.queued.take();
-                        mirror.taken = queued.filter(|queued| Some(queued.mark) == next);
-                        mirror.sounding = mirror.taken.is_some();
-                        mirror.session().index
-                    };
-                    commit(player, Op::Ended { index });
-                }
-                // The element waits for more of the stream: in a mix, maybe
-                // for the render to get there, which is asked about now.
-                Some("waiting") => RENDER_ASK.notify_one(),
-                // Said of what the element was given last, which may be on its
-                // way out already.
-                Some("failed") => {
-                    let ticket = message.get("ticket").and_then(|v| v.as_u64());
-                    let ours = {
-                        let mirror = mirror();
-                        mirror.is_output() && mirror.loaded.is_some() && (mirror.loading.is_none() || mirror.loading == ticket)
-                    };
-                    if ours {
-                        element_failed(player);
-                    }
-                }
-                Some("silent") => gone_quiet(player),
-                Some("sound") => sounds_again(player),
-                // A mouse's side buttons and a keyboard's media keys both
-                // arrive as `previoustrack`/`nexttrack` MediaSession actions,
-                // not as clicks on the transport bar, see `player.js`, and
-                // the system's seeks as `seekto`. They mean "change track" or
-                // "move the session", which only the session knows how to
-                // do, so this is the one message type that does not just
-                // mirror the `<audio>` element's own state.
-                Some("transport") => match message.get("action").and_then(|v| v.as_str()) {
-                    Some("previous") => step(player, -1),
-                    Some("next") => step(player, 1),
-                    Some("seek") => seek(player, number("position")),
-                    _ => {}
-                },
-                _ => {}
-            }
+            element_says(player, &message);
         }
     });
 
@@ -2646,6 +2686,149 @@ pub fn use_transport(player: Player) {
     use_hook(super::now_playing::watch_volume);
     #[cfg(target_os = "android")]
     use_hook(super::now_playing::watch_network);
+}
+
+/// Take in what player.js says of the element.
+fn element_says(mut player: Player, message: &serde_json::Value) {
+    let ticket = message.get("ticket").and_then(|v| v.as_u64());
+    let number = |key| message.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
+    match message.get("type").and_then(|v| v.as_str()) {
+        Some("time") => {
+            let (mut position, mut duration) = (number("position"), number("duration"));
+            let streaming = {
+                let mirror = mirror();
+                mirror.is_output() && mirror.loaded.is_some_and(|loaded| loaded.mix.is_some())
+            };
+            if streaming {
+                // The stream's time, which is the mix's, as the
+                // current track's.
+                let mark = message.get("mark").and_then(|v| v.as_u64());
+                match heard_in_stream(player, position, mark) {
+                    Some((into, length)) => (position, duration) = (into, length),
+                    None => return,
+                }
+            }
+            let due = {
+                let mut mirror = mirror();
+                if !mirror.is_output() {
+                    return;
+                }
+                if !streaming {
+                    mirror.heard = position;
+                }
+                mirror.sounding
+                    && mirror
+                        .reported
+                        .is_none_or(|at| at.elapsed() >= REPORT_EVERY)
+            };
+            player.position.set((position, duration));
+            if message.get("moves").and_then(|v| v.as_bool()).unwrap_or(false) {
+                moves_on(player);
+            }
+            if due {
+                report_position(player);
+            }
+            announce();
+        }
+        Some("playing") => {
+            let playing = message
+                .get("playing")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+            // In a mix's stream, as the current track's position.
+            let position = {
+                let mirror = mirror();
+                let at = number("position");
+                let current = mirror.session().current().map(|track| track.id);
+                match (mirror.loaded.and_then(|loaded| loaded.mix), &mirror.held, current) {
+                    (Some(_), Some(held), Some(current)) => {
+                        held.place(current, stream_time(&mirror, at)).map_or(mirror.heard, |placed| placed.position)
+                    }
+                    (Some(_), _, _) => mirror.heard,
+                    _ => at,
+                }
+            };
+            sounding(player, ticket, playing, position);
+            announce();
+        }
+        Some("heard") => crate::timings::end("play-heard", "play", ""),
+        // The second element could not take over the stream in time,
+        // see `hand_over`: the element is sent to the new one itself.
+        Some("handover-failed") => reload_stream(player),
+        // The stream has taken over from the track playing itself.
+        Some("handed") => {
+            if let Some(mark) = message.get("mark").and_then(|v| v.as_u64()) {
+                stood_down(player, mark);
+            }
+        }
+        Some("loaded") => {
+            loaded(player, ticket);
+            announce();
+        }
+        // Android's comes from the system instead, the element there
+        // stays at full.
+        #[cfg(not(target_os = "android"))]
+        Some("volume") => heard_volume(player, number("level")),
+        Some("ended") => {
+            // With `next`, the second element set up by `queue_next`
+            // has taken over, and plays what the session goes on to.
+            let next = message.get("next").and_then(|v| v.as_u64());
+            // Said a second time, as the file ends after its music has: the
+            // next one is on its way.
+            if next.is_none() && mirror().loading.is_some() {
+                return;
+            }
+            if next.is_none() && trouble::cut_short(&mirror()) {
+                element_failed(player);
+                return;
+            }
+            let index = {
+                let mut mirror = mirror();
+                if !mirror.is_output() {
+                    return;
+                }
+                let queued = mirror.queued.take();
+                mirror.taken = queued.filter(|queued| Some(queued.mark) == next);
+                mirror.sounding = mirror.taken.is_some();
+                mirror.session().index
+            };
+            commit(player, Op::Ended { index });
+        }
+        // The element waits for more of the stream: in a mix, maybe
+        // for the render to get there, which is asked about now.
+        Some("waiting") => RENDER_ASK.notify_one(),
+        // Said of what the element was given last, which may be on its
+        // way out already.
+        Some("failed") => {
+            let ours = {
+                let mirror = mirror();
+                mirror.is_output() && mirror.loaded.is_some() && (mirror.loading.is_none() || mirror.loading == ticket)
+            };
+            if ours {
+                element_failed(player);
+            }
+        }
+        Some("silent") => {
+            let here = crate::offline::is_here(message.get("src").and_then(|v| v.as_str()).unwrap_or_default());
+            gone_quiet(player, ticket, here, message.get("comes").and_then(|v| v.as_bool()).unwrap_or(false));
+        }
+        // A mouse's side buttons and a keyboard's media keys both
+        // arrive as `previoustrack`/`nexttrack` MediaSession actions,
+        // not as clicks on the transport bar, see `player.js`, and
+        // the system's seeks as `seekto`. They mean "change track" or
+        // "move the session", which only the session knows how to
+        // do, so this is the one message type that does not just
+        // mirror the `<audio>` element's own state.
+        Some("transport") => match message.get("action").and_then(|v| v.as_str()) {
+            Some("previous") => step(player, -1),
+            Some("next") => step(player, 1),
+            Some("seek") => seek(player, number("position")),
+            // With nothing in the element to play itself.
+            Some("play") if mirror().is_output() => commit(player, Op::Play),
+            _ => {}
+        },
+        _ => {}
+    }
 }
 
 /// Join the shared session: follow what the server pushes, send what this
@@ -2808,6 +2991,7 @@ pub fn use_session(player: Player) {
 
     use_future(move || watch_render(player));
     use_future(move || trouble::hold_ahead(player));
+    use_future(move || trouble::stay_here(player));
 }
 
 /// How often the render of the mix playing is asked about, telling the
