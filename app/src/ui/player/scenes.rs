@@ -848,3 +848,23 @@ fn a_new_render_not_ready_in_time_is_tried_again_while_the_old_one_is_good() {
     scene.moves(299.5);
     assert!(scene.given_after(told, "/stream/new", 3 * SECOND));
 }
+
+#[test]
+fn a_file_held_here_is_left_for_the_line_only_when_it_must_be() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let (old, mut new) = (mix("kept", &[1, 2, 3]), mix("new", &[1, 2, 4]));
+    new.ways[1].to = 4;
+    scene.keeps(5, std::slice::from_ref(&old));
+    scene.plays((1..=3).map(track).collect(), vec![old], 0, 10.0);
+    assert!(scene.given_after(0, "mix-kept", 3 * SECOND));
+    scene.sounds(12.0);
+    mirror().clocked.session.mixing = vec![new];
+    let hands = |scene: &Scene| {
+        scene.with(|player| hand_over(player, &Scene::render("new", true)));
+        scene.told.0.borrow().iter().any(|js| js.contains("stellyHandOver("))
+    };
+    assert!(!hands(&scene), "it is on its way here too, see `hold_ahead`");
+    mirror().streamed = 260.0;
+    assert!(hands(&scene), "too late to wait for it");
+}

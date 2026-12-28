@@ -3268,6 +3268,9 @@ const HANDOVER_DEADLINE: f64 = 1.5;
 /// gap, seconds: the second element starts a few seconds ahead of the first
 /// and waits there for it.
 const HANDOVER_ROOM: f64 = 15.0;
+/// How near that end a new render that is not held here yet is taken from
+/// the server after all, seconds.
+const HANDOVER_HELD: f64 = 60.0;
 
 /// Hand the element over from the stream it holds to `render`'s, the mix's
 /// as it was edited since, once that has got far enough.
@@ -3304,6 +3307,12 @@ fn hand_over(player: Player, render: &MixRender) {
             return;
         }
         let until = held.agrees_with(&wanted);
+        let here = |key: &str| crate::offline::url(&crate::offline::What::Mix(key.to_string())).is_some();
+        // From a file of this device to a line that may be slow, which would
+        // run dry: the new one is on its way here too, see `hold_ahead`.
+        if here(&held.key) && !here(&render.key) && mirror.streamed + HANDOVER_HELD < until {
+            return;
+        }
         let seamless = mirror.session().playing && mirror.sounding && mirror.streamed + HANDOVER_ROOM < until;
         if seamless {
             // Either stream's time means the same until then, so what the
