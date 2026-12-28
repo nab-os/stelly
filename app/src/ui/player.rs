@@ -267,8 +267,9 @@ struct Mirror {
     pending: usize,
     /// The number of the last command made here, see `Stamp`.
     said: u64,
-    /// The `version` of the last session taken from the server.
-    seen: Option<u64>,
+    /// The `version` of the last session taken from the server, 0 for none
+    /// of the one there is now.
+    seen: u64,
     /// The last command that said where this device is, by its number: a
     /// report, and what it said after a connection lost, whole or not, see
     /// `overtaken`.
@@ -360,7 +361,7 @@ impl Default for Mirror {
             shared: false,
             pending: 0,
             said: 0,
-            seen: None,
+            seen: 0,
             placed: 0,
             resumed: 0,
             restored: 0,
@@ -417,7 +418,7 @@ impl Mirror {
             Op::Restore { .. } => self.restored = self.said,
             _ => {}
         }
-        Some(Stamp { run: *RUN, number: self.said, seen: self.seen })
+        Some(Stamp { run: *RUN, number: self.said, seen: Some(self.seen) })
     }
 
     /// Whether a later command says all that `op`, of number `number` and
@@ -453,7 +454,7 @@ impl Mirror {
     fn take(&mut self, session: Session) {
         let here = self.place().filter(|_| self.is_output());
         let position = self.clocked.position();
-        self.seen = Some(session.version);
+        self.seen = session.version;
         self.clocked = Clocked::new(session);
         let Some((was, now)) = here.zip(self.place()).filter(|(was, now)| was.1 == now.1 && self.is_output()) else { return };
         let here = was.0 == now.0;
@@ -811,10 +812,6 @@ fn receive(player: Player, update: Update) {
             }
         }
 
-        // Fetched before one that was taken since, of the same server.
-        if session.reached_by(mirror.me, *RUN).is_some() && mirror.seen.is_some_and(|seen| session.version < seen) {
-            return;
-        }
         // Back after the connection was gone: this device is what is heard,
         // and says where it is rather than going where the server was.
         // Not when it is another place now: made a room's speaker, or no
@@ -824,6 +821,11 @@ fn receive(player: Player, update: Update) {
             resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here);
         }
         if let Some(resume) = resumed {
+            // A server started again counts from nothing, and none of what it
+            // has been asked since was heard of here.
+            if session.version < mirror.seen {
+                mirror.seen = 0;
+            }
             let volume = mirror.session().volume.filter(|_| session.volume.is_none());
             mirror.shared = true;
             let was = mirror.place();
@@ -903,13 +905,15 @@ fn moved(before: &Session, after: &Session) -> bool {
 /// Fetch the whole session, after a refusal or a push that could not be
 /// placed.
 async fn catch_up(player: Player) {
-    let (room, stay) = {
+    let (room, stay, seen) = {
         let mirror = mirror();
-        (mirror.room, mirror.stay)
+        (mirror.room, mirror.stay, mirror.seen)
     };
     match backend().session(room).await {
         // Asked of a place left meanwhile.
         _ if mirror().stay != stay => {}
+        // One pushed meanwhile was taken, which is no older.
+        _ if mirror().seen != seen => {}
         Ok(session) => {
             let (you, may) = {
                 let mirror = mirror();
