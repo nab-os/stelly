@@ -4,7 +4,8 @@ Spec: `../specs/2026-12-28-one-player-design.md`. Rehearsing, the set page and L
 
 ## Decisions
 
-- `RemoteTrack::part: Option<Part>`, `Part { from, until, why }`, seconds of the track itself. On the track, so it goes wherever the row goes and leaves with it. An older server drops it, an older app plays the track whole.
+- `Session::parts: Vec<Part>`, `Part { track, from, until, why }`, seconds of the track itself, by track as `picks` and `pins` are: the track type is the provider's. An older server knows none, an older app plays the track whole.
+- `Op::Dig { tracks, parts, what, recipe }` starts one, `Op::Carry` brings more with their parts. `Op::Load` stays as it is.
 - `Session::position` stays seconds into the track. Only what is shown counts from the start of the part: the seek line, the times, the lock screen.
 - `Kind::Dig`, which goes on like a radio. An older app reads it as a list.
 - `Recipe::Source { source, name }`: what Discover's sources find, heard whole or in part. `GenerateRequest::best` asks for the parts, `Step::part` brings them, from the same `/api/space/generate`. The endless keeper asks for parts while `what` is a dig.
@@ -32,4 +33,4 @@ Spec: `../specs/2026-12-28-one-player-design.md`. Rehearsing, the set page and L
 
 ## Tests
 
-A part starts and ends the row, whole and part of the same track, a part does not follow a track put next from elsewhere; back once, after two digs, forgotten by each start, not over a live set; a dig neither a listen nor a skip, `never` not undone by next; kept twice, taken out, somebody else's; JSON both ways with 2.22.0.
+A part starts and ends the row, whole and part of the same track, a part leaves with its track; back once, after two digs, forgotten by each start, not over a live set; a dig neither a listen nor a skip, `never` not undone by next; kept twice, taken out, somebody else's; JSON both ways with 2.22.0.
