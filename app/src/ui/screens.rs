@@ -1070,7 +1070,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                                     let (id, name) = (artist.id, artist.name.clone());
                                     move |_| generator.artist_radio(id, name.clone(), None)
                                 },
-                                "Artist radio"
+                                "Radio"
                             }
                             super::working::AddSourceToWorking { kind: stelly_core::sets::SourceKind::Artist, id: artist.id.to_string(), name: artist.name.clone() }
                         }

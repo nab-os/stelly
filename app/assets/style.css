@@ -985,7 +985,7 @@ button.adding:disabled {
 .mix-wave-legend i.section { background: var(--amber); }
 .mix-wave-legend i.drop { background: var(--danger); }
 
-/* Where to go next, under the waveform: a row per way out, the track over
+/* Mixes well into, under the waveform: a row per way out, the track over
    its transition in small print, the score in stelly-mix's three colours,
    and a lost drop in the waveform's red. */
 .mix-next { margin-top: 12px; }
@@ -2097,7 +2097,7 @@ button.adding:disabled {
   /* With more under it, all of it still fits. */
   .playing-body:has(.tuner, .playing-next) .playing-art { width: min(100%, 28dvh); }
   .playing-body:has(.playing-dig) .playing-art { width: min(100%, 21dvh); }
-  .playing-body:has(.playing-dig) { gap: 12px; padding-bottom: 12px; }
+  .playing-body:has(.playing-dig) { gap: 12px; margin-bottom: 0; padding-bottom: 12px; }
   .playing-body:has(.playing-dig) .playing-side { gap: 10px; }
   .playing-side { gap: 14px; }
   .playing-name { font-size: 23px; }
@@ -3547,6 +3547,9 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 @media (max-width: 900px) { .app:has(> .back-to) .added-line { bottom: 192px; } }
 
 /* A dig in the player: why it is suggested, and the keys that answer. */
+/* From the foot up, so that what is pressed again and again stays under the
+   finger whatever the title and the reason take. */
+.playing-body:has(.playing-dig) { align-items: end; }
 .playing-why { margin: 0; padding: 10px 14px; border-radius: 8px; background: var(--row); font-size: 14px; line-height: 1.45; }
 .key-name { min-width: 20px; padding: 1px 5px; border-radius: 4px; background: var(--bg); color: var(--muted); font: inherit; font-size: 11px; line-height: 16px; text-align: center; }
 .playing-does > button .ellipsis { max-width: 160px; }

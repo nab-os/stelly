@@ -1,4 +1,4 @@
-//! Where to go next from a mix-analysed track, on its page under the
+//! What a mix-analysed track mixes well into, on its page under the
 //! waveform, as the server's `/api/mix/next` ranks it: the best few tracks
 //! to mix into, each with where the mix leaves this one and enters the next,
 //! how far the next one's tempo moves to meet it, how far the key moves, the
@@ -39,7 +39,7 @@ pub fn MixNext(track_id: i64, camelot: Option<String>) -> Element {
 
     rsx! {
         div { class: "mix-next",
-            h3 { class: "shelf-head", "Where to go next" }
+            h3 { class: "shelf-head", "Mixes well into" }
             match &*next.read() {
                 None => rsx! { p { class: "muted", "weighing the ways out…" } },
                 Some(Err(err)) => rsx! { p { class: "muted", "{err}" } },
