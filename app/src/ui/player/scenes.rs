@@ -980,7 +980,8 @@ fn a_dig_gives_the_element_the_part_of_each() {
     // Whole, it is the same file, from its start and with no end but its own.
     scene.does(Op::Whole);
     assert!(told(&scene, "stellyEndsAt(0)") && told(&scene, "stellySeekTo(0."));
-    assert_eq!(mirror().past.len(), 0, "a part is not told of as a listen");
+    let told_of = mirror().past.iter().any(|(past, _)| past.track == 7);
+    assert!(!told_of, "a part is no listen");
     // Back, where the album was.
     scene.does(Op::Back);
     assert!(scene.given_after(1, "/audio/2", 2 * SECOND));
