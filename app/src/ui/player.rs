@@ -296,6 +296,8 @@ struct Mirror {
     /// against. The session's mix may have been edited into another render
     /// since, which the element is handed over to, see `hand_over`.
     held: Option<MixSegment>,
+    /// The one it is being handed over from, for as long as that may fail.
+    handed_from: Option<MixSegment>,
     /// What the element is to go on to when it ends, while the queue is
     /// mixed: set up in a second element ahead of the end, see `queue_next`.
     queued: Option<Queued>,
@@ -368,6 +370,7 @@ impl Default for Mirror {
             mark: 0,
             marks: 0,
             held: None,
+            handed_from: None,
             queued: None,
             taken: None,
             standing_in: None,
@@ -1099,6 +1102,7 @@ fn follow(player: Player) {
             mirror.loaded = Some(Loaded { cue, track: track.id, mix });
             // The render the session has for the stream now, which the
             // element is about to hold.
+            mirror.handed_from = None;
             mirror.held = mix.and_then(|anchor| mirror.session().render_for(anchor).cloned());
             // What the element says until it has the new source is about
             // the old one, and must not be read as a place in this stream.
@@ -2878,9 +2882,8 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             announce();
         }
         Some("heard") => crate::timings::end("play-heard", "play", ""),
-        // The second element could not take over the stream in time,
-        // see `hand_over`: the element is sent to the new one itself.
-        Some("handover-failed") => reload_stream(player),
+        // The second element could not take over the stream in time.
+        Some("handover-failed") => not_handed_over(player),
         // The stream has taken over from the track playing itself.
         Some("handed") => {
             if let Some(mark) = message.get("mark").and_then(|v| v.as_u64()) {
@@ -3305,7 +3308,7 @@ fn hand_over(player: Player, render: &MixRender) {
         if seamless {
             // Either stream's time means the same until then, so what the
             // element says from now on is read against the new one's.
-            mirror.held = Some(wanted);
+            mirror.handed_from = mirror.held.replace(wanted);
         }
         seamless.then_some(until - HANDOVER_DEADLINE)
     };
@@ -3318,6 +3321,22 @@ fn hand_over(player: Player, render: &MixRender) {
         }
         None => reload_stream(player),
     }
+}
+
+/// The second element was not ready, on a slow line say. The first plays on
+/// in the old stream, and it is tried again, see `watch_render`, for as long
+/// as that sounds right; else the element is sent to the new one itself.
+fn not_handed_over(player: Player) {
+    {
+        let mut mirror = mirror();
+        if let Some(old) = mirror.handed_from.take().filter(|_| mirror.standing_in.is_none()) {
+            mirror.held = Some(old);
+            if !handover_overdue(&mirror) {
+                return;
+            }
+        }
+    }
+    reload_stream(player);
 }
 
 /// Whether the element is about to play past what the stream it holds and

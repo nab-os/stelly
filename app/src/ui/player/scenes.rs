@@ -824,3 +824,27 @@ fn a_place_told_late_is_the_place_it_is_sent_at() {
     assert_eq!((*posted.lock().unwrap(), mirror().pending), (1, 0), "only the last is worth sending");
     *OUTBOX.lock().unwrap() = None;
 }
+
+#[test]
+fn a_new_render_not_ready_in_time_is_tried_again_while_the_old_one_is_good() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let (old, mut new) = (mix("old", &[1, 2, 3]), mix("new", &[1, 2, 4]));
+    new.ways[1].to = 4;
+    let ids = |mix: &MixSegment| mix.tracks().into_iter().map(track).collect::<Vec<_>>();
+    scene.plays(ids(&old), vec![old.clone()], 0, 10.0);
+    assert!(scene.given_after(0, "/stream/old", 3 * SECOND));
+    scene.sounds(12.0);
+    mirror().clocked.session.mixing = vec![new];
+    let told = scene.urls().len();
+    let hands = |scene: &Scene| scene.told.0.borrow().iter().filter(|js| js.contains("stellyHandOver(")).count();
+    for tries in 1..3 {
+        scene.with(|player| hand_over(player, &Scene::render("new", true)));
+        assert_eq!(hands(&scene), tries);
+        scene.element(serde_json::json!({ "type": "handover-failed" }));
+        assert_eq!(scene.urls().len(), told, "it plays on in the old one");
+    }
+    // Where they part, it is time.
+    scene.moves(299.5);
+    assert!(scene.given_after(told, "/stream/new", 3 * SECOND));
+}
