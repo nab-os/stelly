@@ -49,14 +49,14 @@
   // second, then `then()`; nothing while `still()` is false. WebKitGTK knows
   // a stream's length, and so where it can seek, a moment after its metadata,
   // and a seek before then lands on 0: the start of the song, or another one
-  // of the mix. So it waits for as long as it takes, `late()` called every
-  // second from the fifth on. Now and then it never knows, all of the file
-  // there and its length 0: a second of that, and it is loaded again.
+  // of the mix. So it waits for as long as it takes, `late()` called after
+  // five seconds. Now and then it never knows, all of the file there and its
+  // length 0: a second of that, and it is loaded again.
   // Seconds into a stream below which a start plays from its top instead
   // of seeking there.
   const NEAR_THE_TOP = 2;
   function seekSoon(element, there, still, then, late) {
-    let until = performance.now() + 5000;
+    const until = performance.now() + 5000;
     let lost = 0;
     const settle = () => {
       if (!still()) return;
@@ -65,12 +65,11 @@
         lost = element.readyState === 4 && element.duration === 0 ? lost + 1 : 0;
         if (lost === 10) {
           lost = 0;
+          const playing = !element.paused;
           element.load();
+          if (playing) element.play().catch(() => {});
         }
-        if (performance.now() >= until) {
-          until += 1000;
-          if (late) late();
-        }
+        if (late && performance.now() >= until) late();
         setTimeout(settle, 100);
         return;
       }
@@ -79,9 +78,6 @@
     };
     settle();
   }
-  // The element should play and stands still, said for as long as it does:
-  // what is done about it is worked out afresh each time.
-  const quiet = () => dioxus.send({ type: "silent", ticket: ticketed, src: audio.src });
   //
   // A track cut into and out of starts at `from` and ends at `until`, with
   // its music rather than its silences; neither for one played whole.
@@ -93,6 +89,7 @@
     dropHanding();
     dropPending();
     const swap = ++swaps;
+    looks = 0;
     const asked = performance.now();
     audio.src = url;
     // A start a moment in is the session's clock running while the URL was
@@ -120,7 +117,7 @@
     const there = () => Math.min(last(), autoplay ? start + (performance.now() - asked) / 1000 : start);
     seekSoon(audio, there, () => swap === swaps, () => {
       if (autoplay) audio.play().then(loaded, loaded);
-    }, autoplay ? quiet : null);
+    });
   };
   // Another track is on its way, or can't come: what the element holds is no
   // longer what is on the screen, and goes quiet, at once or when nothing has
@@ -392,6 +389,7 @@
     // Out of what it has fetched: in a mix, maybe waiting on the render.
     waiting: () => dioxus.send({ type: "waiting" }),
     play: () => {
+      looks = 0;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
       dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0, ticket: ticketed });
     },
@@ -442,17 +440,23 @@
   }
   wire(audio);
 
-  // Whether sound comes out while it should: the element says it plays, but
-  // its time stands still when it has run out of what it had, and nothing
-  // else tells. Said from `QUIET` looks on, a second apart.
+  // Whether sound comes out: its time stands still when the element has run
+  // out of what it had, or waits to start, and nothing else tells. Said from
+  // `QUIET` looks on, a second apart, for as long as it lasts, paused or not:
+  // whether it should play is the session's to know. With it whether more of
+  // the file still `comes`, which a slow line needs time for.
   const QUIET = 3;
   let looks = 0;
   let last = 0;
+  let dry = 0;
+  let had = 0;
   setInterval(() => {
-    const stuck = !audio.paused && !audio.ended && audio.currentTime === last;
+    looks = audio.currentTime === last ? looks + 1 : 0;
     last = audio.currentTime;
-    looks = stuck ? looks + 1 : 0;
-    if (looks >= QUIET) quiet();
+    const has = audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0;
+    dry = has === had ? dry + 1 : 0;
+    had = has;
+    if (ticketed !== null && looks >= QUIET) dioxus.send({ type: "silent", ticket: ticketed, src: audio.src, comes: dry < QUIET });
   }, 1000);
 
   // Keep the channel open so Rust keeps receiving transport events.

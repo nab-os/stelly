@@ -2808,7 +2808,10 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
                 element_failed(player);
             }
         }
-        Some("silent") => gone_quiet(player, ticket, crate::offline::is_here(message.get("src").and_then(|v| v.as_str()).unwrap_or_default())),
+        Some("silent") => {
+            let here = crate::offline::is_here(message.get("src").and_then(|v| v.as_str()).unwrap_or_default());
+            gone_quiet(player, ticket, here, message.get("comes").and_then(|v| v.as_bool()).unwrap_or(false));
+        }
         // A mouse's side buttons and a keyboard's media keys both
         // arrive as `previoustrack`/`nexttrack` MediaSession actions,
         // not as clicks on the transport bar, see `player.js`, and

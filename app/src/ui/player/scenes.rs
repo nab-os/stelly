@@ -235,8 +235,12 @@ impl Scene {
 
     /// It says it stands still.
     fn stalls(&self) {
+        self.stands_still(false);
+    }
+
+    fn stands_still(&self, comes: bool) {
         let ticket = self.ticket();
-        self.element(serde_json::json!({ "type": "silent", "ticket": ticket, "src": format!("{}/audio/1", self.base) }));
+        self.element(serde_json::json!({ "type": "silent", "ticket": ticket, "src": format!("{}/audio/1", self.base), "comes": comes }));
     }
 
     fn row(&self) -> usize {
@@ -325,7 +329,8 @@ fn a_pause_during_no_sound_does_not_end_the_watching() {
     assert_eq!(scene.trouble(), Some(Trouble::Silent));
     scene.does(Op::Pause);
     scene.waits(3 * SECOND);
-    assert_eq!(scene.trouble(), None);
+    scene.stalls();
+    assert_eq!(scene.trouble(), None, "nobody waits for it");
     scene.does(Op::Play);
     scene.stalls();
     assert_eq!(scene.trouble(), Some(Trouble::Silent), "said again");
@@ -368,6 +373,20 @@ fn a_stream_dead_in_a_drop_that_is_over_is_taken_up_again_at_once_and_then_left_
         scene.waits(SECOND);
     }
     assert_eq!(scene.urls().len(), 2, "once, not every few seconds: a poor line needs the time");
+}
+
+#[test]
+fn a_poor_line_is_not_made_to_begin_again_while_something_comes() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(30.0);
+    for _ in 0..24 {
+        scene.stands_still(true);
+        scene.waits(SECOND / 2);
+    }
+    assert_eq!((scene.urls().len(), scene.trouble()), (1, Some(Trouble::Silent)));
 }
 
 // 4.

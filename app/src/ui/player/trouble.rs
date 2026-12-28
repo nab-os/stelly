@@ -68,8 +68,8 @@ pub(super) struct Silence {
     /// The session's place, and the second of the track it stands still at.
     pub(super) at: (u64, i64),
     pub(super) position: f64,
-    /// When the element was last given what it plays, and how long it is left
-    /// to get there by itself.
+    /// When the element was last given what it plays, or more of it last came,
+    /// and how long it is left from then to get there by itself.
     given: Instant,
     patience: Duration,
     /// When the server was last asked whether it is there.
@@ -385,12 +385,13 @@ fn give_afresh(player: Player) {
     follow(player);
 }
 
-/// The element stands still though it should play, or has not got to where it
-/// is to start, by what load `ticket` gave it, `here` when that is a file of
-/// this device: said again every second for as long as it lasts. With the
-/// server gone, or what it needs held here, it is given that afresh, or the
-/// copy; else that once too, then left a while to get there by itself.
-pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool) {
+/// The element stands still, or has not got to where it is to start, by what
+/// load `ticket` gave it, `here` when that is a file of this device, more of
+/// which still `comes` or not: said again every second for as long as it
+/// lasts. While it should play, with the server gone or what it needs held
+/// here, it is given that afresh, or the copy; with nothing more coming, that
+/// once too, then again after a while.
+pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool, comes: bool) {
     let position = {
         let mirror = mirror();
         if !mirror.should_sound() || mirror.loaded.is_none() || (mirror.loading.is_some() && mirror.loading != ticket) {
@@ -410,6 +411,10 @@ pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool) {
             drop(mirror);
             return give_again(player);
         }
+        if comes {
+            mirror.silence = Some(Silence { given: Instant::now(), ..silence });
+            return;
+        }
         if here || silence.asked.is_some_and(|at| at.elapsed() < ANSWER) {
             return;
         }
@@ -424,15 +429,15 @@ pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool) {
         // It sounds again, or was given something else since.
         let now = {
             let mirror = mirror();
-            mirror.silence.filter(|_| mirror.tickets == load)
+            mirror.silence.filter(|_| mirror.tickets == load).zip(Some(mirror.loading.is_none()))
         };
-        let Some(silence) = now else { return };
+        let Some((silence, started)) = now else { return };
         match answer {
             Err(Fault::Unreachable) if go_on_from_copy(player) => {}
             Err(_) => give_again(player),
             // All there, and still nothing comes: its connection most likely
             // died in a drop that is over. Once, then it is only slow.
-            Ok(true) if silence.patience == STALLED_FOR => give_again(player),
+            Ok(true) if started && silence.patience == STALLED_FOR => give_again(player),
             Ok(_) => {}
         }
     });

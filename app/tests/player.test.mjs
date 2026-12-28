@@ -51,21 +51,28 @@ async function started(t) {
   return { audio, window, keys, said, passes };
 }
 
-test("an element that stands still says so for as long as it does", async (t) => {
+test("an element that stands still says so for as long as it does, paused or not, and whether more comes", async (t) => {
   const { audio, window, said, passes } = await started(t);
   window.stellyPlayUrl("http://x/a", 0, true, 4);
   await passes(2);
   assert.equal(said("silent").length, 0);
   await passes(8);
   assert.ok(said("silent").length >= 4, `${said("silent").length} times`);
-  assert.deepEqual(said("silent")[0], { type: "silent", ticket: 4, src: "http://x/a" });
+  assert.deepEqual(said("silent").at(-1), { type: "silent", ticket: 4, src: "http://x/a", comes: false });
   audio.pause();
   const before = said("silent").length;
-  await passes(5);
-  assert.equal(said("silent").length, before, "paused, it is as it should be");
+  audio.buffered = { length: 1, start: () => 0, end: () => 12 };
+  await passes(2);
+  assert.ok(said("silent").length > before);
+  assert.equal(said("silent").at(-1).comes, true);
   audio.play();
+  const paused = said("silent").length;
+  await passes(2);
+  assert.equal(said("silent").length, paused, "started again, it is given the time to");
+  window.stellyHush();
+  const held = said("silent").length;
   await passes(5);
-  assert.ok(said("silent").length > before, "and watched again after");
+  assert.equal(said("silent").length, held, "it holds nothing, which Rust knows");
 });
 
 test("a song that can't be sought in yet is waited for, not started from its top", async (t) => {
