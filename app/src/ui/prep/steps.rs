@@ -180,7 +180,6 @@ pub fn StepsBar() -> Element {
                                 role: "tab",
                                 aria_selected: active,
                                 aria_label: "{label}",
-                                title: "{label}",
                                 onclick: move |_| {
                                     *TAB.write() = Tab::Prep;
                                     *STEP.write() = Some(each);

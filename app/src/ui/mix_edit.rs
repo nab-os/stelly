@@ -1,7 +1,6 @@
 //! Editing a mix segment from the queue: putting a picked track in place of
 //! one or between two, keeping it to a track and planning the rest anew,
-//! mixing a track in, dropping one, and the line between two of its rows
-//! that says how one mixes into the next.
+//! mixing a track in, dropping one.
 //!
 //! Every edit is a new plan made of the old one's start and something new,
 //! see `stelly_core::mix_edit`, rendered by the server as a stream of its
@@ -33,19 +32,19 @@
 
 use super::dj::{link, mix_now_from, soonest, Link, MixNowFrom, MIX_NOW_LEAD};
 use super::dj_ways::{choose_way, cut_here, heard, how_to_choose, ranked, tempo_track, Choose};
-use super::generate::{mix_failure, mix_rows, Generator, Mode, Pending, MIX_MINUTES_PER_TRACK};
+use super::generate::{mix_failure, mix_rows, Generator, Pending, MIX_MINUTES_PER_TRACK};
 use super::player::{edit_section, fill_rows, give_back_kept, pick_with_fill, place_at, put_next_undoable, queue_after, queue_section, remove_at, Player};
 use super::side::title_for;
 use crate::api::{MixBridge, MixPlan, MixSetRequest, MixWay, SET_STRETCH};
 use crate::backend::backend;
 use crate::backend::remote::Fill;
 use crate::catalogue::RemoteTrack;
-use crate::session::{Carry, GroupKind, MixSegment, Onward, Op, Pick, Session};
+use crate::session::{GroupKind, MixSegment, Op, Pick, Session};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use std::future::Future;
-use stelly_core::mix_edit::{bridged, dropped, extended, first_change, inserted, joined, rewayed, split, started_after, unrepeated, way_to, Gap};
+use stelly_core::mix_edit::{bridged, dropped, first_change, inserted, joined, rewayed, split, unrepeated, way_to, Gap};
 pub use stelly_core::mix_edit::{inverse_of_pick, inverse_of_picks, inverse_of_place, inverse_of_remove, inverse_of_section, undo_of};
 
 /// How many of a track's best ways out are asked for when looking for the
@@ -69,17 +68,6 @@ pub fn next_pin(session: &Session, after_row: usize) -> Option<usize> {
 /// Why the row at `row` may not be dropped, when it may not: it is pinned.
 pub fn drop_refused(session: &Session, row: usize) -> Option<String> {
     pinned(session, row).then(|| format!("{} is pinned: unpin it to drop it", name(session, session.queue[row].id)))
-}
-
-/// `sorted`, the rows still to come `upcoming` in a new order, with every
-/// pinned row of `upcoming` back where it was and the others filling the
-/// rest of the places in their sorted order.
-pub fn pins_kept(upcoming: &[RemoteTrack], sorted: Vec<RemoteTrack>, pins: &[i64]) -> Vec<RemoteTrack> {
-    let mut loose = sorted.into_iter().filter(|track| !pins.contains(&track.id));
-    upcoming
-        .iter()
-        .filter_map(|track| if pins.contains(&track.id) { Some(track.clone()) } else { loose.next() })
-        .collect()
 }
 
 /// What a replan of a mix asks the server for when a pinned track follows
@@ -378,80 +366,6 @@ async fn planned_on(mix: &MixSegment, from: i64, count: usize, taken: &HashSet<i
     Ok(rest)
 }
 
-/// A set from `from`, sounding like `like`, of about `count` tracks after it.
-async fn set_from(from: i64, like: Option<String>, count: usize) -> Result<MixPlan, String> {
-    let request = MixSetRequest::from(from, like, (count + SPARE) as f64 * MIX_MINUTES_PER_TRACK);
-    backend().mix_set(&request).await.map_err(|err| mix_failure(from, &err))
-}
-
-/// A segment's extend when the mode it goes on in is a mix's, see
-/// `Session::onward`, as an endless queue does it on the server: the mix
-/// itself has a set planned on from its last track joined onto it, as many
-/// tracks as a list holds, rendered and landed as an edit is, the player
-/// handing over from the old stream to the new one; any other segment is
-/// followed by a new mix planned on from its last track, starting with the
-/// one after it. A mix takes what is queued still to come, never what has
-/// played or another mix's tracks.
-pub fn carry_on(player: Player, generator: Generator, group: u64, onward: Onward) {
-    let session = player.peek_session();
-    let count = *generator.count.peek();
-    let taken = session.not_to_mix();
-    let from = onward.from;
-    let doing = format!("planning on from {}…", name(&session, from));
-    match onward.carry {
-        Carry::JoinMix => {
-            let Some(mix) = onward.navigation.and_then(|mix| segment(&session, mix)) else { return };
-            let plan = async move {
-                let rest = set_from(from, mix.like.clone(), count).await?;
-                extended(mix.plan(), rest, &taken, count).ok_or_else(|| format!("nothing new mixes well enough from {}", title_for(from)))
-            };
-            edit(player, generator, onward.navigation.unwrap_or(group), doing, plan, None, None);
-        }
-        Carry::NewMix { like } => mix_after(player, generator, group, from, like, count, taken, doing),
-        Carry::Generate(_) => {}
-    }
-}
-
-/// A new mix right after segment `group`, planned on from its last track,
-/// `from`, the pending card saying what it is doing meanwhile and the
-/// segment's card any failure.
-#[allow(clippy::too_many_arguments)]
-fn mix_after(player: Player, generator: Generator, group: u64, from: i64, like: Option<String>, count: usize, taken: HashSet<i64>, doing: String) {
-    let mut generator = generator;
-    let mut player = player;
-    generator.status.set(None);
-    generator.failed.set(false);
-    generator.about.set(Some(group));
-    generator.busy.set(true);
-    let after = title_for(from);
-    let what = match &like {
-        Some(like) => format!("Mix · after {after} → “{like}”"),
-        None => format!("Mix · after {after}"),
-    };
-    let image = super::side::cover_for(from);
-    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image, failed: false }));
-    player.queue_open.set(true);
-    spawn_forever(async move {
-        let done = async {
-            let rest = set_from(from, like.clone(), count).await?;
-            let plan = started_after(rest, &taken, count).ok_or_else(|| format!("nothing new mixes well enough from {after}"))?;
-            let mut pending = generator.pending;
-            if let Some(pending) = pending.write().as_mut() {
-                pending.doing = "rendering it…".into();
-            }
-            let (tracks, mix) = rendered(player, plan, None, like).await?;
-            queue_after(player, group, tracks, GroupKind::Mix(mix));
-            Ok::<(), String>(())
-        };
-        if let Err(message) = done.await {
-            generator.status.set(Some(message));
-            generator.failed.set(true);
-        }
-        generator.busy.set(false);
-        generator.pending.set(None);
-    });
-}
-
 /// The best ways out of `from`. `None` when it has no mix analysis.
 async fn ways_out(from: i64) -> Result<Option<Vec<MixWay>>, String> {
     backend().mix_next(from, WAYS).await.map_err(|err| super::generate::failure(&err))
@@ -472,34 +386,20 @@ fn edit(
     label: Option<String>,
 ) {
     let mut generator = generator;
-    let mut player = player;
     let Some(old) = segment(&player.peek_session(), group) else { return };
-    generator.status.set(None);
-    generator.failed.set(false);
-    generator.about.set(Some(group));
     generator.busy.set(true);
-    let what = match &old.like {
-        Some(like) => format!("Mix · {} → “{like}”", old.from),
-        None => format!("Mix · {}", old.from),
-    };
-    let image = old.cues.first().and_then(|cue| super::side::cover_for(cue.track_id));
-    generator.pending.set(Some(Pending { mode: Mode::Mix, what, doing, image, failed: false }));
-    player.queue_open.set(true);
+    generator.pending.set(Some(Pending { what: "The mix".into(), doing, failed: false }));
     spawn_forever(async move {
         let done = async {
             let plan = plan.await?;
-            let mut pending = generator.pending;
-            if let Some(pending) = pending.write().as_mut() {
-                pending.doing = "rendering it…".into();
-            }
+            generator.doing("rendering it…");
             land(player, group, &old, plan, label).await
         };
         if let Err(message) = done.await {
             if let Some(otherwise) = otherwise {
                 otherwise(player);
             }
-            generator.status.set(Some(message));
-            generator.failed.set(true);
+            super::place::say(player, message);
         }
         generator.busy.set(false);
         generator.pending.set(None);
@@ -558,10 +458,7 @@ pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) 
     let Some((cue, _)) = mix.span_of(track_id) else { return };
     let keep = open_from(&session, group, &mix).map_or(cue, |open| cue.max(open));
     let Some(after) = mix.cues.len().checked_sub(keep + 1).filter(|after| *after > 0) else {
-        let mut generator = generator;
-        generator.about.set(Some(group));
-        generator.failed.set(false);
-        generator.status.set(Some("nothing after it to plan anew".into()));
+        super::place::say(player, "nothing after it to plan anew");
         return;
     };
     let from = mix.cues[keep].track_id;
@@ -569,7 +466,7 @@ pub fn keep_to(player: Player, generator: Generator, group: u64, track_id: i64) 
     if let Some(ask) = to_pin(&session, &mix, keep) {
         let (from_title, pin_title) = (name(&session, from), name(&session, ask.to));
         if ask.between == 0 {
-            say(generator, group, format!("nothing between {from_title} and {pin_title}, pinned, to plan anew"));
+            super::place::say(player, format!("nothing between {from_title} and {pin_title}, pinned, to plan anew"));
             return;
         }
         let doing = format!("planning from {from_title} up to {pin_title}…");
@@ -604,13 +501,12 @@ pub fn add_to_mix(player: Player, generator: Generator, track: RemoteTrack) {
 pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTrack) {
     let session = player.peek_session();
     let Some(mix) = segment(&session, group) else { return };
-    let mut generator = generator;
     if mix.tracks().contains(&track.id) {
-        say(generator, group, format!("{} is in the mix already", track.title));
+        super::place::say(player, format!("{} is in the mix already", track.title));
         return;
     }
     if played(&session).contains(&track.id) {
-        say(generator, group, format!("{} has played already", track.title));
+        super::place::say(player, format!("{} has played already", track.title));
         return;
     }
     let Some(anchor) = open_from(&session, group, &mix) else { return };
@@ -626,7 +522,6 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
         avoid.push(from);
         ToPin { from: track.id, avoid, ..ask }
     });
-    generator.status.set(None);
     let doing = format!("mixing {title} in after {from_title}…");
     let label = format!("mix in {title}");
     let id = track.id;
@@ -681,8 +576,7 @@ fn droppable(session: &Session, row: usize) -> Option<(u64, MixSegment, usize)> 
 pub fn remove_row(player: Player, generator: Generator, row: usize) {
     let session = player.peek_session();
     if let Some(refused) = drop_refused(&session, row) {
-        let segment = session.queue.get(row).and_then(|track| session.group_of(track.id)).map_or(0, |group| group.id);
-        say(generator, segment, refused);
+        super::place::say(player, refused);
         return;
     }
     let Some((group, mix, cue)) = droppable(&session, row) else {
@@ -703,7 +597,7 @@ pub fn remove_row(player: Player, generator: Generator, row: usize) {
         }
     });
     if open_from(&session, group, &mix).is_some_and(|open| cue > 0 && open > cue - 1) {
-        say(generator, group, format!("the mix is already mixing into {}", name(&session, dropping)));
+        super::place::say(player, format!("the mix is already mixing into {}", name(&session, dropping)));
         return;
     }
     let doing = format!("dropping {}…", name(&session, dropping));
@@ -854,15 +748,15 @@ fn plain_place(session: &Session, spot: Spot) -> Option<(usize, bool)> {
 /// Put `track` in the queue at a plain `spot`, the picker having been opened
 /// with `opened`: unless the queue has changed around the spot since. It
 /// joins the segment where it lands, see `Op::Place`.
-pub fn place(player: Player, generator: Generator, group: u64, spot: Spot, opened: &Opening, track: RemoteTrack) {
+pub fn place(player: Player, spot: Spot, opened: &Opening, track: RemoteTrack) {
     let session = player.peek_session();
     let now = plain_opening(&session, spot);
     if now.as_ref().map(|now| (now.from, now.to)) != Some((opened.from, opened.to)) {
-        say(generator, group, "the queue changed around there meanwhile: pick again".into());
+        super::place::say(player, "the queue changed around there meanwhile: pick again");
         return;
     }
     if session.queue.iter().any(|queued| queued.id == track.id) {
-        say(generator, group, format!("{} is in the queue already", track.title));
+        super::place::say(player, format!("{} is in the queue already", track.title));
         return;
     }
     if let Some((at, replace)) = plain_place(&session, spot) {
@@ -876,8 +770,7 @@ pub fn place(player: Player, generator: Generator, group: u64, spot: Spot, opene
 
 /// For each row of a run, its mix and whether a track can be picked in its
 /// place, and whether it is its mix's last track with one to be put in
-/// after it: what an opened mix card offers on its rows, beside the lines
-/// `ways_under` gives.
+/// after it: what their menus offer.
 pub fn picks_under(session: &Session, rows: std::ops::Range<usize>) -> Vec<Option<(u64, bool, bool)>> {
     rows.map(|row| {
         let here = session.mixed(row)?;
@@ -916,19 +809,19 @@ pub fn fill(player: Player, generator: Generator, group: u64, spot: Spot, opened
     let Some(mix) = segment(&session, group) else { return };
     let title = name(&session, bridge.track_id);
     let Some(gap) = gap_of(&session, group, &mix, spot) else {
-        say(generator, group, format!("the mix has moved on past where {title} was to go"));
+        super::place::say(player, format!("the mix has moved on past where {title} was to go"));
         return;
     };
     if gap.ends(&mix.plan()) != (opened.from, opened.to) {
-        say(generator, group, "the mix was changed meanwhile: pick again".into());
+        super::place::say(player, "the mix was changed meanwhile: pick again");
         return;
     }
     if played(&session).contains(&bridge.track_id) {
-        say(generator, group, format!("{title} has played already"));
+        super::place::say(player, format!("{title} has played already"));
         return;
     }
     let Some(plan) = bridged(mix.plan(), gap, &bridge) else {
-        say(generator, group, format!("{title} does not mix in there"));
+        super::place::say(player, format!("{title} does not mix in there"));
         return;
     };
     let doing = match spot {
@@ -987,7 +880,7 @@ pub fn reway_in(player: Player, generator: Generator, group: u64, at: usize, way
             let doing = format!("mixing {} by the way chosen…", name(&session, old.cues[at].track_id));
             edit_plan(player, generator, group, doing, plan, label);
         }
-        Err(message) => say(generator, group, message),
+        Err(message) => super::place::say(player, message),
     }
 }
 
@@ -1162,9 +1055,8 @@ pub fn landing(session: &Session, at: usize) -> Option<Landing> {
 pub fn drop_at(player: Player, generator: Generator, at: usize, track: RemoteTrack, fit: Option<MixBridge>) {
     let session = player.peek_session();
     let Some(landing) = landing(&session, at) else { return };
-    let near = session.group_of(session.queue[at - 1].id).map_or(0, |group| group.id);
     if session.queue.iter().any(|queued| queued.id == track.id) {
-        say(generator, near, format!("{} is in the queue already", track.title));
+        super::place::say(player, format!("{} is in the queue already", track.title));
         return;
     }
     match landing {
@@ -1172,8 +1064,8 @@ pub fn drop_at(player: Player, generator: Generator, at: usize, track: RemoteTra
             let label = format!("put in {}", track.title);
             place_at(player, track, at, false, label);
         }
-        Landing::Mix { group, opened: None, .. } => {
-            say(generator, group, format!("the mix can no longer change where {} was dropped", track.title));
+        Landing::Mix { opened: None, .. } => {
+            super::place::say(player, format!("the mix can no longer change where {} was dropped", track.title));
         }
         Landing::Mix { group, from, opened: Some(opened) } => {
             // Weighed against the queue's next row; at the mix's end, the
@@ -1181,18 +1073,10 @@ pub fn drop_at(player: Player, generator: Generator, at: usize, track: RemoteTra
             let bridge = fit.map(|fit| MixBridge { out: fit.out.filter(|_| opened.to.is_some()), ..fit });
             match bridge.filter(|bridge| bridge.fits(opened.from.is_some(), opened.to.is_some())) {
                 Some(bridge) => fill(player, generator, group, Spot::After(from), &opened, bridge),
-                None => say(generator, group, format!("{} does not mix in there", track.title)),
+                None => super::place::say(player, format!("{} does not mix in there", track.title)),
             }
         }
     }
-}
-
-/// Say `message` on segment `group`'s card, as a failure.
-fn say(generator: Generator, group: u64, message: String) {
-    let mut generator = generator;
-    generator.about.set(Some(group));
-    generator.failed.set(true);
-    generator.status.set(Some(message));
 }
 
 /// A tempo ratio as the change heard, signed: the incoming track slowed
@@ -1231,53 +1115,6 @@ pub fn way_words(way: &MixWay) -> String {
         tempo(way.ratio),
         super::mix_next::level_words(stelly_core::mixing::level_of_score(way.score))
     )
-}
-
-/// The line under a row of a mix that goes on into the next row: how it
-/// does, in one short line. What can be put in between the two is picked
-/// from the row's menu, or in the DJ view. A click on it is not a click on
-/// the row.
-#[component]
-pub fn WayLine(way: MixWay) -> Element {
-    // Only how it goes, as a mark and a word: the times, tempo and key are
-    // the hover's, and Live's.
-    let level = stelly_core::mixing::level_of_score(way.score);
-    let mut hint = format!(
-        "{}: out at {} of this track, into the next at {}",
-        way_words(&way),
-        clock(way.out_at.0),
-        clock(way.into_at.0)
-    );
-    if way.cuts_drop {
-        hint.push_str("; a drop falls inside the transition");
-    }
-    rsx! {
-        div {
-            class: "way-line clickable",
-            title: "{hint}",
-            onclick: move |event: Event<MouseData>| event.stop_propagation(),
-            span { class: "way-mark {super::mix_next::level_class(level)}" }
-            span { class: "way-word {super::mix_next::level_class(level)}", "{super::mix_next::level_words(level)}" }
-            if way.cuts_drop {
-                span { class: "way-warn", "drop inside" }
-            }
-        }
-    }
-}
-
-/// For each row of a run, the way its mix goes on from it into the next
-/// row, when the two follow the plan, and whether that can still change:
-/// what the rows of an opened mix card draw under them.
-pub fn ways_under(session: &Session, rows: std::ops::Range<usize>) -> Vec<Option<(u64, MixWay, bool)>> {
-    rows.map(|row| {
-        let here = session.mixed(row)?;
-        session.mixed(row + 1).filter(|next| next.group == here.group && next.cue == here.cue + 1)?;
-        let mix = segment(session, here.group)?;
-        let way = mix.ways.get(here.cue)?.clone();
-        let open = open_from(session, here.group, &mix).is_some_and(|open| here.cue >= open);
-        Some((here.group, way, open))
-    })
-    .collect()
 }
 
 #[cfg(test)]
@@ -1327,15 +1164,8 @@ mod tests {
     }
 
     #[test]
-    fn the_lines_under_a_mixs_rows_say_where_it_can_change() {
-        let mut session = mixing();
-        let ways = |session: &Session| -> Vec<Option<(i64, bool)>> {
-            ways_under(session, 0..5).into_iter().map(|way| way.map(|(_, way, open)| (way.to, open))).collect()
-        };
-        assert_eq!(ways(&session), vec![None, Some((12, true)), Some((13, true)), None, None]);
-        // 11 mixing out into 12: that way is heard already.
-        session.position = 105.0;
-        assert_eq!(ways(&session), vec![None, Some((12, false)), Some((13, true)), None, None]);
+    fn only_a_row_of_a_mix_still_to_come_is_dropped_from_it() {
+        let session = mixing();
         assert_eq!(target(&session), Some(2));
         assert_eq!(droppable(&session, 3).map(|(group, _, cue)| (group, cue)), Some((2, 2)));
         assert_eq!(droppable(&session, 1), None, "playing");
@@ -1756,16 +1586,6 @@ mod tests {
         assert_eq!(back.queue.iter().map(|track| track.id).collect::<Vec<_>>(), vec![1, 11, 12, 13, 14, 15, 5]);
         assert_eq!(back.group_of(12).map(|group| group.id), back.group_of(11).map(|group| group.id), "in the segment before");
         assert_eq!((back.picks, back.pins), (session.picks.clone(), vec![5]));
-    }
-
-    #[test]
-    fn the_sort_keeps_pinned_rows_in_place() {
-        let upcoming = rows(&[2, 3, 4, 5, 6]);
-        let sorted = rows(&[6, 5, 4, 3, 2]);
-        let ids = |tracks: Vec<RemoteTrack>| tracks.into_iter().map(|track| track.id).collect::<Vec<_>>();
-        assert_eq!(ids(pins_kept(&upcoming, sorted.clone(), &[3, 6])), vec![5, 3, 4, 2, 6]);
-        assert_eq!(ids(pins_kept(&upcoming, sorted.clone(), &[])), vec![6, 5, 4, 3, 2]);
-        assert_eq!(ids(pins_kept(&upcoming, sorted, &[9])), vec![6, 5, 4, 3, 2], "a pin the rows do not hold");
     }
 
     #[test]

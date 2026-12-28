@@ -118,7 +118,6 @@ pub(super) fn ChecklistRow(summary: Option<SetSummary>) -> Element {
                     let step = item_step(&item, &summary);
                     let title = match (&failed, item.check) {
                         (Some(failed), Check::Rendered) => failed.clone(),
-                        _ if step.is_some() => "go where it is fixed".to_string(),
                         _ => String::new(),
                     };
                     rsx! {

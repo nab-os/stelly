@@ -38,6 +38,7 @@ pub mod gone;
 pub mod sky;
 pub mod station;
 pub mod player;
+pub mod playing;
 pub mod prefs;
 pub mod queue;
 pub mod release;
@@ -487,7 +488,6 @@ pub(crate) fn artist_link(library: Library, id: Option<i64>, name: String, class
             span { class: "{class}",
                 span {
                     class: "clickable",
-                    title: "open {name}",
                     onclick: {
                         let name = name.clone();
                         move |event: Event<MouseData>| {
@@ -511,7 +511,6 @@ pub(crate) fn album_link(library: Library, track: &RemoteTrack, class: &'static 
             span { class: "{class}",
                 span {
                     class: "clickable",
-                    title: "open {name}",
                     onclick: move |event: Event<MouseData>| {
                         event.stop_propagation();
                         library.go(View::Album(album.clone()));

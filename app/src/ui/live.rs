@@ -303,7 +303,6 @@ pub fn Live() -> Element {
                             key: "{name}",
                             class: "live-btn on",
                             aria_pressed: true,
-                            title: "put out {name}",
                             onclick: move |_| match off {
                                 Op::Auto { on } => set_auto(player, on),
                                 Op::Steer { steer } => set_steer(player, steer),
@@ -481,7 +480,6 @@ fn SetBar() -> Element {
             if !set.ended {
                 button {
                     class: if arming() { "live-btn danger armed" } else { "live-btn" },
-                    title: "stop the set: the queue plays on",
                     onclick: move |_| {
                         if arming() {
                             arming.set(false);
@@ -499,7 +497,6 @@ fn SetBar() -> Element {
             } else if said.is_none() {
                 button {
                     class: "live-btn primary",
-                    title: "save what played as a new set",
                     disabled: keeping(),
                     onclick: keep,
                     if keeping() { "keeping\u{2026}" } else { "Keep as played" }
@@ -531,7 +528,10 @@ fn NextDeck(track: RemoteTrack) -> Element {
     let rendered = seen
         .filter(|seen| session.streamed(session.index).is_some_and(|streamed| streamed.render.key == seen.key))
         .map(|seen| seen.rendered);
+    // What nothing mixes plays whole, one after the other: nothing to say.
+    let plain = needs_mixing(&session);
     let (state, class) = match next_state(&session, rendered) {
+        _ if plain => (String::new(), ""),
         NextState::Ready => ("ready".to_string(), "ready"),
         NextState::Rendering => ("rendering\u{2026}".to_string(), "rendering"),
         NextState::Mixed => ("mixed".to_string(), "mixed"),
@@ -556,15 +556,17 @@ fn NextDeck(track: RemoteTrack) -> Element {
                         span { class: "muted", "{shape}" }
                     }
                 }
-                span { class: "live-state {class}",
-                    if class == "ready" {
-                        {super::icons::check()}
+                if !plain {
+                    span { class: "live-state {class}",
+                        if class == "ready" {
+                            {super::icons::check()}
+                        }
+                        "{state}"
                     }
-                    "{state}"
                 }
             }
             div { class: "live-ways",
-                for (side, level) in [("in", way_in), ("out", way_out)] {
+                for (side, level) in [("in", way_in), ("out", way_out)].into_iter().filter(|_| !plain) {
                     span { key: "{side}", class: format!("live-way {}", level.map_or("unknown", level_words)),
                         span { class: "live-way-mark" }
                         {match level {
@@ -615,7 +617,6 @@ fn ComingUpList() -> Element {
                         button {
                             class: "live-coming-line",
                             disabled: playing.is_none(),
-                            title: if playing.is_some() { "check this transition in Prep" } else { "" },
                             onclick: {
                                 let (from, to) = (up.from.id, up.to.id);
                                 move |_| {
@@ -685,7 +686,6 @@ fn AskedFor() -> Element {
                                 }
                                 button {
                                     class: "live-btn",
-                                    title: "take “{track.title}” off the list",
                                     onclick: move |_| super::player::uncrate(player, track.id),
                                     "No"
                                 }
@@ -733,7 +733,6 @@ fn LiveControls() -> Element {
         section { class: "live-controls",
             button {
                 class: if auto { "live-btn on" } else { "live-btn" },
-                title: "let Stelly replace what is not locked and keep the night going",
                 aria_pressed: auto,
                 onclick: move |_| set_auto(player, !auto),
                 "Auto"
@@ -754,7 +753,6 @@ fn LiveControls() -> Element {
             if let Some(label) = undo {
                 button {
                     class: "live-btn",
-                    title: "undo {label}",
                     onclick: move |_| undo_edit(player),
                     "undo"
                     span { class: "live-undo-label", " {label}" }

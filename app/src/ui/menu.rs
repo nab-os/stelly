@@ -15,11 +15,11 @@ use super::generate::{Generator, Mode};
 use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, enqueue_album, move_by, play_album, play_album_next, play_at, play_list, to_crate, toggle_pin,
-    uncrate, Player,
+    clear_queue, move_by, play_album, play_album_next, play_at, play_list, play_track, to_crate, toggle_pin, uncrate,
+    Player,
 };
 use crate::session::{GroupKind, Session};
-use super::{glimpse, open_remote_track, space_track, Blocklist, LocalIds, MapView, Selection};
+use super::{glimpse, open_remote_track, Blocklist, LocalIds, MapView, Selection};
 use crate::api::Target;
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
@@ -35,6 +35,8 @@ pub enum MenuTarget {
     ShelfArtist { index: usize, similar: bool },
     /// A track in the play queue, by queue position.
     QueueEntry(usize),
+    /// What plays, as a whole.
+    Queue,
     /// A row of a generated sequence, which exists in the space but was never
     /// browsed, so it is named by track id rather than by position.
     SpaceTrack(i64),
@@ -57,6 +59,7 @@ impl MenuTarget {
                 format!("shelf-artist:{index}:{which}")
             }
             MenuTarget::QueueEntry(index) => format!("queue:{index}"),
+            MenuTarget::Queue => "queue:all".to_string(),
             MenuTarget::SpaceTrack(track_id) => format!("space-track:{track_id}"),
         }
     }
@@ -77,6 +80,7 @@ impl MenuTarget {
                     _ => return None,
                 },
             },
+            "queue" if value == "all" => MenuTarget::Queue,
             "queue" => MenuTarget::QueueEntry(value.parse().ok()?),
             "space-track" => MenuTarget::SpaceTrack(value.parse().ok()?),
             _ => return None,
@@ -96,10 +100,10 @@ pub struct MenuState {
 #[derive(Clone, Copy)]
 pub struct ContextMenu(pub Signal<Option<MenuState>>);
 
-/// Whether the open menu shows its second page, every way to start from a
+/// Whether the open menu shows its second page, what is seldom wanted of a
 /// track, in place of the first. Back to the first each time a menu opens.
 #[derive(Clone, Copy)]
-struct MoreWays(Signal<bool>);
+struct More(Signal<bool>);
 
 /// Open the menu at the pointer. Shared by the `⋯` button and the row's own
 /// right-click, which differ only in needing the native menu suppressed.
@@ -118,7 +122,7 @@ pub fn menu_button(mut menu: Signal<Option<MenuState>>, target: MenuTarget) -> E
     rsx! {
         button {
             class: "chip more",
-            title: "actions",
+            "aria-label": "More",
             onclick: move |event: Event<MouseData>| {
                 event.stop_propagation();
                 open_menu(&mut menu, &event, target.clone());
@@ -133,7 +137,7 @@ pub fn ContextMenuView() -> Element {
     // Only the menu's own state: each item set reads the contexts it needs,
     // so adding a target does not widen this.
     let mut menu = use_context::<ContextMenu>().0;
-    let mut more = use_context_provider(|| MoreWays(Signal::new(false))).0;
+    let mut more = use_context_provider(|| More(Signal::new(false))).0;
     use_effect(move || {
         menu.read();
         more.set(false);
@@ -187,6 +191,7 @@ pub fn ContextMenuView() -> Element {
                         ShelfArtistItems { index, similar }
                     },
                     MenuTarget::QueueEntry(index) => rsx! { QueueItems { index } },
+                    MenuTarget::Queue => rsx! { WholeQueueItems {} },
                     MenuTarget::SpaceTrack(track_id) => rsx! { SpaceTrackItems { track_id } },
                 }
             }
@@ -201,78 +206,128 @@ pub fn ContextMenuView() -> Element {
 
 #[component]
 fn ShelfTrackItems(index: usize) -> Element {
-    let more_ways = use_context::<MoreWays>().0;
     let library = use_context::<Library>();
     let player = use_context::<Player>();
-    let generator = use_context::<Generator>();
     let blocklist = use_context::<Blocklist>();
-    let local = use_context::<LocalIds>();
-    let selection = use_context::<Selection>().0;
-    let menu = use_context::<ContextMenu>().0;
-    let map = use_context::<MapView>();
+    let track = library.shelf.read().visible_tracks(&blocklist).get(index).cloned();
+    rsx! {
+        if let Some(track) = track {
+            TrackItems {
+                track,
+                play: move |_| play_list(player, library.shelf.peek().visible_tracks(&blocklist), index, library.what()),
+            }
+        }
+    }
+}
 
-    let track = library
-        .shelf
-        .read()
-        .visible_tracks(&blocklist)
-        .get(index)
-        .cloned();
-    let Some(track) = track else {
-        return rsx! {};
-    };
-
-    let mut menu = menu;
-    let mut selection = selection;
-    let in_space = local.0.read().contains(&track.id);
+/// What every track offers, wherever it is listed: played as a tap on it
+/// would, put next, a radio from it, and the rest under *More*.
+#[component]
+fn TrackItems(track: RemoteTrack, play: EventHandler<()>) -> Element {
+    let mut more = use_context::<More>().0;
+    let mut menu = use_context::<ContextMenu>().0;
+    let in_space = use_context::<LocalIds>().0.read().contains(&track.id);
     if in_space {
-        // The generation verbs below name it by id alone.
+        // What is made from it names it by id alone.
         glimpse(&track);
     }
-    let artist = track.artist_id.map(|id| (id, track.artist.clone()));
-    if in_space && more_ways() {
-        return rsx! { MoreWaysPage { track_id: track.id, title: track.title.clone(), artist: track.artist.clone() } };
+    if more() {
+        return rsx! { MoreItems { track } };
     }
+    rsx! {
+        Head { track: track.clone() }
+        button {
+            class: "menu-item",
+            disabled: !track.streamable,
+            onclick: move |_| {
+                play.call(());
+                menu.set(None);
+            },
+            "Play"
+        }
+        PlayNextItem { track: track.clone() }
+        if in_space {
+            RadioItem { track: track.clone() }
+        }
+        button { class: "menu-item menu-more", onclick: move |_| more.set(true),
+            "More"
+            span { class: "menu-arrow", "\u{203a}" }
+        }
+    }
+}
 
+#[component]
+fn Head(track: RemoteTrack) -> Element {
     rsx! {
         div { class: "menu-head",
             span { class: "title", "{track.title}" }
             span { class: "muted", "{track.artist}" }
         }
+    }
+}
+
+#[component]
+fn PlayNextItem(track: RemoteTrack) -> Element {
+    let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
+    let mut menu = use_context::<ContextMenu>().0;
+    rsx! {
         button {
             class: "menu-item",
+            disabled: !track.streamable,
             onclick: move |_| {
-                let queue = library.shelf.peek().visible_tracks(&blocklist);
-                play_list(player, queue, index);
-                menu.set(None);
-            },
-            "Play now"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                if let Some(track) = library.shelf.peek().visible_tracks(&blocklist).get(index) {
-                    super::place::play_next(player, generator, track.clone());
-                }
+                super::place::play_next(player, generator, track.clone());
                 menu.set(None);
             },
             "Play next"
         }
+    }
+}
+
+#[component]
+fn RadioItem(track: RemoteTrack) -> Element {
+    let generator = use_context::<Generator>();
+    let mut selection = use_context::<Selection>().0;
+    let mut menu = use_context::<ContextMenu>().0;
+    let id = track.id;
+    rsx! {
         button {
             class: "menu-item",
+            disabled: *generator.busy.read(),
             onclick: move |_| {
-                if let Some(track) = library.shelf.peek().visible_tracks(&blocklist).get(index) {
-                    super::place::add_to_queue(player, vec![track.clone()]);
-                }
+                glimpse(&track);
+                selection.set(Some(id));
+                generator.request(Mode::Radio, id);
                 menu.set(None);
             },
-            "Add to queue"
+            "Radio"
         }
-        CrateItem { track: track.clone() }
-        if in_space {
-            WorkingItem { track_id: track.id, title: track.title.clone() }
-            super::sets::AddToSet { track_id: track.id }
+    }
+}
+
+/// The menu's second page: a head to go back by, then the rest. `children`
+/// first, what only its list has.
+#[component]
+fn MoreItems(track: RemoteTrack, children: Element) -> Element {
+    let mut more = use_context::<More>().0;
+    let library = use_context::<Library>();
+    let blocklist = use_context::<Blocklist>();
+    let local = use_context::<LocalIds>();
+    let map = use_context::<MapView>();
+    let mut selection = use_context::<Selection>().0;
+    let mut menu = use_context::<ContextMenu>().0;
+    let in_space = local.0.read().contains(&track.id);
+    let artist = track.artist_id.map(|id| (id, track.artist.clone()));
+    let id = track.id;
+    rsx! {
+        button { class: "menu-head menu-back", onclick: move |_| more.set(false),
+            span { class: "menu-arrow back", "\u{2039}" }
+            span { class: "menu-back-text",
+                span { class: "title", "{track.title}" }
+                span { class: "muted", "{track.artist}" }
+            }
         }
-        // A click on the row plays it, so the page is reached from here.
+        {children}
         button {
             class: "menu-item",
             onclick: {
@@ -282,17 +337,13 @@ fn ShelfTrackItems(index: usize) -> Element {
                     menu.set(None);
                 }
             },
-            "Details"
+            "About this track"
         }
-
-        // Only for tracks the space actually holds. The rest of Qobuz has no
-        // coordinates, so there is nothing to walk away from.
         if in_space {
-            div { class: "menu-rule" }
             button {
                 class: "menu-item",
                 onclick: move |_| {
-                    selection.set(Some(track.id));
+                    selection.set(Some(id));
                     // Browse, not route: this is one track, so nothing is
                     // dimmed and the rest of the space stays legible.
                     map.browse();
@@ -300,11 +351,11 @@ fn ShelfTrackItems(index: usize) -> Element {
                 },
                 "Show on the map"
             }
-            GenerationItems { track_id: track.id }
+            WorkingItem { track_id: id, title: track.title.clone() }
+            super::sets::AddToSet { track_id: id }
         }
-
+        CrateItem { track: track.clone() }
         if let Some((artist_id, name)) = artist.filter(|_| *blocklist.editable.read()) {
-            div { class: "menu-rule" }
             button {
                 class: "menu-item danger",
                 onclick: move |_| {
@@ -344,7 +395,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
     // It captures nothing but `Copy` values, the album is re-read from the
     // shelf rather than held, which is what lets the same closure be used
     // from three separate `move` handlers. The tracks go in as the album's
-    // group, under its header in the queue.
+    // group.
     let with_tracks = move |then: fn(Player, Vec<RemoteTrack>, GroupKind)| {
         let album = library.shelf.peek().visible_albums(&blocklist).get(index).cloned();
         let Some(album) = album else { return };
@@ -372,7 +423,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
                 with_tracks(|player, tracks, group| play_album(player, tracks, 0, group));
                 menu.set(None);
             },
-            "Play now"
+            "Play"
         }
         button {
             class: "menu-item",
@@ -382,19 +433,9 @@ fn ShelfAlbumItems(index: usize) -> Element {
             },
             "Play next"
         }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                with_tracks(enqueue_album);
-                menu.set(None);
-            },
-            "Add to queue"
-        }
-
         div { class: "menu-rule" }
         button {
             class: "menu-item",
-            title: "analyse this album and put it on the map",
             onclick: move |_| {
                 let found = library
                     .shelf
@@ -407,7 +448,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
                 }
                 menu.set(None);
             },
-            "Add to space"
+            "Put it on the map"
         }
 
         if let Some((artist_id, name)) = artist.filter(|_| *blocklist.editable.read()) {
@@ -426,6 +467,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
 #[component]
 fn ShelfArtistItems(index: usize, similar: bool) -> Element {
     let library = use_context::<Library>();
+    let player = use_context::<Player>();
     let blocklist = use_context::<Blocklist>();
     let menu = use_context::<ContextMenu>().0;
 
@@ -457,14 +499,23 @@ fn ShelfArtistItems(index: usize, similar: bool) -> Element {
         }
         button {
             class: "menu-item",
-            title: "analyse every album of theirs and put them on the map",
+            onclick: move |_| {
+                if let Some((id, name)) = artist_at() {
+                    super::screens::play_artist(player, id, name);
+                }
+                menu.set(None);
+            },
+            "Play"
+        }
+        button {
+            class: "menu-item",
             onclick: move |_| {
                 if let Some((id, name)) = artist_at() {
                     add_to_space(library, Target::Artist(id), &name);
                 }
                 menu.set(None);
             },
-            "Add to space"
+            "Put them on the map"
         }
 
         if *blocklist.editable.read() {
@@ -483,62 +534,30 @@ fn ShelfArtistItems(index: usize, similar: bool) -> Element {
     }
 }
 
+/// A row of the queue. How it is placed and mixed is under *More*, the
+/// mixing only where rows are mixed: in a mix, a set or a mixed queue.
 #[component]
 fn QueueItems(index: usize) -> Element {
+    let mut more = use_context::<More>().0;
     let generator = use_context::<Generator>();
     let player = use_context::<Player>();
-    let library = use_context::<Library>();
-    let local = use_context::<LocalIds>();
-    let selection = use_context::<Selection>().0;
-    let menu = use_context::<ContextMenu>().0;
+    let mut menu = use_context::<ContextMenu>().0;
 
-    let track = player.queue.read().get(index).cloned();
-    let Some(track) = track else {
+    let Some(track) = player.queue.read().get(index).cloned() else {
         return rsx! {};
     };
-
-    let mut menu = menu;
-    let total = player.queue.read().len();
     let current = *player.index.read();
     let playing = current == index;
-    // Its mix, when it is a track of one, and whether a mix is there to
-    // take it when it is not.
-    let mix = player
-        .groups
-        .read()
-        .iter()
-        .find(|group| group.tracks.contains(&track.id))
-        .filter(|group| matches!(group.kind, GroupKind::Mix(_)))
-        .map(|group| group.id);
-    // Its segment, which a picker for it is opened under; 0 for a row in
-    // none, as the queue has it.
-    let segment = player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).map_or(0, |group| group.id);
-    let can_add = mix.is_none() && index > current && has_mix(player);
-    let replaceable = mix.and_then(|_| replaceable(player, index));
+    let in_space = use_context::<LocalIds>().0.read().contains(&track.id);
+    let night = player.set.read().as_ref().is_some_and(|set| !set.ended);
     // A pinned row is neither dropped nor replaced, see `Session::pins`.
     let pinned = player.pins.read().contains(&track.id);
-    let insertable = mix.and_then(|_| insertable(player, index));
-    // From a pinned row, or the track playing, to the next pin.
-    let fill_to = fillable(player, index);
+    if more() {
+        return rsx! { MoreItems { track, PlaceItems { index } } };
+    }
 
     rsx! {
-        div { class: "menu-head",
-            span { class: "title", "{track.title}" }
-            span { class: "muted", "{track.artist}" }
-        }
-        button {
-            class: "menu-item",
-            onclick: {
-                let track = track.clone();
-                move |_| {
-                    let mut queue_open = player.queue_open;
-                    queue_open.set(false);
-                    open_remote_track(library, selection, &local, track.clone());
-                    menu.set(None);
-                }
-            },
-            "Details"
-        }
+        Head { track: track.clone() }
         if !playing {
             button {
                 class: "menu-item",
@@ -546,155 +565,184 @@ fn QueueItems(index: usize) -> Element {
                     play_at(player, index);
                     menu.set(None);
                 },
-                "Play now"
+                if night { "Play now, out of turn" } else { "Play" }
             }
+            PlayNextItem { track: track.clone() }
         }
-        button {
-            class: "menu-item",
-            disabled: index == 0,
-            onclick: move |_| {
-                move_by(player, index, -1);
-                menu.set(None);
-            },
-            "Move up"
+        if in_space && !night {
+            RadioItem { track: track.clone() }
         }
-        button {
-            class: "menu-item",
-            disabled: index + 1 >= total,
-            onclick: move |_| {
-                move_by(player, index, 1);
-                menu.set(None);
-            },
-            "Move down"
-        }
-        if index > current || pinned {
+        if index > current && !pinned {
             button {
                 class: "menu-item",
-                title: if pinned { "let edits drop or replace it again" } else { "keep it where it is: an edit never drops or replaces it, and a replan before it arrives at it" },
-                onclick: {
-                    let track = track.clone();
-                    move |_| {
-                        toggle_pin(player, &track);
-                        menu.set(None);
-                    }
-                },
-                if pinned { "Unpin" } else { "Pin" }
-            }
-        }
-
-        if let Some(group) = mix.filter(|_| index >= current) {
-            div { class: "menu-rule" }
-            if let Some((group, id)) = replaceable {
-                button {
-                    class: "menu-item",
-                    title: "pick a track to mix in here in its place",
-                    onclick: move |_| {
-                        *super::mix_pick::PICKING.write() = Some((group, Spot::Replace(id)));
-                        menu.set(None);
-                    },
-                    "Replace…"
-                }
-            }
-            if let Some((group, id)) = insertable {
-                button {
-                    class: "menu-item",
-                    title: "pick a track to mix in between this one and the next",
-                    onclick: move |_| {
-                        *super::mix_pick::PICKING.write() = Some((group, Spot::After(id)));
-                        menu.set(None);
-                    },
-                    "Insert after…"
-                }
-            }
-            button {
-                class: "menu-item",
-                title: "keep the mix as it is to this track and plan the rest anew from it",
-                onclick: {
-                    let id = track.id;
-                    move |_| {
-                        keep_to(player, generator, group, id);
-                        menu.set(None);
-                    }
-                },
-                "Replan the rest from here"
-            }
-            if let Some(to) = fill_to {
-                button {
-                    class: "menu-item",
-                    title: "plan the tracks between this one and the next pin anew, to arrive at the pin",
-                    onclick: move |_| {
-                        menu.set(None);
-                        spawn(async move {
-                            if let Err(message) = fill_between(player, index, to).await {
-                                super::dj_ways::tell(Some(generator), group, message);
-                            }
-                        });
-                    },
-                    "Fill from here to the next pin"
-                }
-            }
-        }
-        // Outside a mix, a track picked for this row's place or the gap
-        // below it, see `mix_pick`: what hovering the row offers with a
-        // pointer.
-        if mix.is_none() && index >= current {
-            div { class: "menu-rule" }
-            if index > current && !pinned {
-                button {
-                    class: "menu-item",
-                    title: "pick a track to put here in its place, the best to mix there first",
-                    onclick: {
-                        let id = track.id;
-                        move |_| {
-                            *super::mix_pick::PICKING.write() = Some((segment, Spot::Replace(id)));
-                            menu.set(None);
-                        }
-                    },
-                    "Replace…"
-                }
-            }
-            button {
-                class: "menu-item",
-                title: "pick a track to put in between this one and the next, the best to mix there first",
-                onclick: {
-                    let id = track.id;
-                    move |_| {
-                        *super::mix_pick::PICKING.write() = Some((segment, Spot::After(id)));
-                        menu.set(None);
-                    }
-                },
-                "Insert after…"
-            }
-        }
-        if can_add {
-            div { class: "menu-rule" }
-            button {
-                class: "menu-item",
-                title: "mix it into the mix, right after the track it is on",
-                onclick: {
-                    let track = track.clone();
-                    move |_| {
-                        add_to_mix(player, generator, track.clone());
-                        menu.set(None);
-                    }
-                },
-                "Mix it in next"
-            }
-        }
-
-        // A played row that does not come again, to play again later.
-        CrateItem { track: track.clone() }
-
-        div { class: "menu-rule" }
-        if !pinned {
-            button {
-                class: "menu-item danger",
                 onclick: move |_| {
                     // Out of its mix, mixed across, when it is one's.
                     remove_row(player, generator, index);
                     menu.set(None);
                 },
-                if mix.is_some() && index > current { "Drop from the mix" } else { "Remove from queue" }
+                "Take it out"
+            }
+        }
+        button { class: "menu-item menu-more", onclick: move |_| more.set(true),
+            "More"
+            span { class: "menu-arrow", "\u{203a}" }
+        }
+    }
+}
+
+/// Where a row of the queue still to come goes, and what goes around it.
+#[component]
+fn PlaceItems(index: usize) -> Element {
+    let generator = use_context::<Generator>();
+    let player = use_context::<Player>();
+    let mut menu = use_context::<ContextMenu>().0;
+
+    let session = player.session();
+    let Some(track) = session.queue.get(index).cloned() else {
+        return rsx! {};
+    };
+    let current = session.index;
+    let group = session.group_of(track.id);
+    // Its mix, when it is a track of one, and whether a mix is there to
+    // take it when it is not.
+    let mix = group.filter(|group| matches!(group.kind, GroupKind::Mix(_))).map(|group| group.id);
+    // Its segment, which a picker for it is opened under; 0 for a row in
+    // none, as the queue has it.
+    let segment = group.map_or(0, |group| group.id);
+    let mixes = mix.is_some() || session.mixed || session.set.is_some();
+    let can_add = mix.is_none() && index > current && has_mix(player);
+    let pinned = session.pins.contains(&track.id);
+    let id = track.id;
+    let mut pick = move |group: u64, spot: Spot| {
+        *super::mix_pick::PICKING.write() = Some((group, spot));
+        let mut queue_open = player.queue_open;
+        queue_open.set(true);
+        menu.set(None);
+    };
+    let replace = if mix.is_some() { replaceable(player, index) } else { (index > current && !pinned).then_some((segment, id)) };
+    let insert = if mix.is_some() { insertable(player, index) } else { (index >= current).then_some((segment, id)) };
+    // From a pinned row, or the track playing, to the next pin.
+    let fill_to = fillable(player, index);
+
+    rsx! {
+        if index > current + 1 {
+            button {
+                class: "menu-item",
+                onclick: move |_| {
+                    move_by(player, index, -1);
+                    menu.set(None);
+                },
+                "Move up"
+            }
+        }
+        if index > current && index + 1 < session.queue.len() {
+            button {
+                class: "menu-item",
+                onclick: move |_| {
+                    move_by(player, index, 1);
+                    menu.set(None);
+                },
+                "Move down"
+            }
+        }
+        if mixes {
+            if index > current || pinned {
+                button {
+                    class: "menu-item",
+                    onclick: {
+                        let track = track.clone();
+                        move |_| {
+                            toggle_pin(player, &track);
+                            menu.set(None);
+                        }
+                    },
+                    if pinned { "Unpin" } else { "Pin where it is" }
+                }
+            }
+            if let Some((group, id)) = replace {
+                button { class: "menu-item", onclick: move |_| pick(group, Spot::Replace(id)), "Replace…" }
+            }
+            if let Some((group, id)) = insert {
+                button { class: "menu-item", onclick: move |_| pick(group, Spot::After(id)), "Insert after…" }
+            }
+            if let Some(group) = mix.filter(|_| index >= current) {
+                button {
+                    class: "menu-item",
+                    onclick: move |_| {
+                        keep_to(player, generator, group, id);
+                        menu.set(None);
+                    },
+                    "Replan the rest from here"
+                }
+                if let Some(to) = fill_to {
+                    button {
+                        class: "menu-item",
+                        onclick: move |_| {
+                            menu.set(None);
+                            spawn_forever(async move {
+                                if let Err(message) = fill_between(player, index, to).await {
+                                    super::place::say(player, message);
+                                }
+                            });
+                        },
+                        "Fill from here to the next pin"
+                    }
+                }
+            }
+            if can_add {
+                button {
+                    class: "menu-item",
+                    onclick: {
+                        let track = track.clone();
+                        move |_| {
+                            add_to_mix(player, generator, track.clone());
+                            menu.set(None);
+                        }
+                    },
+                    "Mix it in next"
+                }
+            }
+        }
+        if index > current || mixes {
+            div { class: "menu-rule" }
+        }
+    }
+}
+
+/// What can be done with the whole of what plays, a set aside.
+#[component]
+fn WholeQueueItems() -> Element {
+    let player = use_context::<Player>();
+    let generator = use_context::<Generator>();
+    let provider = use_context::<super::Provider>();
+    let map = use_context::<MapView>();
+    let mut menu = use_context::<ContextMenu>().0;
+    let session = player.session();
+    let ids = move || player.queue.peek().iter().map(|track| track.id).collect::<Vec<_>>();
+    let made = session.current().and_then(|track| session.group_of(track.id)).is_some_and(|group| matches!(group.kind, GroupKind::Generated { .. } | GroupKind::Mix(_)));
+    let name = session.what_plays().map(|what| what.name).unwrap_or_default();
+    rsx! {
+        div { class: "menu-head", span { class: "title", "{name}" } }
+        if made {
+            button {
+                class: "menu-item",
+                onclick: move |_| {
+                    let mut route = generator.route;
+                    route.set(ids());
+                    map.show_route();
+                    menu.set(None);
+                },
+                "Show on the map"
+            }
+            if provider.exports() {
+                button {
+                    class: "menu-item",
+                    onclick: move |_| {
+                        super::side::export_queue(player, name.clone(), ids());
+                        menu.set(None);
+                    },
+                    "Save as a playlist"
+                }
             }
         }
         button {
@@ -703,7 +751,7 @@ fn QueueItems(index: usize) -> Element {
                 clear_queue(player);
                 menu.set(None);
             },
-            "Clear the queue"
+            "Stop and empty the queue"
         }
     }
 }
@@ -734,7 +782,6 @@ fn CrateItem(track: RemoteTrack) -> Element {
     rsx! {
         button {
             class: "menu-item",
-            title: if kept { "Live no longer plays it later" } else { "Live plays it at some point, in a good spot" },
             onclick: move |_| {
                 if kept {
                     uncrate(player, id);
@@ -744,164 +791,6 @@ fn CrateItem(track: RemoteTrack) -> Element {
                 menu.set(None);
             },
             if kept { "Not for later" } else { "Keep for later" }
-        }
-    }
-}
-
-/// The four ways to walk the space from a track, as things you ask for.
-///
-/// A component rather than a helper because it reads three contexts, and a
-/// plain function calling `use_context` inside a conditional branch of another
-/// component's render would move that component's hook ordering.
-#[component]
-fn GenerationItems(track_id: i64) -> Element {
-    let generator = use_context::<Generator>();
-    let player = use_context::<Player>();
-    let mut selection = use_context::<Selection>().0;
-    let mut menu = use_context::<ContextMenu>().0;
-    let mut more = use_context::<MoreWays>().0;
-
-    rsx! {
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Radio, track_id);
-                menu.set(None);
-            },
-            "Start radio here"
-        }
-        if has_mix(player) {
-            button {
-                class: "menu-item",
-                title: "mix it into the mix in the queue, right after the track it is on",
-                onclick: move |_| {
-                    if let Some(track) = super::space_row_or_glimpse(track_id).map(|meta| super::generate::as_remote(&meta)) {
-                        add_to_mix(player, generator, track);
-                    }
-                    menu.set(None);
-                },
-                "Mix it in next"
-            }
-        }
-        button {
-            class: "menu-item menu-more",
-            title: "neighbours, other radios, a wave, a mix, a path, a drift",
-            onclick: move |_| more.set(true),
-            "More ways from here"
-            span { class: "menu-arrow", "\u{203a}" }
-        }
-    }
-}
-
-/// The menu's second page: a head to go back by, then every way to start
-/// from the track but the radio.
-#[component]
-fn MoreWaysPage(track_id: i64, title: String, artist: String) -> Element {
-    let mut more = use_context::<MoreWays>().0;
-    rsx! {
-        button { class: "menu-head menu-back", onclick: move |_| more.set(false),
-            span { class: "menu-arrow back", "\u{2039}" }
-            span { class: "menu-back-text",
-                span { class: "title", "{title}" }
-                span { class: "muted", "{artist}" }
-            }
-        }
-        MoreWaysItems { track_id }
-    }
-}
-
-#[component]
-fn MoreWaysItems(track_id: i64) -> Element {
-    let generator = use_context::<Generator>();
-    let library = use_context::<Library>();
-    let mut selection = use_context::<Selection>().0;
-    let mut menu = use_context::<ContextMenu>().0;
-
-    // Whose catalogue an artist radio from this track keeps to, when the
-    // space has told us whose it is.
-    let by = super::space_row_or_glimpse(track_id)
-        .filter(|track| track.artist_id >= 0 && !track.artist.is_empty())
-        .map(|track| (track.artist_id, track.artist));
-    let by_name = by.as_ref().map(|(_, name)| name.clone()).unwrap_or_default();
-
-    rsx! {
-        div { class: "menu-group", "More like this" }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                // The seed the panel shows, above the result this makes.
-                selection.set(Some(track_id));
-                generator.request(Mode::Neighbours, track_id);
-                menu.set(None);
-            },
-            "Find neighbours"
-        }
-        button {
-            class: "menu-item",
-            title: "radio that only plays the tracks you like and those of the albums you like",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Favourites, track_id);
-                menu.set(None);
-            },
-            "Radio from my favourites"
-        }
-        if let Some((artist, name)) = by.clone() {
-            button {
-                class: "menu-item",
-                title: "radio that only plays this artist's tracks on the map, from this one",
-                onclick: move |_| {
-                    selection.set(Some(track_id));
-                    generator.artist_radio(artist, name.clone(), Some(track_id));
-                    menu.set(None);
-                },
-                "Radio from {by_name}'s catalogue"
-            }
-        }
-        div { class: "menu-group", "Take me somewhere" }
-        if generator.can_steer() {
-            button {
-                class: "menu-item",
-                onclick: move |_| {
-                    // Deliberately does not run: drift still needs a phrase,
-                    // and inventing one would be inventing the intent. The
-                    // track's page has the box to type it in.
-                    generator.aim_drift(track_id);
-                    super::open_track(library, selection, track_id);
-                    menu.set(None);
-                },
-                "Drift from here…"
-            }
-        }
-
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Excursion, track_id);
-                menu.set(None);
-            },
-            "Go somewhere new from here"
-        }
-        div { class: "menu-group", "Make a mix" }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Mix, track_id);
-                menu.set(None);
-            },
-            "Start a mix here"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                generator.request(Mode::Wave, track_id);
-                menu.set(None);
-            },
-            "Start a wave here"
         }
     }
 }
@@ -932,67 +821,16 @@ fn WorkingItem(track_id: i64, title: String) -> Element {
 
 #[component]
 fn SpaceTrackItems(track_id: i64) -> Element {
-    let more_ways = use_context::<MoreWays>().0;
     let player = use_context::<Player>();
-    let generator = use_context::<Generator>();
-    let selection = use_context::<Selection>().0;
-    let menu = use_context::<ContextMenu>().0;
-    let map = use_context::<MapView>();
-
     // A point on the map is only an id until its row arrives.
-    let Some(track) = super::space_row_or_glimpse(track_id).map(|meta| super::generate::as_remote(&meta)) else {
-        return rsx! {};
-    };
-
-    let mut menu = menu;
-    let mut selection = selection;
-    if more_ways() {
-        return rsx! { MoreWaysPage { track_id, title: track.title.clone(), artist: track.artist.clone() } };
-    }
-
+    let track = super::space_row_or_glimpse(track_id).map(|meta| super::generate::as_remote(&meta));
     rsx! {
-        div { class: "menu-head",
-            span { class: "title", "{track.title}" }
-            span { class: "muted", "{track.artist}" }
+        if let Some(track) = track {
+            TrackItems {
+                track: track.clone(),
+                play: move |_| play_track(player, track.clone()),
+            }
         }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                selection.set(Some(track_id));
-                map.browse();
-                menu.set(None);
-            },
-            "Show on the map"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                if let Some(track) = space_track(track_id) {
-                    super::place::play_next(player, generator, track);
-                }
-                menu.set(None);
-            },
-            "Play next"
-        }
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                if let Some(track) = space_track(track_id) {
-                    super::place::add_to_queue(player, vec![track]);
-                }
-                menu.set(None);
-            },
-            "Add to queue"
-        }
-        CrateItem { track: track.clone() }
-        WorkingItem { track_id, title: track.title.clone() }
-        super::sets::AddToSet { track_id }
-
-        // The navigation verbs. These used to fire on their own the moment
-        // anything was selected, which is why they are spelled out here:
-        // asking for a walk through the space should look like asking.
-        div { class: "menu-rule" }
-        GenerationItems { track_id }
     }
 }
 
@@ -1029,6 +867,7 @@ mod tests {
             MenuTarget::ShelfArtist { index: 4, similar: true },
             MenuTarget::ShelfArtist { index: 0, similar: false },
             MenuTarget::QueueEntry(7),
+            MenuTarget::Queue,
             MenuTarget::SpaceTrack(8_841_102),
             MenuTarget::SpaceTrack(-1),
         ];

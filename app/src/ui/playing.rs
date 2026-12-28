@@ -1,0 +1,277 @@
+//! The player, over whatever page shows: what plays, large, by what it is
+//! called and where it came from, and what is done with it. Opened from the
+//! bar, shut by its arrow, Back or Escape, and the page under it is as it was.
+//! On a computer it leaves the bar and the open queue in view; on a phone it
+//! covers everything, and the queue opens over it.
+//!
+//! It takes the shape of what plays: a station has its two faders, a set says
+//! what comes next.
+
+use super::live::{gap_level, trouble_words};
+use super::menu::{menu_button, ContextMenu, MenuTarget};
+use super::player::{clock, step, toggle, OutputPicker, Player, SeekLine, Times};
+use super::queue::use_clock;
+use super::screens::toggle_like;
+use super::station::Tuner;
+use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, Selection};
+use crate::api::Recipe;
+use crate::session::{length_at, GroupKind, Kind, May, Playing, What};
+use dioxus::prelude::*;
+use stelly_core::mixing::Level;
+
+/// What `what` is, over its name. `set`, the one playing, says when its slot
+/// ends.
+pub fn kind_words(what: &What, set: Option<&Playing>) -> String {
+    match &what.kind {
+        Kind::Album { .. } => "Album".into(),
+        Kind::Playlist { .. } => "Playlist".into(),
+        Kind::Likes => "Your library".into(),
+        Kind::Track => "One track".into(),
+        Kind::Artist { .. } => "Artist".into(),
+        Kind::Radio => "Radio, goes on by itself".into(),
+        Kind::Mix => "Mix".into(),
+        Kind::List => "Playing from".into(),
+        Kind::Night { .. } => match set {
+            Some(set) if set.ended => "This set is over".into(),
+            Some(Playing { slot: Some(slot), .. }) => format!("Live, ends {:02}:{:02}", slot.end / 60, slot.end % 60),
+            _ => "Live".into(),
+        },
+    }
+}
+
+/// The line under the title in the bar: what plays, by name. One track by
+/// itself is named already, and says whose it is.
+#[component]
+pub fn FromLine(artist: String) -> Element {
+    let player = use_context::<Player>();
+    let session = player.session();
+    let Some(what) = session.what_plays() else { return rsx! {} };
+    let set = session.set.as_ref();
+    match what.kind {
+        Kind::Night { .. } if set.is_some_and(|set| set.ended) => rsx! { span { class: "now-from", "{what.name}, over" } },
+        Kind::Night { .. } => {
+            let length = session.length(session.index);
+            let left = length.map(|length| format!(", {} left", clock((length - player.position.read().0).max(0.0))));
+            let words = format!("Live, {}{}", what.name, left.unwrap_or_default());
+            rsx! { span { class: "now-from on-air", "{words}" } }
+        }
+        Kind::Track => rsx! { span { class: "now-from", "{artist}" } },
+        _ => rsx! {
+            if artist != what.name {
+                span { class: "now-artist", "{artist}" }
+            }
+            span { class: "now-from", "{what.name}" }
+        },
+    }
+}
+
+/// Escape shuts what is on top: the queue where it is a drawer over the
+/// player, else the player, then the queue.
+fn use_escape(player: Player) {
+    let (mut queue_open, mut full_open) = (player.queue_open, player.full_open);
+    use_future(move || async move {
+        let mut handle = document::eval(
+            r#"document.addEventListener('keydown', (event) => {
+                if (event.key !== 'Escape' || event.defaultPrevented) return;
+                const at = event.target;
+                if (at && (at.isContentEditable || ['TEXTAREA', 'SELECT'].includes(at.tagName) || (at.tagName === 'INPUT' && at.type !== 'range'))) return;
+                if (document.querySelector('.context-menu')) return;
+                dioxus.send(window.matchMedia('(max-width: 900px)').matches);
+            });"#,
+        );
+        while let Ok(narrow) = handle.recv::<bool>().await {
+            if *full_open.peek() && !(narrow && *queue_open.peek()) {
+                full_open.set(false);
+            } else if *queue_open.peek() {
+                queue_open.set(false);
+            }
+        }
+    });
+}
+
+#[component]
+pub fn PlayingNow() -> Element {
+    let player = use_context::<Player>();
+    let mut open = player.full_open;
+    let library = use_context::<Library>();
+    use_escape(player);
+    // Gone to a page from it: the page is what is wanted.
+    let view = use_memo(move || library.view.read().clone());
+    use_effect(move || {
+        view.read();
+        open.set(false);
+    });
+    // Emptied, there is nothing to show.
+    let playing = use_memo(move || !player.queue.read().is_empty());
+    if !open() || !playing() {
+        return rsx! {};
+    }
+    rsx! {
+        section {
+            class: if *player.queue_open.read() { "playing-now beside-queue" } else { "playing-now" },
+            role: "dialog",
+            "aria-label": "Now playing",
+            tabindex: "-1",
+            onmounted: move |panel| async move {
+                let _ = panel.set_focus(true).await;
+            },
+            Shape {}
+        }
+    }
+}
+
+#[component]
+fn Shape() -> Element {
+    let player = use_context::<Player>();
+    let library = use_context::<Library>();
+    let local = use_context::<LocalIds>();
+    let selection = use_context::<Selection>().0;
+    let menu = use_context::<ContextMenu>().0;
+    let (mut open, mut queue_open) = (player.full_open, player.queue_open);
+    let seeking = use_signal(|| None::<f64>);
+    library.ensure_liked_loaded();
+
+    let session = player.session();
+    let index = session.index;
+    let Some((track, what)) = session.current().cloned().zip(session.what_plays()) else { return rsx! {} };
+    let playing = *player.playing.read();
+    let liked = library.is_liked("track", &track.id.to_string());
+    let listed = length_at(&session.queue, &session.groups, &session.mixing, index).unwrap_or(0.0);
+    let station = session.group_of(track.id).and_then(|group| match &group.kind {
+        GroupKind::Generated { recipe: recipe @ Recipe::Station { .. } } => Some((group.id, recipe.clone())),
+        _ => None,
+    });
+    let live = session.set.as_ref().is_some_and(|set| !set.ended);
+    let here = player.output.read().zip(*player.me.read()).is_none_or(|(output, me)| output == me);
+    let trouble = player.trouble.read().as_ref().and_then(|trouble| trouble_words(trouble, here));
+    let words = kind_words(&what, session.set.as_ref());
+    let guest = *player.may.read() == May::Request;
+
+    rsx! {
+        header { class: "playing-head",
+            button { class: "icon-btn", "aria-label": "Close", onclick: move |_| open.set(false), {icons::chevron()} }
+            div { class: "playing-from",
+                span { class: if live { "muted on-air" } else { "muted" }, "{words}" }
+                b { class: "ellipsis", "{what.name}" }
+            }
+            button {
+                class: if queue_open() { "icon-btn active" } else { "icon-btn" },
+                "aria-label": "Queue",
+                "aria-expanded": "{queue_open()}",
+                onclick: move |_| queue_open.toggle(),
+                {icons::queue()}
+            }
+        }
+        div { class: "playing-body",
+            // In a list of one, so that another track's is another element.
+            for url in std::iter::once(track.image.clone()) {
+                Cover { key: "{track.id}", url, class: "hero-art playing-art eager" }
+            }
+            div { class: "playing-side",
+                if let Some((silent, words, more)) = trouble {
+                    p { class: if silent { "playing-trouble silent" } else { "playing-trouble" }, role: "alert", "{words}. {more}" }
+                }
+                div { class: "playing-names",
+                    div { class: "playing-title",
+                        button {
+                            class: "playing-name",
+                            onclick: {
+                                let track = track.clone();
+                                move |_| open_remote_track(library, selection, &local, track.clone())
+                            },
+                            "{track.title}"
+                        }
+                        div { class: "playing-by",
+                            {artist_link(library, track.artist_id, track.artist.clone(), "")}
+                            // An album names itself above.
+                            if !track.album.is_empty() && track.album != what.name {
+                                {album_link(library, &track, "muted")}
+                            }
+                        }
+                    }
+                    {menu_button(menu, MenuTarget::QueueEntry(index))}
+                }
+                div { class: "playing-seek",
+                    SeekLine { seeking, listed, class: "seek-wide" }
+                    Times { seeking, listed }
+                }
+                if !guest {
+                    div { class: "playing-ctl",
+                        button { class: "icon-btn", "aria-label": "Previous", disabled: index == 0, onclick: move |_| step(player, -1), {icons::previous()} }
+                        button {
+                            class: "icon-btn play",
+                            "aria-label": if playing { "Pause" } else { "Play" },
+                            onclick: move |_| toggle(player),
+                            if playing { {icons::pause()} } else { {icons::play()} }
+                        }
+                        button { class: "icon-btn", "aria-label": "Next", disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
+                    }
+                }
+                if let Some((group, recipe)) = station {
+                    Tuner { group, recipe }
+                }
+                if live {
+                    NextIn {}
+                }
+                div { class: "playing-does",
+                    button {
+                        class: if liked { "liked" } else { "" },
+                        "aria-pressed": "{liked}",
+                        onclick: {
+                            let id = track.id.to_string();
+                            move |_| toggle_like("track", id.clone(), liked, library, player.status)
+                        },
+                        {icons::heart(liked)}
+                        if liked { "Liked" } else { "Like" }
+                    }
+                    if live {
+                        button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
+                    }
+                    OutputPicker {}
+                }
+            }
+        }
+    }
+}
+
+/// What the night goes on to: the next track, when it comes in, and whether
+/// that is risky.
+#[component]
+fn NextIn() -> Element {
+    let player = use_context::<Player>();
+    let now = use_clock();
+    let session = player.session();
+    let Some(next) = session.queue.get(session.index + 1).cloned() else {
+        return rsx! { p { class: "muted playing-last", "This is the last track." } };
+    };
+    let at = super::queue::night_rows(&session, player.position.peek().0, now()).into_iter().nth(session.index + 1).and_then(|row| row.at);
+    let risky = gap_level(session.gap(session.index)).0 == Some(Level::Risky);
+    rsx! {
+        div { class: "playing-next",
+            Cover { url: next.image.clone(), class: "thumb" }
+            div { class: "queue-text",
+                span { class: "muted", "Then" }
+                span { class: "title ellipsis", "{next.title}" }
+                span { class: "muted ellipsis", "{next.artist}" }
+            }
+            if risky { span { class: "mark-risky-word", "risky" } }
+            if let Some(at) = at { span { class: "muted duration", "{at}" } }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use stelly_core::sets::Slot;
+
+    #[test]
+    fn what_plays_is_said_by_what_it_is() {
+        let words = |kind, set: Option<&Playing>| kind_words(&What::new(kind, "it"), set);
+        assert_eq!(words(Kind::Radio, None), "Radio, goes on by itself");
+        let set = Playing { slot: Some(Slot { start: 22 * 60, end: 2 * 60, ..Slot::default() }), ..Playing::default() };
+        assert_eq!(words(Kind::Night { set: 1 }, Some(&set)), "Live, ends 02:00");
+        assert_eq!(words(Kind::Night { set: 1 }, Some(&Playing { ended: true, ..set })), "This set is over");
+        assert_eq!(words(Kind::Night { set: 1 }, Some(&Playing::default())), "Live");
+    }
+}

@@ -3,7 +3,7 @@
 //! `Recipe::Station`.
 
 use super::generate::{failure, Generator, ARTIST_PENALTY};
-use super::player::{drop_group, play_station, queue_section, Player};
+use super::player::{drop_group, play_made, queue_section, Player};
 use super::{icons, sky, Weights};
 use crate::api::{GenerateRequest, Recipe, Station};
 use crate::backend::backend;
@@ -56,7 +56,7 @@ fn start(player: Player, weights: Weights, name: String, recipe: Recipe) {
         *STARTING.write() = None;
         match found {
             Ok(tracks) if tracks.is_empty() => status.set(Some(format!("“{name}” has nothing to play yet"))),
-            Ok(tracks) => play_station(player, tracks, recipe),
+            Ok(tracks) => play_made(player, tracks, GroupKind::Generated { recipe }, None),
             Err(message) => status.set(Some(message)),
         }
     });
@@ -94,7 +94,6 @@ pub fn StationTile(station: Station, place: usize, on: Option<(u64, Recipe)>, re
             button {
                 class: "station-play",
                 "aria-current": on.is_some().then_some("true"),
-                title: "{station.name}: {station.why}",
                 onclick: move |_| {
                     if !starting {
                         start(player, weights, name.clone(), recipe.clone());
@@ -109,7 +108,6 @@ pub fn StationTile(station: Station, place: usize, on: Option<(u64, Recipe)>, re
             if let Some((group, recipe)) = on.clone().filter(|_| *player.may.read() != May::Request) {
                 button {
                     class: "station-tune",
-                    title: "tune {station.name}",
                     "aria-label": "tune {station.name}",
                     aria_expanded: TUNING(),
                     onclick: move |_| {
@@ -246,7 +244,7 @@ fn Fader(name: &'static str, ends: (&'static str, &'static str), steps: [&'stati
     };
     rsx! {
         div { class: "fader", role: "group", "aria-label": "{name}",
-            button { class: if shown < 2 { "fader-end lit" } else { "fader-end" }, title: "{steps[0]}", onclick: move |_| set(0), "{ends.0}" }
+            button { class: if shown < 2 { "fader-end lit" } else { "fader-end" }, onclick: move |_| set(0), "{ends.0}" }
             div { class: "fader-track",
                 for mark in 0..5 {
                     span { key: "{mark}", class: "fader-mark" }
@@ -270,7 +268,7 @@ fn Fader(name: &'static str, ends: (&'static str, &'static str), steps: [&'stati
                     },
                 }
             }
-            button { class: if shown > 2 { "fader-end lit" } else { "fader-end" }, title: "{steps[4]}", onclick: move |_| set(4), "{ends.1}" }
+            button { class: if shown > 2 { "fader-end lit" } else { "fader-end" }, onclick: move |_| set(4), "{ends.1}" }
         }
     }
 }

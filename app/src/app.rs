@@ -462,7 +462,7 @@ fn Shell() -> Element {
         loop {
             let want = (*pipeline.generation.peek(), *nudge.peek());
             if done != Some(want) {
-                match refresh_space(space, selected, generator).await {
+                match refresh_space(space, selected).await {
                     Ok(()) => {
                         done = Some(want);
                         wait = std::time::Duration::from_secs(2);
@@ -721,6 +721,7 @@ fn Shell() -> Element {
             || crate::ui::station::TUNING()
             || crate::ui::gone::OPEN()
             || *player.queue_open.read()
+            || *player.full_open.read()
             || map_open()
             || !library.history.read().is_empty()
     };
@@ -732,7 +733,7 @@ fn Shell() -> Element {
         let mut handle = document::eval(include_str!("../assets/back.js"));
         arm_back(can_back());
 
-        let mut queue_open = player.queue_open;
+        let (mut queue_open, mut full_open) = (player.queue_open, player.full_open);
         let map = MapView { map_open, map_route };
         // What each back did, latest last, so forward can undo it: step back
         // into the page, or open again what back closed.
@@ -754,6 +755,9 @@ fn Shell() -> Element {
                         // the page on a wide screen it is never in the way.
                         queue_open.set(false);
                         undone.push(Undone::Queue);
+                    } else if *full_open.peek() {
+                        full_open.set(false);
+                        undone.push(Undone::Player);
                     } else if *map_open.peek() {
                         undone.push(Undone::Map { route: *map_route.peek() });
                         map.close();
@@ -766,6 +770,7 @@ fn Shell() -> Element {
                 }
                 Some("forward") => match undone.pop() {
                     Some(Undone::Queue) => queue_open.set(true),
+                    Some(Undone::Player) => full_open.set(true),
                     Some(Undone::Map { route: true }) => map.show_route(),
                     Some(Undone::Map { route: false }) => map.browse(),
                     // Going somewhere new since forgets the way forward, as a
@@ -1104,7 +1109,6 @@ fn Shell() -> Element {
                         if map_route() {
                             button {
                                 class: "map-route",
-                                title: "stop isolating the result",
                                 onclick: move |_| map_route.set(false),
                                 "Showing a route"
                                 {icons::close()}
@@ -1115,7 +1119,6 @@ fn Shell() -> Element {
                         div { class: "map-bar",
                             button {
                                 class: "map-close",
-                                title: "close the map",
                                 onclick: move |_| map.toggle(),
                                 {icons::close()}
                                 "Map"
@@ -1125,25 +1128,18 @@ fn Shell() -> Element {
                                 button {
                                     class: if lit() == Some(Lit::Liked) { "on" } else { "" },
                                     "aria-pressed": "{lit() == Some(Lit::Liked)}",
-                                    title: "pick out the tracks you like, and those off albums you like",
                                     onclick: move |_| light(Lit::Liked),
                                     "Liked"
                                 }
                                 button {
                                     class: if lit() == Some(Lit::Heard) { "on" } else { "" },
                                     "aria-pressed": "{lit() == Some(Lit::Heard)}",
-                                    title: "pick out the tracks you have played",
                                     onclick: move |_| light(Lit::Heard),
                                     "Played"
                                 }
                                 button {
                                     class: if every_dot() { "on" } else { "" },
                                     "aria-pressed": "{every_dot()}",
-                                    title: if every_dot() {
-                                        "group crowded patches again"
-                                    } else {
-                                        "draw every track, without thinning crowded patches"
-                                    },
                                     onclick: move |_| {
                                         let on = !every_dot();
                                         every_dot.set(on);
@@ -1159,6 +1155,7 @@ fn Shell() -> Element {
 
                 }
 
+                crate::ui::playing::PlayingNow {}
                 QueueView {}
             }
 
@@ -1167,6 +1164,7 @@ fn Shell() -> Element {
             PlayerBar {}
             crate::ui::nav::TabBar {}
             crate::ui::working::AddedLine {}
+            crate::ui::generate::Making {}
 
             // Last, so it paints over everything it can be opened from.
             ContextMenuView {}
@@ -1294,13 +1292,11 @@ fn held_points() -> Option<(String, bool)> {
 }
 
 /// Ask what the space looks like now, and bring the index down if it moved.
-/// A rebuild keeps the selection and the result where it can: both are track
-/// ids, so only a track the rebuild dropped has to go, and the result is kept
-/// but marked out of date, the distances behind it having moved.
+/// A rebuild keeps the selection where it can: it is a track id, so only a
+/// track the rebuild dropped has to go.
 async fn refresh_space(
     space: Space,
     mut selected: Signal<Option<i64>>,
-    generator: Generator,
 ) -> anyhow::Result<()> {
     let mut space = space;
     let info = backend().space_info().await?;
@@ -1325,9 +1321,6 @@ async fn refresh_space(
 
     if info.stamp != previous {
         crate::ui::forget_known();
-        if !previous.is_empty() {
-            generator.invalidate();
-        }
     }
     if *space.info.peek() == info {
         return Ok(());
@@ -1360,6 +1353,7 @@ fn space_sort(sort: Sort) -> (SpaceSort, bool) {
 enum Undone {
     Page,
     Queue,
+    Player,
     Map { route: bool },
 }
 

@@ -272,7 +272,6 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                     // With no way chosen the two cut: cut is lit, as what happens.
                     class: if chosen.as_ref().and_then(|way| way.blend) == Some(blend) || (chosen.is_none() && blend == Blend::Cut) { "active" } else { "" },
                     disabled: chosen.is_none(),
-                    title: if chosen.is_none() { "a cut has no blend: choose a mix point first" } else { "blend the two this way" },
                     onclick: {
                         let chosen = chosen.clone();
                         move |_| {
@@ -286,7 +285,7 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
             }
             }
             if let Some(way) = chosen.clone() {
-                span { class: "prep-hear", title: "hear the transition, about thirty seconds", Hear { from, way } "hear 30 s" }
+                span { class: "prep-hear", Hear { from, way } "hear 30 s" }
             }
             button {
                 class: match (swapping(), level == Level::Risky) {
@@ -294,21 +293,18 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                     (false, true) => "primary",
                     (false, false) => "",
                 },
-                title: "put another track in its place, one that goes between its neighbours",
                 onclick: move |_| swapping.toggle(),
                 "Swap the track…"
             }
             if let Some(edit) = fine {
                 button {
                     class: if called_fine { "on" } else { "" },
-                    title: if called_fine { "called fine as is: not counted as risky. Click to count it again" } else { "it sounds fine to you: stop counting it as risky" },
                     onclick: move |_| prepping.edit(edit.clone()),
                     "Fine as is"
                 }
             }
             if !mine.is_empty() {
                 button {
-                    title: "make it one of your tracks, where it plays and as it mixes: a new build keeps it",
                     onclick: move |_| prepping.edits(mine.clone()),
                     "Make it mine"
                 }
@@ -408,7 +404,7 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                 span { class: "muted ellipsis", "{artist}" }
                 span { class: "muted", "plays {at}" if !facts.is_empty() { " · {facts}" } }
                 if let Some(energy) = energy {
-                    span { class: "prep-energy", title: "its energy among the space's tracks",
+                    span { class: "prep-energy", 
                         span { class: "muted", "energy" }
                         span { class: "prep-energy-bar", span { style: "width: {energy.clamp(0.0, 1.0) * 100.0:.0}%" } }
                     }
@@ -418,7 +414,6 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                 if !blocked {
                     button {
                         class: "chip",
-                        title: "listen to the set from where this track starts",
                         onclick: move |_| {
                             let doc = prepping.doc.peek().clone();
                             if let Some(doc) = doc {
@@ -429,10 +424,9 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                     }
                 }
                 if mine {
-                    span { class: "muted prep-card-yours", title: "one of your tracks: a new build keeps it", "yours" }
+                    span { class: "muted prep-card-yours", "yours" }
                 } else {
                     button {
-                        title: "make it one of your tracks, where it plays and as it mixes: a new build keeps it",
                         onclick: move |_| {
                             let edits = prepping.doc.peek().as_ref().map(|doc| make_mine(doc, track)).unwrap_or_default();
                             if !edits.is_empty() {
@@ -444,7 +438,6 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                 }
                 button {
                     class: "danger",
-                    title: "take it out of the set",
                     onclick: move |_| {
                         *super::BLOCK.write() = None;
                         prepping.edit(SetEdit::Remove { track });

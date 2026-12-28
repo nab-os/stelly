@@ -183,6 +183,9 @@ pub struct PipelineStatus {
     /// server says nothing, and builds are taken as ready.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub starting: Option<String>,
+    /// The last stage that failed, until it is run again and does not.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed: Option<Stage>,
 }
 
 /// How far through one step of a stage: `catalogue`, `analyse`,

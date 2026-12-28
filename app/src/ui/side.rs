@@ -8,31 +8,20 @@ use super::{space_row_or_glimpse, Space, Weights};
 use crate::api::Shape;
 use crate::session::Cut;
 use crate::backend::backend;
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 
-/// Save tracks as a playlist with the provider, named for their count.
-pub(crate) async fn export(track_ids: Vec<i64>) -> anyhow::Result<i64> {
-    let name = format!("Stelly ({} tracks)", track_ids.len());
-    backend().export_playlist(&name, &track_ids).await
-}
-
-/// Save a generated group, reporting how it went under its header.
-pub(crate) fn export_group(generator: Generator, group: u64, ids: Vec<i64>) {
-    let mut about = generator.about;
-    let mut status = generator.status;
-    let mut failed = generator.failed;
-    about.set(Some(group));
-    status.set(Some("saving…".into()));
-    failed.set(false);
-    spawn(async move {
-        match export(ids).await {
-            Ok(id) => status.set(Some(format!("saved as playlist {id}"))),
-            Err(err) => {
-                status.set(Some(failure(&err)));
-                failed.set(true);
-            }
-        }
+/// Save tracks as a playlist called `name` with the provider, and say how it
+/// went.
+pub(crate) fn export_queue(player: Player, name: String, ids: Vec<i64>) {
+    super::place::say(player, format!("Saving \u{201c}{name}\u{201d}\u{2026}"));
+    spawn_forever(async move {
+        let words = match backend().export_playlist(&name, &ids).await {
+            Ok(_) => format!("\u{201c}{name}\u{201d} is in your playlists"),
+            Err(err) => format!("Not saved: {}", failure(&err)),
+        };
+        super::place::say(player, words);
     });
 }
 
@@ -148,24 +137,25 @@ pub fn GenerateRow() -> Element {
                 }
                 button {
                     class: if even { "chip active" } else { "chip" },
-                    title: "the track count, spaced evenly from start to end",
                     onclick: move |_| { let mut even = generator.even; even.set(true); },
                     "evenly paced"
                 }
             }
             div { class: "field",
                 span { class: "muted", "wave" }
-                for (option, word, title) in [
-                    (Shape::Sine, "sine", "up, a gentle cool-down, then up higher"),
-                    (Shape::Saw, "saw", "a climb, a drop, then a climb higher"),
-                ] {
+                for (option, word) in [(Shape::Sine, "sine"), (Shape::Saw, "saw")] {
                     button {
                         key: "{word}",
                         class: if shape == option { "chip active" } else { "chip" },
-                        title: "{title}",
                         onclick: move |_| { let mut shape = generator.shape; shape.set(option); },
                         "{word}"
                     }
+                }
+            }
+            p { class: "muted",
+                match shape {
+                    Shape::Sine => "Up, a gentle cool-down, then up higher.",
+                    Shape::Saw => "A climb, a drop, then a climb higher.",
                 }
             }
             div { class: "slider",
@@ -195,17 +185,19 @@ pub fn GenerateRow() -> Element {
             // renders it.
             div { class: "field",
                 span { class: "muted", title: "how the queue's tracks go into each other while it is mixed", "mixed queue" }
-                for (option, word, title) in [
-                    (Cut::Dj, "like a DJ", "from the best way out of a track to the best way into the next, wherever they are, as a mix does: tracks play in part"),
-                    (Cut::Whole, "mostly whole", "only from a track's last phrases into the next one's first, so each plays nearly all through"),
-                ] {
+                for (option, word) in [(Cut::Dj, "like a DJ"), (Cut::Whole, "mostly whole")] {
                     button {
                         key: "{word}",
                         class: if cut == option { "chip active" } else { "chip" },
-                        title: "{title}",
                         onclick: move |_| set_cut(player, option),
                         "{word}"
                     }
+                }
+            }
+            p { class: "muted",
+                match cut {
+                    Cut::Dj => "From the best way out of a track to the best way into the next: tracks play in part.",
+                    Cut::Whole => "From a track's last phrases into the next one's first: each plays nearly all through.",
                 }
             }
 
@@ -229,13 +221,11 @@ pub fn GenerateRow() -> Element {
                         span { class: "spacer" }
                         button {
                             class: "chip",
-                            title: "back to the weights the space was built with",
                             disabled: !weights_changed,
                             onclick: {
                                 let defaults = defaults.clone();
                                 move |_| {
                                     weights.set(defaults.clone());
-                                    generator.invalidate();
                                     save_tuning(defaults.clone(), defaults.clone(), save_failed);
                                 }
                             },
@@ -261,8 +251,7 @@ pub fn GenerateRow() -> Element {
                                             let mut w: HashMap<String, f32> = weights();
                                             w.insert(name.clone(), v);
                                             weights.set(w);
-                                            generator.invalidate();
-                                        }
+                                                }
                                     }
                                 },
                                 // Once let go, not on every step of the drag.

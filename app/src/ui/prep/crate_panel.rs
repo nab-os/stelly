@@ -372,7 +372,6 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
                 ul { class: "prep-crate-found",
                     for (track, brief) in tracks.clone() {
                         li { key: "found-{track.track_id}", class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track.track_id}",
-                            title: "drag it onto the night, or add it to my tracks",
                             span { class: "prep-crate-name",
                                 span { class: "title ellipsis", "{track.title}" }
                                 span { class: "muted ellipsis", "{track.artist}" }
@@ -389,7 +388,6 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
                                 span { class: "muted", "in my tracks" }
                             } else {
                                 button {
-                                    title: "add it to my tracks, anywhere",
                                     onclick: move |_| prepping.edit(SetEdit::CrateAdd { track: track.track_id, anchor: None }),
                                     "Add"
                                 }
@@ -506,15 +504,15 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
     let prepping = use_context::<Prepping>();
     let mut timing = use_signal(|| false);
     let track = mine.track;
-    let (title, artist, image) = match &meta {
-        Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
-        None => ("…".to_string(), String::new(), None),
+    let (title, image) = match &meta {
+        Some(meta) => (meta.title.clone(), meta.image.clone()),
+        None => ("…".to_string(), None),
     };
     let doesnt = said == "doesn't fit";
     let at = mine.at.is_some();
     let (take_out, taken) = if mine.in_crate { ("take it out of my tracks", SetEdit::CrateRemove { track }) } else { ("take it out of the set", SetEdit::Remove { track }) };
     rsx! {
-        li { class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track}", title: "{title} — {artist}: drag it onto the night",
+        li { class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track}",
             Cover { url: image, class: "prep-crate-cover" }
             span { class: "prep-crate-name",
                 span { class: "title ellipsis", "{title}" }
@@ -525,7 +523,6 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
                     role: "radio",
                     aria_checked: !at && !timing(),
                     class: if !at && !timing() { "active" } else { "" },
-                    title: "let the build place it where it fits best",
                     onclick: {
                         let doc = doc.clone();
                         move |_| {
@@ -542,7 +539,6 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
                     role: "radio",
                     aria_checked: at || timing(),
                     class: if at || timing() { "active" } else { "" },
-                    title: "ask for it at about a time of the night",
                     onclick: move |_| {
                         let mut said = prepping.said;
                         said.set(None);

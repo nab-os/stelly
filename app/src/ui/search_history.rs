@@ -85,7 +85,6 @@ pub(crate) fn SearchHistory() -> Element {
                 if !confirming() {
                     button {
                         class: "danger",
-                        title: "forget every recent search",
                         onclick: move |_| confirming.set(true),
                         "Clear all"
                     }

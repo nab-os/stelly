@@ -157,13 +157,6 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                 li { class: "to-check-item {mark_of(&item)}",
                                     button {
                                         class: "to-check-go",
-                                        title: match &item {
-                                            ToCheck::Outside { .. } => "change the slot in Brief, or the time it is asked at in My tracks",
-                                            ToCheck::RenderFailed { .. } => "see why in Ready",
-                                            ToCheck::Note { .. } if listened => "go to the track playing then, and play from a little before it",
-                                            ToCheck::Note { .. } => "go to the track playing then",
-                                            _ => "go to it on the night",
-                                        },
                                         onclick: {
                                             let (item, doc, bars, starts) = (item.clone(), doc.clone(), laid.bars.clone(), night.starts.clone());
                                             move |_| go_to_item(&item, &doc, zoom, &bars, &starts, listening)
@@ -177,7 +170,6 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                                 button {
                                                     class: "to-check-note",
                                                     disabled: building,
-                                                    title: if building { BUILDING } else { "mark this note done" },
                                                     onclick: move |_| prepping.edit(SetEdit::NoteDone { id, done: true }),
                                                     "done"
                                                 }
@@ -213,7 +205,6 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         button {
                                             class: "to-check-note",
                                             disabled: building,
-                                            title: if building { BUILDING } else { "open this note again" },
                                             onclick: move |_| prepping.edit(SetEdit::NoteDone { id: note.id, done: false }),
                                             "reopen"
                                         }

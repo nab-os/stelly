@@ -74,19 +74,18 @@ pub fn played_to(session: &Session, row: usize) -> Option<f64> {
 
 /// The two tracks either side of the gap after the row at `row`, when the
 /// gap is still between them and its way out is not being heard; else why
-/// not, said on the DJ view too.
-fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Generator>) -> Result<(i64, i64), String> {
+/// not, said over the bar too.
+fn open_gap(player: Player, session: &Session, row: usize, to: Option<i64>) -> Result<(i64, i64), String> {
     let Some(here) = session.queue.get(row) else {
         return Err("the queue changed around there meanwhile: choose again".into());
     };
-    let near = session.group_of(here.id).map_or(0, |group| group.id);
     let next = session.queue.get(row + 1).map(|track| track.id).filter(|next| to.is_none_or(|to| to == *next));
     let refused = match next {
         None => "the queue changed around there meanwhile: choose again".to_string(),
         Some(_) if heard(session, row) => already_mixing_out(&here.title),
         Some(next) => return Ok((here.id, next)),
     };
-    tell(generator, near, refused.clone());
+    super::place::say(player, refused.clone());
     Err(refused)
 }
 
@@ -97,7 +96,7 @@ fn open_gap(session: &Session, row: usize, to: Option<i64>, generator: Option<Ge
 pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>) -> bool {
     let session = player.session();
     let generator = try_consume_context::<Generator>();
-    let Ok((from, to)) = open_gap(&session, row, Some(way.to), generator) else { return false };
+    let Ok((from, to)) = open_gap(player, &session, row, Some(way.to)) else { return false };
     let label = label.unwrap_or_else(|| way_label(&session, to));
     match (how_to_choose(&session, row), generator) {
         (Choose::Reway { group, at }, Some(generator)) => reway_in(player, generator, group, at, way, label),
@@ -117,18 +116,10 @@ pub fn choose_way(player: Player, row: usize, way: MixWay, label: Option<String>
 /// its way out is already being heard.
 pub fn cut_here(player: Player, row: usize, label: Option<String>) -> Result<(), String> {
     let session = player.session();
-    let (from, to) = open_gap(&session, row, None, try_consume_context::<Generator>())?;
+    let (from, to) = open_gap(player, &session, row, None)?;
     let label = label.unwrap_or_else(|| way_label(&session, to));
     pick_way(player, Pick { from, to, way: None }, label);
     Ok(())
-}
-
-/// Say on the DJ view, by segment `group`'s card, why a choice was refused.
-pub(super) fn tell(generator: Option<Generator>, group: u64, message: String) {
-    let Some(mut generator) = generator else { return };
-    generator.about.set(Some(group));
-    generator.failed.set(true);
-    generator.status.set(Some(message));
 }
 
 /// The keys of the gap's two tracks, for the key moves.

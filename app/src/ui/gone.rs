@@ -94,7 +94,6 @@ pub fn GoneMark(#[props(default)] phone: bool) -> Element {
                 (false, true) => "gone-mark side gone",
                 (false, false) => "gone-mark side",
             },
-            title: "tracks that disappeared from your sets",
             aria_expanded: OPEN(),
             onclick: move |_| {
                 let open = *OPEN.peek();
@@ -234,7 +233,7 @@ fn Alert(alert: SetAlert) -> Element {
                         },
                         "Choose in Prep"
                     }
-                    button { class: "link", disabled: busy(), title: "the set plays around it", onclick: move |_| answer(serde_json::json!({ "do": "leave" })), "Leave the hole" }
+                    button { class: "link", disabled: busy(), onclick: move |_| answer(serde_json::json!({ "do": "leave" })), "Leave the hole" }
                 }
             }
         }

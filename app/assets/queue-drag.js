@@ -1,6 +1,5 @@
-// Gestures for the queue drawer: reorder by dragging a row, move a whole
-// segment (an album, a generated list) by dragging its card's head, remove a
-// row by swiping it away, pull the drawer down to close it.
+// Gestures for the queue drawer: reorder by dragging a row, remove one by
+// swiping it away, pull the drawer down to close it.
 //
 // A mouse drags a row as soon as it moves a few pixels with the button held;
 // a plain click still plays it. A finger has to hold still first (a long
@@ -15,14 +14,12 @@
 //
 // Nothing here reorders the DOM. Rows are translated to show where the
 // dragged one would land, then `{from, to}` goes to Rust, which owns the
-// queue and re-renders it in the new order. A segment goes as
-// `{group, to}`, `to` being the row it lands before.
+// queue and re-renders it in the new order.
 //
-// A folded card's rows are not in the page, so nothing here counts `li`s to
-// find a row's place in the queue: each row says it, as `data-row`, and each
-// card says where a card dropped onto it lands, as `data-first`. A row moves
-// among the rows of its own card, which are one unbroken run of the queue,
-// and a card among the cards of the list, past those still to play.
+// Each row says its place in the queue, as `data-row`: the list starts at what
+// plays, and only its first rows are in the page. A row moves among those of
+// its own list, which are one unbroken run of the queue; a list marked `still`
+// is not dragged at all: what plays, and a night.
 
 window.stellyQueueSend = (message) => dioxus.send(message);
 
@@ -45,30 +42,9 @@ if (!window.stellyQueueGesturesInstalled) {
   // them is never the start of a drag.
   const rowFor = (target) => {
     if (!target.closest || target.closest("button, .clickable")) return null;
-    const row = target.closest(".card-rows > li");
+    const row = target.closest(".queue-rows:not(.still) > li");
     return row || null;
   };
-
-  // A card, by its head, which drags its segment. Only the cards of the list
-  // itself: those of what has played sit apart and stay put, and rows in no
-  // segment have no group to move.
-  const cardFor = (target) => {
-    if (!target.closest || target.closest("button, .clickable")) return null;
-    const head = target.closest(".queue-list > .queue-card[data-group] > .card-head");
-    return head ? head.parentElement : null;
-  };
-
-  // What a press can drag: a row, or a segment by its card.
-  const grabFor = (target) => rowFor(target) || cardFor(target);
-
-  // The cards a card can be dragged past, each with the row a card dropped
-  // onto it lands before.
-  const cardsOf = (list) =>
-    Array.from(list.children)
-      .filter((node) => node.classList.contains("queue-card"))
-      .map((card) => ({ nodes: [card], first: Number(card.dataset.first) }));
-
-  const height = (nodes) => nodes.reduce((sum, node) => sum + node.getBoundingClientRect().height, 0);
 
   // A drag ends on a mouseup over the row it started on, which the webview
   // then reports as a click on that row: play it. Swallow that one click.
@@ -88,56 +64,41 @@ if (!window.stellyQueueGesturesInstalled) {
 
   let drag = null;
 
-  // A row, or a card, picked up at `y`. Either way the drag is of one unit
-  // among others: a row among its card's rows, or a card among the cards.
-  // `first` is each unit's row in the queue.
   function startDrag(grabbed, y) {
-    // A long press outlives a redraw: the card may have been folded, or the
-    // row taken out, while the finger was held down.
+    // A long press outlives a redraw: the row may have been taken out while
+    // the finger was held down.
     if (!grabbed.isConnected) return false;
-    const list = grabbed.parentElement;
-    let units;
-    let rows = 0;
-    if (grabbed.classList.contains("queue-card")) {
-      units = cardsOf(list);
-      rows = Number(list.dataset.rows);
-    } else {
-      units = rowsOf(list).map((row) => ({ nodes: [row], first: indexOf(row) }));
-    }
-    const from = units.findIndex((unit) => unit.nodes[0] === grabbed);
-    if (from < 0 || Number.isNaN(rows) || units.some((unit) => Number.isNaN(unit.first))) return false;
+    const rows = rowsOf(grabbed.parentElement);
+    const from = rows.indexOf(grabbed);
+    if (from < 0 || rows.some((row) => Number.isNaN(indexOf(row)))) return false;
     drag = {
-      grabbed,
-      group: grabbed.dataset.group,
       from,
       to: from,
       startY: y,
-      units,
       rows,
       // Measured once: re-measuring per move would read rows this drag has
       // already translated.
-      heights: units.map((unit) => height(unit.nodes)),
+      heights: rows.map((row) => row.getBoundingClientRect().height),
     };
-    units[from].nodes.forEach((node) => node.classList.add("dragging"));
+    grabbed.classList.add("dragging");
     if (navigator.vibrate) navigator.vibrate(12);
     return true;
   }
 
-  const shift = (unit, px) =>
-    unit.nodes.forEach((node) => {
-      node.style.transform = px ? `translateY(${px}px)` : "";
-    });
+  const shift = (row, px) => {
+    row.style.transform = px ? `translateY(${px}px)` : "";
+  };
 
   function moveDrag(y) {
     const offset = y - drag.startY;
-    shift(drag.units[drag.from], offset);
+    shift(drag.rows[drag.from], offset);
 
     // Walk outward from the original slot, consuming neighbour heights, until
-    // the pointer no longer clears the next unit's midpoint.
+    // the pointer no longer clears the next row's midpoint.
     let to = drag.from;
     if (offset > 0) {
       let edge = 0;
-      for (let i = drag.from + 1; i < drag.units.length; i++) {
+      for (let i = drag.from + 1; i < drag.rows.length; i++) {
         if (offset <= edge + drag.heights[i] / 2) break;
         edge += drag.heights[i];
         to = i;
@@ -153,35 +114,25 @@ if (!window.stellyQueueGesturesInstalled) {
     drag.to = to;
 
     const gap = drag.heights[drag.from];
-    drag.units.forEach((unit, i) => {
+    drag.rows.forEach((row, i) => {
       if (i === drag.from) return;
       let px = 0;
       if (to > drag.from && i > drag.from && i <= to) px = -gap;
       if (to < drag.from && i >= to && i < drag.from) px = gap;
-      shift(unit, px);
+      shift(row, px);
     });
   }
 
   function endDrag() {
-    const { from, to, units, group, rows } = drag;
+    const { from, to, rows } = drag;
     drag = null;
     // Cleared before reporting: Rust re-renders these rows in the new order,
     // and a stale transform would offset whatever lands in that slot.
-    units.forEach((unit) => {
-      shift(unit, 0);
-      unit.nodes.forEach((node) => node.classList.remove("dragging"));
+    rows.forEach((row) => {
+      shift(row, 0);
+      row.classList.remove("dragging");
     });
-    if (from === to) return;
-    if (group === undefined) {
-      // A card's rows are one unbroken run of the queue, so the row dropped
-      // on is the place the dragged one takes.
-      send({ type: "move", from: units[from].first, to: units[to].first });
-    } else {
-      // The row it lands before: the dropped-on unit's first going up, the
-      // one after it going down, or past the end.
-      const before = to < from ? units[to].first : to + 1 < units.length ? units[to + 1].first : rows;
-      send({ type: "move-group", group: Number(group), to: before });
-    }
+    if (from !== to) send({ type: "move", from: indexOf(rows[from]), to: indexOf(rows[to]) });
   }
 
   // ---------------------------------------------------------------- mouse
@@ -190,7 +141,7 @@ if (!window.stellyQueueGesturesInstalled) {
 
   document.addEventListener("pointerdown", (event) => {
     if (event.pointerType !== "mouse" || event.button !== 0) return;
-    const row = grabFor(event.target);
+    const row = rowFor(event.target);
     if (!row) return;
     mouse = { row, y: event.clientY, dragging: false };
   });
@@ -235,7 +186,7 @@ if (!window.stellyQueueGesturesInstalled) {
     "touchstart",
     (event) => {
       if (event.touches.length !== 1) return;
-      const row = grabFor(event.target);
+      const row = rowFor(event.target);
       if (!row) return;
       const point = event.touches[0];
       touch = {
@@ -263,7 +214,7 @@ if (!window.stellyQueueGesturesInstalled) {
       if (Math.abs(dx) < SLOP_PX && Math.abs(dy) < SLOP_PX) return;
       clearTimeout(touch.timer);
       // A pinned row is not swiped out: it is kept from being dropped.
-      if (Math.abs(dx) > Math.abs(dy) && touch.row.tagName === "LI" && !touch.row.dataset.pinned) {
+      if (Math.abs(dx) > Math.abs(dy) && !touch.row.dataset.pinned) {
         touch.mode = "swipe";
         touch.row.style.transition = "none";
       } else {
@@ -346,8 +297,6 @@ if (!window.stellyQueueGesturesInstalled) {
       const top = event.target.closest(".drawer-handle, .queue-head");
       const list = !top && event.target.closest(".queue-list");
       if (!top && !list) return;
-      // A fader slid is not the drawer pulled, however crooked the finger.
-      if (event.target.closest(".tuner")) return;
       const y = event.touches[0].clientY;
       // From the list only once the finger shows it is pulling down from
       // the top: until then it may be a scroll, a hold or a swipe.

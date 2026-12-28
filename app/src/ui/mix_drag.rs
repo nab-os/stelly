@@ -129,7 +129,7 @@ pub fn DropGap(at: usize, from: i64, to: Option<i64>, in_mix: bool) -> Element {
     };
     let Marker { class, label, hint } = marker(&drag, MixSpot { from: Some(from), to }, in_mix);
     rsx! {
-        span { class: "drop-gap {class}", "data-at": "{at}", title: "{hint}", "{label}" }
+        span { class: "drop-gap {class}", "data-at": "{at}", "aria-label": "{hint}", "{label}" }
     }
 }
 

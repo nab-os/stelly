@@ -229,7 +229,6 @@ pub fn ReleaseRow() -> Element {
                 span { class: "spacer" }
                 button {
                     class: if on { "chip active" } else { "chip" },
-                    title: "ask GitHub for new releases, at start and every few hours",
                     onclick: move |_| {
                         enabled.set(!on);
                         prefs::update(|prefs| prefs.release_checks = Some(!on));

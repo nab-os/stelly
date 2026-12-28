@@ -9,9 +9,9 @@ use super::library::{Library, View};
 use super::player::Player;
 use super::working::WorkingCard;
 use super::crawler::Crawler;
-use super::generate::Generator;
 use super::pipeline::Pipeline;
 use super::{MapView, Search};
+use crate::api::Scope;
 use dioxus::prelude::*;
 
 #[derive(Clone, Copy, PartialEq)]
@@ -141,7 +141,7 @@ pub fn SideNav() -> Element {
             }
             span { class: "spacer" }
             super::gone::GoneMark {}
-            Activity {}
+            Failures {}
             button {
                 class: if matches!(view, View::Settings) { "side-link minor settings on" } else { "side-link minor settings" },
                 onclick: move |_| {
@@ -157,24 +157,24 @@ pub fn SideNav() -> Element {
     }
 }
 
-/// What the app and the server are working on now, in a line each: a list
-/// being made, tracks going into the space, a pipeline step, the crawl, a
-/// mix's render. Nothing while nothing is.
+/// What the server is working on now, in a line each: tracks going into the
+/// space, a pipeline step, the crawl, a mix's render; and what failed, marked.
+/// Nothing while nothing is.
 fn activity_lines(
     starting: Option<String>,
-    making: Option<String>,
     building: Option<(String, f32)>,
     stage: Option<(String, Option<f64>)>,
     adding: usize,
     crawling: bool,
     render: Option<(bool, Option<String>)>,
+    failed: Option<String>,
 ) -> Vec<(String, bool)> {
     let mut lines = Vec::new();
+    if let Some(failed) = failed {
+        lines.push((format!("{} failed on the server", capitalised(&failed)), true));
+    }
     if let Some(starting) = starting {
         lines.push((format!("Server starting: {starting}"), false));
-    }
-    if let Some(making) = making {
-        lines.push((making, false));
     }
     if let Some((set, done)) = building {
         lines.push((format!("Building {set} {:.0}%", done * 100.0), false));
@@ -212,68 +212,82 @@ fn capitalised(words: &str) -> String {
 
 /// The lines of `activity_lines`, from what the app knows now.
 fn use_activity() -> Vec<(String, bool)> {
-    let generator = use_context::<Generator>();
     let pipeline = use_context::<Pipeline>();
     let crawler = use_context::<Crawler>();
     let player = use_context::<Player>();
-    let making = (*generator.busy.read()).then(|| generator.status.read().clone().unwrap_or_else(|| format!("Making a {}", generator.mode.read().label())));
+    let me = use_context::<super::Me>().0;
     let status = pipeline.status.read();
     let stage = status.running.map(|stage| (stage.label().to_string(), status.progress.as_ref().map(|p| p.fraction())));
     let adding = status.adding.len();
     let render = player.render.read().as_ref().map(|seen| (seen.behind, seen.failed.clone()));
     let building = super::prep::BUILDING.read().clone();
     let starting = status.starting.clone();
-    activity_lines(starting, making, building, stage, adding, crawler.running(), render)
+    // Only who can run it again is told.
+    let runs = me.read().as_ref().is_none_or(|device| device.scope == Scope::Admin);
+    let failed = status.failed.filter(|_| runs).map(|stage| stage.label().to_string());
+    activity_lines(starting, building, stage, adding, crawler.running(), render, failed)
 }
 
-/// In the sidebar, above settings: the lines, each with a dot that pulses.
 #[component]
-fn Activity() -> Element {
-    let lines = use_activity();
-    if lines.is_empty() {
-        return rsx! {};
-    }
+fn Lines(lines: Vec<(String, bool)>) -> Element {
     rsx! {
-        section { class: "activity", "aria-label": "Working on", role: "status",
-            for (line, failed) in lines {
-                div { key: "{line}", class: if failed { "activity-line failed" } else { "activity-line" },
-                    span { class: "activity-dot" }
-                    span { class: "ellipsis", title: "{line}", "{line}" }
-                }
+        for (line, failed) in lines {
+            div { key: "{line}", class: if failed { "activity-line failed" } else { "activity-line" },
+                span { class: "activity-dot" }
+                span { "{line}" }
             }
         }
     }
 }
 
-/// On a phone, in the top bar: a dot that says how many things are going,
-/// opening their lines.
+/// What the server is doing, in settings, where its work is said.
 #[component]
-pub fn ActivityButton() -> Element {
+pub fn ServerWork() -> Element {
     let lines = use_activity();
-    let mut open = use_signal(|| false);
-    if lines.is_empty() {
+    rsx! {
+        section { class: "panel setting", role: "status",
+            h2 { "The server now" }
+            if lines.is_empty() {
+                p { class: "muted", "Nothing to do." }
+            } else {
+                div { class: "activity-lines", Lines { lines } }
+            }
+        }
+    }
+}
+
+/// In the sidebar, above settings: what failed, which is all of the server's
+/// work that is said outside the settings.
+#[component]
+fn Failures() -> Element {
+    let failed: Vec<(String, bool)> = use_activity().into_iter().filter(|(_, failed)| *failed).collect();
+    if failed.is_empty() {
         return rsx! {};
     }
-    let count = lines.len();
+    rsx! {
+        section { class: "activity", "aria-label": "Failed", role: "status", Lines { lines: failed } }
+    }
+}
+
+/// On a phone, in the top bar: that something failed, opening what.
+#[component]
+pub fn FailuresButton() -> Element {
+    let failed: Vec<(String, bool)> = use_activity().into_iter().filter(|(_, failed)| *failed).collect();
+    let mut open = use_signal(|| false);
+    if failed.is_empty() {
+        return rsx! {};
+    }
     rsx! {
         div { class: "activity-picker phone-only",
             button {
-                class: "activity-btn",
-                title: "what is running",
+                class: "activity-btn failed",
                 onclick: move |_| open.set(!open()),
                 span { class: "activity-dot" }
-                "{count} running"
+                "{failed.len()} failed"
             }
             if open() {
                 div { class: "menu-backdrop", onclick: move |_| open.set(false) }
-                div { class: "context-menu activity-menu",
-                    for (line, failed) in lines {
-                        div { key: "{line}", class: if failed { "activity-line failed" } else { "activity-line" },
-                            span { class: "activity-dot" }
-                            span { "{line}" }
-                        }
-                    }
-                }
+                div { class: "context-menu activity-menu", Lines { lines: failed } }
             }
         }
     }
@@ -310,20 +324,20 @@ mod tests {
 
     #[test]
     fn activity_says_each_thing_going_once() {
-        assert!(activity_lines(None, None, None, None, 0, false, None).is_empty());
+        assert!(activity_lines(None, None, None, 0, false, None, None).is_empty());
         let lines = activity_lines(
             Some("reading the mix library".into()),
-            Some("Making a radio".into()),
             Some(("Saturday".into(), 0.5)),
             Some(("analyse".into(), Some(0.42))),
             2,
             true,
             Some((true, None)),
+            None,
         );
         let words: Vec<&str> = lines.iter().map(|(line, _)| line.as_str()).collect();
-        assert_eq!(words, ["Server starting: reading the mix library", "Making a radio", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
-        let failed = activity_lines(None, None, None, None, 0, false, Some((false, Some("no audio".into()))));
-        assert_eq!(failed, vec![("The mix render stopped: no audio".to_string(), true)]);
+        assert_eq!(words, ["Server starting: reading the mix library", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
+        let failed = activity_lines(None, None, None, 0, false, Some((false, Some("no audio".into()))), Some("layout".into()));
+        assert_eq!(failed, vec![("Layout failed on the server".to_string(), true), ("The mix render stopped: no audio".to_string(), true)]);
     }
     use crate::ui::library::View;
 

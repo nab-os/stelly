@@ -297,7 +297,7 @@ fn ShapeField(chosen: Signal<Option<String>>, start: String, end: String) -> Ele
     let mut chosen = chosen;
     let shown = chosen().unwrap_or_else(|| shape_words(first_shape(&start, &end)).to_string());
     rsx! {
-        label { class: "muted", title: "the shape of the set's energy over its slot, which a draft follows; it can be reshaped in Prep",
+        label { class: "muted", 
             "energy"
             select { value: "{shown}", onchange: move |event| chosen.set(Some(event.value())),
                 for each in SHAPES {
@@ -560,7 +560,6 @@ pub fn StartButton(id: i64, name: String, primary: bool, #[props(default)] chip:
     rsx! {
         button {
             class: if primary { "live-btn primary" } else if chip { "chip" } else { "live-btn" },
-            title: refused.clone().unwrap_or_else(|| "play the set from where the clock says".to_string()),
             disabled: asking() || starting || refused.is_some(),
             onclick: move |_| {
                 if asks_first(player) {
@@ -638,11 +637,12 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
 
     rsx! {
         li { class: "set-item",
-            div { class: "row", title: "{words}",
+            div { class: "row", 
                 // The name and what is under it open the set.
                 div {
                     class: "set-open",
                     role: "button",
+                    "aria-label": "{set.name}, {words}",
                     tabindex: "0",
                     onclick: move |_| open_in_prep(library, id),
                     onkeydown: move |event: KeyboardEvent| {
@@ -670,7 +670,6 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
             if let Some(failed) = &failed {
                 div {
                     class: "set-failed ellipsis",
-                    title: "{failed}: open it in Prep, where the track is marked",
                     onclick: move |_| open_in_prep(library, id),
                     "{failed}"
                 }
@@ -682,7 +681,6 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     span { class: "working-mark", {super::icons::check()} "Working on" }
                 } else {
                     button {
-                        title: "make it the set every + adds to",
                         onclick: move |_| working.pick(id),
                         "Work on this"
                     }
@@ -713,7 +711,6 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
                     }
                     button { class: "danger", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
                     button {
-                        title: "a playlist of its tracks in your {provider_title} account",
                         onclick: {
                             let (name, title) = (set.name.clone(), provider_title.clone());
                             move |_| {
@@ -908,7 +905,7 @@ pub(super) fn DayField(date: Signal<String>) -> Element {
     if date.read().is_empty() && !picking() {
         return rsx! {
             span { class: "muted new-set-day", "day"
-                button { class: "chip", title: "the set has no day: click to give it one", onclick: move |_| picking.set(true), "any day" }
+                button { class: "chip", onclick: move |_| picking.set(true), "any day" }
             }
         };
     }
@@ -917,7 +914,6 @@ pub(super) fn DayField(date: Signal<String>) -> Element {
             input { r#type: "date", value: "{date}", autofocus: true, oninput: move |event| date.set(event.value()) }
             button {
                 class: "chip",
-                title: "take the day off: the set plays any day",
                 onclick: move |_| {
                     date.set(String::new());
                     picking.set(false);
@@ -993,7 +989,7 @@ pub fn AddToSet(track_id: i64, #[props(default)] opened: bool) -> Element {
     };
 
     rsx! {
-        button { class: "menu-item", title: "add it to a set's My tracks", onclick: move |_| open.toggle(), "Add to set …" }
+        button { class: "menu-item", onclick: move |_| open.toggle(), "Add to set …" }
         if open() {
             match &*sets.read() {
                 Some(Some(Ok(sets))) => rsx! {
