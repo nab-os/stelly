@@ -11,11 +11,12 @@ use super::pipeline::queued_label;
 use super::icons;
 use super::library::{ArtistRows, Library, TracksView, View, ViewToggle};
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
-use super::player::{enqueue_album, play_album, play_list, Player};
+use crate::session::{Kind, What};
+use super::player::{play_album, play_album_next, play_list, play_track, Player};
 use crate::session::GroupKind;
 use super::window::{split_window, use_rows, MoreRows};
 use super::{
-    album_link, artist_link, open_remote_track, row_keys, space_mark, Blocklist, Cover, LocalIds, MapView,
+    album_link, artist_link, row_keys, space_mark, Blocklist, Cover, LocalIds, MapView,
     Pipeline, Selection, SpaceReach,
 };
 use crate::api::{MixBrief, MixState, MixSummary, PipelineStatus, Progress, Stage, Target, MIN_TRACK_SECONDS};
@@ -109,7 +110,6 @@ fn on_its_way(status: &PipelineStatus, target: &Target) -> (f64, &'static str) {
 fn AddOrBadge(
     held: Held,
     target: ReadSignal<Target>,
-    title: &'static str,
     status: Signal<Option<String>>,
 ) -> Element {
     let mut pipeline = use_context::<Pipeline>();
@@ -132,15 +132,13 @@ fn AddOrBadge(
             button {
                 class: "adding",
                 style: "--progress: {percent}%",
-                title: "{doing}; the pipeline output in settings has the detail",
                 disabled: true,
-                "Adding… {percent}%"
+                "Adding, {doing}… {percent}%"
             }
         };
     }
     rsx! {
         button {
-            title: "{title}",
             onclick: move |_| {
                 let target = target();
                 status.set(None);
@@ -266,7 +264,6 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                     class: "hero-drag",
                     "data-mix-drag": "",
                     "data-track": "{track.id}",
-                    title: "drag it into the queue",
                     Cover { url: track.image.clone(), class: "hero-art split-art eager" }
                 }
                 div { class: "hero-meta",
@@ -280,7 +277,7 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             disabled: !track.streamable,
                             onclick: {
                                 let track = track.clone();
-                                move |_| play_list(player, vec![track.clone()], 0)
+                                move |_| play_track(player, track.clone())
                             },
                             {icons::play()}
                             "Play"
@@ -289,9 +286,9 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             disabled: !track.streamable,
                             onclick: {
                                 let track = track.clone();
-                                move |_| super::place::add_to_queue(player, vec![track.clone()])
+                                move |_| super::place::play_next(player, generator, track.clone())
                             },
-                            "Queue"
+                            "Play next"
                         }
                         button {
                             class: if liked { "icon-btn liked" } else { "icon-btn" },
@@ -427,14 +424,6 @@ impl Intent {
         }
     }
 
-    fn hint(self) -> &'static str {
-        match self {
-            Intent::Like => "radios and neighbours from this track",
-            Intent::Somewhere => "away from this track: towards words, or somewhere new",
-            Intent::Mix => "a mix or a wave from this track, played as one stream",
-        }
-    }
-
     fn icon(self) -> Element {
         match self {
             Intent::Like => icons::radio(),
@@ -473,7 +462,6 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
     let drifting = *generator.drift_for.read() == Some(id);
     let mixing = *generator.mix_for.read() == Some(id);
     let locked = !in_space;
-    let why = if locked { " (add it to your space first)" } else { "" };
     // Whose catalogue an artist radio from here keeps to, when it has one.
     let by = track.artist_id.filter(|_| !track.artist.is_empty()).map(|artist| (artist, track.artist.clone()));
     let by_name = track.artist.clone();
@@ -495,7 +483,6 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                             class: if open_intent() == Some(intent) { "intent-btn on" } else { "intent-btn" },
                             disabled: locked || busy,
                             "aria-expanded": "{open_intent() == Some(intent)}",
-                            title: "{intent.hint()}{why}",
                             onclick: move |_| open_intent.set(if open_intent() == Some(intent) { None } else { Some(intent) }),
                             {intent.icon()}
                             if busy && intent == Intent::Like { "working…" } else { "{intent.title()}" }
@@ -553,7 +540,7 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                                     }
                                 }
                                 div { class: "split-foot muted",
-                                    "{generator.count} tracks, after what is playing · change in settings"
+                                    "{generator.count} tracks, in place of what plays · change in settings"
                                 }
                             }
                         }
@@ -564,7 +551,6 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                 AddOrBadge {
                     held: if in_space { Held::All } else { Held::None },
                     target: Target::Track(id),
-                    title: "analyse this track and put it on the map",
                     status,
                 }
             }
@@ -623,7 +609,6 @@ fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) 
                     button {
                         class: "primary",
                         disabled: busy,
-                        title: "{generator.count} tracks planned to mix from this one, rendered by the server as one stream",
                         onclick: move |_| {
                             selection.set(Some(id));
                             generator.mix(id, Some(sounds_like.peek().clone()));
@@ -913,7 +898,6 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
     let local = use_context::<LocalIds>();
     let reach = use_context::<SpaceReach>().0;
     let blocklist = use_context::<Blocklist>();
-    let selection = use_context::<Selection>().0;
     let mut menu = use_context::<ContextMenu>().0;
     let status = use_signal(|| None::<String>);
     // A box set runs to hundreds of tracks.
@@ -1017,10 +1001,10 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                 let group = group.clone();
                                 move |_| {
                                     let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                    enqueue_album(player, queue, group.clone());
+                                    play_album_next(player, queue, group.clone());
                                 }
                             },
-                            "Queue"
+                            "Play next"
                         }
                         button {
                             class: if liked { "icon-btn liked" } else { "icon-btn" },
@@ -1037,7 +1021,6 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                         AddOrBadge {
                             held,
                             target: Target::Album(album.id.clone()),
-                            title: "analyse this album and put it on the map",
                             status,
                         }
                     }
@@ -1059,7 +1042,6 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                             key: "{label}",
                             class: if order() == choice { "col {class} on" } else { "col {class}" },
                             "aria-pressed": "{order() == choice}",
-                            title: if choice == AlbumOrder::Running { "in the album's order" } else { "sort by this, again for the album's order" },
                             onclick: move |_| {
                                 let now = order();
                                 order.set(if now == choice { AlbumOrder::Running } else { choice });
@@ -1074,10 +1056,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                             key: "{key}",
                             class: if now_playing == Some(track.id) { "row playing" } else { "row" },
                             "data-track": "{track.id}",
-                            onclick: {
-                                let track = track.clone();
-                                move |_| open_remote_track(library, selection, &local, track.clone())
-                            },
+                            onclick: move |_| library.play_from(player, &blocklist, index),
                             "data-menu": MenuTarget::ShelfTrack(index).tag(),
                             oncontextmenu: move |event: Event<MouseData>| {
                                 event.prevent_default();
@@ -1104,19 +1083,7 @@ pub fn AlbumScreen(album: RemoteAlbum) -> Element {
                                 {briefs.get(&track.id).and_then(|b| b.camelot.clone()).unwrap_or_default()}
                             }
                             span { class: "time muted", "{track.duration_label()}" }
-                            super::working::RowActions {
-                                track: track.id,
-                                title: track.title.clone(),
-                                in_space: local_ids.contains(&track.id),
-                                playable: track.streamable,
-                                play: {
-                                    let group = group.clone();
-                                    move |_| {
-                                        let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                        play_album(player, queue, index, group.clone());
-                                    }
-                                },
-                            }
+                            super::working::RowAdd { track: track.id, title: track.title.clone(), in_space: local_ids.contains(&track.id) }
                             {menu_button(menu, MenuTarget::ShelfTrack(index))}
                         }
                     }
@@ -1231,6 +1198,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     let reach = use_context::<SpaceReach>().0;
     let blocklist = use_context::<Blocklist>();
     let generator = use_context::<Generator>();
+    let player = use_context::<Player>();
     let mut menu = use_context::<ContextMenu>().0;
     let status = use_signal(|| None::<String>);
     let mut expanded = use_signal(|| false);
@@ -1299,6 +1267,15 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                     }
                     div { class: "hero-actions",
                         button {
+                            class: "primary",
+                            onclick: {
+                                let (id, name) = (artist.id, artist.name.clone());
+                                move |_| play_artist(player, id, name.clone())
+                            },
+                            {icons::play()}
+                            "Play"
+                        }
+                        button {
                             class: if followed { "icon-btn liked" } else { "icon-btn" },
                             title: if followed { "unfollow" } else { "follow" },
                             onclick: {
@@ -1310,15 +1287,12 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                         AddOrBadge {
                             held,
                             target: Target::Artist(artist.id),
-                            title: "analyse every album of theirs and put them on the map",
                             status,
                         }
                         // Only once some of theirs is on the map, which is
                         // all the radio can play.
                         if on_map {
                             button {
-                                class: "primary",
-                                title: "a radio that keeps to their tracks on the map, from one near the middle of them",
                                 disabled: *generator.busy.read(),
                                 onclick: {
                                     let (id, name) = (artist.id, artist.name.clone());
@@ -1453,6 +1427,51 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
     }
 }
 
+/// How many of an artist's releases are played when none of theirs is on
+/// the map, the newest first: each is asked of the provider.
+const RELEASES_PLAYED: usize = 5;
+
+/// Play an artist: their tracks on the map, those liked and then those played
+/// first, or else their newest releases.
+pub(super) fn play_artist(player: Player, id: i64, name: String) {
+    let mut status = player.status;
+    let loading = format!("loading {name}\u{2026}");
+    status.set(Some(loading.clone()));
+    let since = super::place::Since::now(player);
+    spawn_forever(async move {
+        let found = artist_tracks(id).await;
+        if status.peek().as_ref() == Some(&loading) {
+            status.set(None);
+        }
+        match found {
+            _ if !since.wanted() => {}
+            Ok(tracks) if tracks.is_empty() => super::place::say(player, format!("Nothing of {name} can be played here")),
+            Ok(tracks) if since.holds(player) => play_list(player, tracks, 0, What::new(Kind::Artist { id }, name)),
+            Ok(_) => {}
+            Err(err) => super::place::say(player, super::generate::failure(&err)),
+        }
+    });
+}
+
+async fn artist_tracks(id: i64) -> anyhow::Result<Vec<RemoteTrack>> {
+    let rows = backend().space_artist(id).await.unwrap_or_default();
+    super::remember(&rows);
+    if !rows.is_empty() {
+        let mine = backend().space_mine().await.unwrap_or_default();
+        let ids: Vec<i64> = rows.iter().map(|row| row.track_id).collect();
+        let ranked = theirs_ranked(&ids, &mine.liked.into_iter().collect(), &mine.heard.into_iter().collect());
+        let by_id: HashMap<i64, RemoteTrack> = rows.iter().map(|row| (row.track_id, row.as_remote())).collect();
+        return Ok(ranked.iter().filter_map(|(id, _)| by_id.get(id).cloned()).collect());
+    }
+    let mut own: Vec<RemoteAlbum> = backend().artist_albums(id, 50).await?.into_iter().filter(|album| album.credit_on(id) == Credit::Main).collect();
+    own.sort_by(|a, b| b.released.cmp(&a.released));
+    let mut tracks = Vec::new();
+    for album in own.iter().take(RELEASES_PLAYED) {
+        tracks.extend(backend().album_tracks(&album.id).await?.into_iter().filter(|track| track.streamable));
+    }
+    Ok(tracks)
+}
+
 /// How a track of theirs stands with this listener.
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Debug)]
 enum Yours {
@@ -1493,8 +1512,7 @@ const THEIRS_SHOWN: usize = 8;
 #[component]
 fn TheirsInSpace(artist_id: i64) -> Element {
     let player = use_context::<Player>();
-    let library = use_context::<Library>();
-    let selection = use_context::<Selection>().0;
+    let mut menu = use_context::<ContextMenu>().0;
     let found = use_resource(move || async move {
         // A server from before this answers nothing, and the list is not
         // shown.
@@ -1536,7 +1554,16 @@ fn TheirsInSpace(artist_id: i64) -> Element {
                     li {
                         key: "{row.track_id}",
                         class: "row",
-                        onclick: move |_| super::open_track(library, selection, row.track_id),
+                        "data-menu": MenuTarget::SpaceTrack(row.track_id).tag(),
+                        oncontextmenu: move |event: Event<MouseData>| {
+                            event.prevent_default();
+                            open_menu(&mut menu, &event, MenuTarget::SpaceTrack(row.track_id));
+                        },
+                        onclick: move |_| {
+                            if let Some(track) = super::space_track(row.track_id) {
+                                play_track(player, track);
+                            }
+                        },
                         Cover { url: row.image.clone(), class: "thumb" }
                         span { class: "title", "{row.title}" }
                         span { class: "muted theirs-bpm",
@@ -1544,18 +1571,10 @@ fn TheirsInSpace(artist_id: i64) -> Element {
                         }
                         match yours {
                             Yours::Liked => rsx! { span { class: "theirs-mark liked", title: "you like it", {icons::heart(true)} } },
-                            Yours::Played => rsx! { span { class: "theirs-mark", title: "you have played it", "played" } },
+                            Yours::Played => rsx! { span { class: "theirs-mark", "played" } },
                             Yours::Neither => rsx! {},
                         }
-                        super::working::RowActions {
-                            track: row.track_id,
-                            title: row.title.clone(),
-                            in_space: true,
-                            play: {
-                                let row = row.clone();
-                                move |_| super::player::play_list(player, vec![super::generate::as_remote(&row)], 0)
-                            },
-                        }
+                        super::working::RowAdd { track: row.track_id, title: row.title.clone() }
                     }
                 }
             }

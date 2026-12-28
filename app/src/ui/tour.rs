@@ -37,21 +37,21 @@ const STEPS: &[Step] = &[
     },
     Step {
         title: "A set to work on",
-        body: "Pick a set with Work on this, and every + in the app puts a track in it, in \
-               one click, with an Undo. Its card says how full the night is.",
+        body: "Pick a set with Work on this, and each track gets a + that puts it there, in \
+               one click, with an Undo. Its card says how full the night is, and closes it.",
         targets: &[".working-card", ".working-pill"],
     },
     Step {
         title: "Start something",
         body: "Open a track from your space: More like this for radios, Take me somewhere \
                to drift towards words or somewhere new, Make a mix for one continuous \
-               stream. Whatever you start joins the queue in Live, to reroll, save or stop.",
+               stream. Whatever you start plays in place of what was on.",
         targets: &[".start-box"],
     },
     Step {
         title: "Every row",
-        body: "Each track row plays, adds to your set, and has a ⋯ for the rest. \
-               Right-click it, or long-press on a phone, for the same menu.",
+        body: "A tap on a track plays it. Its ⋯ plays it next, starts a radio from it, and has \
+               the rest under More. Right-click, or long-press on a phone, for the same menu.",
         targets: &[],
     },
     Step {

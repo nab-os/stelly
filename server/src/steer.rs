@@ -276,7 +276,7 @@ mod tests {
     /// `STEER_AHEAD`.
     fn queued(n: i64) -> Arc<Playback> {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: (1..=n).map(track).collect(), index: 0, group: None });
+        send(&playback, Op::Load { tracks: (1..=n).map(track).collect(), index: 0, group: None, what: None, on: false });
         send(&playback, Op::Pause);
         playback
     }
@@ -313,7 +313,7 @@ mod tests {
     /// 6 and 7, paused at the start of the first, the queue not mixed.
     fn with_segment(score: f64) -> Arc<Playback> {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: (1..=3).map(track).collect(), index: 0, group: None });
+        send(&playback, Op::Load { tracks: (1..=3).map(track).collect(), index: 0, group: None, what: None, on: false });
         send(&playback, Op::Append { tracks: vec![track(4), track(5)], group: Some(segment(score)) });
         send(&playback, Op::Append { tracks: vec![track(6), track(7)], group: None });
         send(&playback, Op::Pause);

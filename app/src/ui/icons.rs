@@ -67,13 +67,6 @@ pub fn queue() -> Element {
     })
 }
 
-/// Lines with a plus beside them, what was added to the queue by hand.
-pub fn added() -> Element {
-    stroked(rsx! {
-        path { d: "M4 6h12M4 12h12M4 18h7M18 15v6M15 18h6" }
-    })
-}
-
 /// A chevron pointing down, at what opens below it.
 pub fn chevron() -> Element {
     stroked(rsx! {
@@ -144,15 +137,6 @@ pub fn back() -> Element {
 pub fn close() -> Element {
     stroked(rsx! {
         path { d: "M18 6L6 18M6 6l12 12" }
-    })
-}
-
-/// A pushpin, a track pinned where it is. Stroked; a pinned one's is
-/// filled through CSS.
-pub fn pin() -> Element {
-    stroked(rsx! {
-        path { d: "M12 17v5" }
-        path { d: "M5 17h14v-1.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V6h1a2 2 0 0 0 0-4H8a2 2 0 0 0 0 4h1v4.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24Z" }
     })
 }
 

@@ -277,7 +277,7 @@ pub fn WorkingCard() -> Element {
         return rsx! {
             section { class: "working-card empty", "aria-label": "The set you are working on",
                 span { class: "working-label", "Working on" }
-                p { class: "muted", "No set picked. Pick one and every + adds to it." }
+                p { class: "muted", "No set picked. Pick one, and each track gets a + that puts it there." }
                 button { onclick: move |_| library.go(View::Sets), "Pick a set" }
             }
         };
@@ -304,6 +304,7 @@ pub fn WorkingCard() -> Element {
             div { class: "working-head",
                 span { class: "working-label", "Working on" }
                 button { class: "link", onclick: move |_| library.go(View::Sets), "Change" }
+                button { class: "link", onclick: move |_| working.clear(), "Close" }
             }
             div {
                 div { class: "working-name ellipsis", "{name}" }
@@ -336,11 +337,25 @@ pub fn WorkingCard() -> Element {
     }
 }
 
+/// A row's or, with `tile`, a cover's way into the set being worked on: there
+/// only while one is.
+#[component]
+pub fn RowAdd(track: i64, title: String, #[props(default = true)] in_space: bool, #[props(default)] tile: bool) -> Element {
+    let working = use_context::<WorkingSet>();
+    rsx! {
+        div { class: if tile { "tile-add" } else { "row-actions" },
+            if in_space && working.id.read().is_some() {
+                AddToWorking { track, title }
+            }
+        }
+    }
+}
+
 /// The one-click add: "in the set" for a track it holds, else a "+" that
 /// puts it there, naming the set when `named`. With no set picked, it opens
 /// the list of sets to add to and pick from.
 #[component]
-pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool, #[props(default = true)] enabled: bool) -> Element {
+pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool) -> Element {
     let working = use_context::<WorkingSet>();
     let mut picking = use_signal(|| None::<(f64, f64)>);
     let name = working.summary.read().as_ref().map(|set| set.name.clone()).unwrap_or_default();
@@ -353,13 +368,12 @@ pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool, #[
     let has_set = working.id.read().is_some();
     rsx! {
         button {
-            class: if named { "add-working named" } else { "add-working" },
-            disabled: !enabled,
-            title: match (enabled, has_set) {
-                (false, _) => "only a track in your space can go in a set".to_string(),
-                (true, true) => format!("add it to {name}"),
-                (true, false) => "add it to a set".to_string(),
+            class: match (named, has_set) {
+                (true, true) => "add-working named",
+                (true, false) => "add-working named unset",
+                _ => "add-working",
             },
+            title: if has_set && !named { format!("add it to {name}") } else { String::new() },
             "aria-label": if has_set { "add {title} to {name}" } else { "add {title} to a set" },
             onclick: {
                 let title = title.clone();
@@ -374,7 +388,7 @@ pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool, #[
                 }
             },
             {icons::plus()}
-            if named && has_set { "{name}" }
+            if named { if has_set { "{name}" } else { "Add to a set" } }
         }
         if let Some((x, y)) = picking() {
             div {
@@ -414,8 +428,7 @@ pub fn AddSourceToWorking(kind: SourceKind, id: String, name: String) -> Element
     let has_set = working.id.read().is_some();
     rsx! {
         button {
-            class: "add-working named",
-            title: if has_set { format!("{set} takes a few {what}, those that fit the night best") } else { "pick a set first".to_string() },
+            class: if has_set { "add-working named" } else { "add-working named unset" },
             onclick: move |_| {
                 if has_set {
                     working.add_source(kind, id.clone(), name.clone());
@@ -443,35 +456,12 @@ pub fn WorkingPill() -> Element {
         None => ("…".to_string(), String::new()),
     };
     rsx! {
-        button { class: "working-pill phone-only", onclick: move |_| library.go(View::Sets),
-            span { class: "working-pill-text",
+        div { class: "working-pill phone-only",
+            button { class: "working-pill-text", onclick: move |_| library.go(View::Sets),
                 span { class: "working-label", "Working on" }
                 span { class: "ellipsis", b { "{name}" } if !fill.is_empty() { span { class: "muted", " · {fill}" } } }
             }
-            span { class: "working-pill-change", "Change" }
-        }
-    }
-}
-
-/// A track row's own actions, the same on every list: play it, and put it in
-/// the set being worked on. The row's ⋯ follows them, for everything else.
-/// Dimmed until the row is pointed at, as the album's were.
-#[component]
-pub fn RowActions(track: i64, title: String, in_space: bool, play: EventHandler<()>, #[props(default = true)] playable: bool) -> Element {
-    rsx! {
-        div { class: "row-actions",
-            button {
-                class: "icon-btn",
-                title: "play now",
-                "aria-label": "play {title} now",
-                disabled: !playable,
-                onclick: move |event: Event<MouseData>| {
-                    event.stop_propagation();
-                    play.call(());
-                },
-                {icons::play()}
-            }
-            AddToWorking { track, title: title.clone(), enabled: in_space }
+            button { class: "link working-pill-change", onclick: move |_| working.clear(), "Close" }
         }
     }
 }

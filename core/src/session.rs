@@ -180,6 +180,16 @@ pub struct Session {
     /// older than it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub set: Option<Playing>,
+    /// What was put on, as whoever did called it, see `Session::what_plays`.
+    /// None when they did not say. After the queue, as it holds text. Absent
+    /// from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub what: Option<What>,
+    /// The tracks put next by hand, the one playing and those to come: the
+    /// run of them right after it plays before the rest of what was put on,
+    /// see `Session::by_hand`. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub next: Vec<i64>,
     /// The room this is the session of; none for a person's own. After the
     /// queue, as it holds text. Absent from servers older than rooms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -200,6 +210,61 @@ pub struct Session {
     /// there, see `Op::Resume`.
     #[serde(skip)]
     pub unheard: Vec<(u64, Asked)>,
+}
+
+/// The one thing that plays: what it is, and its name.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct What {
+    pub name: String,
+    pub kind: Kind,
+}
+
+/// What kind of thing plays, and where it came from.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "is", rename_all = "kebab-case")]
+pub enum Kind {
+    Album { id: String },
+    Playlist { id: i64 },
+    /// The person's liked tracks.
+    Likes,
+    /// One track, by itself.
+    Track,
+    Artist { id: i64 },
+    /// Goes on by itself, near its end the server adds more.
+    Radio,
+    /// A mix played as one stream.
+    Mix,
+    /// A set, played for good.
+    Night { set: i64 },
+    /// Tracks out of any other list, or a kind this build does not know.
+    #[serde(other)]
+    List,
+}
+
+impl What {
+    pub fn new(kind: Kind, name: impl Into<String>) -> Self {
+        What { name: name.into(), kind }
+    }
+
+    /// `track` by itself.
+    pub fn track(track: &RemoteTrack) -> Self {
+        What::new(Kind::Track, track.title.clone())
+    }
+
+    /// What `kind` made, by the titles `title` knows.
+    pub fn made(kind: &GroupKind, title: impl Fn(i64) -> Option<String>) -> Option<Self> {
+        Some(match kind {
+            GroupKind::Album { album_id, title, .. } => What::new(Kind::Album { id: album_id.clone() }, title.clone()),
+            GroupKind::Generated { recipe } => What::new(if matches!(recipe, Recipe::Path { .. }) { Kind::List } else { Kind::Radio }, recipe.name(title)),
+            GroupKind::Mix(mix) if mix.from.is_empty() => What::new(Kind::Mix, "Mix"),
+            GroupKind::Mix(mix) => What::new(Kind::Mix, format!("Mix from {}", mix.from)),
+            GroupKind::Added | GroupKind::Other => return None,
+        })
+    }
+
+    pub fn goes_on(&self) -> bool {
+        self.kind == Kind::Radio
+    }
 }
 
 /// What the output has to say of the sound, when it is not simply playing.
@@ -282,6 +347,10 @@ pub struct Playing {
     /// once: every track that was the one playing.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub played: Vec<i64>,
+    /// The tracks put in by hand since it started: requests. Absent from
+    /// servers older than it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<i64>,
     /// Its last row ended, or it was stopped, see `Op::EndSet`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
@@ -357,6 +426,31 @@ pub struct Undo {
     pub ops: Vec<Op>,
     #[serde(default)]
     pub expect: Vec<(usize, i64)>,
+    /// What the edit did to `Session::next` and to `Playing::asked`, which
+    /// its ops alone would not give back. The session's own, never sent.
+    #[serde(skip)]
+    pub marks: [Marks; 2],
+}
+
+/// The tracks an edit marked as put in by hand, and those it unmarked.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Marks {
+    marked: Vec<i64>,
+    unmarked: Vec<i64>,
+}
+
+impl Marks {
+    fn between(before: &[i64], after: &[i64]) -> Self {
+        let but = |all: &[i64], without: &[i64]| all.iter().copied().filter(|track| !without.contains(track)).collect();
+        Marks { marked: but(after, before), unmarked: but(before, after) }
+    }
+
+    /// `now` as it was before the edit.
+    fn undone(&self, mut now: Vec<i64>) -> Vec<i64> {
+        now.retain(|track| !self.marked.contains(track));
+        now.extend(&self.unmarked);
+        now
+    }
 }
 
 /// Which way the energy of the queue is steered, see `Session::steer`.
@@ -479,6 +573,28 @@ pub const MIX_AHEAD: usize = 5;
 pub const MIX_JOINED_UP_TO: usize = 60;
 
 impl Recipe {
+    /// What a list it made is called, by the titles `title` knows.
+    pub fn name(&self, title: impl Fn(i64) -> Option<String>) -> String {
+        let radio = |from: Option<String>| match from {
+            Some(from) if from.to_lowercase().ends_with("radio") => from,
+            Some(from) if !from.is_empty() => format!("{from} radio"),
+            _ => "Radio".to_string(),
+        };
+        match self {
+            Recipe::Radio { seed } | Recipe::Neighbours { seed } | Recipe::Steer { seed, .. } => radio(title(*seed)),
+            Recipe::Station { name, .. } | Recipe::Artist { name, .. } => radio(Some(name.clone())),
+            Recipe::Favourites { .. } => "Favourites radio".into(),
+            Recipe::Mood { phrase } | Recipe::Drift { phrase, .. } => radio(Some(phrase.clone())),
+            Recipe::Excursion { .. } => "Somewhere new".into(),
+            Recipe::Wave { .. } => "Wave".into(),
+            Recipe::Path { a, b, .. } => match (title(*a), title(*b)) {
+                (Some(a), Some(b)) => format!("{a} to {b}"),
+                _ => "Path".into(),
+            },
+            Recipe::Other => "Radio".into(),
+        }
+    }
+
     /// What carries a list made by this recipe on from `last`, its last
     /// track: more of the same from there, or radio for a path, which has no
     /// destination left. Favourites go on as favourites from it, and an
@@ -815,6 +931,13 @@ pub enum Op {
         index: usize,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<GroupKind>,
+        /// What it is, which also says whether it goes on at its end. Not
+        /// said by an app older than it, whose *Keep going* decides.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        what: Option<What>,
+        /// The track to play, if it is the one playing, plays on.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        on: bool,
     },
     /// Add to the end, starting playback if the queue was empty. A track
     /// that has played goes there again, its row moved, as the queue holds
@@ -825,7 +948,8 @@ pub enum Op {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         group: Option<GroupKind>,
     },
-    /// Insert right after the current track. With a `group`, the tracks are
+    /// Insert after the current track and what was put next before, see
+    /// `Session::next`. With a `group`, the tracks are
     /// one, an album played next, say. Without one they join the segment of
     /// the track playing, whatever made it, so a track put next never cuts
     /// the segment it lands in into two: an album, a generated list, a mix,
@@ -855,6 +979,9 @@ pub enum Op {
         kind: GroupKind,
         #[serde(default)]
         replace: Option<u64>,
+        /// The track a device puts in with it by hand, see `Session::next`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        put: Option<i64>,
     },
     /// Move every row of a group, in their order, to just before the row now
     /// at `to`, or to the end when `to` is the queue's length.
@@ -965,6 +1092,11 @@ pub enum Op {
         row: Option<Box<RemoteTrack>>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         played: Vec<Played>,
+        /// The server was started again since, and another device gave it a
+        /// queue: this one plays, and takes the sound from one that is
+        /// paused. Not read by servers older than it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        over: bool,
     },
     /// The output is back to a server that was started again, whose session
     /// is empty: here is the one that was playing, set and all. Taken only
@@ -1178,6 +1310,8 @@ fn asks(op: &Op) -> Option<Asked> {
         Op::Step { delta } => Asked::Step(*delta),
         Op::Seek { position } => Asked::Seek(0, *position),
         Op::Play | Op::Pause | Op::Output { device_id: None } => Asked::Playing(false),
+        // A copy of the queue given back is nobody's choice.
+        Op::Restore { over: false, .. } => return None,
         Op::Load { .. } | Op::StartSet { .. } | Op::Clear | Op::Restore { .. } => Asked::Queue,
         // A row picked, or whatever else went to another track.
         _ => Asked::Track(0),
@@ -1341,6 +1475,8 @@ impl Session {
         let output = self.output;
         let back = matches!(op, Op::Resume { .. } | Op::Restore { .. });
         let asked = Some(&op).filter(|_| from != 0 && output != Some(from)).and_then(asks);
+        let gone = self.output_gone(from);
+        let puts_on = matches!(op, Op::Load { .. } | Op::StartSet { .. });
         // The queue as it was, for how far steering got to follow its row.
         let steered_row = self
             .steered_to
@@ -1354,9 +1490,9 @@ impl Session {
             .and_then(|last| self.queue.iter().position(|track| track.id == last))
             .map(|row| (row, ids(&self.queue)));
         match op {
-            Op::Load { tracks, index, group } => {
+            Op::Load { tracks, index, group, what, on } => {
                 let wanted = tracks.get(index).map(|track| track.identity());
-                let tracks = unduplicated(tracks, &mut HashSet::new());
+                let mut tracks = unduplicated(tracks, &mut HashSet::new());
                 // Clicking the third row still plays the third row, not
                 // whatever slid into its place when a duplicate dropped out.
                 let start = wanted
@@ -1365,16 +1501,31 @@ impl Session {
                 self.groups.clear();
                 self.leave_live();
                 self.unlend();
-                if group.as_ref().is_some_and(GroupKind::is_station) && !self.endless {
-                    self.endless = true;
-                    self.lent = true;
+                self.forget_edits();
+                let station = group.as_ref().is_some_and(GroupKind::is_station);
+                match &what {
+                    Some(what) => (self.endless, self.lent) = (what.goes_on(), what.goes_on()),
+                    None if station && !self.endless => (self.endless, self.lent) = (true, true),
+                    None => {}
+                }
+                self.next.clear();
+                self.what = what;
+                let heard = self.current().filter(|heard| on && self.output.is_some() && tracks.get(start).is_some_and(|track| track.identity() == heard.identity()));
+                let heard = heard.cloned();
+                if let Some(heard) = &heard {
+                    tracks[start] = heard.clone();
                 }
                 if let Some(kind) = group {
                     self.group(kind, None, ids(&tracks));
                 }
                 self.queue = tracks;
                 self.queue_changed();
-                self.jump(start, from);
+                if heard.is_some() {
+                    self.index = start;
+                    self.playing = true;
+                } else {
+                    self.jump(start, from);
+                }
             }
             Op::Append { tracks, group } => {
                 let start = self.queue.len();
@@ -1395,10 +1546,14 @@ impl Session {
             Op::PlayNext { tracks, group } => {
                 let before = self.queue.clone();
                 let tracks = self.take_again(tracks, true);
-                let at = (self.index + 1).min(self.queue.len());
+                let at = self.by_hand().end;
                 self.queue.splice(at..at, tracks.iter().cloned());
                 if self.queue != before {
                     let joining = ids(&tracks);
+                    self.next.extend(&joining);
+                    if let Some(set) = self.set_on().filter(|_| from != 0) {
+                        set.asked.extend(&joining);
+                    }
                     match group {
                         Some(kind) => self.group(kind, None, joining),
                         None => {
@@ -1421,7 +1576,12 @@ impl Session {
                 self.queue.extend(tracks);
                 self.queue_changed();
             }
-            Op::Section { tracks, kind, replace } => self.section(tracks, kind, replace, from),
+            Op::Section { tracks, kind, replace, put } => {
+                self.section(tracks, kind, replace, from);
+                if let Some(put) = put.filter(|&put| from != 0 && self.to_come(put)) {
+                    self.put_by_hand(put);
+                }
+            }
             Op::Extend { group, tracks } => self.extend(group, tracks),
             Op::SkipGroup { group } => {
                 if let Some(last) = self.last_row_of(group) {
@@ -1479,6 +1639,7 @@ impl Session {
             }
             Op::Clear => {
                 self.unlend();
+                self.what = None;
                 self.queue.clear();
                 self.leave_live();
                 self.queue_changed();
@@ -1491,6 +1652,7 @@ impl Session {
                 self.place(track, at, replace);
                 if from != 0 && self.queue.get(at).is_some_and(|placed| placed.id == id) {
                     self.lock(id);
+                    self.put_by_hand(id);
                 }
             }
             Op::Fill { from: row, to, tracks, kind } => self.fill(row, to, tracks, kind),
@@ -1507,6 +1669,12 @@ impl Session {
                 let target = at as i64 + delta;
                 if at < self.queue.len() && target >= 0 && (target as usize) < self.queue.len() {
                     let target = target as usize;
+                    let (by_hand, id) = (self.by_hand(), self.queue[at].id);
+                    match (by_hand.contains(&at), by_hand.contains(&target)) {
+                        (true, false) => self.next.retain(|next| *next != id),
+                        (false, true) => self.next.push(id),
+                        _ => {}
+                    }
                     self.queue.swap(at, target);
                     if self.index == at {
                         self.index = target;
@@ -1516,7 +1684,10 @@ impl Session {
                     self.queue_changed();
                 }
             }
-            Op::Jump { index } => self.jump(index, from),
+            Op::Jump { index } => {
+                let index = self.keep_by_hand(index);
+                self.jump(index, from);
+            }
             Op::Step { delta } => {
                 // Stops at the ends rather than wrapping, so a finished queue
                 // stays finished.
@@ -1526,7 +1697,8 @@ impl Session {
                 }
             }
             Op::Ended { index } => {
-                if index == self.index {
+                // One that comes back after another took over says it too.
+                if index == self.index && (from == 0 || self.output == Some(from)) {
                     let ending = self.current().map(|track| track.id);
                     if let Some(set) = self.set_on().filter(|set| set.last.is_some() && set.last == ending) {
                         set.ended = true;
@@ -1573,11 +1745,16 @@ impl Session {
                     self.trouble = trouble;
                 }
             }
-            Op::Resume { track, index, position, playing, row, played } => {
+            Op::Resume { track, index, position, playing, row, played, over } => {
                 // Unless another device took the sound meanwhile, or someone
                 // wants another queue.
-                let free = self.output.is_none_or(|output| output == from) && self.may_sound(from);
-                if free && !self.unheard.iter().any(|(_, asked)| *asked == Asked::Queue) {
+                let free = self.output.is_none_or(|output| output == from) || (over && !self.playing);
+                let chosen = self.unheard.iter().any(|(_, asked)| *asked == Asked::Queue);
+                if over && free && !chosen && !self.playing {
+                    // Asked of a queue that was not the one heard.
+                    self.unheard.clear();
+                }
+                if free && !chosen && self.may_sound(from) {
                     let at = self.nearest(track, index).or_else(|| {
                         let at = index.min(self.queue.len());
                         self.queue.insert(at, *row?);
@@ -1591,6 +1768,10 @@ impl Session {
                                     set.played.push(past.track);
                                 }
                             }
+                        }
+                        if self.output != Some(from) {
+                            // The other one's, until this one says its own.
+                            self.volume = None;
                         }
                         self.output = Some(from);
                         self.index = at;
@@ -1610,7 +1791,8 @@ impl Session {
                         queue_version,
                         cue: self.cue,
                         devices: std::mem::take(&mut self.devices),
-                        output: Some(from),
+                        // Paused, and played by none: whoever plays it next.
+                        output: session.output.map(|_| from),
                         undo: Vec::new(),
                         undo_top: None,
                         undo_len: 0,
@@ -1699,6 +1881,11 @@ impl Session {
                 }
             }
         }
+        if gone && self.output == output && self.playing && (puts_on || !playback.1) {
+            self.output = Some(from);
+            self.volume = None;
+            self.cue += 1;
+        }
         let cued = self.cue != playback.0;
         if self.output != output && self.output.is_some() && !back {
             // Another device plays, which starts from what was asked.
@@ -1723,6 +1910,8 @@ impl Session {
             let kept = std::mem::take(&mut self.crate_tracks);
             self.crate_tracks = kept.into_iter().filter(|track| !self.to_come(track.id)).collect();
             self.plan_until = self.plan_until.filter(|&track| self.to_come(track));
+            let next = std::mem::take(&mut self.next);
+            self.next = next.into_iter().filter(|&track| self.to_come(track)).collect();
         }
         self.version += 1;
         Ok(())
@@ -1791,13 +1980,21 @@ impl Session {
             return Ok(());
         }
         let before = (self.queue.clone(), self.groups.clone(), self.picks.clone(), self.pins.clone());
+        let marks = self.marks();
         self.apply(op, queue_version, from)?;
         let changed = (&self.queue, &self.groups, &self.picks, &self.pins) != (&before.0, &before.1, &before.2, &before.3);
         let left = undo.expect.iter().all(|&(row, id)| self.queue.get(row).is_some_and(|track| track.id == id));
         if changed && left {
-            self.remember(undo);
+            let [next, asked] = self.marks();
+            let marks = [Marks::between(&marks[0], &next), Marks::between(&marks[1], &asked)];
+            self.remember(Undo { marks, ..undo });
         }
         Ok(())
+    }
+
+    /// The tracks put next, and those asked for in the set.
+    fn marks(&self) -> [Vec<i64>; 2] {
+        [self.next.clone(), self.set.as_ref().map(|set| set.asked.clone()).unwrap_or_default()]
     }
 
     /// Put `undo` on top of the undo stack, keeping the last `UNDO_KEPT`.
@@ -1809,6 +2006,13 @@ impl Session {
         self.undo.push(undo);
         let over = self.undo.len().saturating_sub(UNDO_KEPT);
         self.undo.drain(..over);
+    }
+
+    /// Another queue is put on: the edits of the one before can't be undone.
+    fn forget_edits(&mut self) {
+        self.undo.clear();
+        self.undo_top = None;
+        self.undo_len = 0;
     }
 
     fn queue_changed(&mut self) {
@@ -1860,6 +2064,68 @@ impl Session {
         Some(curve.at(x))
     }
 
+    /// The one thing that plays, what was put next by hand aside: the set,
+    /// what was put on as whoever did called it, or failing that as what made
+    /// it says. None for an empty queue.
+    pub fn what_plays(&self) -> Option<What> {
+        let current = self.current()?;
+        if let Some(set) = &self.set {
+            return Some(What::new(Kind::Night { set: set.id }, set.name.clone()));
+        }
+        if self.what.is_some() {
+            return self.what.clone();
+        }
+        let titled = |id: i64| self.queue.iter().find(|track| track.id == id).map(|track| track.title.clone());
+        if let Some(made) = self.group_of(current.id).and_then(|group| What::made(&group.kind, titled)) {
+            return Some(made);
+        }
+        let mut rest = self.queue.iter().filter(|track| !self.next.contains(&track.id));
+        Some(match (rest.next(), rest.next()) {
+            (Some(only), None) => What::track(only),
+            _ => What::new(Kind::List, "Queued tracks"),
+        })
+    }
+
+    /// The rows put next by hand: the run of them right after the track
+    /// playing.
+    pub fn by_hand(&self) -> std::ops::Range<usize> {
+        let start = (self.index + 1).min(self.queue.len());
+        let run = self.queue[start..].iter().take_while(|track| self.next.contains(&track.id)).count();
+        start..start + run
+    }
+
+    /// Note that a device put `track`, still to come, in by hand: it is one of
+    /// those put next when it is right after them, or after the row already
+    /// being mixed into, and in a set it was asked for.
+    fn put_by_hand(&mut self, track: i64) {
+        let first = self.index + 1;
+        let mut before = self.queue.iter().enumerate().skip(first).take_while(|(_, queued)| queued.id != track);
+        let mixing_out = self.mixing_out();
+        if before.all(|(row, queued)| self.next.contains(&queued.id) || (row == first && mixing_out)) {
+            self.next.push(track);
+        }
+        if let Some(set) = self.set_on() {
+            set.asked.push(track);
+        }
+    }
+
+    /// Row `index` is picked: what was put next by hand and is gone past
+    /// still comes next, after it. Where the row is then. Not out of a mix,
+    /// whose stream plays its rows in its order.
+    fn keep_by_hand(&mut self, index: usize) -> usize {
+        let by_hand = self.by_hand();
+        let past = by_hand.start..by_hand.end.min(index);
+        if past.is_empty() || index >= self.queue.len() || past.clone().any(|row| self.mixed(row).is_some()) {
+            return index;
+        }
+        let kept: Vec<RemoteTrack> = self.queue.drain(past).collect();
+        let index = index - kept.len();
+        self.join_after(self.queue[index].id, ids(&kept));
+        self.queue.splice(index + 1..index + 1, kept);
+        self.queue_changed();
+        index
+    }
+
     /// Nothing was ever queued in it: a server's just started.
     fn is_fresh(&self) -> bool {
         self.queue.is_empty() && self.queue_version == 0
@@ -1877,34 +2143,43 @@ impl Session {
     /// the connection was lost. None when the server has it right, or
     /// another device plays now. `begun_here` when it was this device that
     /// replaced its own queue, with the connection gone, and nobody the
-    /// server's.
+    /// server's. A server started again has lost the queue, which any copy of
+    /// it not playing elsewhere gives back, paused or not. Another device may
+    /// have been first to: the server then knows nothing of this one, or
+    /// counts from less than it had, `again`, and what sounds here wins over
+    /// what is paused there.
     ///
     /// A server that says how far it has `reached` does on top what others
     /// asked meanwhile, and is told whatever it has. An older one is told only
     /// when it is wrong, and nothing of a pause or of a track no longer in
     /// the queue, neither of which it could take.
-    pub fn resume_of(&self, server: &Session, me: i64, begun_here: bool) -> Option<Op> {
-        if self.output != Some(me) || server.output.is_some_and(|output| output != me) {
+    pub fn resume_of(&self, server: &Session, me: i64, begun_here: bool, again: bool) -> Option<Op> {
+        if server.is_fresh() && !self.queue.is_empty() && self.output.is_none_or(|output| output == me) {
+            return Some(Op::Restore { session: Box::new(self.clone()), over: begun_here, played: Vec::new() });
+        }
+        let known = server.reached.iter().any(|reached| reached.device == me);
+        let over = again || (!known && !server.reached.is_empty());
+        let taken = server.output.is_some_and(|output| output != me);
+        if self.output != Some(me) || (taken && !(over && self.playing && !server.playing)) {
             return None;
         }
         let track = self.current()?;
         let same = server.current().is_some_and(|current| current.id == track.id);
-        let knows = server.reached.iter().any(|reached| reached.device == me);
-        if !self.playing && (!knows || (!server.playing && same && !begun_here)) {
+        if !self.playing && (!known || over || (!server.playing && same && !begun_here)) {
             return None;
         }
-        if server.is_fresh() || begun_here {
+        if begun_here {
             return Some(Op::Restore { session: Box::new(self.clone()), over: begun_here, played: Vec::new() });
         }
-        if knows {
+        if known || over {
             let row = Some(Box::new(track.clone()));
-            return Some(Op::Resume { track: track.id, index: self.index, position: self.position, playing: self.playing, row, played: Vec::new() });
+            return Some(Op::Resume { track: track.id, index: self.index, position: self.position, playing: self.playing, row, played: Vec::new(), over });
         }
         // Silent, it is still where the sound stopped, and the server's clock
         // ran on.
         let right = server.output == Some(me) && self.trouble != Some(Trouble::Silent) && server.playing && same;
         let index = server.nearest(track.id, self.index).filter(|_| !right)?;
-        Some(Op::Resume { track: track.id, index, position: self.position, playing: true, row: None, played: Vec::new() })
+        Some(Op::Resume { track: track.id, index, position: self.position, playing: true, row: None, played: Vec::new(), over: false })
     }
 
     /// The set playing, while it is and has not ended.
@@ -1948,6 +2223,9 @@ impl Session {
         let mut seen = HashSet::new();
         self.groups.clear();
         self.unlend();
+        self.forget_edits();
+        self.next.clear();
+        self.what = None;
         let mut queue = Vec::new();
         for piece in pieces {
             let tracks = unduplicated(piece.tracks, &mut seen);
@@ -1961,6 +2239,7 @@ impl Session {
         }
         playing.last = queue.last().map(|track| track.id);
         playing.played.clear();
+        playing.asked.clear();
         playing.ended = false;
         self.queue = queue;
         self.queue_changed();
@@ -2064,13 +2343,6 @@ impl Session {
         self.stays_at(row, next)
     }
 
-    /// How many of `tracks` are queued already and stay where they are when
-    /// added to the end.
-    pub fn staying(&self, tracks: &[RemoteTrack]) -> usize {
-        let rows = self.rows_by_identity();
-        tracks.iter().filter_map(|track| rows.get(&track.identity())).filter(|&&row| self.stays_at(row, false).is_some()).count()
-    }
-
     /// The row that holds `track`'s recording, under whichever id.
     pub fn row_of(&self, track: &RemoteTrack) -> Option<usize> {
         let identity = track.identity();
@@ -2081,8 +2353,8 @@ impl Session {
         self.queue.iter().enumerate().map(|(row, track)| (track.identity(), row)).collect()
     }
 
-    /// `stays`, of the track at `row`, but for one next already, which a
-    /// list put next may put another before.
+    /// `stays`, of the track at `row`, but for one right after the track
+    /// playing, which a list put next takes along.
     fn stays_at(&self, row: usize, next: bool) -> Option<&'static str> {
         if row == self.index {
             return Some("is playing now");
@@ -2095,6 +2367,9 @@ impl Session {
         }
         if !next {
             return Some("is in the queue already");
+        }
+        if self.by_hand().contains(&row) {
+            return Some("plays next already");
         }
         if self.mixed(row).is_some() {
             return Some("is in a mix further on, and moving it would break the mix");
@@ -2225,6 +2500,7 @@ impl Session {
             return;
         }
         let mut undone = self.clone();
+        let [next, asked] = self.marks();
         for op in entry.ops {
             let queue_version = undone.queue_version;
             let why = match undone.refuses(&op) {
@@ -2235,6 +2511,12 @@ impl Session {
                 self.undone = Some(format!("can't undo {}: {why}", entry.label));
                 return;
             }
+        }
+        undone.next = entry.marks[0].undone(next);
+        undone.next.retain(|&track| undone.queue.iter().skip(undone.index).any(|queued| queued.id == track));
+        if let Some(set) = &mut undone.set {
+            set.asked = entry.marks[1].undone(asked);
+            set.asked.retain(|&track| undone.queue.iter().any(|queued| queued.id == track));
         }
         undone.undone = Some(format!("undone: {}", entry.label));
         *self = undone;
@@ -2863,6 +3145,16 @@ impl Session {
         self.cue += 1;
     }
 
+    /// Whether the output is not connected and `from` is, so that music `from`
+    /// starts is to sound there: waiting for the output, it would sound
+    /// nowhere. Not while a set is live, nor in a room, where the output may
+    /// only have lost its line and still sounds.
+    fn output_gone(&self, from: i64) -> bool {
+        let here = |id: i64| self.devices.iter().any(|device| device.device_id == id);
+        let live = self.set.as_ref().is_some_and(|set| !set.ended);
+        !live && self.room.is_none() && here(from) && self.output.is_some_and(|output| !here(output))
+    }
+
     /// Drop one entry, keeping `index` on whatever is playing.
     ///
     /// Removing the playing track hands over to whatever slides into its
@@ -3074,6 +3366,8 @@ mod tests {
                 tracks: tracks(ids),
                 index,
                 group: None,
+                what: None,
+                on: false,
             },
         );
         session
@@ -3128,7 +3422,7 @@ mod tests {
         let mut list = tracks(&[1, 2, 3]);
         list.insert(1, track(1));
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: list, index: 3, group: None });
+        apply(&mut session, Op::Load { tracks: list, index: 3, group: None, what: None, on: false });
         assert_eq!(ids(&session), vec![1, 2, 3]);
         assert_eq!(session.current().map(|t| t.id), Some(3));
         assert!(session.playing);
@@ -3138,14 +3432,14 @@ mod tests {
     fn the_first_device_to_play_becomes_the_output() {
         let mut session = Session::default();
         session
-            .apply(Op::Load { tracks: tracks(&[1]), index: 0, group: None }, 0, PHONE)
+            .apply(Op::Load { tracks: tracks(&[1]), index: 0, group: None, what: None, on: false }, 0, PHONE)
             .unwrap();
         assert_eq!(session.output, Some(PHONE));
 
         // Another device loading a queue does not take the sound away.
         let queue_version = session.queue_version;
         session
-            .apply(Op::Load { tracks: tracks(&[2]), index: 0, group: None }, queue_version, ME)
+            .apply(Op::Load { tracks: tracks(&[2]), index: 0, group: None, what: None, on: false }, queue_version, ME)
             .unwrap();
         assert_eq!(session.output, Some(PHONE));
     }
@@ -3173,6 +3467,320 @@ mod tests {
         Op::PlayNext { tracks: tracks(ids), group: None }
     }
 
+    #[test]
+    fn what_is_put_next_keeps_the_order_it_was_put_in() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        for id in [8, 9, 4, 8] {
+            apply(&mut session, put_next(&[id]));
+        }
+        assert_eq!((ids(&session), session.by_hand()), (vec![1, 8, 9, 4, 2, 3, 5], 1..4));
+        assert_eq!(session.stays(&track(9), true), Some("plays next already"));
+        // Each leaves it as it plays, and can be taken out.
+        apply(&mut session, Op::Step { delta: 1 });
+        apply(&mut session, Op::Step { delta: 1 });
+        assert_eq!(session.by_hand(), 3..4);
+        apply(&mut session, put_next(&[7]));
+        apply(&mut session, Op::Remove { at: 3 });
+        assert_eq!((ids(&session), session.by_hand()), (vec![1, 8, 9, 7, 2, 3, 5], 3..4));
+        // Another thing put on leaves nothing of it.
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 7]), index: 0, group: None, what: None, on: false });
+        assert!(session.next.is_empty() && session.by_hand().is_empty());
+    }
+
+    #[test]
+    fn a_row_picked_further_on_leaves_what_was_put_next_next() {
+        let mut session = loaded(&[1, 2, 3, 4], 0);
+        apply(&mut session, put_next(&[8]));
+        apply(&mut session, put_next(&[9]));
+        // The third of the list.
+        apply(&mut session, Op::Jump { index: 4 });
+        assert_eq!((ids(&session), session.index, session.by_hand()), (vec![1, 2, 3, 8, 9, 4], 2, 3..5));
+        // The second of those put next: the first comes after it.
+        apply(&mut session, Op::Jump { index: 4 });
+        assert_eq!((ids(&session), session.index, session.by_hand()), (vec![1, 2, 3, 9, 8, 4], 3, 4..5));
+    }
+
+    #[test]
+    fn a_row_picked_past_what_a_mix_took_in_leaves_the_mix_as_it_is() {
+        let mut session = mixing();
+        session.next = vec![12];
+        let queue = ids(&session);
+        apply(&mut session, Op::Jump { index: 4 });
+        assert_eq!((ids(&session), session.index), (queue, 4));
+        assert!(session.mixed(4).is_some());
+    }
+
+    #[test]
+    fn a_row_shifted_across_what_was_put_next_changes_sides() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, put_next(&[8]));
+        apply(&mut session, put_next(&[9]));
+        apply(&mut session, Op::Shift { at: 3, delta: -1 });
+        assert_eq!((ids(&session), session.by_hand()), (vec![1, 8, 2, 9, 3], 1..4), "2 moved up into it");
+        apply(&mut session, Op::Shift { at: 3, delta: 1 });
+        assert_eq!((ids(&session), session.by_hand()), (vec![1, 8, 2, 3, 9], 1..3), "9 moved down out of it");
+        apply(&mut session, Op::Shift { at: 1, delta: 1 });
+        assert_eq!((ids(&session), session.by_hand()), (vec![1, 2, 8, 3, 9], 1..3), "within it");
+    }
+
+    #[test]
+    fn a_track_mixed_in_by_hand_is_put_next_and_asked_for() {
+        let mut session = mixing();
+        session.set = Some(Playing::default());
+        let group = session.group_of(11).unwrap().id;
+        let row = |id: i64| if id == 9 { track(9) } else { track(id) };
+        let put = |put| Op::Section { tracks: [9, 12, 13, 14].map(row).to_vec(), kind: GroupKind::Mix(MixSegment { key: "k2".into(), cues: Vec::new(), ..mix() }), replace: Some(group), put };
+        let mut by_server = session.clone();
+        by_server.apply(put(Some(9)), by_server.queue_version, 0).unwrap();
+        assert!(by_server.next.is_empty(), "a device's hand only");
+        apply(&mut session, put(Some(9)));
+        assert_eq!((session.by_hand(), session.set.as_ref().unwrap().asked.clone()), (session.index + 1..session.index + 2, vec![9]));
+        // Put next plainly in a set, it was asked for too.
+        let mut plain = loaded(&[1, 2], 0);
+        plain.set = Some(Playing::default());
+        apply(&mut plain, put_next(&[8]));
+        assert_eq!(plain.set.unwrap().asked, [8]);
+        let old: Op = serde_json::from_str(r#"{"op":"section","tracks":[],"kind":{"kind":"added"}}"#).unwrap();
+        assert_eq!(old, Op::Section { tracks: vec![], kind: GroupKind::Added, replace: None, put: None });
+    }
+
+    #[test]
+    fn undoing_a_removal_asks_for_nothing() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        session.set = Some(Playing::default());
+        apply(&mut session, put_next(&[8]));
+        let before = session.clone();
+        for at in [1, 2] {
+            let undo = crate::mix_edit::undo_of(&session, &Op::Remove { at }, "drop".into()).unwrap();
+            apply(&mut session, Op::Edit { edit: Box::new(Op::Remove { at }), undo });
+            apply(&mut session, Op::Undo);
+            assert_eq!((ids(&session), &session.next), (ids(&before), &before.next), "{at}");
+            assert_eq!(session.set.as_ref().unwrap().asked, [8]);
+        }
+        // A request undone is one no more.
+        let op = Op::Place { track: track(7), at: 3, replace: false };
+        let undo = crate::mix_edit::undo_of(&session, &op, "request".into()).unwrap();
+        apply(&mut session, Op::Edit { edit: Box::new(op), undo });
+        assert_eq!(session.set.as_ref().unwrap().asked, [8, 7]);
+        apply(&mut session, Op::Undo);
+        assert_eq!(session.set.unwrap().asked, [8]);
+    }
+
+    /// A phone and the output, which is no longer there.
+    fn left_by_the_output() -> Session {
+        let mut session = loaded(&[1, 2, 3], 1);
+        session.position = 30.0;
+        session.devices = vec![Output { device_id: PHONE, name: "phone".into() }];
+        session
+    }
+
+    #[test]
+    fn what_is_put_on_while_the_output_is_gone_sounds_where_it_was_asked() {
+        let load = |on| Op::Load { tracks: tracks(&[2, 9]), index: 0, group: None, what: None, on };
+        let start = || Op::StartSet { playing: Playing::default(), pieces: vec![SetPiece { tracks: tracks(&[5]), kind: None }], at: 0, locked: vec![] };
+        for op in [load(false), load(true), start()] {
+            let mut session = left_by_the_output();
+            let cue = session.cue;
+            let kept = if op == load(true) { 30.0 } else { 0.0 };
+            session.apply(op, 0, PHONE).unwrap();
+            assert_eq!((session.output, session.playing, session.position), (Some(PHONE), true, kept));
+            assert!(session.cue > cue);
+        }
+        // Paused there, it is played on here.
+        let mut session = Session { playing: false, ..left_by_the_output() };
+        session.apply(Op::Play, 0, PHONE).unwrap();
+        assert_eq!((session.output, session.playing, session.position), (Some(PHONE), true, 30.0));
+        // The old one, back, finds that and stops.
+        assert_eq!(left_by_the_output().resume_of(&session, ME, false, false), None);
+    }
+
+    #[test]
+    fn only_the_output_says_a_track_ended() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        session.apply(Op::Ended { index: 0 }, 0, PHONE).unwrap();
+        assert_eq!((session.index, session.playing), (0, true));
+        session.apply(Op::Ended { index: 0 }, 0, ME).unwrap();
+        assert_eq!(session.index, 1);
+        // The server itself may.
+        session.apply(Op::Ended { index: 1 }, 0, 0).unwrap();
+        assert_eq!(session.index, 2);
+    }
+
+    #[test]
+    fn with_nothing_playing_whatever_starts_music_starts_it_where_it_was_asked() {
+        let silent = || Session { playing: false, volume: Some(0.4), ..left_by_the_output() };
+        for op in [Op::Jump { index: 2 }, Op::Step { delta: 1 }, Op::Play] {
+            let mut session = silent();
+            session.apply(op, session.queue_version, PHONE).unwrap();
+            assert_eq!((session.output, session.playing, session.volume), (Some(PHONE), true, None));
+        }
+        for op in [put_next(&[4]), Op::Append { tracks: tracks(&[4]), group: None }] {
+            let mut session = Session { queue: vec![], index: 0, ..silent() };
+            session.apply(op.clone(), session.queue_version, PHONE).unwrap();
+            assert_eq!((session.output, session.playing), (Some(PHONE), true));
+            // Put in a queue there is, it starts nothing.
+            let mut session = silent();
+            session.apply(op, session.queue_version, PHONE).unwrap();
+            assert_eq!((session.output, session.playing), (Some(ME), false));
+        }
+    }
+
+    #[test]
+    fn a_sound_taken_back_does_not_bring_the_other_ones_volume() {
+        let take = Op::Resume { track: 1, index: 0, position: 9.0, playing: true, row: None, played: vec![], over: true };
+        let mut session = Session { playing: false, output: Some(PHONE), volume: Some(0.4), ..loaded(&[1, 2], 0) };
+        apply(&mut session, take.clone());
+        assert_eq!((session.output, session.volume), (Some(ME), None));
+        // Its own is kept.
+        let mut session = Session { volume: Some(0.4), ..loaded(&[1, 2], 0) };
+        apply(&mut session, take);
+        assert_eq!(session.volume, Some(0.4));
+    }
+
+    #[test]
+    fn a_queue_chosen_since_wins_over_what_sounds() {
+        let mut server = Session::default();
+        let chosen = Session { queue: tracks(&[5, 6]), output: Some(PHONE), ..Session::default() };
+        server.apply(Op::Restore { session: Box::new(chosen), over: true, played: vec![] }, 0, PHONE).unwrap();
+        let mine = Session { position: 40.0, ..loaded(&[1, 2], 0) };
+        let said = mine.resume_of(&server, ME, false, true).expect("it sounds");
+        apply(&mut server, said);
+        assert_eq!((server.output, server.playing, ids(&server)), (Some(PHONE), false, vec![5, 6]));
+    }
+
+    #[test]
+    fn an_output_out_of_sight_keeps_the_sound_of_all_else() {
+        // It may only have lost its line: a next, a pause, a seek.
+        for op in [Op::Step { delta: 1 }, Op::Pause, Op::Play, Op::Seek { position: 3.0 }] {
+            let mut session = left_by_the_output();
+            session.apply(op, 0, PHONE).unwrap();
+            assert_eq!(session.output, Some(ME));
+        }
+        let load = || Op::Load { tracks: tracks(&[7]), index: 0, group: None, what: None, on: false };
+        let live = Session { set: Some(Playing::default()), ..left_by_the_output() };
+        let in_room = Session { room: Some(InRoom { speakers: vec![ME], ..InRoom::default() }), ..left_by_the_output() };
+        let mut there = left_by_the_output();
+        there.devices.push(Output { device_id: ME, name: "speaker".into() });
+        for mut session in [live, in_room, there] {
+            session.apply(load(), 0, PHONE).unwrap();
+            assert_eq!(session.output, Some(ME));
+        }
+    }
+
+    /// The server was started again and another device was first to give it a
+    /// queue, an older one: the one that sounds is heard on, whoever spoke
+    /// first.
+    #[test]
+    fn what_sounds_wins_over_a_queue_given_back_paused() {
+        let mut mine = loaded(&[1, 2, 7], 2);
+        mine.position = 40.0;
+        let given_back = |output| {
+            let mut server = Session::default();
+            let copy = Session { queue: tracks(&[1, 2]), index: 0, playing: false, output, position: 5.0, ..Session::default() };
+            server.reaches(PHONE, &Stamp { run: 1, number: 1, seen: None });
+            server.apply(Op::Restore { session: Box::new(copy), over: false, played: vec![] }, 0, PHONE).unwrap();
+            server
+        };
+        // Held by nobody, or by a device that was itself the paused output.
+        for output in [None, Some(PHONE)] {
+            let mut server = given_back(output);
+            assert_eq!(server.output, output);
+            let said = mine.resume_of(&server, ME, false, false).expect("it sounds");
+            let wire: Op = serde_json::from_str(&serde_json::to_string(&said).unwrap()).unwrap();
+            apply(&mut server, wire);
+            assert_eq!((server.output, server.playing, server.position), (Some(ME), true, 40.0));
+            assert_eq!(server.current().unwrap().id, 7, "put back in");
+        }
+        // It got a word in before it was heard: the count says it was
+        // started again.
+        let mut server = given_back(Some(PHONE));
+        server.reaches(ME, &Stamp { run: 1, number: 9, seen: None });
+        assert!(mine.resume_of(&server, ME, false, true).is_some());
+        // Taken and paused by another device while it was cut off, it is not
+        // taken back, nor from one that sounds.
+        assert_eq!(mine.resume_of(&server, ME, false, false), None);
+        assert_eq!(mine.resume_of(&Session { playing: true, ..given_back(Some(PHONE)) }, ME, false, false), None);
+        // Paused too, it has nothing to add.
+        assert_eq!(Session { playing: false, ..mine.clone() }.resume_of(&given_back(None), ME, false, false), None);
+        // The server lets no plain word through to a paused output's place.
+        let mut server = given_back(Some(PHONE));
+        apply(&mut server, Op::Resume { track: 1, index: 0, position: 1.0, playing: true, row: None, played: vec![], over: false });
+        assert_eq!(server.output, Some(PHONE));
+    }
+
+    #[test]
+    fn a_track_dropped_among_those_put_next_is_one_of_them() {
+        let mut session = loaded(&[1, 2, 3], 0);
+        apply(&mut session, put_next(&[8]));
+        apply(&mut session, Op::Place { track: track(7), at: 1, replace: false });
+        assert_eq!((ids(&session), session.by_hand()), (vec![1, 7, 8, 2, 3], 1..3));
+        apply(&mut session, Op::Place { track: track(6), at: 4, replace: false });
+        assert_eq!(session.by_hand(), 1..3);
+    }
+
+    #[test]
+    fn what_plays_has_a_name_whoever_put_it_on() {
+        let mut session = Session::default();
+        assert_eq!(session.what_plays(), None);
+        let likes = What::new(Kind::Likes, "Liked tracks");
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 1, group: None, what: Some(likes.clone()), on: false });
+        assert_eq!(session.what_plays(), Some(likes.clone()));
+        apply(&mut session, put_next(&[9]));
+        assert_eq!(session.what_plays(), Some(likes), "what is put next is not it");
+        // An app that does not say: what made it does.
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: Some(album("a")), what: None, on: false });
+        assert!(matches!(session.what_plays().unwrap().kind, Kind::Album { .. }));
+        let station = Recipe::Station { name: "Dance".into(), styles: vec![], phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 };
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: Some(GroupKind::Generated { recipe: station }), what: None, on: false });
+        assert_eq!(session.what_plays(), Some(What::new(Kind::Radio, "Dance radio")));
+        apply(&mut session, Op::Load { tracks: tracks(&[4]), index: 0, group: None, what: None, on: false });
+        apply(&mut session, put_next(&[5]));
+        assert_eq!(session.what_plays().map(|what| what.kind), Some(Kind::Track));
+        start(&mut session, &set_doc(&[1, 2], &[]), clock(20, 0));
+        assert!(matches!(session.what_plays().unwrap().kind, Kind::Night { .. }));
+    }
+
+    #[test]
+    fn what_plays_is_optional_to_read_both_ways() {
+        let old: Op = serde_json::from_str(r#"{"op":"load","tracks":[],"index":0}"#).unwrap();
+        assert_eq!(old, Op::Load { tracks: vec![], index: 0, group: None, what: None, on: false });
+        assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"op":"load","tracks":[],"index":0}"#);
+        let newer: What = serde_json::from_str(r#"{"name":"New to you","kind":{"is":"dig","of":"new"}}"#).unwrap();
+        assert_eq!(newer, What::new(Kind::List, "New to you"));
+        let mut session = loaded(&[1], 0);
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(!json.contains(r#""what""#) && !json.contains(r#""next""#));
+        session.what = Some(What::new(Kind::Playlist { id: 4 }, "\"queue\":[]"));
+        let json = serde_json::to_string(&session).unwrap();
+        assert!(json.find(r#""what""#) > json.find(r#""queue":"#), "it holds text");
+        assert_eq!(serde_json::from_str::<Session>(&json).unwrap(), session);
+    }
+
+    #[test]
+    fn only_a_radio_goes_on_once_what_plays_is_said() {
+        let say = |kind| Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None, what: Some(What::new(kind, "it")), on: false };
+        let mut session = Session::default();
+        apply(&mut session, Op::Endless { on: true });
+        apply(&mut session, say(Kind::Likes));
+        assert!(!session.endless, "whatever Keep going was left at");
+        apply(&mut session, say(Kind::Radio));
+        assert!(session.endless);
+        apply(&mut session, Op::Load { tracks: tracks(&[1]), index: 0, group: None, what: None, on: false });
+        assert!(!session.endless, "an older app's album stops too");
+    }
+
+    #[test]
+    fn a_radio_from_the_track_playing_plays_it_on() {
+        let mut session = loaded(&[1, 2, 3], 1);
+        session.position = 40.0;
+        let cue = session.cue;
+        let on = |ids: &[i64]| Op::Load { tracks: tracks(ids), index: 0, group: None, what: Some(What::new(Kind::Radio, "2 radio")), on: true };
+        apply(&mut session, on(&[2, 8, 9]));
+        assert_eq!((ids(&session), session.index, session.position, session.cue), (vec![2, 8, 9], 0, 40.0, cue));
+        apply(&mut session, on(&[7, 8]));
+        assert_eq!((session.position, session.cue), (0.0, cue + 1), "another track starts");
+    }
+
     fn append(ids: &[i64]) -> Op {
         Op::Append { tracks: tracks(ids), group: None }
     }
@@ -3184,8 +3792,8 @@ mod tests {
         assert_eq!((ids(&session), session.index), (vec![1, 2, 5, 3, 4], 1));
         // One that has played plays again, its row moved.
         apply(&mut session, put_next(&[1]));
-        assert_eq!((ids(&session), session.index), (vec![2, 1, 5, 3, 4], 0));
-        assert_eq!(added(&session), vec![vec![2, 1, 5, 3, 4]]);
+        assert_eq!((ids(&session), session.index), (vec![2, 5, 1, 3, 4], 0));
+        assert_eq!(added(&session), vec![vec![2, 5, 1, 3, 4]]);
     }
 
     #[test]
@@ -3219,17 +3827,6 @@ mod tests {
     }
 
     #[test]
-    fn a_list_added_counts_what_was_queued_already() {
-        let mut session = loaded(&[1, 2, 3, 4], 1);
-        assert_eq!(session.staying(&tracks(&[1, 2, 3, 9])), 2, "1 has played, 9 is new");
-        assert_eq!(session.staying(&tracks(&[8, 9])), 0);
-        // One recording on two releases is one track.
-        let release = |id| RemoteTrack { isrc: Some("GBAAA9100123".into()), ..track(id) };
-        apply(&mut session, Op::Append { tracks: vec![release(50)], group: None });
-        assert_eq!((session.staying(&[release(51)]), session.row_of(&release(51))), (1, Some(4)));
-    }
-
-    #[test]
     fn a_played_track_added_leaves_its_old_segment() {
         let mut session = loaded(&[1, 2, 3], 0);
         session.groups = vec![
@@ -3260,7 +3857,7 @@ mod tests {
         assert_eq!(ids(&session), vec![1, 3, 2, 4]);
         session.set.as_mut().unwrap().ended = true;
         apply(&mut session, put_next(&[4]));
-        assert_eq!(ids(&session), vec![1, 4, 3, 2]);
+        assert_eq!(ids(&session), vec![1, 3, 4, 2]);
     }
 
     #[test]
@@ -3346,7 +3943,7 @@ mod tests {
         assert_eq!(clocked.position(), 40.0);
         // Back to a server whose clock ran on: from where the sound stopped.
         let server = Session { position: 90.0, trouble: None, ..clocked.session.clone() };
-        assert_eq!(clocked.snapshot().resume_of(&server, PHONE, false), Some(Op::Resume { track: 1, index: 0, position: 40.0, playing: true, row: None, played: vec![] }));
+        assert_eq!(clocked.snapshot().resume_of(&server, PHONE, false, false), Some(Op::Resume { track: 1, index: 0, position: 40.0, playing: true, row: None, played: vec![], over: false }));
         clocked.apply(report(None), 0, PHONE).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert!(clocked.position() > 40.0);
@@ -3394,7 +3991,7 @@ mod tests {
     #[test]
     fn in_a_room_a_phone_never_takes_the_sound() {
         let mut session = room(&[PHONE, SPEAKER]);
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None, what: None, on: false });
         assert_eq!((session.output, session.playing), (Some(SPEAKER), true));
         apply(&mut session, Op::Output { device_id: Some(PHONE) });
         assert_eq!(session.output, Some(SPEAKER));
@@ -3406,7 +4003,7 @@ mod tests {
     #[test]
     fn a_room_with_no_speaker_connected_does_not_play() {
         let mut session = room(&[PHONE]);
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 1, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2]), index: 1, group: None, what: None, on: false });
         assert_eq!((session.output, session.playing, session.index), (None, false, 1));
         apply(&mut session, Op::Play);
         assert_eq!((session.output, session.playing), (None, false));
@@ -3415,7 +4012,7 @@ mod tests {
     #[test]
     fn a_room_taken_back_from_its_speakers_copy_stays_the_room() {
         let mut copy = room(&[SPEAKER]);
-        apply(&mut copy, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None });
+        apply(&mut copy, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None, what: None, on: false });
         let kept = copy.room.as_mut().unwrap();
         (kept.name, kept.host, kept.added) = ("Old name".into(), Some(5), vec![(1, 5)]);
         let mut session = room(&[SPEAKER]);
@@ -3462,7 +4059,7 @@ mod tests {
     fn a_placed_track_joins_the_segment_where_it_lands() {
         // An album of 1 to 3, playing 2, then 4 and 5 added by hand.
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("x")) });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("x")), what: None, on: false });
         apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: None });
         let album_id = session.group_of(1).unwrap().id;
         let added = session.group_of(4).unwrap().id;
@@ -3522,7 +4119,7 @@ mod tests {
         let ops = [
             Op::Append { tracks: tracks(&[9, 1]), group: None },
             Op::PlayNext { tracks: tracks(&[8, 7]), group: Some(album("x")) },
-            Op::Section { tracks: tracks(&[9, 4]), kind: radio(1), replace: None },
+            Op::Section { tracks: tracks(&[9, 4]), kind: radio(1), replace: None, put: None },
             Op::MoveGroup { group: 0, to: 0 },
             Op::DropGroup { group: 0 },
             Op::Upcoming { tracks: tracks(&[6, 5, 4]) },
@@ -3534,7 +4131,7 @@ mod tests {
             Op::Shift { at: 2, delta: 1 },
             Op::Place { track: track(9), at: 4, replace: false },
             Op::Place { track: track(9), at: 4, replace: true },
-            Op::Load { tracks: tracks(&[3, 2]), index: 0, group: None },
+            Op::Load { tracks: tracks(&[3, 2]), index: 0, group: None, what: None, on: false },
             Op::Clear,
         ];
         for op in ops {
@@ -3621,11 +4218,11 @@ mod tests {
     #[test]
     fn an_album_played_whole_is_one_group() {
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")) });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")), what: None, on: false });
         assert_eq!(runs(&session), vec![vec![1, 2, 3]]);
 
         // A new queue forgets the old one's groups.
-        apply(&mut session, Op::Load { tracks: tracks(&[4]), index: 0, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[4]), index: 0, group: None, what: None, on: false });
         assert!(runs(&session).is_empty());
         assert_eq!(added(&session), vec![vec![4]]);
     }
@@ -3640,9 +4237,9 @@ mod tests {
     #[test]
     fn generated_groups_queue_one_after_the_other() {
         let mut session = loaded(&[1, 2, 3], 0);
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 7, 8, 2, 3]);
-        apply(&mut session, Op::Section { tracks: tracks(&[9]), kind: radio(7), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[9]), kind: radio(7), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 7, 8, 9, 2, 3]);
         assert_eq!(runs(&session), vec![vec![7, 8], vec![9]]);
     }
@@ -3650,15 +4247,15 @@ mod tests {
     #[test]
     fn a_generated_group_does_not_cut_into_the_album_playing() {
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3, 4]), index: 0, group: Some(album("a")) });
-        apply(&mut session, Op::Section { tracks: tracks(&[7]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3, 4]), index: 0, group: Some(album("a")), what: None, on: false });
+        apply(&mut session, Op::Section { tracks: tracks(&[7]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 2, 3, 4, 7]);
     }
 
     #[test]
     fn a_generated_group_into_an_empty_queue_plays() {
         let mut session = Session::default();
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![7, 8]);
         assert!(session.playing);
         assert_eq!(runs(&session), vec![vec![7, 8]]);
@@ -3669,12 +4266,12 @@ mod tests {
     #[test]
     fn a_reroll_takes_the_old_groups_place_and_keeps_its_id() {
         let mut session = loaded(&[1, 2, 9], 0);
-        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None, put: None });
         let group = last_group(&session);
         apply(&mut session, Op::Move { from: 3, to: 1 });
         assert_eq!(ids(&session), vec![1, 2, 5, 6, 9]);
 
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 7, 8, 9]);
         assert!(session.groups.iter().any(|candidate| candidate.id == group));
         assert_eq!(runs(&session), vec![vec![7, 8]]);
@@ -3683,10 +4280,10 @@ mod tests {
     #[test]
     fn a_reroll_keeps_the_rows_already_played() {
         let mut session = loaded(&[1], 0);
-        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None, put: None });
         let group = last_group(&session);
         apply(&mut session, Op::Jump { index: 1 });
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 5]), kind: radio(1), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 5]), kind: radio(1), replace: Some(group), put: None });
         // 5 is playing, so it is not queued again behind itself.
         assert_eq!(ids(&session), vec![1, 5, 7]);
         assert_eq!(runs(&session), vec![vec![5, 7]]);
@@ -3695,7 +4292,7 @@ mod tests {
     #[test]
     fn a_new_list_leaves_what_is_queued_where_it_is() {
         let mut session = loaded(&[1, 2, 3], 0);
-        apply(&mut session, Op::Section { tracks: tracks(&[3, 4]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[3, 4]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 4, 2, 3]);
         assert_eq!(added(&session), vec![vec![1, 2, 3]], "the segment it was in keeps it");
     }
@@ -3703,8 +4300,8 @@ mod tests {
     #[test]
     fn a_new_list_does_not_take_from_an_album() {
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")) });
-        apply(&mut session, Op::Section { tracks: tracks(&[3, 4]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")), what: None, on: false });
+        apply(&mut session, Op::Section { tracks: tracks(&[3, 4]), kind: radio(1), replace: None, put: None });
         assert_eq!(runs(&session), vec![vec![1, 2, 3], vec![4]]);
     }
 
@@ -3739,7 +4336,7 @@ mod tests {
     #[test]
     fn dropping_a_group_keeps_what_has_played_and_is_playing() {
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")), what: None, on: false });
         apply(&mut session, Op::Append { tracks: tracks(&[4]), group: None });
         let group = session.groups[0].id;
         apply(&mut session, Op::DropGroup { group });
@@ -3755,7 +4352,7 @@ mod tests {
         // its rows to come out, then on to the next segment, so nothing of
         // it is left to come and it folds into what has played.
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")), what: None, on: false });
         apply(&mut session, Op::Append { tracks: tracks(&[4, 5]), group: None });
         let group = session.groups[0].id;
         apply(&mut session, Op::DropGroup { group });
@@ -3778,7 +4375,7 @@ mod tests {
     #[test]
     fn groups_outlive_a_trip_through_json() {
         let mut session = loaded(&[1], 0);
-        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None, put: None });
         let json = serde_json::to_string(&session).unwrap();
         let back: Session = serde_json::from_str(&json).unwrap();
         assert_eq!(back.groups, session.groups);
@@ -3815,10 +4412,10 @@ mod tests {
         assert!(added(&session).is_empty(), "no segment of its own");
         assert_eq!(session.segments().len(), 2, "the album is still one run");
 
-        // A generated list takes it the same way.
+        // A generated list takes it the same way, with those not played yet.
         apply(&mut session, Op::Jump { index: 5 });
         apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
-        assert_eq!(runs(&session), vec![vec![1, 2, 9, 8, 3], vec![4, 7, 5]]);
+        assert_eq!(runs(&session), vec![vec![1, 2, 3], vec![4, 9, 8, 7, 5]]);
 
         // Played next with a kind of its own, it is a segment of its own.
         apply(&mut session, Op::PlayNext { tracks: tracks(&[6]), group: Some(album("b")) });
@@ -3874,8 +4471,8 @@ mod tests {
     #[test]
     fn a_station_is_endless_only_while_it_plays() {
         let recipe = Recipe::Station { name: "Trance".into(), styles: vec![], phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 };
-        let station = || Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(GroupKind::Generated { recipe: recipe.clone() }) };
-        let plain = || Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None };
+        let station = || Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(GroupKind::Generated { recipe: recipe.clone() }), what: None, on: false };
+        let plain = || Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None, what: None, on: false };
         let mut session = Session::default();
         apply(&mut session, station());
         assert!(session.endless);
@@ -3930,7 +4527,7 @@ mod tests {
             }
             session
         };
-        for op in [Op::Load { tracks: tracks(&[6, 7]), index: 0, group: None }, Op::Clear] {
+        for op in [Op::Load { tracks: tracks(&[6, 7]), index: 0, group: None, what: None, on: false }, Op::Clear] {
             let mut session = live();
             apply(&mut session, op);
             assert_eq!((session.steer, session.steered_to), (None, None));
@@ -3939,12 +4536,12 @@ mod tests {
         // A station goes on by itself, whatever Auto had done.
         let mut session = live();
         let station = GroupKind::Generated { recipe: Recipe::Station { name: "Trance".into(), styles: vec![], phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 } };
-        apply(&mut session, Op::Load { tracks: tracks(&[6, 7]), index: 0, group: Some(station) });
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 7]), index: 0, group: Some(station), what: None, on: false });
         assert!(session.endless && session.lent && !session.auto);
         // Mixing turned on for ordinary music is kept from one list to the next.
         let mut session = loaded(&[1, 2], 0);
         apply(&mut session, Op::Mixed { on: true });
-        apply(&mut session, Op::Load { tracks: tracks(&[6, 7]), index: 0, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 7]), index: 0, group: None, what: None, on: false });
         assert!(session.mixed);
     }
 
@@ -3983,7 +4580,7 @@ mod tests {
         // The whole queue loaded anew: cleared.
         let mut session = loaded(&[1, 2, 3], 0);
         apply(&mut session, Op::Steered { to: 3 });
-        apply(&mut session, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None, what: None, on: false });
         assert_eq!(session.steered_to, None);
     }
 
@@ -4032,7 +4629,7 @@ mod tests {
         let timed = |ids: &[i64]| -> Vec<RemoteTrack> {
             tracks(ids).into_iter().map(|mut track| { track.duration = Some(100); track }).collect()
         };
-        apply(&mut session, Op::Load { tracks: timed(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        apply(&mut session, Op::Load { tracks: timed(&[1, 2, 3]), index: 1, group: Some(album("a")), what: None, on: false });
         apply(&mut session, Op::Append { tracks: timed(&[4, 5]), group: Some(radio(1)) });
         session.position = 40.0;
         let segments = session.segments();
@@ -4059,7 +4656,7 @@ mod tests {
     #[test]
     fn skipping_a_segment_plays_what_follows_it() {
         let mut session = Session::default();
-        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")) });
+        apply(&mut session, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: Some(album("a")), what: None, on: false });
         apply(&mut session, Op::Append { tracks: tracks(&[4]), group: None });
         let group = session.groups[0].id;
         apply(&mut session, Op::SkipGroup { group });
@@ -4165,7 +4762,7 @@ mod tests {
     /// Tracks 1 and 2 played whole, then the mix, playing its first track.
     fn mixing() -> Session {
         let mut session = loaded(&[1, 2], 1);
-        apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None, put: None });
         apply(&mut session, Op::Jump { index: 2 });
         session
     }
@@ -4208,8 +4805,8 @@ mod tests {
     #[test]
     fn a_mix_lands_after_the_generated_ones() {
         let mut session = loaded(&[1], 0);
-        apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None });
-        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None, put: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[5, 6]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 11, 12, 13, 14, 5, 6]);
     }
 
@@ -4219,7 +4816,7 @@ mod tests {
         // and radio after.
         let mut session = mixing();
         apply(&mut session, Op::Jump { index: 3 });
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
         let group = session.group_of(11).unwrap().id;
         let mut head = mix();
@@ -4230,13 +4827,13 @@ mod tests {
         tail.key = "tail".into();
         tail.cues.drain(..2);
         tail.ways.drain(..2);
-        apply(&mut session, Op::Section { tracks: tracks(&[11, 12]), kind: GroupKind::Mix(head), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 12]), kind: GroupKind::Mix(head), replace: Some(group), put: None });
         apply(&mut session, Op::After { group, tracks: tracks(&[13, 14]), kind: GroupKind::Mix(tail) });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
         assert_ne!(session.group_of(13).map(|tail| tail.id), Some(group));
 
         // The whole mix again: 13 and 14 go back right after 12.
-        apply(&mut session, Op::Section { tracks: tracks(&[13, 14]), kind: GroupKind::Mix(mix()), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[13, 14]), kind: GroupKind::Mix(mix()), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 7, 8]);
         assert_eq!(session.group_of(13).map(|mix| mix.id), Some(group));
     }
@@ -4271,7 +4868,7 @@ mod tests {
         // The mix was made from the track playing, which is not queued
         // twice: the next of the mix plays from the stream, from the swap.
         let mut session = loaded(&[1, 11], 1);
-        apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 12, 13, 14]), kind: GroupKind::Mix(mix()), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 11, 12, 13, 14]);
         assert_eq!(mixed_rows(&session), vec![None, None, Some(1), Some(2), Some(3)]);
     }
@@ -4569,7 +5166,7 @@ mod tests {
         let (group, cue) = (session.group_of(12).unwrap().id, session.cue);
         let new = replanned(13, &[8, 9]);
         // Sent: the new plan but what has played and is playing.
-        apply(&mut session, Op::Section { tracks: tracks(&[13, 8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[13, 8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 8, 9]);
         assert_eq!((session.index, session.cue, session.position), (3, cue, 30.0), "nothing jumps or seeks");
         assert_eq!(session.group_of(12).unwrap().id, group, "the same segment");
@@ -4587,7 +5184,7 @@ mod tests {
         let mut session = mixing();
         apply(&mut session, Op::Jump { index: 3 });
         let group = session.group_of(12).unwrap().id;
-        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(replanned(12, &[8, 9])), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(replanned(12, &[8, 9])), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 8, 9]);
         assert_eq!(session.index, 3);
         let mut members = session.group_of(12).unwrap().tracks.clone();
@@ -4602,7 +5199,7 @@ mod tests {
         let mut session = mixing();
         apply(&mut session, Op::Append { tracks: tracks(&[7, 5]), group: None });
         let group = session.group_of(12).unwrap().id;
-        apply(&mut session, Op::Section { tracks: tracks(&[12, 7, 13, 14]), kind: GroupKind::Mix(replanned(12, &[7, 13, 14])), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[12, 7, 13, 14]), kind: GroupKind::Mix(replanned(12, &[7, 13, 14])), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 7, 13, 14, 5]);
         assert_eq!(session.group_of(7).unwrap().id, group);
         assert_eq!(session.group_of(5).unwrap().kind, GroupKind::Added);
@@ -4611,7 +5208,7 @@ mod tests {
         // A list still leaves what is queued where it is.
         let mut session = mixing();
         apply(&mut session, Op::Append { tracks: tracks(&[7]), group: None });
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: None, put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 13, 14, 8, 7]);
     }
 
@@ -4624,7 +5221,7 @@ mod tests {
         new.key = "without 13".into();
         new.cues.remove(2);
         new.ways.remove(2);
-        apply(&mut session, Op::Section { tracks: tracks(&[12, 14]), kind: GroupKind::Mix(new), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[12, 14]), kind: GroupKind::Mix(new), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 14]);
         assert_eq!(mixed_rows(&session), vec![None, None, Some(0), Some(1), Some(2)]);
     }
@@ -4639,7 +5236,7 @@ mod tests {
         session.apply(Op::Place { track: track(50), at: 4, replace: false }, version, 7).unwrap();
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 50, 13, 14]);
         let asked = session.clone();
-        let edit = |rows: &[i64], mix: MixSegment| Op::Section { tracks: tracks(rows), kind: GroupKind::Mix(mix), replace: Some(group) };
+        let edit = |rows: &[i64], mix: MixSegment| Op::Section { tracks: tracks(rows), kind: GroupKind::Mix(mix), replace: Some(group), put: None };
 
         // 13 dropped: it stays after 12, which it followed.
         let mut without = mix();
@@ -4679,7 +5276,7 @@ mod tests {
         apply(&mut session, Op::Append { tracks: tracks(&[2, 3, 4]), group: Some(radio(1)) });
         let group = session.group_of(2).unwrap().id;
         session.apply(Op::Place { track: track(50), at: 2, replace: false }, session.queue_version, 7).unwrap();
-        apply(&mut session, Op::Section { tracks: tracks(&[5, 6, 7]), kind: radio(2), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[5, 6, 7]), kind: radio(2), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 5, 50, 6, 7]);
         apply(&mut session, Op::Fill { from: 0, to: 4, tracks: tracks(&[8, 9, 10]), kind: Some(radio(3)) });
         assert_eq!(ids(&session), vec![1, 8, 50, 9, 10, 7]);
@@ -4745,7 +5342,7 @@ mod tests {
     }
 
     fn undo(label: &str, ops: Vec<Op>, expect: Vec<(usize, i64)>) -> Undo {
-        Undo { label: label.into(), ops, expect }
+        Undo { label: label.into(), ops, expect, marks: Default::default() }
     }
 
     /// Keep `undo` on top of the undo stack as an edit does, by an edit
@@ -4956,7 +5553,7 @@ mod tests {
         apply(&mut session, Op::Pin { track: 6, on: true });
         apply(&mut session, Op::Pick { pick: pick(5, 6, None) });
         let group = session.group_of(5).unwrap().id;
-        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[7, 8]), kind: radio(1), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 7, 8]);
         assert!(session.picks.is_empty() && session.pins.is_empty());
     }
@@ -4981,17 +5578,17 @@ mod tests {
     #[test]
     fn an_output_back_from_an_outage_plays_on() {
         let mut server = Session::default();
-        apply(&mut server, Op::Load { tracks: tracks(&[1, 2, 3, 4]), index: 0, group: None });
+        apply(&mut server, Op::Load { tracks: tracks(&[1, 2, 3, 4]), index: 0, group: None, what: None, on: false });
         assert_eq!(server.output, Some(ME));
         let mut mine = server.clone();
-        assert_eq!(mine.resume_of(&server, ME, false), None, "nothing was missed");
+        assert_eq!(mine.resume_of(&server, ME, false, false), None, "nothing was missed");
 
         apply(&mut server, Op::Output { device_id: None });
         apply(&mut mine, Op::Ended { index: 0 });
         apply(&mut mine, Op::Ended { index: 1 });
         mine.position = 42.0;
-        let said = mine.resume_of(&server, ME, false).expect("it played on");
-        assert_eq!(said, Op::Resume { track: 3, index: 2, position: 42.0, playing: true, row: None, played: vec![] });
+        let said = mine.resume_of(&server, ME, false, false).expect("it played on");
+        assert_eq!(said, Op::Resume { track: 3, index: 2, position: 42.0, playing: true, row: None, played: vec![], over: false });
         let cue = server.cue;
         apply(&mut server, said);
         assert_eq!((server.index, server.position, server.playing, server.output), (2, 42.0, true, Some(ME)));
@@ -5003,21 +5600,31 @@ mod tests {
     #[test]
     fn a_server_started_again_takes_the_session_back() {
         let mut mine = Session::default();
-        apply(&mut mine, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")) });
+        apply(&mut mine, Op::Load { tracks: tracks(&[1, 2, 3]), index: 1, group: Some(album("a")), what: None, on: false });
         mine.set = Some(Playing { name: "Friday".into(), ..Playing::default() });
         mine.position = 30.0;
         let mut server = Session::default();
-        let said = mine.resume_of(&server, ME, false).expect("the server lost it");
+        let said = mine.resume_of(&server, ME, false, false).expect("the server lost it");
         let wire: Op = serde_json::from_str(&serde_json::to_string(&said).unwrap()).unwrap();
         apply(&mut server, wire);
         assert_eq!((&server.queue, server.index, server.position, server.playing), (&mine.queue, 1, 30.0, true));
         assert_eq!((&server.groups, server.output), (&mine.groups, Some(ME)));
         assert_eq!(server.set.as_ref().map(|set| set.name.as_str()), Some("Friday"));
+        // Paused, it is as lost, and stays paused.
+        for output in [Some(ME), None] {
+            let paused = Session { playing: false, output, ..mine.clone() };
+            let mut server = Session::default();
+            let said = paused.resume_of(&server, ME, false, false).expect("the server lost it");
+            apply(&mut server, said);
+            assert_eq!((server.queue.len(), server.index, server.position, server.playing, server.output), (3, 1, 30.0, false, output));
+        }
+        // Another device has it, and says so itself.
+        assert_eq!(Session { output: Some(PHONE), ..mine.clone() }.resume_of(&Session::default(), ME, false, false), None);
         // Not over a session in use.
         let mut cleared = Session::default();
-        apply(&mut cleared, Op::Load { tracks: tracks(&[5]), index: 0, group: None });
+        apply(&mut cleared, Op::Load { tracks: tracks(&[5]), index: 0, group: None, what: None, on: false });
         apply(&mut cleared, Op::Clear);
-        assert_eq!(mine.resume_of(&Session { output: None, ..cleared.clone() }, ME, false), None);
+        assert_eq!(mine.resume_of(&Session { output: None, ..cleared.clone() }, ME, false, false), None);
         let before = cleared.clone();
         apply(&mut cleared, Op::Restore { session: Box::new(mine), over: false, played: vec![] });
         assert_eq!(cleared.queue, before.queue);
@@ -5028,11 +5635,11 @@ mod tests {
     #[test]
     fn a_set_begun_while_cut_off_is_the_session() {
         let mut server = Session::default();
-        apply(&mut server, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None });
+        apply(&mut server, Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None, what: None, on: false });
         apply(&mut server, Op::Output { device_id: None });
         let mut mine = Session::default();
-        apply(&mut mine, Op::Load { tracks: tracks(&[7, 8, 9]), index: 1, group: None });
-        let said = mine.resume_of(&server, ME, true).expect("begun here");
+        apply(&mut mine, Op::Load { tracks: tracks(&[7, 8, 9]), index: 1, group: None, what: None, on: false });
+        let said = mine.resume_of(&server, ME, true, false).expect("begun here");
         let version = server.queue_version;
         let mut elsewhere = server.clone();
         apply(&mut server, said.clone());
@@ -5046,28 +5653,28 @@ mod tests {
     #[test]
     fn an_outage_never_takes_the_sound_back() {
         let mut server = Session::default();
-        apply(&mut server, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: None });
+        apply(&mut server, Op::Load { tracks: tracks(&[1, 2, 3]), index: 0, group: None, what: None, on: false });
         let mine = server.clone();
         // Another device picked it up meanwhile.
         apply(&mut server, Op::Output { device_id: Some(PHONE) });
-        assert_eq!(mine.resume_of(&server, ME, false), None);
-        apply(&mut server, Op::Resume { track: 2, index: 1, position: 9.0, playing: true, row: None, played: vec![] });
+        assert_eq!(mine.resume_of(&server, ME, false, false), None);
+        apply(&mut server, Op::Resume { track: 2, index: 1, position: 9.0, playing: true, row: None, played: vec![], over: false });
         assert_eq!((server.output, server.index), (Some(PHONE), 0), "nor when it is said all the same");
         // Paused here while it was out: the server is right that it stopped.
         let mut paused = mine.clone();
         apply(&mut paused, Op::Pause);
         apply(&mut server, Op::Output { device_id: None });
-        assert_eq!(paused.resume_of(&server, ME, false), None);
+        assert_eq!(paused.resume_of(&server, ME, false, false), None);
         // The queue was replaced: what plays is no longer in it.
         let mut replaced = Session::default();
-        apply(&mut replaced, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None });
+        apply(&mut replaced, Op::Load { tracks: tracks(&[7, 8]), index: 0, group: None, what: None, on: false });
         apply(&mut replaced, Op::Output { device_id: None });
-        assert_eq!(mine.resume_of(&replaced, ME, false), None);
+        assert_eq!(mine.resume_of(&replaced, ME, false, false), None);
         // A track put in before it moved its row: found where it is now.
         let mut moved = mine.clone();
         moved.queue = tracks(&[9, 1, 2, 3]);
         apply(&mut moved, Op::Output { device_id: None });
-        assert_eq!(mine.resume_of(&moved, ME, false), Some(Op::Resume { track: 1, index: 1, position: mine.position, playing: true, row: None, played: vec![] }));
+        assert_eq!(mine.resume_of(&moved, ME, false, false), Some(Op::Resume { track: 1, index: 1, position: mine.position, playing: true, row: None, played: vec![], over: false }));
     }
 
     #[test]
@@ -5225,7 +5832,7 @@ mod tests {
         old.key = "without 12".into();
         old.cues.remove(1);
         old.ways.remove(1);
-        let back = vec![Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old.clone()), replace: Some(group) }];
+        let back = vec![Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old.clone()), replace: Some(group), put: None }];
         remember(&mut session, undo("put 12 in", back, vec![(3, 12)]));
         let before = session.clone();
         apply(&mut session, Op::Undo);
@@ -5233,7 +5840,7 @@ mod tests {
         assert_eq!(session.undone.as_deref(), Some("can't undo put 12 in: it would change what is playing"));
 
         // Sent as an edit, the same plan is refused too.
-        apply(&mut session, Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[11, 13, 14]), kind: GroupKind::Mix(old), replace: Some(group), put: None });
         assert_eq!((&session.queue, &session.groups), (&before.queue, &before.groups));
     }
 
@@ -5278,7 +5885,7 @@ mod tests {
         new.cues[1].transition = Some((130.0, 160.0));
         new.cues[2].enters = 130.0;
         assert!(mix().agrees_with(&new) <= 145.0);
-        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group) });
+        apply(&mut session, Op::Section { tracks: tracks(&[8, 9]), kind: GroupKind::Mix(new.clone()), replace: Some(group), put: None });
         assert_eq!(ids(&session), vec![1, 2, 11, 12, 8, 9]);
         assert_eq!(session.group_of(12).unwrap().kind, GroupKind::Mix(new));
     }
@@ -5542,7 +6149,7 @@ mod tests {
         apply(&mut session, Op::PlayNext { tracks: tracks(&[7]), group: None });
         assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
         // A track on an earlier, played row stays through a queue change.
-        apply(&mut session, Op::Load { tracks: tracks(&[6, 9]), index: 1, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 9]), index: 1, group: None, what: None, on: false });
         assert_eq!(session.crate_tracks.iter().map(|track| track.id).collect::<Vec<_>>(), vec![6, 8]);
     }
 
@@ -5729,7 +6336,7 @@ mod tests {
         // Locked as a device's own: a keeper may not change them.
         assert!(session.held_by_hand(3) && !session.held_by_hand(4));
         // Another queue loaded leaves the set.
-        apply(&mut session, Op::Load { tracks: tracks(&[7]), index: 0, group: None });
+        apply(&mut session, Op::Load { tracks: tracks(&[7]), index: 0, group: None, what: None, on: false });
         assert_eq!(session.set, None);
     }
 

@@ -879,7 +879,6 @@ pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<S
             if let Some(count) = count {
                 button {
                     class: "chip prep-risky-count",
-                    title: "go to the next risky transition",
                     onclick: {
                         let bars = bars.clone();
                         move |_| step(&bars, true)
@@ -934,7 +933,6 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
             button {
                 class: "chip prep-undo",
                 disabled: !undoable || drafting,
-                title: "undo the last edit",
                 onclick: move |_| prepping.undo(),
                 "undo"
             }

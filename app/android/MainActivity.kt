@@ -56,7 +56,19 @@ class MainActivity : WryActivity() {
     // background, but in front Android keeps the keys for its own streams
     // whenever the session is not playing.
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
-        return Playback.volumeKey(event) || super.dispatchKeyEvent(event)
+        return Playback.volumeKey(event) || backKey(event) || super.dispatchKeyEvent(event)
+    }
+
+    // The page says whether it had something to go back from, see
+    // assets/back.js. With nothing, the app goes behind, as finishing it
+    // would stop the music.
+    private fun backKey(event: KeyEvent): Boolean {
+        if (event.keyCode != KeyEvent.KEYCODE_BACK) return false
+        if (event.action == KeyEvent.ACTION_UP && !event.isCanceled) {
+            val page = webview(window.decorView) ?: return false
+            page.evaluateJavascript("!!window.stellyBack && window.stellyBack()") { took -> if (took != "true") moveTaskToBack(true) }
+        }
+        return true
     }
 
     // Where wry puts its webview.
@@ -78,11 +90,12 @@ private class OnScreen(context: Context) : FrameLayout(context) {
         if (visibility != View.VISIBLE) webview(this)?.evaluateJavascript("window.stellyAway && window.stellyAway()", null)
     }
 
-    private fun webview(view: View): WebView? = when (view) {
-        is WebView -> view
-        is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { webview(view.getChildAt(it)) }
-        else -> null
-    }
+}
+
+private fun webview(view: View): WebView? = when (view) {
+    is WebView -> view
+    is ViewGroup -> (0 until view.childCount).firstNotNullOfOrNull { webview(view.getChildAt(it)) }
+    else -> null
 }
 
 // The lock screen's and the shade's "now playing", for whatever this device's

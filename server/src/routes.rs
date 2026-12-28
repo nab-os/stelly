@@ -2238,7 +2238,7 @@ mod tests {
         tokio::spawn(async move { axum::serve(listener, router(state)).await });
 
         let tracks: Vec<RemoteTrack> = (1..=5000).map(|id| RemoteTrack { id, performers: Some("x".repeat(500)), ..Default::default() }).collect();
-        let command = Command { queue_version: 0, op: Op::Load { tracks, index: 0, group: None }, stamp: None };
+        let command = Command { queue_version: 0, op: Op::Load { tracks, index: 0, group: None, what: None, on: false }, stamp: None };
         assert!(serde_json::to_vec(&command).unwrap().len() > 2 * 1024 * 1024);
         let client = reqwest::Client::new();
         let sent = client.post(&url).bearer_auth(&grant.token).json(&command).send().await.unwrap();
@@ -2398,7 +2398,7 @@ mod tests {
     fn an_edit_with_its_undo_is_checked_as_the_edit() {
         use stelly_core::session::{Op, Undo};
         let mixing = Op::Mixing { runs: vec![], cuts: vec![], why: vec![], unfit: vec![] };
-        let undo = Undo { label: "mixed".into(), ops: vec![], expect: vec![] };
+        let undo = Undo { label: "mixed".into(), ops: vec![], expect: vec![], marks: Default::default() };
         let edit = Op::Edit { edit: Box::new(mixing.clone()), undo };
         assert_eq!(sent(&edit), &mixing);
         assert_eq!(sent(&Op::Play), &Op::Play);

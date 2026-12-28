@@ -426,7 +426,7 @@ mod tests {
 
     fn queued(ids: &[i64], index: usize) -> Session {
         let mut session = Session::default();
-        let op = Op::Load { tracks: ids.iter().copied().map(track).collect(), index, group: None };
+        let op = Op::Load { tracks: ids.iter().copied().map(track).collect(), index, group: None, what: None, on: false };
         session.apply(op, 0, 1).unwrap();
         session
     }

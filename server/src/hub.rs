@@ -154,6 +154,8 @@ struct Queue {
     stages: VecDeque<Stage>,
     /// Every target not on the map yet, for the pages that asked.
     adding: Vec<Target>,
+    /// See `PipelineStatus::failed`.
+    failed: Option<Stage>,
 }
 
 impl Queue {
@@ -1224,8 +1226,14 @@ impl Hub {
                 match &outcome {
                     _ if preempted => log.push(format!("{} paused", stage.label())),
                     _ if cancelled => log.push("cancelled"),
-                    Ok(()) => log.push(format!("{} finished", stage.label())),
-                    Err(err) => log.push(format!("{} failed: {err:#}", stage.label())),
+                    Ok(()) => {
+                        queue.failed = queue.failed.filter(|failed| *failed != stage);
+                        log.push(format!("{} finished", stage.label()));
+                    }
+                    Err(err) => {
+                        queue.failed = Some(stage);
+                        log.push(format!("{} failed: {err:#}", stage.label()));
+                    }
                 }
 
                 if settled {
@@ -1279,6 +1287,7 @@ impl Hub {
             waiting: queue.targets.iter().cloned().collect(),
             progress: progress_of(&self.pipeline.progress),
             starting: self.mix.not_ready().map(str::to_string),
+            failed: queue.failed,
         })
     }
 

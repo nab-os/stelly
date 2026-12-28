@@ -5,6 +5,9 @@
 use super::*;
 use crate::api::MixCue;
 use crate::offline::{Kept, What};
+use crate::ui::place::Since;
+use crate::ui::library::Shelf;
+use crate::ui::{Blocklist, Library, LIST_CAP};
 use dioxus::document::{Document, Eval, NoOpDocument};
 use std::cell::RefCell;
 use std::io::{BufRead, BufReader, Write};
@@ -814,7 +817,7 @@ fn a_place_told_late_is_the_place_it_is_sent_at() {
     });
     // Three wait: a place, an end, and the place since, then what puts it
     // all right.
-    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None, played: vec![] }));
+    scene.with(|player| commit(player, Op::Resume { track: 2, index: 1, position: 80.0, playing: true, row: None, played: vec![], over: false }));
     let (outbox, commands) = tokio::sync::mpsc::unbounded_channel();
     while let Ok(sending) = sent.try_recv() {
         let _ = outbox.send(sending);
@@ -899,6 +902,116 @@ fn a_server_started_again_is_followed_though_its_count_starts_over() {
     // Or takes the sound.
     scene.pushes(&Session { version: 4, output: Some(8), cue: has.cue + 1, ..has });
     assert!(!mirror().is_output());
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn what_sounds_here_is_told_to_a_server_another_device_gave_a_queue() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 2, 0.0);
+    assert!(scene.given_after(0, "/audio/3", 3 * SECOND));
+    scene.sounds(40.0);
+    let (server, mut sent) = scene.joins();
+    scene.pushes(&Session { version: 5000, ..server });
+    // Started again: a phone was first, with an older queue, paused, and a
+    // report of this one's was heard before the stream was back.
+    scene.with(report_position);
+    mirror().outage = true;
+    let mut reached = scene.reached(mirror().said);
+    reached.push(crate::session::Reached { device: 8, run: 1, number: 1 });
+    let given = Session { version: 3, queue_version: 2, queue: vec![track(1), track(2)], output: Some(8), playing: false, reached, ..Session::default() };
+    let told = scene.moved();
+    scene.pushes(&given);
+    let said = ops(&mut sent).pop().unwrap();
+    assert!(matches!(said, Op::Resume { track: 3, playing: true, over: true, .. }), "{said:?}");
+    assert!(mirror().is_output() && mirror().session().playing);
+    assert_eq!(scene.moved(), told, "it plays on");
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
+fn what_is_slow_to_make_leaves_a_queue_changed_since() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    let since = scene.with(crate::ui::place::Since::now);
+    scene.does(Op::Step { delta: 1 });
+    assert!(scene.with(|player| since.holds(player)), "it only played on");
+    scene.does(Op::Load { tracks: vec![track(9)], index: 0, group: None, what: None, on: false });
+    assert!(!scene.with(|player| since.holds(player)));
+    assert!(scene.with(|_| crate::ui::place::said()).is_some());
+    // A room gone to, whatever its queue.
+    let since = scene.with(crate::ui::place::Since::now);
+    scene.with(|player| { let mut room = player.room; room.set(Some(InRoom { id: 3, ..InRoom::default() })) });
+    assert!(!scene.with(|player| since.holds(player)));
+}
+
+#[test]
+fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
+    let scene = Scene::new();
+    scene.with(|player| {
+        set_if_changed(player.queue, vec![track(1)]);
+        heard_volume(player, 0.3);
+        assert_eq!((player.queue.peek().len(), *player.volume.peek()), (1, Some(0.3)));
+    });
+}
+
+#[test]
+fn of_two_things_slow_to_come_the_last_asked_for_plays() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    let (first, last) = scene.with(|player| (Since::now(player), Since::now(player)));
+    let said = scene.with(|_| crate::ui::place::said());
+    assert!(!scene.with(|player| first.holds(player)));
+    assert_eq!(scene.with(|_| crate::ui::place::said()), said, "it goes without a word");
+    assert!(scene.with(|player| last.holds(player)));
+}
+
+/// A list so long that a tap on it asks for the rest, of which the server
+/// says nothing.
+#[test]
+fn a_tap_on_a_long_list_plays_what_is_listed_when_the_rest_does_not_come() {
+    let mut scene = Scene::new();
+    scene.plays(vec![], vec![], 0, 0.0);
+    scene.no_answer();
+    let library = scene.with(|_| Library::new());
+    let mut listed = Shelf::default();
+    listed.tracks = (1..=LIST_CAP as i64).map(track).collect();
+    scene.with(|player| {
+        let mut shelf = library.shelf;
+        shelf.set(Arc::new(listed));
+        let blocklist = Blocklist { artists: Signal::new(vec![]), block: Callback::new(|_| {}), unblock: Callback::new(|_| {}), editable: Memo::new(|| false) };
+        library.play_from(player, &blocklist, 4);
+    });
+    scene.waits(SECOND);
+    assert!(mirror().session().queue.is_empty(), "the rest may still come");
+    scene.waits(3 * SECOND);
+    let queued = mirror().session().queue.len();
+    assert_eq!((queued, scene.row()), (LIST_CAP, 4));
+}
+
+#[test]
+fn a_push_from_before_an_answered_command_is_left_out() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    let (server, _sent) = scene.joins();
+    scene.does(Op::Jump { index: 2 });
+    let said = {
+        let mut mirror = mirror();
+        // Carried out, and said so, before its push is here.
+        (mirror.pending, mirror.answered) = (0, mirror.said);
+        mirror.said
+    };
+    scene.pushes(&Session { version: 51, reached: scene.reached(said - 1), ..server.clone() });
+    assert_eq!(scene.row(), 2);
+    scene.pushes(&Session { version: 52, index: 3, reached: scene.reached(said), ..server.clone() });
+    assert_eq!(scene.row(), 3);
+    // Another place counts for itself.
+    enter(&mut mirror(), None);
+    assert_eq!(mirror().answered, 0);
     *OUTBOX.lock().unwrap() = None;
 }
 

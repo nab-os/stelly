@@ -7,7 +7,7 @@
 //! on a device that is a room's speaker: holding the music there would stop
 //! it for everyone.
 
-use super::player::{play_next, sign_ahead, step, stream_of, Player};
+use super::player::{play_next, sign_ahead, play_at, stream_of, Player};
 use super::screens::toggle_like;
 use super::sky::Sky;
 use super::working::WorkingSet;
@@ -439,7 +439,6 @@ pub fn DigScreen(source: Source) -> Element {
                 }
                 button {
                     class: "link",
-                    title: "play all of it, and leave Dig",
                     onclick: {
                         let track = track.as_remote();
                         move |_| {
@@ -449,12 +448,12 @@ pub fn DigScreen(source: Source) -> Element {
                             let stays = player.peek_session().stays(&track, true);
                             play_next(player, vec![track.clone()]);
                             let session = player.peek_session();
-                            let next = session.row_of(&track) == Some(session.index + 1);
+                            let next = session.row_of(&track).filter(|&row| row == session.index + 1 || session.by_hand().contains(&row));
                             // Not over a set, nor someone else's music: there it
                             // is only next. Left where it was, what is next is
                             // another track.
-                            if queued && next && !set_on && *player.may.peek() != May::Request {
-                                step(player, 1);
+                            if let Some(row) = next.filter(|_| queued && !set_on && *player.may.peek() != May::Request) {
+                                play_at(player, row);
                             } else if let Some(why) = stays {
                                 super::place::say(player, format!("“{}” {why}", track.title));
                             }
@@ -465,7 +464,7 @@ pub fn DigScreen(source: Source) -> Element {
                 }
             }
             div { class: "dig-answers",
-                button { class: "dig-answer", "data-key": "x", title: "never suggest it again", onclick: move |_| never(()),
+                button { class: "dig-answer", "data-key": "x", onclick: move |_| never(()),
                     span { class: "dig-round", {icons::close()} }
                     span { class: "dig-word", "Not for me" KeyName { name: "X" } }
                 }
@@ -506,7 +505,6 @@ pub fn DigScreen(source: Source) -> Element {
                     button {
                         "data-key": "a",
                         disabled: held || set_id.is_none(),
-                        title: if held { "it is in {name}" } else { "add it to {name}" },
                         onclick: {
                             let title = track.title.clone();
                             move |_| working.add(id, title.clone())

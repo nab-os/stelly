@@ -1,16 +1,14 @@
 // Android's back key, and the mouse's back and forward buttons.
 //
-// The app never navigates the webview, so its session history is one page
-// long. Android's back key asks the webview to go back and, when it can't,
-// finishes the activity: the key closed the app from any page. So while the
-// app has somewhere to go back to, Rust arms this, and one extra entry sits
-// on the webview's history for the key to pop. The `popstate` that follows
-// is the key press, and goes to Rust as a "back". Disarmed, the entry is
-// taken off again and the key closes the app as before.
+// The app never navigates the webview. Android's back key asks the page, see
+// `backKey` in MainActivity.kt: while the app has somewhere to go back to,
+// Rust arms this, and the key goes to Rust as a "back". Not by way of an
+// entry on the webview's history for the key to pop: the webview passes over
+// one put there without a tap since the last, so the second back in a row
+// closed the app.
 //
-// The mouse's side buttons never touch the history: they go straight to Rust,
-// and their default is cancelled so a Chromium-based webview does not also
-// navigate on its own.
+// The mouse's side buttons go straight to Rust, and their default is
+// cancelled so a Chromium-based webview does not also navigate on its own.
 
 window.stellyBackSend = (message) => dioxus.send(message);
 
@@ -23,30 +21,13 @@ if (!window.stellyBackInstalled) {
   const send = (type) =>
     window.stellyBackSend && window.stellyBackSend({ type, narrow: narrow.matches });
 
-  // Whether the extra entry is on the history and current.
   let armed = false;
-  // Set while taking the entry off, so that `popstate` is not a key press.
-  let dropping = false;
-
-  window.stellyBackArm = (want) => {
-    if (want && !armed) {
-      history.pushState({ stelly: true }, "");
-      armed = true;
-    } else if (!want && armed) {
-      armed = false;
-      dropping = true;
-      history.back();
-    }
+  window.stellyBackArm = (want) => { armed = want; };
+  // Whether the key was for the app.
+  window.stellyBack = () => {
+    if (armed) send("back");
+    return armed;
   };
-
-  window.addEventListener("popstate", () => {
-    if (dropping) {
-      dropping = false;
-      return;
-    }
-    armed = false;
-    send("back");
-  });
 
   const sideButton = (event) =>
     event.button === 3 ? "back" : event.button === 4 ? "forward" : null;

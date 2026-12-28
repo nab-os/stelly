@@ -117,7 +117,6 @@ pub fn CopyButton(id: i64, rendered: bool) -> Element {
             (None, Some(kept)) => rsx! {
                 button {
                     class: "chip",
-                    title: "drop the copy from this device: the set itself stays",
                     onclick: move |_| {
                         if let Err(err) = offline::remove(id) {
                             DOING.write().insert(id, Doing::Failed(failure(&err)));
@@ -131,9 +130,8 @@ pub fn CopyButton(id: i64, rendered: bool) -> Element {
                 button {
                     class: "chip",
                     disabled: !rendered,
-                    title: if rendered { "download the set, to play it with no network" } else { "once the set is rendered" },
                     onclick: move |_| get(id),
-                    "keep a copy here"
+                    if rendered { "keep a copy here" } else { "keep a copy here, once rendered" }
                 }
             },
         }

@@ -251,7 +251,6 @@ pub fn DjExport(id: i64) -> Element {
             button {
                 class: if open() { "on" } else { "" },
                 "aria-expanded": "{open()}",
-                title: "a folder of its tracks in order, with a playlist and the mix points as cues, for Rekordbox, Traktor, Engine, Serato or Mixxx",
                 disabled: going,
                 onclick: move |_| {
                     if exports.targets.peek().as_ref().is_none_or(|found| found.is_err()) {
@@ -283,7 +282,6 @@ pub fn DjExport(id: i64) -> Element {
                                 li { key: "{target.id}", class: "row dj-export-target",
                                     button {
                                         class: "chip",
-                                        title: "choose where its folder goes",
                                         onclick: {
                                             let target = target.clone();
                                             move |_| {

@@ -113,7 +113,6 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
     rsx! {
         li {
             class: if known { "row mix-next-row" } else { "row mix-next-row unknown" },
-            title: if known { "open its page" } else { "not in your space" },
             onclick: move |_| {
                 if known {
                     super::open_track(library, selection, id);
@@ -136,10 +135,9 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
                 }
                 HearLine { to: id }
             }
-            span {
-                class: "mix-next-score {level_class(level_of_score(way.score))}",
-                title: "how well the two mix",
-                "{level_words(level_of_score(way.score))}"
+            // Outside a set nothing is risky: the best are named, and come first.
+            if level_of_score(way.score) != Level::Risky {
+                span { class: "mix-next-score {level_class(level_of_score(way.score))}", "{level_words(level_of_score(way.score))}" }
             }
             div { class: "row-actions",
                 Hear { from: track_id, way: heard }

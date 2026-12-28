@@ -38,7 +38,6 @@
   // eval's channel, so a re-evaluation has to replace the send target. Doing
   // it after the guard would leave the listeners posting into a closed one.
   window.stellyLongPressSend = (message) => dioxus.send(message);
-  window.stellyCloseMap = () => dioxus.send({ closeMap: true });
 
   if (window.stellyLongPressInstalled) return;
   window.stellyLongPressInstalled = true;
@@ -191,10 +190,4 @@
     },
     { capture: true }
   );
-
-  // Escape closes the map overlay. Here rather than in its own eval because
-  // this is already the install-once keyboard channel.
-  document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && window.stellyCloseMap) window.stellyCloseMap();
-  });
 })();

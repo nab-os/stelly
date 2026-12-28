@@ -384,7 +384,7 @@ mod tests {
 
         // Lou's own music goes to the room, and asks before it replaces any.
         let tracks = |ids: &[i64]| ids.iter().map(|&id| RemoteTrack { id, ..Default::default() }).collect::<Vec<_>>();
-        let load = serde_json::to_value(Command { queue_version: 0, op: Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None }, stamp: None }).unwrap();
+        let load = serde_json::to_value(Command { queue_version: 0, op: Op::Load { tracks: tracks(&[1, 2]), index: 0, group: None, what: None, on: false }, stamp: None }).unwrap();
         assert_eq!(server.ask("POST", "/api/session", p, HOME, load).await.0, StatusCode::OK);
         let bring = format!("/api/rooms/{id}/bring");
         assert_eq!(server.ask("POST", &bring, p, HOME, serde_json::json!({})).await.0, StatusCode::OK);

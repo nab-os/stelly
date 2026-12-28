@@ -1,10 +1,8 @@
-//! The Set screen: a page of the main area of its own, reached from the
-//! queue head's "Set ▸" chip and a mix card's actions. Across its top, the
+//! The Set screen: a page of the main area of its own. Across its top, the
 //! steps a set is prepared in, Brief, Build, Check and Ready, see
 //! `prep::steps`, for planning a set ahead of time in Prep, see `prep`;
-//! beside them *Live*, for playing a night, see `live`. While it shows, the queue panel steps aside; the queue
-//! stays the calm list of segments, and how the tracks go into each other,
-//! and what to put where, is handled here.
+//! beside them *Live*, for playing a night, see `live`. How the tracks go into each other, and what to put
+//! where, is handled here.
 //!
 //! **Now**: the track playing, its waveform with the transition out of it
 //! laid over, where it mixes out, which is where the next track comes in,
@@ -22,13 +20,13 @@
 
 use crate::ui::backend;
 use stelly_core::mixing::Level;
-use super::dj_ways::{heard, played_to, tell};
+use super::dj_ways::{heard, played_to};
 use super::generate::Generator;
 use super::library::{Library, View};
 use super::mix_edit::{mix_now, mix_now_ways};
-use super::player::{toggle_pin, Player};
+use super::player::Player;
 use super::waveform::{Along, Coming, Incoming, MixWave};
-use super::{icons, Cover};
+use super::Cover;
 use crate::api::{MixState, MixWay};
 use crate::catalogue::RemoteTrack;
 use crate::session::{Gap, GroupKind, Session};
@@ -135,11 +133,6 @@ pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
         },
         _ => Ready::Plain,
     }
-}
-
-/// Why a track is cut into the next, in words.
-pub fn cut_words(why: CutWhy) -> &'static str {
-    why.words()
 }
 
 /// The transition out of the track playing, as the Now deck draws it.
@@ -479,7 +472,7 @@ pub(super) fn NowDeck(track: RemoteTrack, #[props(default = true)] mix_now: bool
     let id = track.id;
     let brief = use_resource(move || async move { backend().mix_briefs(vec![id]).await.ok().and_then(|briefs| briefs.into_iter().find(|brief| brief.track_id == id)) });
     let shape = brief.read().clone().flatten().map(|brief| [brief.bpm.map(|bpm| format!("{} BPM", bpm.round())), brief.camelot].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")).filter(|shape| !shape.is_empty());
-    let way = super::live::gap_level(session.gap(session.index)).0;
+    let way = super::live::gap_level(session.gap(session.index)).0.filter(|_| !super::live::needs_mixing(&session));
     let how = match session.streamed(session.index) {
         Some(_) if session.mixed(session.index).is_some() => {
             let group = session.mixed(session.index).map(|mixed| mixed.group);
@@ -599,7 +592,6 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
     let busy = *generator.busy.read() || pressing();
     let why_not = mix_now_why(&verdict, busy);
     let title = why_not.clone().unwrap_or_else(|| "bring the next track in at the soonest way out that can still be rendered in time".into());
-    let near = session.group_of(from).map_or(0, |group| group.id);
     let why = why_not.filter(|_| said);
     rsx! {
         button {
@@ -610,7 +602,7 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
                 pressing.set(true);
                 spawn(async move {
                     if let Err(message) = mix_now(player).await {
-                        tell(Some(generator), near, message);
+                        super::place::say(player, message);
                     }
                     pressing.set(false);
                 });
@@ -630,24 +622,6 @@ fn mix_now_why(verdict: &Result<(), String>, busy: bool) -> Option<String> {
         Err(why) => Some(why.clone()),
         Ok(()) if busy => Some("an edit is under way".into()),
         Ok(()) => None,
-    }
-}
-
-/// A track's pin, filled when it is pinned: pins it where it is, or unpins
-/// it. A click on it is not a click on what it is on.
-#[component]
-pub fn PinButton(track: RemoteTrack, pinned: bool) -> Element {
-    let player = use_context::<Player>();
-    rsx! {
-        button {
-            class: if pinned { "icon-btn pin-btn pinned" } else { "icon-btn pin-btn" },
-            title: if pinned { "pinned: an edit never drops or replaces it, and a replan before it arrives at it; click to unpin" } else { "pin it where it is: an edit never drops or replaces it, and a replan before it arrives at it" },
-            onclick: move |event: Event<MouseData>| {
-                event.stop_propagation();
-                toggle_pin(player, &track);
-            },
-            {icons::pin()}
-        }
     }
 }
 
@@ -970,7 +944,7 @@ mod tests {
             (CutWhy::Picked, "cut here by you"),
             (CutWhy::PickDoesNotFit, "your pick does not fit here"),
         ] {
-            assert_eq!(cut_words(why), words);
+            assert_eq!(why.words(), words);
         }
     }
 }

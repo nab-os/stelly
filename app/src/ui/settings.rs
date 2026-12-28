@@ -39,6 +39,7 @@ pub fn SettingsScreen() -> Element {
             super::gone::Notices {}
             TourRow {}
             div { id: "set-pipeline", class: "settings-anchor",
+                super::nav::ServerWork {}
                 PipelineControls {}
                 MixQueuePanel {}
                 PipelineLog {}

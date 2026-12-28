@@ -224,11 +224,6 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
         (None, Some(listen)) => where_words(listen, &doc, &titles, &unplayables_in(&doc, summary_at(prepping.summary.read().as_ref(), &doc).as_ref())),
         (None, None) => "plays the set's own mix, from the top".to_string(),
     };
-    let note_title = match (at, building) {
-        (_, true) => BUILDING,
-        (None, false) => "play the set, or a track from its card, first: a note goes at the playhead",
-        (Some(_), false) => "note what's at the playhead (N)",
-    };
 
     let add = {
         let doc_id = doc.id;
@@ -263,11 +258,10 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
                 if sounding { {icons::pause()} } else { {icons::play()} }
             }
             div { class: "segmented listen-mode",
-                for (each, name, title) in [(Mode::Night, "whole night", "play the set as the night plays"), (Mode::Transitions, "transitions", "play each transition, a little either side")] {
+                for (each, name) in [(Mode::Night, "whole night"), (Mode::Transitions, "transitions")] {
                     button {
                         class: if mode == each { "active" } else { "" },
                         disabled: off.is_some(),
-                        title,
                         onclick: {
                             let doc = doc.clone();
                             move |_| set_mode(listening, &doc, each)
@@ -279,7 +273,6 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
             button {
                 class: "chip listen-note-btn",
                 disabled: off.is_some() || at.is_none() || building || noting.is_some(),
-                title: note_title,
                 onclick: {
                     let doc = doc.clone();
                     move |_| listen_player::note(listening, &doc)
@@ -297,7 +290,6 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
             if let Some(second) = ahead {
                 button {
                     class: "chip listen-skip",
-                    title: "don't wait for this render: play on from after it",
                     onclick: move |_| seek(listening, second),
                     "skip ahead"
                 }
@@ -328,7 +320,6 @@ pub(super) fn ListenBar(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element
                     button {
                         class: "chip primary",
                         disabled: building || off.is_some(),
-                        title: "add the note at {at_words(&doc, minute)}",
                         onclick: {
                             let mut add = add;
                             move |_| add()
@@ -377,7 +368,6 @@ pub(super) fn ListenScrub(width: f32, per_second: f32) -> Element {
         div {
             class: "listen-scrub",
             style: "left: 0px; top: {SEEK_Y}px; height: {HEIGHT - SEEK_Y}px; width: {width}px",
-            title: "click to play from here",
             onclick: move |event: Event<MouseData>| seek(listening, scrub_second(event.element_coordinates().x, per_second)),
         }
     }

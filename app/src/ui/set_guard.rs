@@ -9,7 +9,6 @@
 use super::dj::local_seconds;
 use super::player::{replace_queue, request, Player};
 use crate::catalogue::RemoteTrack;
-use crate::api::Recipe;
 use crate::session::{GroupKind, Op, Playing};
 use dioxus::prelude::*;
 
@@ -25,6 +24,16 @@ pub struct Held {
 /// The gesture waiting for its answer, one at a time: the last one.
 pub static HELD: GlobalSignal<Option<Held>> = Signal::global(|| None);
 
+/// Whether a request is being placed for it, which is waited for.
+static ASKING: GlobalSignal<bool> = Signal::global(|| false);
+
+/// Keep the set, and let go of what is held.
+pub fn keep() {
+    if !*ASKING.peek() {
+        *HELD.write() = None;
+    }
+}
+
 /// How long where a request went stays said.
 const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 
@@ -34,19 +43,20 @@ pub fn would_end<'a>(set: Option<&'a Playing>, op: &Op) -> Option<&'a str> {
     matches!(op, Op::Load { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
 }
 
-/// The station `op` would start, by its name.
-fn station(op: &Op) -> Option<&str> {
+/// What `op` would put on that nobody chose a track of, by its name: a radio,
+/// a mix.
+fn made(op: &Op) -> Option<&str> {
     match op {
-        Op::Load { group: Some(GroupKind::Generated { recipe: Recipe::Station { name, .. } }), .. } => Some(name),
+        Op::Load { group: Some(GroupKind::Generated { .. } | GroupKind::Mix(_)), what: Some(what), .. } => Some(&what.name),
         _ => None,
     }
 }
 
-/// The track pressed, for a request: the one `op` would start. None for a
-/// station, whose first track nobody chose.
+/// The track pressed, for a request: the one `op` would start. None for what
+/// is made, whose first track nobody chose.
 fn pressed(op: &Op) -> Option<&RemoteTrack> {
     match op {
-        _ if station(op).is_some() => None,
+        _ if made(op).is_some() => None,
         Op::Load { tracks, index, .. } => tracks.get(*index),
         _ => None,
     }
@@ -56,7 +66,6 @@ fn pressed(op: &Op) -> Option<&RemoteTrack> {
 #[component]
 pub fn SetGuard() -> Element {
     let player = use_context::<Player>();
-    let mut asking = use_signal(|| false);
     let mut said = use_signal(|| None::<Result<String, String>>);
 
     if let Some(outcome) = said() {
@@ -69,11 +78,7 @@ pub fn SetGuard() -> Element {
     let Some(held) = HELD() else {
         return rsx! {};
     };
-    let keep = move || {
-        if !asking() {
-            *HELD.write() = None;
-        }
-    };
+    let asking = ASKING();
     let track = pressed(&held.op).cloned();
     let clearing = matches!(held.op, Op::Clear);
 
@@ -91,11 +96,11 @@ pub fn SetGuard() -> Element {
                 class: "guard-card",
                 role: "alertdialog",
                 "aria-modal": "true",
-                "aria-label": "A set is playing",
+                "aria-label": "A set is on",
                 onclick: move |event| event.stop_propagation(),
-                h2 { "“{held.set}” is playing" }
+                h2 { if *player.playing.read() { "“{held.set}” is playing" } else { "“{held.set}” is paused" } }
                 p {
-                    match track.as_ref().map(|track| track.title.as_str()).or(station(&held.op)) {
+                    match track.as_ref().map(|track| track.title.as_str()).or(made(&held.op)) {
                         Some(name) => format!("Playing “{name}” now would end the set."),
                         None if clearing => "Emptying the queue would end the set and stop the music.".to_string(),
                         None => "This would end the set.".to_string(),
@@ -106,7 +111,7 @@ pub fn SetGuard() -> Element {
                     // all leave the set playing.
                     button {
                         class: "primary",
-                        disabled: asking(),
+                        disabled: asking,
                         onmounted: move |button| async move {
                             let _ = button.set_focus(true).await;
                         },
@@ -115,27 +120,26 @@ pub fn SetGuard() -> Element {
                     }
                     if let Some(track) = track {
                         button {
-                            title: "put it in the set, where it mixes best",
-                            disabled: asking(),
+                            disabled: asking,
                             onclick: move |_| {
                                 let track = track.clone();
-                                asking.set(true);
+                                *ASKING.write() = true;
                                 spawn(async move {
                                     let now = local_seconds().await;
                                     let outcome = request(player, track, now).await;
-                                    asking.set(false);
+                                    *ASKING.write() = false;
                                     *HELD.write() = None;
                                     said.set(Some(outcome));
                                     tokio::time::sleep(SAID_FOR).await;
                                     said.set(None);
                                 });
                             },
-                            if asking() { "Finding its place…" } else { "Add as a request" }
+                            if asking { "Finding its place…" } else { "Add as a request" }
                         }
                     }
                     button {
                         class: "danger",
-                        disabled: asking(),
+                        disabled: asking,
                         onclick: move |_| {
                             let held = HELD.write().take();
                             for op in held.into_iter().flat_map(|held| std::iter::once(held.op).chain(held.then)) {
@@ -153,18 +157,20 @@ pub fn SetGuard() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Recipe;
+    use crate::session::What;
 
     fn load() -> Op {
-        Op::Load { tracks: Vec::new(), index: 0, group: None }
+        Op::Load { tracks: Vec::new(), index: 0, group: None, what: None, on: false }
     }
 
     #[test]
-    fn a_station_is_named_and_is_no_request() {
+    fn what_is_made_is_named_and_is_no_request() {
         let recipe = Recipe::Station { name: "Trance".into(), styles: Vec::new(), phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 };
-        let of = |group| Op::Load { tracks: vec![RemoteTrack::default()], index: 0, group };
+        let of = |group: Option<GroupKind>| Op::Load { tracks: vec![RemoteTrack::default()], index: 0, what: group.as_ref().and_then(|kind| What::made(kind, |_| None)), group, on: false };
         let op = of(Some(GroupKind::Generated { recipe }));
-        assert_eq!((station(&op), pressed(&op)), (Some("Trance"), None));
-        assert!(station(&of(None)).is_none() && pressed(&of(None)).is_some());
+        assert_eq!((made(&op), pressed(&op)), (Some("Trance radio"), None));
+        assert!(made(&of(None)).is_none() && pressed(&of(None)).is_some());
     }
 
     #[test]

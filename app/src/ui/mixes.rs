@@ -182,7 +182,6 @@ pub fn SaveMixAction(group: u64) -> Element {
         match naming() {
             None => rsx! {
                 button {
-                    title: "keep it as a set with no time slot, under your sets, to play again, prepare or export",
                     onclick: move |_| naming.set(Some(default_name(&from))),
                     "Save as a set"
                 }
@@ -215,7 +214,7 @@ pub fn SaveMixAction(group: u64) -> Element {
                         onclick: move |_| save(naming.peek().clone().unwrap_or_default()),
                         "Save"
                     }
-                    button { title: "never mind", onclick: move |_| naming.set(None), "Cancel" }
+                    button { onclick: move |_| naming.set(None), "Cancel" }
                 }
             },
         }
@@ -339,9 +338,6 @@ fn SavedMixPage(opened: Opened) -> Element {
     let provider = use_context::<Provider>();
     let mut name = use_signal(|| opened.mix.name.clone());
     let mut asking = use_signal(|| None::<Asking>);
-    // Whether a mix planned again from here is the generator's last word, so
-    // that its failure is said here too.
-    let mut replanning = use_signal(|| false);
 
     let Opened { mix, plan, rows, keys } = opened;
     let id = mix.id;
@@ -351,7 +347,6 @@ fn SavedMixPage(opened: Opened) -> Element {
     let stale = mixes.stale.read().contains(&id);
     let note = mixes.notes.read().get(&id).cloned();
     let busy = *generator.busy.read();
-    let replan_failed = replanning() && *generator.failed.read();
     let first_title = rows.get(&first).map_or_else(|| super::side::title_for(first), |row| row.title.clone());
 
     let play = {
@@ -361,7 +356,6 @@ fn SavedMixPage(opened: Opened) -> Element {
             let mut stale = mixes.stale;
             stale.write().remove(&id);
             mixes.note(id, None);
-            replanning.set(false);
             generator.replay(name.peek().clone(), plan.clone(), like.clone(), move |err| match err {
                 None => {}
                 Some(err) if is_stale_plan(&err) => {
@@ -373,10 +367,7 @@ fn SavedMixPage(opened: Opened) -> Element {
     };
     let replan = {
         let like = like.clone();
-        move |_| {
-            replanning.set(true);
-            generator.mix_of(first, like.clone(), count);
-        }
+        move |_| generator.mix_of(first, like.clone(), count)
     };
     let export = {
         let tracks = plan.tracks.clone();
@@ -451,7 +442,6 @@ fn SavedMixPage(opened: Opened) -> Element {
                 None => rsx! {
                     div { class: "actions",
                         button {
-                            title: "queue it as a mix, rendered by the server as one stream",
                             disabled: busy,
                             onclick: play,
                             "Play"
@@ -459,7 +449,6 @@ fn SavedMixPage(opened: Opened) -> Element {
                         if provider.exports() {
                             button {
                                 class: "chip",
-                                title: "its tracks as a playlist of your own there, without the transitions",
                                 onclick: export,
                                 "export to {provider.title()}"
                             }
@@ -517,16 +506,10 @@ fn SavedMixPage(opened: Opened) -> Element {
                     }
                     button {
                         class: "chip",
-                        title: "a mix of {count} tracks planned now from {first_title}, landing in the queue to save again",
                         disabled: busy,
                         onclick: replan,
                         "plan it again from {first_title}"
                     }
-                }
-            }
-            if replan_failed {
-                if let Some(message) = generator.status.read().clone() {
-                    p { class: "error", "{message}" }
                 }
             }
             if let Some((message, failed)) = note {
@@ -582,7 +565,6 @@ fn SavedMixRow(index: usize, track_id: i64, track: Option<TrackMeta>, way: Optio
     rsx! {
         li {
             class: if known { "row mix-next-row" } else { "row mix-next-row unknown" },
-            title: if known { "open its page" } else { "not in your space" },
             onclick: move |_| {
                 if known {
                     super::open_track(library, selection, track_id);
@@ -612,7 +594,6 @@ fn SavedMixRow(index: usize, track_id: i64, track: Option<TrackMeta>, way: Optio
             if let Some(Transition { score, .. }) = way {
                 span {
                     class: "mix-next-score {level_class(level_of_score(score))}",
-                    title: "how well it mixes in from the one before",
                     "{level_words(level_of_score(score))}"
                 }
             }

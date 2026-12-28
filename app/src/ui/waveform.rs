@@ -228,7 +228,6 @@ pub fn MixWave(
     rsx! {
         div {
             class: if seekable { "mix-wave playing" } else { "mix-wave" },
-            title: if seekable { "Click to play from here" } else { "" },
             onmounted: move |cx| mounted.set(Some(cx.data())),
             onclick: seek,
             svg {

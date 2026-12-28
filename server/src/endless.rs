@@ -420,7 +420,7 @@ mod tests {
     /// A queue of `n` tracks, the last two a radio, playing the first.
     fn queued(n: i64) -> Arc<Playback> {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: (1..=n - 2).map(track).collect(), index: 0, group: None });
+        send(&playback, Op::Load { tracks: (1..=n - 2).map(track).collect(), index: 0, group: None, what: None, on: false });
         send(&playback, Op::Append {
             tracks: vec![track(n - 1), track(n)],
             group: Some(GroupKind::Generated { recipe: Recipe::Radio { seed: 1 } }),
@@ -491,7 +491,7 @@ mod tests {
     #[tokio::test]
     async fn neighbours_go_on_as_the_last_tracks_neighbours_past_an_album() {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: vec![track(1), track(2)], index: 0, group: None });
+        send(&playback, Op::Load { tracks: vec![track(1), track(2)], index: 0, group: None, what: None, on: false });
         send(&playback, Op::Append {
             tracks: vec![track(3), track(4)],
             group: Some(GroupKind::Generated { recipe: Recipe::Neighbours { seed: 1 } }),
@@ -512,7 +512,7 @@ mod tests {
     #[tokio::test]
     async fn a_mix_ending_the_queue_is_joined_onto_as_the_same_segment() {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: vec![track(1)], index: 0, group: None });
+        send(&playback, Op::Load { tracks: vec![track(1)], index: 0, group: None, what: None, on: false });
         send(&playback, Op::Append { tracks: [11, 12, 13, 14].map(track).to_vec(), group: Some(GroupKind::Mix(mix_of(&[11, 12, 13, 14]))) });
         // Playing the mix's second track: four left, within a mix's five.
         send(&playback, Op::Jump { index: 2 });
@@ -543,7 +543,7 @@ mod tests {
     #[tokio::test]
     async fn an_album_after_a_mix_is_followed_by_a_new_mix() {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: vec![track(1)], index: 0, group: None });
+        send(&playback, Op::Load { tracks: vec![track(1)], index: 0, group: None, what: None, on: false });
         send(&playback, Op::Append { tracks: [11, 12].map(track).to_vec(), group: Some(GroupKind::Mix(mix_of(&[11, 12]))) });
         let album = GroupKind::Album { album_id: "a".into(), title: "a".into(), artist: "a".into(), image: None };
         send(&playback, Op::Append { tracks: vec![track(20), track(21)], group: Some(album) });
@@ -570,7 +570,7 @@ mod tests {
     #[tokio::test]
     async fn a_mix_that_cannot_be_planned_on_goes_on_as_radio() {
         let playback = Playback::new();
-        send(&playback, Op::Load { tracks: vec![track(1)], index: 0, group: None });
+        send(&playback, Op::Load { tracks: vec![track(1)], index: 0, group: None, what: None, on: false });
         send(&playback, Op::Append { tracks: [11, 12].map(track).to_vec(), group: Some(GroupKind::Mix(mix_of(&[11, 12]))) });
         let fake = Arc::new(Fake::default());
         let keeper = kept(&playback, &fake).await;

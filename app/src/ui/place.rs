@@ -10,13 +10,14 @@ use super::dj::local_seconds;
 use super::family::Family;
 use super::generate::Generator;
 use super::mix_edit::put_next;
-use super::player::{enqueue, go, request, send_output, Player};
+use super::player::{go, request, send_output, Player};
 use crate::api::{Room, RoomEdit, RoomNow, Scope};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
 use crate::session::{InRoom, May};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 /// How often the open menu asks what plays in the rooms.
@@ -40,6 +41,48 @@ pub fn say(_: Player, words: impl Into<String>) {
             *SAID.write() = None;
         }
     });
+}
+
+/// How many things slow to come were asked for, to know the last.
+static WISHES: AtomicU64 = AtomicU64::new(0);
+
+/// The queue as it was when something slow to come was asked for, to take its
+/// place: here, it is played only if nothing was put on or changed since, here
+/// or in the room gone to, and nothing else was asked for.
+#[derive(Clone, Copy, Debug)]
+pub struct Since {
+    wish: u64,
+    room: Option<i64>,
+    queue: u64,
+}
+
+impl Since {
+    pub fn now(player: Player) -> Self {
+        let (room, queue) = Self::place(player);
+        Since { wish: WISHES.fetch_add(1, Relaxed) + 1, room, queue }
+    }
+
+    fn place(player: Player) -> (Option<i64>, u64) {
+        (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0)
+    }
+
+    /// Whether it is the last thing asked for.
+    pub fn wanted(self) -> bool {
+        self.wish == WISHES.load(Relaxed)
+    }
+
+    /// Whether it may be played. Says so when the queue is another, but not
+    /// when something else was asked for, which will be seen to come.
+    pub fn holds(self, player: Player) -> bool {
+        if !self.wanted() {
+            return false;
+        }
+        let holds = (self.room, self.queue) == Self::place(player);
+        if !holds {
+            say(player, "The queue changed meanwhile, so it was left as it is");
+        }
+        holds
+    }
 }
 
 /// Take `words` down, if they are what is said.
@@ -73,58 +116,36 @@ pub fn ask(player: Player, track: RemoteTrack) {
     });
 }
 
-/// *Play next* of one track, saying so when it was in the queue already,
-/// moved up or left where it is: nothing on the page shows it.
+/// *Play next* of one track, saying where it comes: nothing on the page shows
+/// it.
 pub fn play_next(player: Player, generator: Generator, track: RemoteTrack) {
+    if *player.may.peek() == May::Request {
+        return ask(player, track);
+    }
     let session = player.peek_session();
-    let row = session.row_of(&track).filter(|_| *player.may.peek() == May::All);
-    let Some(row) = row else { return put_next(player, generator, track) };
     // The queue may hold it under another release's id, which is the one its
     // row and the mixes know it by.
-    let track = session.queue[row].clone();
+    let row = session.row_of(&track);
+    let track = row.map_or(track, |row| session.queue[row].clone());
     let title = track.title.clone();
     if let Some(why) = session.stays(&track, true) {
         return say(player, format!("“{title}” {why}"));
     }
     // A mix playing takes it in by its own edit, and says how that went.
     if session.mixed(session.index).is_some() {
-        if row > session.index {
-            put_next(player, generator, track);
-        } else {
+        if row.is_some_and(|row| row < session.index) {
             say(player, format!("“{title}” has played already, and the mix playing can't take it in again"));
+        } else {
+            put_next(player, generator, track);
         }
         return;
     }
     put_next(player, generator, track);
-    say(player, format!("“{title}” plays next"));
-}
-
-/// *Add to queue*, saying what of `tracks` was in it already.
-pub fn add_to_queue(player: Player, tracks: Vec<RemoteTrack>) {
-    if *player.may.peek() == May::Request {
-        return enqueue(player, tracks);
-    }
-    let session = player.peek_session();
-    let said = match &tracks[..] {
-        [track] => match session.stays(track, false) {
-            Some(why) => Some(format!("“{}” {why}", track.title)),
-            // It has played, or it would stay.
-            None if session.row_of(track).is_some() => Some(format!("“{}” plays again at the end", track.title)),
-            None => None,
-        },
-        _ => {
-            let stay = session.staying(&tracks);
-            match tracks.len() - stay {
-                _ if stay == 0 => None,
-                0 => Some("all of these are in the queue already".into()),
-                added => Some(format!("{added} added, {stay} in the queue already")),
-            }
-        }
-    };
-    enqueue(player, tracks);
-    if let Some(said) = said {
-        say(player, said);
-    }
+    say(player, match session.by_hand().len() {
+        _ if session.queue.is_empty() => format!("“{title}” plays"),
+        0 => format!("“{title}” plays next"),
+        before => format!("“{title}” plays next, after the {before} you put before"),
+    });
 }
 
 /// What the menu says of a room.

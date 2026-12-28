@@ -373,7 +373,7 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                 }
             }
             if fits {
-                span { class: "mix-next-score {level_class(level)}", title: "how it goes here, as the weaker of its way in and its way out", "{level_words(level)}" }
+                span { class: "mix-next-score {level_class(level)}", "{level_words(level)}" }
             }
             div { class: "row-actions",
                 if let (Some(from), Some(way)) = (from, into.clone().filter(|_| fits)) {
@@ -382,7 +382,6 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                 if let (Some(chosen), true) = (handed, choosable) {
                     button {
                         class: "mix-pick-choose",
-                        title: if fits { "put it in the set here" } else { "put it in the set here, cut rather than mixed" },
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
                             let (into, out) = if fits { (into.clone(), out.clone()) } else { (None, None) };
@@ -394,7 +393,6 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                 if let (Some((group, spot)), false, Some(bridge)) = (queue, plain, bridge.filter(|_| fits)) {
                     button {
                         class: "mix-pick-choose",
-                        title: "put it in the mix here",
                         disabled: busy,
                         onclick: {
                             let opened = opened.clone();
@@ -407,14 +405,13 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                         "choose"
                     }
                 }
-                if let (Some((group, spot)), true, Some(chosen)) = (queue, plain && choosable, chosen) {
+                if let (Some((_, spot)), true, Some(chosen)) = (queue, plain && choosable, chosen) {
                     button {
                         class: "mix-pick-choose",
-                        title: if fits { "put it in the queue here" } else { "put it in the queue here, cut rather than mixed" },
                         onclick: move |event: Event<MouseData>| {
                             event.stop_propagation();
                             close_pickers();
-                            place(player, generator, group, spot, &opened, chosen.clone());
+                            place(player, spot, &opened, chosen.clone());
                         },
                         "choose"
                     }

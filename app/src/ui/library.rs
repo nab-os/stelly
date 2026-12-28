@@ -5,15 +5,15 @@
 
 use super::icons;
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
-use super::place::add_to_queue;
-use super::player::{play_list, play_next, Player};
+use crate::session::{GroupKind, Kind, What};
+use super::player::{play_album, play_list, play_track, Player};
 use super::prefs::{self, Prefs};
 use super::screens::{AlbumScreen, ArtistScreen, TrackScreen};
 use super::search_history::SearchHistory;
 use super::window::{split_window, use_rows, MoreRows, Visit};
 use super::settings::SettingsScreen;
 use super::{
-    artist_link, open_remote_track, open_track, Blocklist, Cover, LocalIds, MapView,
+    artist_link, Blocklist, Cover, LocalIds, MapView,
     Search, Selection, SpaceMatches, SpaceReach, SpaceRow, row_keys, space_mark, LIST_CAP,
     SEARCH_LIMIT,
 };
@@ -919,10 +919,10 @@ impl Library {
 
     /// Hand `then` every track of the view, in its order. A list that stops
     /// at the cap is asked for whole first, which the player's line says
-    /// meanwhile; it goes as it is shown when that fails. With `replaces`,
-    /// `then` puts it in place of the queue, and is let go of when another
-    /// queue came while the list did.
-    fn with_every_track(self, player: Player, blocklist: Blocklist, replaces: bool, then: impl FnOnce(Vec<RemoteTrack>) + 'static) {
+    /// meanwhile; it goes as it is shown when that fails or is long to come.
+    /// `then` puts it in place of the queue, and is let go of when something
+    /// else was put on or asked for while the list came.
+    fn with_every_track(self, player: Player, blocklist: Blocklist, then: impl FnOnce(Vec<RemoteTrack>) + 'static) {
         let shelf = self.shelf.peek().clone();
         let seen = move |tracks: &[RemoteTrack]| tracks.iter().filter(|track| !blocklist.hides(track)).cloned().collect::<Vec<_>>();
         if shelf.every_track().len() < LIST_CAP {
@@ -932,26 +932,53 @@ impl Library {
         if !matches!(view, View::Favourites { .. } | View::Playlist { .. }) {
             return then(seen(shelf.every_track()));
         }
-        let queue = move || (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0);
-        let asked_from = queue();
+        let since = super::place::Since::now(player);
         let mut status = player.status;
         status.set(Some(LOADING_WHOLE.into()));
         spawn_forever(async move {
-            let whole = match view {
-                View::Playlist { id, .. } => backend().playlist_tracks(id, WHOLE_CAP).await,
-                _ => backend().favourite_tracks(WHOLE_CAP).await,
+            let whole = async {
+                match view {
+                    View::Playlist { id, .. } => backend().playlist_tracks(id, WHOLE_CAP).await,
+                    _ => backend().favourite_tracks(WHOLE_CAP).await,
+                }
             };
+            let whole = tokio::time::timeout(WHOLE_WITHIN, whole).await;
             if status.peek().as_deref() == Some(LOADING_WHOLE) {
                 status.set(None);
             }
-            if replaces && queue() != asked_from {
-                return super::place::say(player, "The queue changed meanwhile, so it was left as it is");
+            if !since.holds(player) {
+                return;
             }
             match whole {
-                Ok(tracks) => then(seen(&Shelf { tracks, ..Default::default() }.sorted(sort).tracks)),
-                Err(_) => then(seen(shelf.every_track())),
+                Ok(Ok(tracks)) => then(seen(&Shelf { tracks, ..Default::default() }.sorted(sort).tracks)),
+                _ => then(seen(shelf.every_track())),
             }
         });
+    }
+
+    /// Play the view from the track listed at `index`, as a tap on it does:
+    /// every track of it, those a tile stands in for too.
+    pub(crate) fn play_from(&self, player: Player, blocklist: &Blocklist, index: usize) {
+        let tracks = self.shelf.peek().visible_tracks(blocklist);
+        if let View::Album(album) = &*self.view.peek() {
+            return play_album(player, tracks, index, GroupKind::album(album));
+        }
+        let Some(tapped) = tracks.get(index).map(|track| track.id) else { return };
+        let what = self.what();
+        self.with_every_track(player, *blocklist, move |tracks| {
+            let index = tracks.iter().position(|track| track.id == tapped).unwrap_or(0);
+            play_list(player, tracks, index, what);
+        });
+    }
+
+    /// What the tracks listed are, for the player to say what they are from.
+    fn what(&self) -> What {
+        match &*self.view.peek() {
+            View::Favourites { .. } => What::new(Kind::Likes, "Liked tracks"),
+            View::Playlist { id, name } => What::new(Kind::Playlist { id: *id }, name.clone()),
+            View::Search { query, .. } => What::new(Kind::List, format!("\u{201c}{}\u{201d} in search", query.trim())),
+            view => What::new(Kind::List, view.label()),
+        }
     }
 
     /// Whether a search is looking at the space rather than Qobuz.
@@ -1459,6 +1486,9 @@ fn page_name(view: &View) -> Option<String> {
 /// them has to go in too.
 const WHOLE_CAP: usize = 3_500;
 
+/// How long a tap waits for them.
+const WHOLE_WITHIN: std::time::Duration = std::time::Duration::from_secs(3);
+
 /// The player's word while such a list is asked for.
 const LOADING_WHOLE: &str = "loading all the tracks…";
 
@@ -1683,7 +1713,7 @@ pub fn MainScreen() -> Element {
                 // The places are the sidebar's and, on a phone, the tab
                 // bar's; a phone keeps these three here, and what is going.
                 super::gone::GoneMark { phone: true }
-                super::nav::ActivityButton {}
+                super::nav::FailuresButton {}
                 // Discover's, "just out"; a server without it has them here.
                 if !super::discover::offered() {
                     button {
@@ -1835,7 +1865,6 @@ fn SearchBar() -> Element {
             if steer && !query().trim().is_empty() {
                 button {
                     class: "mood-search",
-                    title: "play what sounds like these words, from your space",
                     disabled: busy,
                     onclick: move |_| generator.feel(query.peek().trim()),
                     {super::icons::mood()}
@@ -1846,7 +1875,6 @@ fn SearchBar() -> Element {
             // its width on a phone, and the closed one says it in words.
             select {
                 class: "source-select",
-                title: "where to search",
                 onchange: move |event| {
                     let value = event.value();
                     match value.as_str() {
@@ -1887,8 +1915,6 @@ fn BrowseScreen() -> Element {
 
     let blocklist = use_context::<Blocklist>();
     let view = library.view.read().clone();
-    let home = matches!(view, View::Favourites { .. });
-    let generator = use_context::<super::Generator>();
     let searching = matches!(view, View::Search { .. });
     // Home or a search with no chip lit: tracks, albums and artists in one
     // list, sorted together, rather than a section for each.
@@ -1960,7 +1986,6 @@ fn BrowseScreen() -> Element {
                 if searching {
                     button {
                         class: if liked_only { "chip active" } else { "chip" },
-                        title: "only show what you've already liked",
                         onclick: move |_| {
                             let mut liked_only = library.liked_only;
                             let now = liked_only();
@@ -1988,44 +2013,16 @@ fn BrowseScreen() -> Element {
             ViewToggle {}
         }
 
-        if any_tracks || home {
+        if any_tracks {
             div { class: "actions",
-                if any_tracks {
-                    button {
-                        class: "primary",
-                        onclick: move |_| library.with_every_track(player, blocklist, true, move |tracks| play_list(player, tracks, 0)),
-                        "Play all"
-                    }
-                    button {
-                        class: "",
-                        onclick: move |_| library.with_every_track(player, blocklist, false, move |tracks| play_next(player, tracks)),
-                        "Play next"
-                    }
-                    button {
-                        class: "",
-                        onclick: move |_| library.with_every_track(player, blocklist, false, move |tracks| add_to_queue(player, tracks)),
-                        "Add to queue"
-                    }
-                }
-                // Home is what you know: the way out of it starts here, and
-                // so does staying inside it.
-                if home {
-                    button {
-                        class: "",
-                        title: "a walk from what you like and play to somewhere next to it you haven't been",
-                        disabled: *generator.busy.read(),
-                        onclick: move |_| generator.explore(),
-                        {icons::excursion()}
-                        "Somewhere new"
-                    }
-                    button {
-                        class: "",
-                        title: "a radio that keeps to the tracks you like and those of the albums you like, from one of your newest likes",
-                        disabled: *generator.busy.read(),
-                        onclick: move |_| generator.favourites_radio(),
-                        {icons::heart(true)}
-                        "Favourites radio"
-                    }
+                button {
+                    class: "primary",
+                    onclick: move |_| {
+                        // Now: another page may show once the list is in.
+                        let what = library.what();
+                        library.with_every_track(player, blocklist, move |tracks| play_list(player, tracks, 0, what));
+                    },
+                    "Play all"
                 }
             }
         }
@@ -2164,7 +2161,6 @@ fn SortMenu() -> Element {
     rsx! {
         button {
             class: if sort == Sort::default() { "chip" } else { "chip active" },
-            title: "sort",
             onclick: move |event: Event<MouseData>| {
                 let point = event.client_coordinates();
                 open.set(Some((point.x, point.y)));
@@ -2331,10 +2327,7 @@ fn MixedRows() -> Element {
                     // The highlight follows the track from here, see
                     // `use_playing_highlight`.
                     "data-track": "{track.id}",
-                    onclick: {
-                        let track = track.clone();
-                        move |_| open_remote_track(library, selection, &local, track.clone())
-                    },
+                    onclick: move |_| library.play_from(player, &blocklist, index),
                     "data-menu": MenuTarget::ShelfTrack(index).tag(),
                     oncontextmenu: move |event: Event<MouseData>| {
                         event.prevent_default();
@@ -2346,22 +2339,8 @@ fn MixedRows() -> Element {
                     }
                     if grid {
                         {space_mark(local.0.read().contains(&track.id))}
-                        // Play it now, from here in what is shown, without
-                        // opening it: the menu's *Play now*, one click away.
-                        button {
-                            class: "tile-play",
-                            title: "play now",
-                            onclick: move |event: Event<MouseData>| {
-                                event.stop_propagation();
-                                let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                super::player::play_list(player, queue, index);
-                            },
-                            {super::icons::play()}
-                        }
                         if local.0.read().contains(&track.id) {
-                            div { class: "tile-add",
-                                super::working::AddToWorking { track: track.id, title: track.title.clone() }
-                            }
+                            super::working::RowAdd { track: track.id, title: track.title.clone(), tile: true }
                         }
                         span { class: "title", "{track.title}" }
                         {artist_link(library, track.artist_id, track.artist.clone(), "artist")}
@@ -2372,16 +2351,7 @@ fn MixedRows() -> Element {
                             span { class: "in-space-dot", title: "analysed, on the map", "•" }
                         }
                         span { class: "muted", "{track.duration_label()}" }
-                        super::working::RowActions {
-                            track: track.id,
-                            title: track.title.clone(),
-                            in_space: local.0.read().contains(&track.id),
-                            playable: track.streamable,
-                            play: move |_| {
-                                let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                super::player::play_list(player, queue, index);
-                            },
-                        }
+                        super::working::RowAdd { track: track.id, title: track.title.clone(), in_space: local.0.read().contains(&track.id) }
                     }
                     {menu_button(menu, MenuTarget::ShelfTrack(index))}
                 }
@@ -2451,7 +2421,11 @@ fn MixedRows() -> Element {
                     "data-space": "{row.track_id}",
                     onclick: {
                         let id = row.track_id;
-                        move |_| open_track(library, selection, id)
+                        move |_| {
+                            if let Some(track) = super::space_track(id) {
+                                play_track(player, track);
+                            }
+                        }
                     },
                     "data-menu": MenuTarget::SpaceTrack(row.track_id).tag(),
                     oncontextmenu: {
@@ -2466,27 +2440,13 @@ fn MixedRows() -> Element {
                         class: if grid { String::new() } else { "thumb".to_string() },
                     }
                     if grid {
-                        div { class: "tile-add",
-                            super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
-                        }
+                        super::working::RowAdd { track: row.track_id, title: row.title.clone(), tile: true }
                         span { class: "title", "{row.title}" }
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                     } else {
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                         span { class: "title", "{row.title}" }
-                        super::working::RowActions {
-                            track: row.track_id,
-                            title: row.title.clone(),
-                            in_space: true,
-                            play: {
-                                let id = row.track_id;
-                                move |_| {
-                                    if let Some(track) = super::space_track(id) {
-                                        super::player::play_list(player, vec![track], 0);
-                                    }
-                                }
-                            },
-                        }
+                        super::working::RowAdd { track: row.track_id, title: row.title.clone() }
                     }
                     {menu_button(menu, MenuTarget::SpaceTrack(row.track_id))}
                 }
@@ -2658,7 +2618,11 @@ fn SpaceRows() -> Element {
                     "data-space": "{row.track_id}",
                     onclick: {
                         let id = row.track_id;
-                        move |_| open_track(library, selection, id)
+                        move |_| {
+                            if let Some(track) = super::space_track(id) {
+                                play_track(player, track);
+                            }
+                        }
                     },
                     "data-menu": MenuTarget::SpaceTrack(row.track_id).tag(),
                     oncontextmenu: {
@@ -2677,27 +2641,13 @@ fn SpaceRows() -> Element {
                     // Grid mode follows the tile convention it just joined
                     // rather than keeping the row order under a cover.
                     if grid {
-                        div { class: "tile-add",
-                            super::working::AddToWorking { track: row.track_id, title: row.title.clone() }
-                        }
+                        super::working::RowAdd { track: row.track_id, title: row.title.clone(), tile: true }
                         span { class: "title", "{row.title}" }
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                     } else {
                         {artist_link(library, row.artist_id, row.artist.clone(), "artist")}
                         span { class: "title", "{row.title}" }
-                        super::working::RowActions {
-                            track: row.track_id,
-                            title: row.title.clone(),
-                            in_space: true,
-                            play: {
-                                let id = row.track_id;
-                                move |_| {
-                                    if let Some(track) = super::space_track(id) {
-                                        super::player::play_list(player, vec![track], 0);
-                                    }
-                                }
-                            },
-                        }
+                        super::working::RowAdd { track: row.track_id, title: row.title.clone() }
                     }
                     {menu_button(menu, MenuTarget::SpaceTrack(row.track_id))}
                 }
@@ -2830,7 +2780,6 @@ fn TrackRows() -> Element {
     let player = use_context::<Player>();
     let local = use_context::<LocalIds>();
     let blocklist = use_context::<Blocklist>();
-    let selection = use_context::<Selection>().0;
     let mut menu = use_context::<ContextMenu>().0;
 
     let matches = use_context::<SpaceMatches>();
@@ -2895,13 +2844,7 @@ fn TrackRows() -> Element {
                         }
                     },
                     "data-track": "{track.id}",
-                    // Opens the track's page, as an album or artist tile opens
-                    // theirs. Playing is the page's button, the menu's, or
-                    // "play all" above.
-                    onclick: {
-                        let track = track.clone();
-                        move |_| open_remote_track(library, selection, &local, track.clone())
-                    },
+                    onclick: move |_| library.play_from(player, &blocklist, index),
                     "data-menu": MenuTarget::ShelfTrack(index).tag(),
                     oncontextmenu: move |event: Event<MouseData>| {
                         event.prevent_default();
@@ -2942,16 +2885,7 @@ fn TrackRows() -> Element {
                             span { class: "in-space-dot", title: "analysed, on the map", "•" }
                         }
                         span { class: "muted", "{track.duration_label()}" }
-                        super::working::RowActions {
-                            track: track.id,
-                            title: track.title.clone(),
-                            in_space: local.0.read().contains(&track.id),
-                            playable: track.streamable,
-                            play: move |_| {
-                                let queue = library.shelf.peek().visible_tracks(&blocklist);
-                                super::player::play_list(player, queue, index);
-                            },
-                        }
+                        super::working::RowAdd { track: track.id, title: track.title.clone(), in_space: local.0.read().contains(&track.id) }
                     }
                     {menu_button(menu, MenuTarget::ShelfTrack(index))}
                 }

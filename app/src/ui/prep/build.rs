@@ -128,21 +128,16 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                         button {
                             class: "chip primary build-button",
                             disabled: !can_build || drafting.is_some(),
-                            title: if can_build {
-                                "plan the night from your tracks and the space, following the curve; your own tracks stay"
-                            } else {
-                                "give the set a slot in Brief to build it"
-                            },
                             onclick: move |_| prepping.draft(),
                             match drafting {
                                 Some(done) if done <= 0.0 && starting.is_some() => "waiting for the server…".to_string(),
                                 Some(done) => format!("building {}%", (done * 100.0).round() as u32),
+                                None if !can_build => "give it a slot in Brief, then build".to_string(),
                                 None => build_label(&doc).to_string(),
                             }
                         }
                         if drafting.is_some() {
                             button {
-                                title: "stop building; the tracks stay as they were",
                                 onclick: move |_| prepping.stop_draft(),
                                 "Cancel"
                             }
@@ -163,7 +158,6 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             span { "{changed_words(&built.changed)}" }
                             button {
                                 disabled: drafting.is_some(),
-                                title: "put the set back as it was before this build",
                                 onclick: move |_| prepping.undo(),
                                 "Undo"
                             }

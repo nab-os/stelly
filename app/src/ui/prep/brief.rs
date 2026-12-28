@@ -356,14 +356,12 @@ fn StylePart(doc: SetDoc) -> Element {
                 button {
                     class: if auto { "chip active" } else { "chip" },
                     aria_pressed: auto,
-                    title: "let Stelly go by your vibe, your tracks, then what the set plays",
                     onclick: move |_| prepping.edit_with(|doc| doc.styles.is_some().then_some(SetEdit::Styles { styles: None })),
                     "auto"
                 }
                 button {
                     class: if anything { "chip active" } else { "chip" },
                     aria_pressed: anything,
-                    title: "mix every style, wherever the transitions are best",
                     onclick: move |_| prepping.edit_with(|doc| (doc.styles != Some(Vec::new())).then_some(SetEdit::Styles { styles: Some(Vec::new()) })),
                     "anything"
                 }

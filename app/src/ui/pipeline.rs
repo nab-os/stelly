@@ -338,7 +338,6 @@ pub fn PipelineControls() -> Element {
                     } else {
                         button {
                             class: "primary",
-                            title: "analyse what is new, then build the space and lay out the map",
                             disabled: up_to_date || offline,
                             onclick: move |_| pipeline.start_full_run(),
                             "Update the space"
@@ -407,7 +406,6 @@ pub fn PipelineControls() -> Element {
                                         } else if now != StepState::Queued && now != StepState::Running {
                                             button {
                                                 class: if now == StepState::Needed { "chip active" } else { "chip" },
-                                                title: "run {stage.label()} on its own",
                                                 disabled: busy || offline,
                                                 onclick: move |_| pipeline.start(stage, crawler),
                                                 {icons::play()}
@@ -500,7 +498,6 @@ pub fn MixQueuePanel() -> Element {
                 if admin && q.selection_running {
                     button {
                         class: "danger",
-                        title: "call the selection off; liked and played tracks stay queued",
                         onclick: move |_| {
                             spawn(async move {
                                 if let Err(err) = backend().mix_stop().await {
@@ -571,7 +568,6 @@ pub fn MixQueuePanel() -> Element {
                     button {
                         class: "primary",
                         disabled: q.selection_running,
-                        title: "analyse these whole tracks for mixing, behind what is liked",
                         onclick: move |_| submit(),
                         "Queue"
                     }
