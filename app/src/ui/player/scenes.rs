@@ -903,6 +903,29 @@ fn a_server_started_again_is_followed_though_its_count_starts_over() {
 }
 
 #[test]
+fn a_push_from_before_an_answered_command_is_left_out() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    let (server, _sent) = scene.joins();
+    scene.does(Op::Jump { index: 2 });
+    let said = {
+        let mut mirror = mirror();
+        // Carried out, and said so, before its push is here.
+        (mirror.pending, mirror.answered) = (0, mirror.said);
+        mirror.said
+    };
+    scene.pushes(&Session { version: 51, reached: scene.reached(said - 1), ..server.clone() });
+    assert_eq!(scene.row(), 2);
+    scene.pushes(&Session { version: 52, index: 3, reached: scene.reached(said), ..server.clone() });
+    assert_eq!(scene.row(), 3);
+    // Another place counts for itself.
+    enter(&mut mirror(), None);
+    assert_eq!(mirror().answered, 0);
+    *OUTBOX.lock().unwrap() = None;
+}
+
+#[test]
 fn a_session_fetched_slowly_does_not_replace_one_pushed_since() {
     let mut scene = Scene::new();
     scene.serves(&[]);

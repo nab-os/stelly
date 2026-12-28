@@ -267,6 +267,9 @@ struct Mirror {
     pending: usize,
     /// The number of the last command made here, see `Stamp`.
     said: u64,
+    /// The highest of them the server has answered as done: a push that has
+    /// not got as far was made before it, however late it comes.
+    answered: u64,
     /// The `version` of the last session taken from the server, 0 for none
     /// of the one there is now.
     seen: u64,
@@ -366,6 +369,7 @@ impl Default for Mirror {
             shared: false,
             pending: 0,
             said: 0,
+            answered: 0,
             seen: 0,
             placed: 0,
             resumed: 0,
@@ -855,6 +859,11 @@ fn receive(player: Player, update: Update) {
                 mirror.confirmed = None;
                 session.queue = mirror.session().queue.clone();
             }
+        }
+
+        // Overtaken by the answer to a command, which it knows nothing of.
+        if session.reached_by(mirror.me, *RUN).is_some_and(|number| number < mirror.answered) {
+            return;
         }
 
         // Back after the connection was gone: this device is what is heard,
@@ -3055,6 +3064,9 @@ async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedRecei
         {
             let mut mirror = mirror();
             mirror.pending = mirror.pending.saturating_sub(1);
+            if let (Ok(Sent::Applied), Some(stamp)) = (&sent, command.stamp) {
+                mirror.answered = mirror.answered.max(stamp.number);
+            }
             if volume && matches!(sent, Ok(Sent::Unknown)) {
                 // Each device keeps its own volume then, as before
                 // there was a shared one.
