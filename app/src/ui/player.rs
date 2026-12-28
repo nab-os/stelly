@@ -12,7 +12,7 @@ use super::{icons, Cover, Library};
 use crate::backend::{backend, Sent, SessionFeed};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, May, MixRun, MixSegment, Op, Output, Pick, Played, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, What, length_at};
+use crate::session::{Clocked, Command, Cut, Group, GroupKind, InRoom, Kind, May, MixRun, MixSegment, Op, Output, Pick, Played, Playing, Session, SetPiece, Stamp, Steer, Trouble, Update, What, length_at};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -967,6 +967,15 @@ impl CachedSession {
             what: session.what.clone(),
             set: session.set.clone(),
         }
+    }
+
+    /// As it is shown before the server has answered: a set that was playing
+    /// may be over since, and is only named.
+    fn unsure(mut self) -> Self {
+        if let Some(set) = self.set.take_if(|set| !set.ended) {
+            self.what = Some(What::new(Kind::List, set.name));
+        }
+        self
     }
 }
 
@@ -3169,6 +3178,7 @@ pub fn use_session(player: Player) {
             let Ok(Some(cached)) = read else {
                 return;
             };
+            let cached = cached.unsure();
             let untouched = {
                 let mirror = mirror();
                 !mirror.shared && mirror.session().queue.is_empty()
@@ -3657,7 +3667,12 @@ mod tests {
         let over = Playing { name: "Friday".into(), ended: true, ..Playing::default() };
         let session = Session { queue: vec![RemoteTrack::default()], set: Some(over.clone()), ..Session::default() };
         let cached: CachedSession = serde_json::from_str(&serde_json::to_string(&CachedSession::of(&session)).unwrap()).unwrap();
-        assert_eq!((cached.set, cached.what), (Some(over), None));
+        let cached = cached.unsure();
+        assert_eq!((cached.set, cached.what), (Some(over.clone()), None));
+        // One that was playing may be over too: it is not said to be live.
+        let live = Session { set: Some(Playing { ended: false, ..over }), ..session };
+        let cached = CachedSession::of(&live).unsure();
+        assert_eq!((cached.set, cached.what), (None, Some(What::new(Kind::List, "Friday"))));
     }
 
     #[test]
