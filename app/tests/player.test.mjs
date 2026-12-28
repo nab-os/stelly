@@ -1,0 +1,110 @@
+// player.js on an <audio> that is not one: what it tells Rust, and what it
+// does to the element. Run by player_js.rs.
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const script = readFileSync(new URL("../assets/player.js", import.meta.url), "utf8");
+
+class Audio {
+  constructor() {
+    Object.assign(this, { listeners: {}, src: "", time: 0, paused: true, ended: false, duration: NaN, volume: 1, muted: false, readyState: 0 });
+    this.seekable = { length: 0 };
+    this.buffered = { length: 0 };
+  }
+  addEventListener(name, listener) { this.listeners[name] = listener; }
+  removeEventListener(name) { delete this.listeners[name]; }
+  fire(name) { this.listeners[name]?.(); }
+  get currentTime() { return this.time; }
+  // Before it can seek, WebKitGTK lands on 0.
+  set currentTime(at) { this.time = this.seekable.length ? at : 0; }
+  ready(seconds) { this.duration = seconds; this.seekable = { length: 1, start: () => 0, end: () => seconds }; }
+  play() { this.paused = false; this.fire("play"); return Promise.resolve(); }
+  pause() { if (!this.paused) { this.paused = true; this.fire("pause"); } }
+  removeAttribute() { this.src = ""; }
+  load() {}
+}
+
+// The script started, its clock turned by hand.
+async function started(t) {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let now = 0;
+  const audio = new Audio(), sent = [], keys = {}, window = {};
+  const globals = {
+    window,
+    document: { getElementById: () => audio, createElement: () => new Audio() },
+    navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler) } },
+    dioxus: { send: (message) => sent.push(message) },
+    performance: { now: () => now },
+  };
+  new Function(...Object.keys(globals), script)(...Object.values(globals));
+  await Promise.resolve();
+  const passes = async (seconds) => {
+    for (let tenth = 0; tenth < seconds * 10; tenth++) {
+      now += 100;
+      t.mock.timers.tick(100);
+      await Promise.resolve();
+    }
+  };
+  const said = (type) => sent.filter((message) => message.type === type);
+  return { audio, window, keys, said, passes };
+}
+
+test("an element that stands still says so for as long as it does", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 0, true, 4);
+  await passes(2);
+  assert.equal(said("silent").length, 0);
+  await passes(8);
+  assert.ok(said("silent").length >= 4, `${said("silent").length} times`);
+  assert.deepEqual(said("silent")[0], { type: "silent", ticket: 4, src: "http://x/a" });
+  audio.pause();
+  const before = said("silent").length;
+  await passes(5);
+  assert.equal(said("silent").length, before, "paused, it is as it should be");
+  audio.play();
+  await passes(5);
+  assert.ok(said("silent").length > before, "and watched again after");
+});
+
+test("a song that can't be sought in yet is waited for, not started from its top", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1);
+  await passes(8);
+  assert.ok(audio.paused);
+  assert.ok(said("silent").length >= 2, "and that is said");
+  audio.ready(200);
+  await passes(0.2);
+  assert.ok(!audio.paused && Math.abs(audio.time - 68) < 0.5, `at ${audio.time}`);
+});
+
+test("a play key on an element that holds nothing is a wish, not a sound", async (t) => {
+  const { audio, window, keys, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  await passes(0.1);
+  window.stellyHush();
+  const before = said("playing").length;
+  keys.play();
+  await passes(0.1);
+  assert.ok(audio.paused);
+  assert.equal(said("playing").length, before);
+  assert.deepEqual(said("transport"), [{ type: "transport", action: "play" }]);
+});
+
+test("time moving on is told from a jump and from standing still", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  audio.ready(200);
+  const reports = async (at) => {
+    await passes(0.6);
+    audio.currentTime = at;
+    audio.fire("timeupdate");
+    return said("time").at(-1).moves;
+  };
+  assert.equal(await reports(0), false);
+  assert.equal(await reports(0.6), true);
+  assert.equal(await reports(0.6), false);
+  assert.equal(await reports(90), false);
+  assert.equal(await reports(90.6), true);
+});

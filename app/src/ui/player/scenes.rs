@@ -1,0 +1,485 @@
+//! What goes wrong during a night, played out: the player in a window that is
+//! not there, a server of a few answers, what the element is told noted, and
+//! what it says of itself made up.
+
+use super::*;
+use crate::api::MixCue;
+use crate::offline::{Kept, What};
+use dioxus::document::{Document, Eval, NoOpDocument};
+use std::cell::RefCell;
+use std::io::{BufRead, BufReader, Write};
+use std::net::TcpListener;
+use std::rc::Rc;
+use std::sync::Arc;
+use stelly_core::sets::{SetDoc, SetTrack};
+
+/// What the server says to a path: a status and a body, or nothing at all,
+/// the connection left open, as when what is sent is lost on the way.
+type Answers = Box<dyn Fn(&str) -> Option<(u16, String)> + Send>;
+
+/// What the element was told, in order.
+#[derive(Clone, Default)]
+struct Told(Rc<RefCell<Vec<String>>>);
+
+impl Document for Told {
+    fn eval(&self, js: String) -> Eval {
+        self.0.borrow_mut().push(js);
+        NoOpDocument.eval(String::new())
+    }
+}
+
+struct Scene {
+    dom: VirtualDom,
+    player: Player,
+    told: Told,
+    answers: Arc<Mutex<Answers>>,
+    asked: Arc<Mutex<Vec<String>>>,
+    base: String,
+    runtime: tokio::runtime::Runtime,
+    /// The mirror is the process's one.
+    _alone: MutexGuard<'static, ()>,
+}
+
+const ME: i64 = 7;
+const SECOND: Duration = Duration::from_secs(1);
+
+fn track(id: i64) -> RemoteTrack {
+    RemoteTrack { id, title: format!("t{id}"), duration: Some(200), streamable: true, ..Default::default() }
+}
+
+/// The tracks mixed, each playing for 100 seconds of the stream `key`.
+fn mix(key: &str, ids: &[i64]) -> MixSegment {
+    let cue = |(k, &track_id): (usize, &i64)| MixCue {
+        track_id,
+        enters: k as f64 * 100.0,
+        leaves: (k + 1) as f64 * 100.0,
+        transition: None,
+        swap: Some((k + 1) as f64 * 100.0),
+        own: None,
+    };
+    MixSegment {
+        key: key.into(),
+        stream: format!("/stream/{key}"),
+        seconds: ids.len() as f64 * 100.0,
+        cues: ids.iter().enumerate().map(cue).collect(),
+        ways: vec![Default::default(); ids.len() - 1],
+        ..Default::default()
+    }
+}
+
+fn piece(mix: &MixSegment) -> SetPiece {
+    SetPiece { tracks: mix.tracks().into_iter().map(track).collect(), kind: Some(GroupKind::Mix(mix.clone())) }
+}
+
+fn json(status: u16, body: impl serde::Serialize) -> Option<(u16, String)> {
+    Some((status, serde_json::to_string(&body).unwrap()))
+}
+
+fn id_in(path: &str) -> i64 {
+    path.split('/').find_map(|part| part.parse().ok()).unwrap_or(0)
+}
+
+impl Scene {
+    fn new() -> Self {
+        static ALONE: Mutex<()> = Mutex::new(());
+        let alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+        crate::set_data_dir(std::env::temp_dir().join(format!("stelly-scenes-{}", std::process::id())));
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let answers: Arc<Mutex<Answers>> = Arc::new(Mutex::new(Box::new(|_| None)));
+        let asked: Arc<Mutex<Vec<String>>> = Arc::default();
+        let (says, notes) = (answers.clone(), asked.clone());
+        std::thread::spawn(move || {
+            for stream in listener.incoming().flatten() {
+                let mut reader = BufReader::new(stream);
+                let mut first = String::new();
+                let _ = reader.read_line(&mut first);
+                let mut line = String::new();
+                while reader.read_line(&mut line).is_ok_and(|read| read > 2) {
+                    line.clear();
+                }
+                let path = first.split_whitespace().nth(1).unwrap_or_default().to_string();
+                notes.lock().unwrap().push(path.clone());
+                match says.lock().unwrap()(&path) {
+                    Some((status, body)) => {
+                        let mut stream = reader.into_inner();
+                        let _ = write!(stream, "HTTP/1.1 {status} x\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}", body.len());
+                    }
+                    None => std::mem::forget(reader),
+                }
+            }
+        });
+        crate::backend::init(crate::backend::Remote::new(&base, "token"));
+        *mirror() = Mirror { me: ME, ..Mirror::default() };
+        *signed() = Signed::default();
+        let told = Told::default();
+        let dom = VirtualDom::new(|| rsx! {});
+        dom.provide_root_context(Rc::new(told.clone()) as Rc<dyn Document>);
+        let player = dom.in_scope(ScopeId::ROOT, Player::new);
+        let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        Scene { dom, player, told, answers, asked, base, runtime, _alone: alone }
+    }
+
+    /// The server gives every track and render but those of `gone`, which it
+    /// says are not there.
+    fn serves(&self, gone: &'static [i64]) {
+        let base = self.base.clone();
+        self.answers(move |path| Self::given(&base, path, gone));
+    }
+
+    fn given(base: &str, path: &str, gone: &[i64]) -> Option<(u16, String)> {
+        if path.starts_with("/api/tracks/") {
+            let id = id_in(path);
+            return match gone.contains(&id) {
+                true => json(404, serde_json::json!({ "message": "no provider plays it" })),
+                false => json(200, serde_json::json!({ "url": format!("{base}/audio/{id}") })),
+            };
+        }
+        if path.starts_with("/api/mix/render/") {
+            let key = path.rsplit('/').next().unwrap_or_default().split('?').next().unwrap_or_default();
+            return json(200, Self::render(key, true));
+        }
+        json(200, serde_json::json!([]))
+    }
+
+    fn render(key: &str, done: bool) -> MixRender {
+        MixRender {
+            key: key.into(),
+            stream: format!("/stream/{key}"),
+            seconds: 300.0,
+            rendered: if done { 300.0 } else { 0.0 },
+            done,
+            failed: None,
+            tracks: Vec::new(),
+        }
+    }
+
+    fn answers(&self, says: impl Fn(&str) -> Option<(u16, String)> + Send + 'static) {
+        *self.answers.lock().unwrap() = Box::new(says);
+    }
+
+    /// The server gone: nothing it is sent is answered.
+    fn no_answer(&self) {
+        self.answers(|_| None);
+    }
+
+    fn with<T>(&self, does: impl FnOnce(Player) -> T) -> T {
+        self.dom.in_scope(ScopeId::ROOT, || does(self.player))
+    }
+
+    /// The listener does `op`.
+    fn does(&self, op: Op) {
+        self.with(|player| commit(player, op));
+    }
+
+    /// Playing this queue here from the row `index`, second `position`.
+    fn plays(&self, queue: Vec<RemoteTrack>, mixing: Vec<MixSegment>, index: usize, position: f64) {
+        {
+            let mut mirror = mirror();
+            let mixed = !mixing.is_empty();
+            mirror.clocked = Clocked::new(Session { queue, mixing, mixed, index, position, output: Some(ME), playing: true, ..Session::default() });
+        }
+        self.with(show);
+    }
+
+    fn element(&self, word: serde_json::Value) {
+        self.with(|player| element_says(player, &word));
+    }
+
+    /// Let the player get on with it for a while.
+    fn waits(&mut self, time: Duration) {
+        let end = Instant::now() + time;
+        while let Some(left) = end.checked_duration_since(Instant::now()) {
+            let dom = &mut self.dom;
+            let _ = self.runtime.block_on(async { tokio::time::timeout(left, dom.wait_for_work()).await });
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        }
+    }
+
+    /// Wait for the element to be told to play a URL holding `what` that it
+    /// was not told of when `told` was counted.
+    fn given_after(&mut self, told: usize, what: &str, within: Duration) -> bool {
+        let end = Instant::now() + within;
+        loop {
+            if self.urls().iter().skip(told).any(|url| url.contains(what)) {
+                return true;
+            }
+            if Instant::now() >= end {
+                return false;
+            }
+            self.waits(Duration::from_millis(30));
+        }
+    }
+
+    /// Every URL the element was told to play.
+    fn urls(&self) -> Vec<String> {
+        self.told.0.borrow().iter().filter(|js| js.contains("stellyPlayUrl(")).cloned().collect()
+    }
+
+    fn ticket(&self) -> u64 {
+        mirror().tickets
+    }
+
+    /// The element says it has started what it was last given, and sounds.
+    fn sounds(&self, position: f64) {
+        let ticket = self.ticket();
+        self.element(serde_json::json!({ "type": "playing", "playing": true, "position": position, "ticket": ticket }));
+        self.element(serde_json::json!({ "type": "loaded", "ticket": ticket }));
+        self.moves(position);
+    }
+
+    fn moves(&self, position: f64) {
+        let mark = mirror().mark;
+        self.element(serde_json::json!({ "type": "time", "position": position, "duration": 200.0, "mark": mark, "moves": true }));
+    }
+
+    /// It says it stands still.
+    fn stalls(&self) {
+        let ticket = self.ticket();
+        self.element(serde_json::json!({ "type": "silent", "ticket": ticket, "src": format!("{}/audio/1", self.base) }));
+    }
+
+    fn row(&self) -> usize {
+        mirror().session().index
+    }
+
+    fn trouble(&self) -> Option<Trouble> {
+        mirror().session().trouble.clone()
+    }
+
+    fn position(&self) -> f64 {
+        mirror().clocked.position()
+    }
+
+    /// Keep a copy of a set made of these mixes on this device.
+    fn keeps(&self, set: i64, mixes: &[MixSegment]) -> Playing {
+        let tracks = mixes.iter().flat_map(|mix| mix.tracks()).map(|id| SetTrack { id, ..SetTrack::default() }).collect();
+        let doc = SetDoc { id: set, tracks, ..SetDoc::default() };
+        let playing = Playing::of(&doc);
+        let files = mixes.iter().map(|mix| (What::Mix(mix.key.clone()), 4)).collect();
+        let kept = Kept { doc, playing: playing.clone(), pieces: mixes.iter().map(piece).collect(), files };
+        let folder = crate::client_data_dir().join("offline").join(backend().cache_key());
+        std::fs::create_dir_all(&folder).unwrap();
+        std::fs::write(folder.join("index.json"), serde_json::to_vec(&HashMap::from([(set, kept)])).unwrap()).unwrap();
+        for mix in mixes {
+            std::fs::write(folder.join(format!("mix-{}", mix.key)), b"0123").unwrap();
+        }
+        playing
+    }
+}
+
+impl Drop for Scene {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(crate::client_data_dir());
+    }
+}
+
+// 1.
+#[test]
+fn a_track_gone_in_the_middle_of_a_mix_is_gone_past_and_the_mix_heard_again() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    // The render is there, but the element can't be given it at the row's
+    // place, nor the row's own track.
+    scene.answers(move |path| if path.starts_with("/api/mix/render/a?at=1") { json(404, serde_json::json!({ "message": "gone" })) } else if path.starts_with("/api/mix/render?") || path == "/api/mix/render" { json(422, serde_json::json!({ "message": "t2 can't be fetched" })) } else { Scene::given(&base, path, &[2]) });
+    scene.plays(vec![track(1), track(2), track(3)], vec![mix("a", &[1, 2, 3])], 1, 0.0);
+    assert!(scene.given_after(0, "/stream/a", 4 * SECOND), "the mix, from the next track");
+    assert_eq!(scene.row(), 2);
+    assert_eq!(scene.trouble(), Some(Trouble::Skipped { titles: vec!["t2".into()] }));
+}
+
+#[test]
+fn an_edited_run_goes_on_from_the_copy_with_the_same_first_track() {
+    let mut scene = Scene::new();
+    let set = scene.keeps(5, &[mix("kept", &[1, 2, 3])]);
+    scene.answers(|_| json(502, "no"));
+    scene.plays(vec![track(1), track(9), track(3)], vec![mix("edited", &[1, 9, 3])], 0, 20.0);
+    mirror().clocked.session.set = Some(Playing { played: vec![1], ..set });
+    assert!(scene.given_after(0, "mix-kept", 9 * SECOND), "told: {:?}", scene.urls());
+    assert_eq!(mirror().session().current().map(|track| track.id), Some(2));
+}
+
+// 3 and 9.
+#[test]
+fn a_pause_during_no_sound_does_not_end_the_watching() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(30.0);
+    scene.no_answer();
+    scene.stalls();
+    assert_eq!(scene.trouble(), Some(Trouble::Silent));
+    scene.does(Op::Pause);
+    scene.waits(3 * SECOND);
+    assert_eq!(scene.trouble(), None);
+    scene.does(Op::Play);
+    scene.stalls();
+    assert_eq!(scene.trouble(), Some(Trouble::Silent), "said again");
+    let told = scene.urls().len();
+    scene.serves(&[]);
+    for _ in 0..13 {
+        scene.stalls();
+        scene.waits(SECOND);
+    }
+    assert!(scene.urls().len() > told, "given what it plays again");
+}
+
+#[test]
+fn a_connection_dead_without_a_word_leads_to_the_copy_in_seconds() {
+    let mut scene = Scene::new();
+    let set = scene.keeps(5, &[mix("kept", &[1, 2, 3])]);
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(9), track(3)], vec![mix("edited", &[1, 9, 3])], 0, 20.0);
+    mirror().clocked.session.set = Some(Playing { played: vec![1], ..set });
+    assert!(scene.given_after(0, "/stream/edited", 3 * SECOND));
+    scene.sounds(30.0);
+    scene.no_answer();
+    let quiet = Instant::now();
+    while !scene.given_after(1, "mix-kept", SECOND) {
+        assert!(quiet.elapsed() < 11 * SECOND, "still silent, 3 s of which the element took to say so");
+        scene.stalls();
+    }
+    assert_eq!(mirror().session().current().map(|track| track.id), Some(2));
+}
+
+// 4.
+#[test]
+fn a_play_key_during_no_sound_leaves_the_retry_going() {
+    let mut scene = Scene::new();
+    scene.answers(|_| json(502, "no"));
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    scene.waits(SECOND);
+    assert_eq!(scene.trouble(), Some(Trouble::Silent));
+    // The key on an element that holds nothing.
+    scene.element(serde_json::json!({ "type": "playing", "playing": true, "position": 0.0, "ticket": null }));
+    scene.serves(&[]);
+    assert!(scene.given_after(0, "/audio/1", 4 * SECOND));
+}
+
+// 5.
+#[test]
+fn a_track_that_ends_twice_ends_once() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2), track(3)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(199.0);
+    scene.no_answer();
+    let ticket = scene.ticket();
+    for _ in 0..2 {
+        scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    }
+    assert_eq!(scene.row(), 1);
+}
+
+// 6.
+#[test]
+fn a_queue_changed_during_the_asking_is_read_again() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    // Slow to say of track 3 that it plays, so that the queue changes meanwhile.
+    scene.answers(move |path| {
+        if path.starts_with("/api/tracks/3/") {
+            std::thread::sleep(Duration::from_millis(600));
+        }
+        Scene::given(&base, path, &[2])
+    });
+    scene.plays(vec![track(1), track(2), track(3), track(4)], vec![], 1, 0.0);
+    scene.waits(Duration::from_millis(400));
+    scene.does(Op::Remove { at: 0 });
+    assert!(scene.given_after(0, "/audio/3", 5 * SECOND), "told: {:?}", scene.urls());
+    assert_eq!(mirror().session().current().map(|track| track.id), Some(3));
+    assert_eq!(scene.trouble(), Some(Trouble::Skipped { titles: vec!["t2".into()] }));
+}
+
+// 7 and 8.
+#[test]
+fn a_song_that_drops_three_times_is_not_one_that_cannot_play() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    for drop in 1..=4 {
+        let at = drop as f64 * 40.0;
+        scene.sounds(at - 10.0);
+        scene.moves(at);
+        let (told, ticket) = (scene.urls().len(), scene.ticket());
+        scene.element(serde_json::json!({ "type": "failed", "ticket": ticket }));
+        assert!(scene.given_after(told, "/audio/1", 3 * SECOND), "drop {drop}");
+    }
+    assert_eq!(scene.row(), 0);
+}
+
+#[test]
+fn a_track_whose_audio_fails_is_gone_past_only_when_anothers_is_there() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    // Every URL is signed, none has audio behind it.
+    scene.answers(move |path| if path.starts_with("/audio/") { json(503, "down") } else { Scene::given(&base, path, &[]) });
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    let fails = |scene: &mut Scene| {
+        for _ in 0..3 {
+            let told = scene.urls().len();
+            let ticket = scene.ticket();
+            scene.element(serde_json::json!({ "type": "failed", "ticket": ticket }));
+            scene.given_after(told, "/audio/", 3 * SECOND);
+        }
+    };
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    fails(&mut scene);
+    scene.waits(SECOND);
+    assert_eq!(scene.row(), 0, "nothing plays: no reason to think it is the track");
+    assert_eq!(scene.trouble(), Some(Trouble::Silent));
+    scene.serves(&[]);
+    fails(&mut scene);
+    scene.waits(SECOND);
+    assert_eq!(scene.row(), 1);
+}
+
+// 10.
+#[test]
+fn the_place_stands_still_and_no_sound_stays_said_whatever_the_server_pushes() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(40.0);
+    scene.stalls();
+    let at = scene.position();
+    // A server that does not know of trouble, whose clock ran on.
+    let session = Session { position: at + 60.0, trouble: None, version: 99, ..mirror().session().clone() };
+    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, session }));
+    scene.waits(Duration::from_millis(300));
+    assert!((scene.position() - at).abs() < 0.01, "at {} rather than {at}", scene.position());
+    assert_eq!(scene.trouble(), Some(Trouble::Silent));
+    assert_eq!(*scene.player.trouble.peek(), Some(Trouble::Silent));
+    // Sought meanwhile: there, and still silent.
+    scene.does(Op::Seek { position: 90.0 });
+    scene.waits(Duration::from_millis(300));
+    assert_eq!((scene.position().round(), scene.trouble()), (90.0, Some(Trouble::Silent)));
+}
+
+// 12.
+#[test]
+fn a_render_made_again_is_placed_by_its_own_cues() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    // The second track starts at 90 in the render the server makes now.
+    let mut again = Scene::render("new", true);
+    again.tracks = mix("new", &[1, 2, 3]).cues;
+    (again.tracks[0].swap, again.tracks[1].enters) = (Some(90.0), 90.0);
+    scene.answers(move |path| match path {
+        path if path.starts_with("/api/mix/render/old") => json(404, serde_json::json!({ "message": "gone" })),
+        "/api/mix/render" => json(200, &again),
+        path => Scene::given(&base, path, &[]),
+    });
+    scene.plays(vec![track(1), track(2), track(3)], vec![mix("old", &[1, 2, 3])], 1, 20.0);
+    assert!(scene.given_after(0, "/stream/new", 3 * SECOND));
+    let told = scene.urls()[0].clone();
+    let start: f64 = told.split(", ").nth(1).unwrap().parse().unwrap();
+    assert!((start - 110.0).abs() < 1.0, "{told}");
+    scene.sounds(111.0);
+    let asked = scene.asked.lock().unwrap().iter().filter(|path| *path == "/api/mix/render").count();
+    assert_eq!((asked, mirror().session().render_for(1).map(|render| render.key.clone())), (1, Some("new".into())));
+}

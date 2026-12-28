@@ -9,12 +9,18 @@
 //!   again until it plays: it is not the track's fault, and the next would
 //!   fare no better. What the element held meanwhile is hushed, being
 //!   another song than the one on the screen.
+//! - One `Silence` stands from the first that is known of it to the sound's
+//!   return, whatever is tried meanwhile. Someone always sees to it: while
+//!   the element holds nothing, the load under way, see `start`; once it
+//!   holds something, the element, which says every second that it stands
+//!   still, see `gone_quiet`.
 //! - What follows is held on this device ahead of being played, see
 //!   `hold_ahead`, and once that has run out too, a set kept here goes on
 //!   from its copy.
 
 use super::*;
 use crate::offline::{self, What};
+use std::future::Future;
 
 /// Why the element could not be given what the session is at.
 #[derive(Clone, Debug, PartialEq)]
@@ -26,6 +32,9 @@ pub(super) enum Fault {
     /// It answered with an error that may pass: a provider of music down,
     /// say. An older server says so of a track gone too.
     Unsure(String),
+    /// The element failed on it over and over: the track's audio, or where
+    /// all of them come from.
+    Broken,
 }
 
 impl From<anyhow::Error> for Fault {
@@ -48,29 +57,56 @@ impl Fault {
             Fault::Refused(_) => format!("“{title}” can't play"),
             Fault::Unreachable => "Couldn't reach the server, trying again…".into(),
             Fault::Unsure(why) => format!("{why}, trying again…"),
+            Fault::Broken => format!("“{title}” does not play, trying again…"),
         }
     }
 }
 
-/// How often the element failed on the same row, and when last.
+/// No sound comes out though the queue should play.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Silence {
+    /// The session's place, and the second of the track it stands still at.
+    pub(super) at: (u64, i64),
+    pub(super) position: f64,
+    /// When the element was last given what it plays, and how long it is left
+    /// to get there by itself.
+    given: Instant,
+    patience: Duration,
+    /// When the server was last asked whether it is there.
+    asked: Option<Instant>,
+}
+
+impl Silence {
+    pub(super) fn new(at: (u64, i64), position: f64) -> Self {
+        Silence { at, position, given: Instant::now(), patience: STALLED_FOR, asked: None }
+    }
+}
+
+/// How often the element failed at a place without playing on in between.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) struct Faults {
     at: (u64, i64),
     count: u32,
-    last: Instant,
+    /// Where it was first heard again since the last.
+    from: Option<f64>,
 }
 
-/// Failing this often on the same row, each less than `FAULTS_APART` after
-/// the one before, what the element is given is taken for unplayable.
+/// Failing this often without `PLAYS_ON` seconds heard in between, what the
+/// element is given may be unplayable.
 const FAULTS: u32 = 3;
-const FAULTS_APART: Duration = Duration::from_secs(60);
+const PLAYS_ON: f64 = 5.0;
+/// How long the server is given to answer when nothing sounds: at first, and
+/// at most, a slow one being given longer each time.
+const ANSWER: Duration = Duration::from_secs(5);
+const ANSWER_LATEST: Duration = Duration::from_secs(20);
 /// Between two tries of what does not load.
 const TRY_EVERY: Duration = Duration::from_secs(2);
 /// How long the server is given to answer again before a set kept on this
 /// device goes on from its copy: a restart of it is shorter.
 const COPY_AFTER: Duration = Duration::from_secs(4);
 /// How many tries of a track the server is unsure of before the ones after
-/// it are asked for, and how many of those.
+/// it are asked for, and how many of those: one of them played by the server
+/// now says that it is the track after all.
 const UNSURE_TRIES: u32 = 3;
 const UNSURE_ROWS: usize = 3;
 /// How long a track gone past stays said.
@@ -83,7 +119,7 @@ const NEAR_THE_END: f64 = 10.0;
 
 /// What the output says of the sound now, see `Session::trouble`.
 pub(super) fn said(mirror: &Mirror) -> Option<Trouble> {
-    if mirror.silent {
+    if mirror.silence.is_some() {
         return Some(Trouble::Silent);
     }
     let (titles, _) = mirror.skipped.as_ref().filter(|(_, at)| at.elapsed() < SKIPPED_FOR)?;
@@ -92,8 +128,7 @@ pub(super) fn said(mirror: &Mirror) -> Option<Trouble> {
 
 /// Whether what the element is given for the current row fails each time.
 pub(super) fn keeps_failing(mirror: &Mirror) -> bool {
-    let at = mirror.session().current().map(|track| (mirror.session().cue, track.id));
-    mirror.faults.is_some_and(|faults| Some(faults.at) == at && faults.count >= FAULTS && faults.last.elapsed() < FAULTS_APART)
+    mirror.faults.is_some_and(|faults| Some(faults.at) == mirror.place() && faults.count >= FAULTS)
 }
 
 /// Whether the stream the element holds has ended well before the current
@@ -105,74 +140,90 @@ pub(super) fn cut_short(mirror: &Mirror) -> bool {
     held_place(mirror, f64::INFINITY).is_some_and(|end| mirror.streamed + NEAR_THE_END < end)
 }
 
-/// Whether the load of `ticket` is still the one under way.
-fn wanted(ticket: u64) -> bool {
-    mirror().loading == Some(ticket)
+/// What was asked of the server, which not answering `within` is out of reach.
+async fn answered<T>(within: Duration, asked: impl Future<Output = Result<T, impl Into<Fault>>>) -> Result<T, Fault> {
+    tokio::time::timeout(within, asked).await.map_or(Err(Fault::Unreachable), |came| came.map_err(Into::into))
 }
 
-/// Give the element `track`, the row `index`: from its mix's stream when
-/// `mixed`, else itself, and see to it when that fails, see the module.
-pub(super) async fn start(mut player: Player, track: RemoteTrack, index: usize, ticket: u64, mixed: bool) {
-    let from = mirror().clocked.position();
-    let mut failing: Option<Instant> = None;
+/// Give the element the current row, by the load `ticket`: from its mix's
+/// stream, else the track itself. See to it when that fails, until it is
+/// given or another load takes over, see the module.
+pub(super) async fn start(mut player: Player, ticket: u64) {
+    let began = Instant::now();
+    let mut patience = ANSWER;
     let mut unsure = 0;
     loop {
-        let broken = !mixed && keeps_failing(&mirror());
-        let came = match mixed {
-            true => load_mix(player, &track, index, ticket).await,
-            false if broken => Err(Fault::Refused("its audio does not play".into())),
-            false => load(player, &track, index, ticket).await,
+        // Looked at afresh each time: the queue changes meanwhile.
+        let Some(row) = Row::now(&mirror(), ticket) else { return };
+        let loading = async {
+            match row.mixed {
+                true => load_mix(player, &row).await,
+                false if keeps_failing(&mirror()) => Err(Fault::Broken),
+                false => load(player, &row).await,
+            }
         };
-        let Err(fault) = came else { return };
-        if !wanted(ticket) {
+        let given = answered(patience, loading).await;
+        if mirror().loading != Some(ticket) {
             return;
         }
+        if !row.is_now(&mirror()) {
+            continue;
+        }
+        let Err(fault) = given else { return };
         crate::timings::end("play-failed", "play", "");
-        eprintln!("“{}” does not load: {fault:?}", track.title);
-        player.status.set(Some(fault.words(&track.title)));
+        eprintln!("“{}” does not load: {fault:?}", row.track.title);
+        player.status.set(Some(fault.words(&row.track.title)));
         transport("stellyHush");
         mirror().sounding = false;
         if !mirror().session().playing {
             // Nobody waits for it: tried again once play is pressed.
-            mirror().silent = false;
             while !mirror().session().playing {
                 tokio::time::sleep(Duration::from_millis(300)).await;
-                if !wanted(ticket) {
+                if mirror().loading != Some(ticket) {
                     return;
                 }
             }
             continue;
         }
-        let since = failing.get_or_insert_with(Instant::now).elapsed();
-        match &fault {
-            Fault::Refused(_) => match next_that_plays(player, index, usize::MAX).await {
-                Next::Row(row) => return go_past(player, ticket, index, row),
-                Next::None => {
-                    stop(player, ticket, from);
-                    continue;
+        if let Fault::Refused(_) = fault {
+            let asking = next_that_plays(player, &row, usize::MAX, false);
+            tokio::pin!(asking);
+            // Found at once most often, with nothing worth saying.
+            let next = match tokio::time::timeout(TRY_EVERY, &mut asking).await {
+                Ok(next) => next,
+                Err(_) => {
+                    fall_silent(player, &row);
+                    asking.await
                 }
-                Next::Unsure => {}
-            },
-            Fault::Unsure(_) => {
+            };
+            match next {
+                Next::Row(next) if go_past(player, &row, next) => return,
+                Next::None if stop(player, &row) => continue,
+                _ if !row.is_now(&mirror()) => continue,
+                _ => {}
+            }
+        }
+        fall_silent(player, &row);
+        match fault {
+            Fault::Unreachable => {
+                if began.elapsed() >= COPY_AFTER && row.is_now(&mirror()) && go_on_from_copy(player) {
+                    return;
+                }
+                patience = (patience * 2).min(ANSWER_LATEST);
+            }
+            Fault::Unsure(_) | Fault::Broken => {
                 unsure += 1;
-                if unsure % UNSURE_TRIES == 0 {
-                    // One that plays says it was the track after all.
-                    if let Next::Row(row) = next_that_plays(player, index, UNSURE_ROWS).await {
-                        return go_past(player, ticket, index, row);
+                if fault == Fault::Broken || unsure % UNSURE_TRIES == 0 {
+                    match next_that_plays(player, &row, UNSURE_ROWS, true).await {
+                        Next::Row(next) if go_past(player, &row, next) => return,
+                        // No reason to blame the track: given again.
+                        _ => mirror().faults = None,
                     }
                 }
             }
-            Fault::Unreachable if since >= COPY_AFTER && go_on_from_copy(player, ticket) => return,
-            Fault::Unreachable => {}
+            Fault::Refused(_) => {}
         }
-        if !wanted(ticket) {
-            return;
-        }
-        fall_silent(player, from);
         tokio::time::sleep(TRY_EVERY).await;
-        if !wanted(ticket) {
-            return;
-        }
     }
 }
 
@@ -187,165 +238,187 @@ enum Next {
     Unsure,
 }
 
-/// The first row past `index` that plays, of `among` rows at most, each asked
-/// for in turn.
-async fn next_that_plays(player: Player, index: usize, among: usize) -> Next {
+/// The first row past `row` that plays, of `among` rows at most, each asked
+/// for in turn, `afresh` or not as `plays` has it.
+async fn next_that_plays(player: Player, row: &Row, among: usize, afresh: bool) -> Next {
     let session = mirror().session().clone();
     let mut unsure = false;
-    for (row, track) in session.queue.iter().enumerate().skip(index + 1).take(among) {
-        match plays(player, &session, row, track).await {
-            Ok(()) => return Next::Row(row),
+    for (next, track) in session.queue.iter().enumerate().skip(row.index + 1).take(among) {
+        match plays(player, &session, next, track, afresh).await {
+            Ok(()) => return Next::Row(next),
             Err(Fault::Refused(_)) => {}
             Err(Fault::Unreachable) => return Next::Unsure,
-            Err(Fault::Unsure(_)) => unsure = true,
+            Err(Fault::Unsure(_) | Fault::Broken) => unsure = true,
         }
     }
-    if unsure || session.queue.len() > (index + 1).saturating_add(among) { Next::Unsure } else { Next::None }
+    if unsure || session.queue.len() > (row.index + 1).saturating_add(among) { Next::Unsure } else { Next::None }
 }
 
-/// Whether the row plays: from its mix's stream, rendered, or itself.
-async fn plays(player: Player, session: &Session, row: usize, track: &RemoteTrack) -> Result<(), Fault> {
+/// Whether the row plays: from its mix's stream, rendered, or itself. To say
+/// something of another track, it is asked `afresh`: the server has it now,
+/// and its audio comes, neither of which a file held here tells.
+async fn plays(player: Player, session: &Session, row: usize, track: &RemoteTrack, afresh: bool) -> Result<(), Fault> {
     if let Some(streamed) = session.streamed(row) {
         let key = &streamed.render.key;
-        if offline::render(key).is_some() || backend().mix_render_status(key, None).await?.is_some_and(|render| render.done) {
+        if !afresh && offline::render(key).is_some() {
             return Ok(());
+        }
+        if let Some(render) = answered(ANSWER, backend().mix_render_status(key, None)).await?.filter(|render| render.done) {
+            return match afresh {
+                true => answered(ANSWER, backend().audio_comes(&format!("{}{}", backend().base(), render.stream))).await,
+                false => Ok(()),
+            };
         }
     }
     if !track.streamable || track.artist_id.is_some_and(is_hidden) {
         return Err(Fault::Refused("not streamable here".into()));
     }
-    stream_url(track.id, *player.quality.peek()).await?;
+    if !afresh && offline::url(&What::Track(track.id)).is_some() {
+        return Ok(());
+    }
+    // Not one signed earlier, which says nothing of now.
+    let quality = *player.quality.peek();
+    let file = answered(ANSWER, backend().file(track.id, quality)).await?;
+    let url = file.0.clone();
+    signed().keep((track.id, quality), file);
+    if afresh {
+        answered(ANSWER, backend().audio_comes(&url)).await?;
+    }
     Ok(())
 }
 
-/// Go on from row `index` to row `row`, the ones from the first to before the
-/// other not playing.
-fn go_past(player: Player, ticket: u64, index: usize, row: usize) {
+/// Go on from `row` to the row `next`, the ones from the first to before the
+/// other not playing. False when the queue is no longer the one that was
+/// asked about.
+fn go_past(player: Player, row: &Row, next: usize) -> bool {
     let titles = {
         let mut mirror = mirror();
-        if mirror.loading != Some(ticket) {
-            return;
+        if !row.is_now(&mirror) {
+            return false;
         }
-        let titles: Vec<String> = mirror.session().queue[index..row].iter().map(|track| track.title.clone()).collect();
-        mirror.silent = false;
+        let titles: Vec<String> = mirror.session().queue[row.index..next].iter().map(|track| track.title.clone()).collect();
+        mirror.let_go();
         mirror.heard = 0.0;
         mirror.skipped = Some((titles.clone(), Instant::now()));
         titles
     };
     eprintln!("gone past {titles:?}, which can't play");
-    commit(player, Op::Jump { index: row });
+    commit(player, Op::Jump { index: next });
     report_position(player);
+    true
 }
 
-/// Nothing left in the queue plays: stop where it is, at second `position`,
-/// and say so. Pressing play tries again.
-fn stop(player: Player, ticket: u64, position: f64) {
-    let index = {
-        let mut mirror = mirror();
-        if mirror.loading != Some(ticket) {
-            return;
-        }
-        mirror.silent = false;
-        mirror.session().index
-    };
-    commit(player, Op::Report { index, playing: false, position, trouble: Some(Trouble::NothingPlays) });
+/// Nothing left in the queue plays: stop at `row`, and say so. Pressing play
+/// tries again. False when the queue has changed meanwhile.
+fn stop(player: Player, row: &Row) -> bool {
+    if !row.is_now(&mirror()) {
+        return false;
+    }
+    commit(player, Op::Report { index: row.index, playing: false, position: row.position, trouble: Some(Trouble::NothingPlays) });
+    true
 }
 
-/// The element sounds nothing though the session plays, which stays at second
-/// `position` of the track until it does, and says so.
-fn fall_silent(player: Player, position: f64) {
+/// Nothing sounds of `row`, which stays where it was until it does. Said when
+/// it begins, and again now and then: whoever changed the session since may
+/// not have known.
+fn fall_silent(player: Player, row: &Row) {
+    if row.is_now(&mirror()) {
+        silent_at(player, row.position);
+    }
+}
+
+fn silent_at(player: Player, position: f64) {
     {
         let mut mirror = mirror();
-        if mirror.silent || !mirror.is_output() || !mirror.session().playing {
+        let Some(at) = mirror.place().filter(|_| mirror.should_sound()) else { return };
+        if mirror.silence.is_none() {
+            mirror.silence = Some(Silence::new(at, position));
+        } else if mirror.reported.is_some_and(|at| at.elapsed() < REPORT_EVERY) {
             return;
         }
-        mirror.silent = true;
-        mirror.heard = position;
     }
     report_position(player);
 }
 
-/// The element plays, heard again when it was silent.
-pub(super) fn sounds_again(player: Player) {
+/// The element's time moves, as sound does: heard again when it was silent.
+pub(super) fn moves_on(player: Player) {
     {
         let mut mirror = mirror();
-        if !mirror.silent || mirror.loading.is_some() {
+        let heard = mirror.heard;
+        if mirror.faults.as_mut().is_some_and(|faults| heard > *faults.from.get_or_insert(heard) + PLAYS_ON) {
+            mirror.faults = None;
+        }
+        if mirror.loading.is_some() || mirror.silence.take().is_none() {
             return;
         }
-        mirror.silent = false;
     }
     report_position(player);
 }
 
 /// The element failed on what it was given: given it afresh, a URL signed
-/// anew or a render asked for again. Failing over and over, the row is taken
-/// for one that can't play, see `keeps_failing`.
+/// anew or a render asked for again.
 pub(super) fn element_failed(player: Player) {
     {
         let mut mirror = mirror();
-        let Some(track) = mirror.session().current().map(|track| track.id) else { return };
-        let at = (mirror.session().cue, track);
-        let before = mirror.faults.filter(|faults| faults.at == at && faults.last.elapsed() < FAULTS_APART);
-        mirror.faults = Some(Faults { at, count: before.map_or(0, |faults| faults.count) + 1, last: Instant::now() });
-        mirror.loading = None;
-        mirror.loaded = None;
-        mirror.sounding = false;
-        signed().urls.retain(|&(id, _), _| id != track);
+        let Some(at) = mirror.place() else { return };
+        let before = mirror.faults.filter(|faults| faults.at == at).map_or(0, |faults| faults.count);
+        mirror.faults = Some(Faults { at, count: before + 1, from: None });
+        signed().urls.retain(|&(id, _), _| id != at.1);
     }
+    give_afresh(player);
+}
+
+fn give_afresh(player: Player) {
+    mirror().let_go();
     follow(player);
 }
 
-/// The element says it plays and has stood still for a few seconds, or has
-/// not got to where it is to start in a mix for as long. When the
-/// server is gone, or what it needs is held here, it is given that afresh,
-/// see `start`; else left a while to get there by itself.
-pub(super) fn gone_quiet(player: Player) {
-    let heard = {
+/// The element stands still though it should play, or has not got to where it
+/// is to start, by what load `ticket` gave it, `here` when that is a file of
+/// this device: said again every second for as long as it lasts. With the
+/// server gone, or what it needs held here, it is given that afresh, or the
+/// copy; else left a while to get there by itself.
+pub(super) fn gone_quiet(player: Player, ticket: Option<u64>, here: bool) {
+    let position = {
         let mirror = mirror();
-        if !mirror.is_output() || mirror.silent {
+        if !mirror.should_sound() || mirror.loaded.is_none() || (mirror.loading.is_some() && mirror.loading != ticket) {
             return;
         }
         // Still loading, what the element last said was of another place.
         if mirror.loading.is_some() { mirror.clocked.position() } else { mirror.heard }
     };
-    fall_silent(player, heard);
+    silent_at(player, position);
     RENDER_ASK.notify_one();
+    let (what, at, load) = {
+        let mut mirror = mirror();
+        let Some((loaded, mut silence)) = mirror.loaded.zip(mirror.silence) else { return };
+        let render = mirror.held.as_ref().filter(|_| loaded.mix.is_some() && mirror.standing_in.is_none());
+        let what = render.map_or(What::Track(loaded.track), |render| What::Mix(render.key.clone()));
+        if silence.given.elapsed() >= silence.patience || (!here && offline::url(&what).is_some()) {
+            (silence.given, silence.patience) = (Instant::now(), silence.patience * 2);
+            mirror.silence = Some(silence);
+            drop(mirror);
+            return give_afresh(player);
+        }
+        if here || silence.asked.is_some_and(|at| at.elapsed() < ANSWER) {
+            return;
+        }
+        silence.asked = Some(Instant::now());
+        mirror.silence = Some(silence);
+        (what, mirror.streamed, mirror.tickets)
+    };
     spawn_forever(async move {
-        let since = Instant::now();
-        let mut patience = STALLED_FOR;
-        loop {
-            let (what, at, given_here) = {
-                let mirror = mirror();
-                if !mirror.silent || !mirror.is_output() || !mirror.session().playing {
-                    return;
-                }
-                let Some(loaded) = mirror.loaded else { return };
-                let render = mirror.held.as_ref().filter(|_| loaded.mix.is_some() && mirror.standing_in.is_none());
-                (render.map_or(What::Track(loaded.track), |render| What::Mix(render.key.clone())), mirror.streamed, mirror.given_here)
-            };
-            let lost = match &what {
-                // Given it already, it is only slow to start.
-                _ if offline::url(&what).is_some() => !given_here,
-                What::Mix(key) => backend().mix_render_status(key, Some(at)).await.is_err(),
-                What::Track(_) => backend().rooms().await.is_err(),
-            };
-            if lost || since.elapsed() >= patience {
-                patience *= 2;
-                {
-                    let mut mirror = mirror();
-                    if !mirror.silent {
-                        return;
-                    }
-                    mirror.loading = None;
-                    mirror.loaded = None;
-                    mirror.sounding = false;
-                }
-                follow(player);
-                if lost {
-                    return;
-                }
-            }
-            tokio::time::sleep(TRY_EVERY).await;
+        let answer = match &what {
+            What::Mix(key) => answered(ANSWER, backend().mix_render_status(key, Some(at))).await.err(),
+            What::Track(_) => answered(ANSWER, backend().rooms()).await.err(),
+        };
+        let Some(fault) = answer else { return };
+        // It sounds again, or was given something else since.
+        if mirror().silence.is_none() || mirror().tickets != load {
+            return;
+        }
+        if fault != Fault::Unreachable || !go_on_from_copy(player) {
+            give_afresh(player);
         }
     });
 }
@@ -355,12 +428,9 @@ pub(super) fn gone_quiet(player: Player) {
 /// since it started. False with no copy, or nothing of the set left. The
 /// server is given this queue once it is back, as for a set started with it
 /// gone, see `Session::resume_of`.
-fn go_on_from_copy(mut player: Player, ticket: u64) -> bool {
+fn go_on_from_copy(mut player: Player) -> bool {
     {
         let mut mirror = mirror();
-        if mirror.loading != Some(ticket) {
-            return false;
-        }
         let Some(set) = mirror.session().set.clone().filter(|set| !set.ended) else { return false };
         let Some(kept) = offline::of(set.id) else { return false };
         let Some(row) = next_unplayed(&kept.doc, &set.played) else { return false };
@@ -376,7 +446,7 @@ fn go_on_from_copy(mut player: Player, ticket: u64) -> bool {
             going_on.played.extend(first);
         }
         mirror.outage = true;
-        mirror.silent = false;
+        mirror.let_go();
     }
     eprintln!("the server is gone: the set goes on from the copy on this device");
     show(player);
@@ -402,17 +472,17 @@ const HOLD_EVERY: Duration = Duration::from_secs(3);
 const MISSED_FOR: Duration = Duration::from_secs(120);
 
 /// Hold what follows on the output, for as long as a set or a mixed queue
-/// plays there: the prepared set is one long stream, which the element
-/// fetches ahead by itself, but an edit cuts it into short ones, each fetched
-/// only as it is reached. The connection lost, the element is moved to this
-/// device's own file of the stream it is in, before what it fetched runs out.
+/// plays there. The stream playing too, though the element fetches it by
+/// itself: how far ahead is the webview's own affair, and nothing can be read
+/// back from it, so its bytes come down twice, some 144 MB an hour at
+/// 320 kbps. The connection lost, the element is moved to this device's own
+/// file of it before what it fetched runs out, see `stay_here`.
 pub(super) async fn hold_ahead(player: Player) {
     // What could not be had, and when, so that it does not keep the rest from
     // being held.
     let mut missed: HashMap<What, Instant> = HashMap::new();
     loop {
         tokio::time::sleep(HOLD_EVERY).await;
-        move_here(player);
         let (following, given, playing, gone) = {
             let mirror = mirror();
             // The mix may have been edited since into other renders than the
@@ -428,11 +498,11 @@ pub(super) async fn hold_ahead(player: Player) {
         }
         missed.retain(|_, at| at.elapsed() < MISSED_FOR);
         let mut asked = false;
-        for (what, mix) in following.into_iter().filter(|(what, _)| !missed.contains_key(what)) {
+        for (what, mix) in following {
             if offline::ahead_bytes() >= HOLD_BYTES {
                 break;
             }
-            if offline::url(&what).is_some() {
+            if missed.contains_key(&what) || offline::url(&what).is_some() {
                 continue;
             }
             let render = match (&what, mix) {
@@ -442,7 +512,15 @@ pub(super) async fn hold_ahead(player: Player) {
                     match status {
                         Ok(Some(render)) if render.done => Some(render),
                         Ok(None) if !asked => {
-                            let _ = render_of(&mix, None).await;
+                            if let Ok(render) = render_of(&mix, None).await {
+                                let mut mirror = mirror();
+                                // Not the one that plays, which has what it needs.
+                                if mirror.held.as_ref().is_none_or(|held| held.key != mix.key) {
+                                    take_render(&mut mirror, &mix, &render);
+                                } else if render.key != mix.key {
+                                    missed.insert(what, Instant::now());
+                                }
+                            }
                             asked = true;
                             continue;
                         }
@@ -495,6 +573,15 @@ fn following(mirror: &Mirror) -> Vec<(What, Option<MixSegment>)> {
         }
     }
     following
+}
+
+/// With the connection lost, keep the element on what this device holds.
+/// Apart from `hold_ahead`, whose download may hang on that connection.
+pub(super) async fn stay_here(player: Player) {
+    loop {
+        tokio::time::sleep(HOLD_EVERY).await;
+        move_here(player);
+    }
 }
 
 /// The connection lost, hand the element over to this device's own file of
@@ -580,7 +667,7 @@ mod tests {
     #[test]
     fn a_row_that_keeps_failing_is_told_from_one_that_failed_once() {
         let mut mirror = output(&[1, 2]);
-        let faults = |count| Some(Faults { at: (0, 1), count, last: Instant::now() });
+        let faults = |count| Some(Faults { at: (0, 1), count, from: None });
         mirror.faults = faults(FAULTS - 1);
         assert!(!keeps_failing(&mirror));
         mirror.faults = faults(FAULTS);
@@ -595,7 +682,7 @@ mod tests {
         assert_eq!(said(&mirror), None);
         mirror.skipped = Some((vec!["Gone".into()], Instant::now()));
         assert_eq!(said(&mirror), Some(Trouble::Skipped { titles: vec!["Gone".into()] }));
-        mirror.silent = true;
+        mirror.silence = Some(Silence::new((0, 1), 0.0));
         assert_eq!(said(&mirror), Some(Trouble::Silent));
     }
 }
