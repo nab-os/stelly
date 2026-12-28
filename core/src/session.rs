@@ -1263,6 +1263,7 @@ impl Session {
                     .and_then(|id| tracks.iter().position(|track| track.identity() == id))
                     .unwrap_or(0);
                 self.groups.clear();
+                self.leave_live();
                 self.unlend();
                 if group.as_ref().is_some_and(GroupKind::is_station) && !self.endless {
                     self.endless = true;
@@ -1272,7 +1273,6 @@ impl Session {
                     self.group(kind, None, ids(&tracks));
                 }
                 self.queue = tracks;
-                self.set = None;
                 self.queue_changed();
                 self.jump(start, from);
             }
@@ -1346,16 +1346,7 @@ impl Session {
                 self.steered_to = None;
             }
             Op::Steered { to } => self.steered_to = Some(to),
-            Op::Mixed { on } => {
-                self.mixed = on;
-                if !on {
-                    self.mixing.clear();
-                    self.cuts.clear();
-                    self.cut_why.clear();
-                    self.unfit.clear();
-                    self.laid_for = 0;
-                }
-            }
+            Op::Mixed { on } => self.mix(on),
             Op::Cut { cut } => self.cut = cut,
             Op::Mixing { runs, cuts, why, unfit } => {
                 if self.mixed {
@@ -1389,7 +1380,7 @@ impl Session {
             Op::Clear => {
                 self.unlend();
                 self.queue.clear();
-                self.set = None;
+                self.leave_live();
                 self.queue_changed();
                 self.index = 0;
                 self.stop();
@@ -1714,6 +1705,31 @@ impl Session {
     fn unlend(&mut self) {
         self.endless &= !self.lent;
         self.lent = false;
+    }
+
+    fn mix(&mut self, on: bool) {
+        self.mixed = on;
+        if !on {
+            self.mixing.clear();
+            self.cuts.clear();
+            self.cut_why.clear();
+            self.unfit.clear();
+            self.laid_for = 0;
+        }
+    }
+
+    /// What Live was told is about the queue it was told of: another one
+    /// plays as it was chosen, no track of it changed for a stronger one or
+    /// one that mixes better. After a set it is not mixed either, which
+    /// steering the set turns on.
+    fn leave_live(&mut self) {
+        self.endless &= !self.auto;
+        self.auto = false;
+        self.steer = None;
+        self.steered_to = None;
+        if self.set.take().is_some() {
+            self.mix(false);
+        }
     }
 
     /// See `Op::StartSet`.
@@ -3691,6 +3707,34 @@ mod tests {
         assert_eq!((session.steer, session.steered_to), (Some(Steer::Calmer), None));
         apply(&mut session, Op::Steer { steer: None });
         assert_eq!(session.steer, None);
+    }
+
+    #[test]
+    fn a_queue_played_after_a_set_is_not_steered_nor_mixed_as_the_set_was() {
+        let live = || {
+            let mut session = loaded(&[1, 2], 0);
+            start(&mut session, &set_doc(&[3, 4, 5], &[]), clock(20, 0));
+            for op in [Op::Auto { on: true }, Op::Steer { steer: Some(Steer::More) }, Op::Steered { to: 4 }, Op::Mixed { on: true }] {
+                apply(&mut session, op);
+            }
+            session
+        };
+        for op in [Op::Load { tracks: tracks(&[6, 7]), index: 0, group: None }, Op::Clear] {
+            let mut session = live();
+            apply(&mut session, op);
+            assert_eq!((session.steer, session.steered_to), (None, None));
+            assert!(!session.auto && !session.endless && !session.mixed && session.set.is_none());
+        }
+        // A station goes on by itself, whatever Auto had done.
+        let mut session = live();
+        let station = GroupKind::Generated { recipe: Recipe::Station { name: "Trance".into(), styles: vec![], phrase: None, new: 0.5, energy: 0.0, seed: None, skip: 0 } };
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 7]), index: 0, group: Some(station) });
+        assert!(session.endless && session.lent && !session.auto);
+        // Mixing turned on for ordinary music is kept from one list to the next.
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, Op::Mixed { on: true });
+        apply(&mut session, Op::Load { tracks: tracks(&[6, 7]), index: 0, group: None });
+        assert!(session.mixed);
     }
 
     #[test]
