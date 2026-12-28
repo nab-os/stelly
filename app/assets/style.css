@@ -2875,7 +2875,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .toolbar .filters .chip.active { background: var(--accent); color: var(--on-accent); font-weight: 600; }
 .toolbar .actions button { font-size: 13px; padding: 6px 12px; }
 .tile .space-mark { width: 6px; height: 6px; background: var(--star); opacity: .8; box-shadow: 0 0 0 2px var(--bg); }
-.tile .cover:not([src]), .tile .cover.empty { background: var(--row); }
+.tile .cover { background-color: var(--row); }
 .tile-play {
   position: absolute; left: 0; top: 0; width: 100%; aspect-ratio: 1; padding: 0;
   display: grid; place-items: center; border-radius: 8px;
