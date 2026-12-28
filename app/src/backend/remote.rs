@@ -121,6 +121,19 @@ impl std::fmt::Display for NoRoute {
 
 impl std::error::Error for NoRoute {}
 
+/// What stands in front of the server answered that nothing is behind it: as
+/// far away as one that does not answer.
+#[derive(Debug)]
+struct NoServer(String);
+
+impl std::fmt::Display for NoServer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for NoServer {}
+
 /// How the server took a session command.
 pub enum Sent {
     Applied,
@@ -195,9 +208,10 @@ impl Remote {
         }
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        let (message, code) = serde_json::from_str::<ApiError>(&body)
-            .map(|e| (e.message, e.code))
-            .unwrap_or((body, None));
+        let said = serde_json::from_str::<ApiError>(&body);
+        // The server's own words come in its own shape.
+        let ours = said.is_ok();
+        let (message, code) = said.map(|e| (e.message, e.code)).unwrap_or((body, None));
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorised(format!(
@@ -231,6 +245,10 @@ impl Remote {
         }
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
             return Err(Unprocessable { message: format!("server returned {status}: {message}"), code }.into());
+        }
+        let gone = [reqwest::StatusCode::BAD_GATEWAY, reqwest::StatusCode::SERVICE_UNAVAILABLE, reqwest::StatusCode::GATEWAY_TIMEOUT];
+        if gone.contains(&status) && !ours {
+            return Err(NoServer(format!("server returned {status}: {message}")).into());
         }
         anyhow::bail!("server returned {status}: {message}")
     }
@@ -1166,15 +1184,16 @@ impl Remote {
 
     /// The audio at `url`, from byte `from` on, handed to `piece` as it
     /// comes with the size of the whole; that size. A render's stream or a
-    /// provider's file: the address is all either wants. No overall timeout:
-    /// it is hours of music.
+    /// provider's file: the address is all either wants. No overall timeout, it
+    /// is hours of music, but none of it for `AUDIO_TIMEOUT` is an error.
     pub async fn download(&self, url: &str, from: u64, mut piece: impl FnMut(&[u8], u64) -> Result<()>) -> Result<u64> {
         let mut request = self.http.get(url);
         if from > 0 {
             request = request.header("Range", format!("bytes={from}-"));
         }
         // Not said where: the address carries its own secret.
-        let response = request.send().await.map_err(|err| err.without_url()).context("fetching the audio")?;
+        let late = "nothing more of the audio comes";
+        let response = tokio::time::timeout(AUDIO_TIMEOUT, request.send()).await.context(late)?.map_err(|err| err.without_url()).context("fetching the audio")?;
         // Nothing past where it is: it was whole already.
         if response.status().as_u16() == 416 {
             return Ok(from);
@@ -1183,10 +1202,18 @@ impl Remote {
         anyhow::ensure!(from == 0 || response.status().as_u16() == 206, "the audio can't be gone on with");
         let total = from + response.content_length().context("the audio's size is not known")?;
         let mut body = response.bytes_stream();
-        while let Some(bytes) = body.next().await {
+        while let Some(bytes) = tokio::time::timeout(AUDIO_TIMEOUT, body.next()).await.context(late)? {
             piece(&bytes.map_err(|err| err.without_url()).context("fetching the audio")?, total)?;
         }
         Ok(total)
+    }
+
+    /// Whether there is audio at `url` now: its first bytes come.
+    pub async fn audio_comes(&self, url: &str) -> Result<()> {
+        let asked = self.http.get(url).header("Range", "bytes=0-1023").send().await;
+        let response = asked.and_then(|response| response.error_for_status()).map_err(|err| err.without_url()).context("asking for the audio")?;
+        let first = response.bytes_stream().next().await.context("no audio comes")?;
+        first.map(|_| ()).map_err(|err| err.without_url()).context("asking for the audio")
     }
 
     /// File `n` of a written export, handed to `piece` as it comes: a track
@@ -1416,6 +1443,10 @@ pub(super) const REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::fro
 /// long means the connection is gone, not that the server is busy.
 const SESSION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
 
+/// How long audio being downloaded may bring nothing before its connection is
+/// taken for dead.
+const AUDIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// The map's points run to megabytes, which on a phone's connection can take
 /// a while to come down.
 const POINTS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
@@ -1460,6 +1491,9 @@ pub fn is_bad_address(err: &anyhow::Error) -> bool {
 pub fn is_unreachable(err: &anyhow::Error) -> bool {
     if is_bad_address(err) {
         return false;
+    }
+    if err.downcast_ref::<NoServer>().is_some() {
+        return true;
     }
     err.chain()
         .filter_map(|cause| cause.downcast_ref::<reqwest::Error>())
@@ -1585,6 +1619,22 @@ mod tests {
             let sent = Remote::new(&base, "token").session_command(None, &Command { queue_version: 0, op: crate::session::Op::Play }).await;
             let Err(err) = sent else { panic!("{answer} was taken") };
             assert_eq!(is_refused(&err), refused, "{answer}: {err:#}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_proxy_with_no_server_behind_it_is_out_of_reach_and_a_server_saying_so_itself_is_not() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for (status, body, gone) in [(502, "<html>Bad Gateway</html>", true), (503, "", true), (504, "<html>", true), (503, r#"{"message":"the library is loading"}"#, false), (500, "", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let base = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let _ = socket.read(&mut [0u8; 1024]).await;
+                let _ = socket.write_all(format!("HTTP/1.1 {status} x\r\ncontent-length: {}\r\n\r\n{body}", body.len()).as_bytes()).await;
+            });
+            let err = Remote::new(&base, "token").rooms().await.expect_err("an error");
+            assert_eq!(is_unreachable(&err), gone, "{status} {body}: {err:#}");
         }
     }
 
