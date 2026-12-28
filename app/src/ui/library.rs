@@ -954,13 +954,19 @@ impl Library {
         });
     }
 
-    /// Play the tracks listed from the one at `index`, as a tap on it does.
+    /// Play the view from the track listed at `index`, as a tap on it does:
+    /// every track of it, those a tile stands in for too.
     pub(crate) fn play_from(&self, player: Player, blocklist: &Blocklist, index: usize) {
         let tracks = self.shelf.peek().visible_tracks(blocklist);
-        match &*self.view.peek() {
-            View::Album(album) => play_album(player, tracks, index, GroupKind::album(album)),
-            _ => play_list(player, tracks, index, self.what()),
+        if let View::Album(album) = &*self.view.peek() {
+            return play_album(player, tracks, index, GroupKind::album(album));
         }
+        let Some(tapped) = tracks.get(index).map(|track| track.id) else { return };
+        let what = self.what();
+        self.with_every_track(player, *blocklist, move |tracks| {
+            let index = tracks.iter().position(|track| track.id == tapped).unwrap_or(0);
+            play_list(player, tracks, index, what);
+        });
     }
 
     /// What the tracks listed are, for the player to say what they are from.
@@ -1905,7 +1911,6 @@ fn BrowseScreen() -> Element {
     let blocklist = use_context::<Blocklist>();
     let view = library.view.read().clone();
     let home = matches!(view, View::Favourites { .. });
-    let generator = use_context::<super::Generator>();
     let searching = matches!(view, View::Search { .. });
     // Home or a search with no chip lit: tracks, albums and artists in one
     // list, sorted together, rather than a section for each.
@@ -2015,22 +2020,6 @@ fn BrowseScreen() -> Element {
                 }
                 // Home is what you know: the way out of it starts here, and
                 // so does staying inside it.
-                if home {
-                    button {
-                        class: "",
-                        disabled: *generator.busy.read(),
-                        onclick: move |_| generator.explore(),
-                        {icons::excursion()}
-                        "Somewhere new"
-                    }
-                    button {
-                        class: "",
-                        disabled: *generator.busy.read(),
-                        onclick: move |_| generator.favourites_radio(),
-                        {icons::heart(true)}
-                        "Favourites radio"
-                    }
-                }
             }
         }
 

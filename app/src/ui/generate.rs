@@ -448,22 +448,6 @@ impl Generator {
         generator.request(Mode::Drift, seed);
     }
 
-    /// An excursion from what you like and have played, with no track to
-    /// leave from.
-    pub fn explore(self) {
-        let mut generator = self;
-        generator.mode.set(Mode::Excursion);
-        generator.run(None);
-    }
-
-    /// A favourites radio with no track to start from: it opens on one of
-    /// your newest likes.
-    pub fn favourites_radio(self) {
-        let mut generator = self;
-        generator.mode.set(Mode::Favourites);
-        generator.run(None);
-    }
-
     /// An artist radio through `artist`'s tracks on the map, from `seed`, or
     /// without one from a track near the middle of their catalogue.
     pub fn artist_radio(self, artist: i64, name: String, seed: Option<i64>) {
