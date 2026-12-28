@@ -1533,6 +1533,9 @@ impl Session {
             Op::Pause => self.playing = false,
             Op::Seek { position } => {
                 self.position = position.max(0.0);
+                        // Paused elsewhere as it ended, which it has not heard.
+                        let asked = self.unheard.iter().rev().find_map(|(_, asked)| if let Asked::Playing(playing) = asked { Some(*playing) } else { None });
+                        self.playing &= asked.unwrap_or(true);
                 self.cue += 1;
             }
             Op::Report {
