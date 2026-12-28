@@ -128,3 +128,34 @@ test("time moving on is told from a jump and from standing still", async (t) => 
   assert.equal(await reports(90), false);
   assert.equal(await reports(90.6), true);
 });
+
+test("time moving on is known however seldom it is reported, as in the background", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1);
+  audio.ready(300);
+  await passes(0.2);
+  const reports = async (after, at) => {
+    await passes(after);
+    audio.currentTime = at;
+    audio.fire("timeupdate");
+    return said("time").at(-1).moves;
+  };
+  assert.equal(await reports(0.6, 60.6), false, "sent there");
+  assert.equal(await reports(10, 70.6), true);
+  assert.equal(await reports(10, 70.6), false);
+  window.stellySeekTo(75);
+  assert.equal(await reports(10, 75), false);
+});
+
+test("a pause key with nothing playing is passed on, and an end is no pause", async (t) => {
+  const { audio, window, keys, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  await passes(0.1);
+  audio.ended = true;
+  audio.pause();
+  assert.equal(said("playing").filter((message) => !message.playing).length, 0);
+  audio.ended = false;
+  window.stellyHush();
+  keys.pause();
+  assert.deepEqual(said("transport"), [{ type: "transport", action: "pause" }]);
+});

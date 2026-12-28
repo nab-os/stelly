@@ -321,6 +321,9 @@ struct Mirror {
     skipped: Option<(Vec<String>, Instant)>,
     /// How often in a row the element failed on what it was given.
     faults: Option<Faults>,
+    /// The track playing itself as its render, of this key, failed over and
+    /// over: not gone back to while it plays.
+    damaged: Option<(i64, String)>,
     /// The renders the server had thrown away and made again as another, by
     /// the key the session has them under, see `take_render`.
     renewed: HashMap<String, MixSegment>,
@@ -365,6 +368,7 @@ impl Default for Mirror {
             silence: None,
             skipped: None,
             faults: None,
+            damaged: None,
             renewed: HashMap::new(),
             moved_here: None,
             turning: false,
@@ -394,6 +398,12 @@ impl Mirror {
     /// The session's place: its cue and the track playing.
     fn place(&self) -> Option<(u64, i64)> {
         self.session().current().map(|track| (self.session().cue, track.id))
+    }
+
+    /// Whether the render `key` is not to be given to the element for the
+    /// track playing.
+    fn is_damaged(&self, key: &str) -> bool {
+        self.damaged.as_ref().is_some_and(|(track, bad)| bad == key && self.session().current().is_some_and(|now| now.id == *track))
     }
 
     /// Whatever the element holds or is being given is of no use any more:
@@ -814,10 +824,8 @@ async fn catch_up(player: Player) {
                 },
             );
         }
-        Err(err) => {
-            let mut status = player.status;
-            status.set(Some(crate::ui::generate::failure(&err)));
-        }
+        // Nobody asked for it, and the stream brings it all once it is back.
+        Err(err) => eprintln!("the session is not fetched: {err:#}"),
     }
 }
 
@@ -1260,7 +1268,13 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         let mirror = mirror();
         held_place(&mirror, mirror.clocked.position())
     };
-    let broken = trouble::keeps_failing(&mirror());
+    let broken = {
+        let mut mirror = mirror();
+        if trouble::keeps_failing(&mirror) {
+            mirror.damaged = Some((row.track.id, mix.key.clone()));
+        }
+        mirror.is_damaged(&mix.key)
+    };
     let render = match render_of(&mix, place).await {
         Ok(render) => render,
         // With no server the track itself plays only when it is held here.
@@ -1373,7 +1387,8 @@ async fn stand_in(mut player: Player, row: &Row, mix: &MixSegment) -> Result<boo
     if !autoplay {
         crate::timings::end("play-cued", "play", "");
     }
-    player.status.set(Some(MIXING_IN.into()));
+    let comes = !mirror().is_damaged(&mix.key);
+    player.status.set(comes.then(|| MIXING_IN.into()));
     document::eval(&format!(
         "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
@@ -1404,6 +1419,9 @@ fn stand_down(player: Player, render: &MixRender) {
         let Some(wanted) = mirror.session().render_for(anchor).filter(|wanted| wanted.key == render.key).cloned() else {
             return;
         };
+        if mirror.is_damaged(&render.key) {
+            return;
+        }
         if render.failed.is_some() || !(render.done || render.rendered >= mirror.streamed + HANDOVER_AHEAD) {
             return;
         }
@@ -1563,7 +1581,16 @@ fn sounding(player: Player, ticket: Option<u64>, playing: bool, position: f64) {
         if !mirror.is_output() || (mirror.loading.is_some() && !playing) {
             return;
         }
-        mirror.loading = None;
+        // A load that has only now got to play, not someone pressing it.
+        let started = mirror.loading.take().is_some();
+        if started && !mirror.session().playing {
+            drop(mirror);
+            // Paused meanwhile, which is what stands.
+            return follow(player);
+        }
+        if !playing {
+            mirror.silence = None;
+        }
         mirror.session().playing != playing
     };
     if report {
@@ -2823,11 +2850,82 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             Some("previous") => step(player, -1),
             Some("next") => step(player, 1),
             Some("seek") => seek(player, number("position")),
-            // With nothing in the element to play itself.
+            // With nothing in the element to play or pause itself.
             Some("play") if mirror().is_output() => commit(player, Op::Play),
+            Some("pause") if mirror().is_output() => commit(player, Op::Pause),
             _ => {}
         },
         _ => {}
+    }
+}
+
+/// Whether the listener did this, and is owed a word when it does not get to
+/// the server: the rest the player says of itself.
+fn is_asked(op: &Op) -> bool {
+    !matches!(op, Op::Report { .. } | Op::Ended { .. } | Op::Resume { .. } | Op::Restore { .. } | Op::Volume { .. } | Op::PlanUntil { .. })
+}
+
+/// Send the server what is done here, one command at a time in order, and
+/// see to what comes of each.
+async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedReceiver<Sending>) {
+    let mut status = player.status;
+    while let Some(Sending { command, reply, room, stay }) = commands.recv().await {
+        let mut sent = backend().session_command(room, &command).await;
+        if let Some(bare) = bare_edit(&command, &sent) {
+            mirror().edit_refused = true;
+            sent = backend().session_command(room, &bare).await;
+        }
+        // Made in a place left since: it is what it is there.
+        if mirror().stay != stay {
+            if let Some(reply) = reply {
+                let _ = reply.send(sent.map(|_| ()).map_err(|err| crate::ui::generate::failure(&err)));
+            }
+            continue;
+        }
+        let volume = matches!(command.op, Op::Volume { .. });
+        {
+            let mut mirror = mirror();
+            mirror.pending = mirror.pending.saturating_sub(1);
+            if volume && matches!(sent, Ok(Sent::Unknown)) {
+                // Each device keeps its own volume then, as before
+                // there was a shared one.
+                mirror.volume_refused = true;
+            }
+        }
+        let came = match &sent {
+            Ok(Sent::Applied) => Ok(()),
+            Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
+            Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
+            Err(err) => Err(crate::ui::generate::failure(err)),
+        };
+        match sent {
+            Ok(Sent::Applied) => super::place::unsay(crate::ui::generate::UNREACHED),
+            Ok(Sent::Stale) => catch_up(player).await,
+            Ok(Sent::Unknown) if volume => catch_up(player).await,
+            Ok(Sent::Unknown) => {
+                status.set(Some("the server is older than this app".into()));
+                catch_up(player).await;
+            }
+            // No outage: this copy sent whole to make up for one
+            // would be refused too, again and again. Said over the
+            // bar, as the track coming back takes the status.
+            Err(err) if crate::backend::is_refused(&err) => {
+                super::place::say(player, crate::ui::generate::failure(&err));
+                catch_up(player).await;
+            }
+            Err(err) => {
+                // What it said may never have got there.
+                mirror().outage = true;
+                // Said by whoever waits for the answer, if someone does.
+                if reply.is_none() && is_asked(&command.op) {
+                    super::place::say(player, crate::ui::generate::failure(&err));
+                }
+                catch_up(player).await;
+            }
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send(came);
+        }
     }
 }
 
@@ -2858,7 +2956,7 @@ pub fn use_session(player: Player) {
                 }
             }
         }
-        let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
+        let (outbox, commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
         *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()) = Some(outbox);
 
         // Last time's queue and track, so the bar is not empty until the
@@ -2884,64 +2982,7 @@ pub fn use_session(player: Player) {
             }
         });
 
-        spawn(async move {
-            let mut status = player.status;
-            while let Some(Sending { command, reply, room, stay }) = commands.recv().await {
-                let mut sent = backend().session_command(room, &command).await;
-                if let Some(bare) = bare_edit(&command, &sent) {
-                    mirror().edit_refused = true;
-                    sent = backend().session_command(room, &bare).await;
-                }
-                // Made in a place left since: it is what it is there.
-                if mirror().stay != stay {
-                    if let Some(reply) = reply {
-                        let _ = reply.send(sent.map(|_| ()).map_err(|err| crate::ui::generate::failure(&err)));
-                    }
-                    continue;
-                }
-                let volume = matches!(command.op, Op::Volume { .. });
-                {
-                    let mut mirror = mirror();
-                    mirror.pending = mirror.pending.saturating_sub(1);
-                    if volume && matches!(sent, Ok(Sent::Unknown)) {
-                        // Each device keeps its own volume then, as before
-                        // there was a shared one.
-                        mirror.volume_refused = true;
-                    }
-                }
-                let came = match &sent {
-                    Ok(Sent::Applied) => Ok(()),
-                    Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
-                    Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
-                    Err(err) => Err(crate::ui::generate::failure(err)),
-                };
-                match sent {
-                    Ok(Sent::Applied) => {}
-                    Ok(Sent::Stale) => catch_up(player).await,
-                    Ok(Sent::Unknown) if volume => catch_up(player).await,
-                    Ok(Sent::Unknown) => {
-                        status.set(Some("the server is older than this app".into()));
-                        catch_up(player).await;
-                    }
-                    // No outage: this copy sent whole to make up for one
-                    // would be refused too, again and again. Said over the
-                    // bar, as the track coming back takes the status.
-                    Err(err) if crate::backend::is_refused(&err) => {
-                        super::place::say(player, crate::ui::generate::failure(&err));
-                        catch_up(player).await;
-                    }
-                    Err(err) => {
-                        // What it said may never have got there.
-                        mirror().outage = true;
-                        status.set(Some(crate::ui::generate::failure(&err)));
-                        catch_up(player).await;
-                    }
-                }
-                if let Some(reply) = reply {
-                    let _ = reply.send(came);
-                }
-            }
-        });
+        spawn(send_on(player, commands));
 
         let mut moved = STAY.subscribe();
         loop {
@@ -2957,7 +2998,10 @@ pub fn use_session(player: Player) {
                     event = feed.recv() => event,
                 };
                 match event {
-                    Some(SessionFeed::Update(update)) => receive(player, update),
+                    Some(SessionFeed::Update(update)) => {
+                        super::place::unsay(crate::ui::generate::UNREACHED);
+                        receive(player, update);
+                    }
                     // Maybe the server is gone: the pipeline poll is what says
                     // so, and between jobs it might not ask for seconds.
                     Some(SessionFeed::Lost) => {
