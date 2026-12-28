@@ -50,16 +50,23 @@
   // a stream's length, and so where it can seek, a moment after its metadata,
   // and a seek before then lands on 0: the start of the song, or another one
   // of the mix. So it waits for as long as it takes, `late()` called every
-  // second from the fifth on.
+  // second from the fifth on. Now and then it never knows, all of the file
+  // there and its length 0: a second of that, and it is loaded again.
   // Seconds into a stream below which a start plays from its top instead
   // of seeking there.
   const NEAR_THE_TOP = 2;
   function seekSoon(element, there, still, then, late) {
     let until = performance.now() + 5000;
+    let lost = 0;
     const settle = () => {
       if (!still()) return;
       const at = there();
       if (!covers(element, at)) {
+        lost = element.readyState === 4 && element.duration === 0 ? lost + 1 : 0;
+        if (lost === 10) {
+          lost = 0;
+          element.load();
+        }
         if (performance.now() >= until) {
           until += 1000;
           if (late) late();

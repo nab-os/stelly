@@ -23,7 +23,7 @@ class Audio {
   play() { this.paused = false; this.fire("play"); return Promise.resolve(); }
   pause() { if (!this.paused) { this.paused = true; this.fire("pause"); } }
   removeAttribute() { this.src = ""; }
-  load() {}
+  load() { this.loads = (this.loads || 0) + 1; }
 }
 
 // The script started, its clock turned by hand.
@@ -77,6 +77,19 @@ test("a song that can't be sought in yet is waited for, not started from its top
   audio.ready(200);
   await passes(0.2);
   assert.ok(!audio.paused && Math.abs(audio.time - 68) < 0.5, `at ${audio.time}`);
+});
+
+test("a file all there whose length never comes is loaded again", async (t) => {
+  const { audio, window, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1);
+  Object.assign(audio, { readyState: 4, duration: 0 });
+  await passes(0.8);
+  assert.equal(audio.loads, undefined);
+  await passes(0.4);
+  assert.equal(audio.loads, 1);
+  audio.ready(200);
+  await passes(0.2);
+  assert.ok(!audio.paused);
 });
 
 test("a play key on an element that holds nothing is a wish, not a sound", async (t) => {
