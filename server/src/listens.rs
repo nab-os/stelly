@@ -104,6 +104,9 @@ struct Open {
     position: f64,
     at: Instant,
     sounding: bool,
+    /// The output is gone, with nobody having stopped it: it may well play
+    /// on, and be back with the same song.
+    away: bool,
 }
 
 /// One session's listen in progress.
@@ -113,6 +116,14 @@ pub struct Tracker {
 }
 
 impl Tracker {
+    /// The output is let go of as it does not answer: the listen waits for it
+    /// to be back, or for another track.
+    pub fn leaves(&mut self) {
+        if let Some(open) = &mut self.open {
+            open.away = true;
+        }
+    }
+
     /// The session went from `before` to `after` by `op`, at `now`, `unix`
     /// in Unix seconds: the listen it ended, if it ended one.
     pub fn observe(&mut self, user_id: i64, op: &Op, before: &Moment, after: &Moment, now: Instant, unix: i64) -> Option<Listen> {
@@ -124,7 +135,9 @@ impl Tracker {
                 Op::Report { .. } if after.track_id() == Some(open.track_id) => after.position,
                 _ => before.position,
             };
-            if open.sounding {
+            let back = open.away && matches!(op, Op::Resume { .. } | Op::Restore { .. }) && after.track_id() == Some(open.track_id);
+            let heard_to = if back { after.position } else { heard_to };
+            if open.sounding || back {
                 let passed = now.duration_since(open.at).as_secs_f64();
                 open.listened += (heard_to - open.position).clamp(0.0, passed + CLOCK_SLACK);
             }
@@ -132,7 +145,7 @@ impl Tracker {
                 Op::Load { .. } | Op::Jump { .. } | Op::Clear => true,
                 Op::Step { .. } => after.index != before.index,
                 Op::Ended { index } => *index == before.index,
-                Op::Output { device_id: None } => before.output.is_some(),
+                Op::Output { device_id: None } => before.output.is_some() && !open.away,
                 _ => false,
             };
             if starts_over || after.track_id() != Some(open.track_id) {
@@ -141,6 +154,7 @@ impl Tracker {
                     .map_or(matches!(op, Op::Ended { .. }), |seconds| heard_to >= seconds - FINISH_SLACK.min(seconds / 10.0));
                 let ended = match () {
                     _ if near_end => Ended::Finished,
+                    _ if open.away => Ended::Stopped,
                     _ if after.track.is_none() || matches!(op, Op::Clear | Op::Output { device_id: None }) => Ended::Stopped,
                     _ => Ended::Skipped,
                 };
@@ -158,6 +172,7 @@ impl Tracker {
                 open.position = after.position;
                 open.at = now;
                 open.sounding = after.sounding;
+                open.away &= !after.sounding;
             }
         }
         if self.open.is_none() && after.sounding {
@@ -173,6 +188,7 @@ impl Tracker {
                     position: after.position,
                     at: now,
                     sounding: true,
+                    away: false,
                 });
             }
         }
@@ -423,6 +439,39 @@ mod tests {
         // The end of the queue: nothing plays, nothing is open.
         assert!(clock.op(200.0, Op::Pause, at(1, next, false, 180.0), at(1, next, false, 180.0)).is_none());
         assert!(clock.tracker.open.is_none());
+    }
+
+    /// An output goes quiet at 60 s and is let go of ten seconds later.
+    fn gone(clock: &mut Clock) {
+        clock.op(0.0, Op::Play, at(0, SONG, false, 0.0), at(0, SONG, true, 0.0));
+        clock.tracker.leaves();
+        assert!(clock.op(70.0, Op::Output { device_id: None }, at(0, SONG, true, 70.0), at(0, SONG, false, 70.0)).is_none());
+    }
+
+    fn resume(position: f64) -> Op {
+        Op::Resume { track: 7, index: 0, position, playing: true, row: None, played: vec![] }
+    }
+
+    #[test]
+    fn a_song_across_an_outage_is_one_listen() {
+        let mut clock = Clock::new();
+        gone(&mut clock);
+        assert!(clock.op(120.0, resume(120.0), at(0, SONG, false, 70.0), at(0, SONG, true, 120.0)).is_none());
+        let listen = clock.op(200.0, Op::Ended { index: 0 }, at(0, SONG, true, 200.0), at(1, Some((8, None)), true, 0.0)).unwrap();
+        assert_eq!((listen.track_id, listen.ended, listen.started_at), (7, Ended::Finished, 1000));
+        assert!((listen.listened_seconds - 200.0).abs() < 0.01, "{}", listen.listened_seconds);
+    }
+
+    #[test]
+    fn a_song_left_in_an_outage_is_kept_once_another_starts() {
+        let mut clock = Clock::new();
+        gone(&mut clock);
+        let listen = clock.op(300.0, Op::Jump { index: 1 }, at(0, SONG, false, 70.0), at(1, Some((8, None)), true, 0.0)).unwrap();
+        assert_eq!((listen.track_id, listen.ended), (7, Ended::Stopped));
+        assert!((listen.listened_seconds - 70.0).abs() < 0.01);
+        // Stopped by someone, it is over at once.
+        let stopped = clock.op(310.0, Op::Output { device_id: None }, at(1, Some((8, None)), true, 10.0), at(1, Some((8, None)), false, 10.0)).unwrap();
+        assert_eq!((stopped.track_id, stopped.ended), (8, Ended::Stopped));
     }
 
     #[test]

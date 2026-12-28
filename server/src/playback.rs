@@ -827,6 +827,7 @@ impl Playback {
         if inner.connected.contains_key(&device_id) || inner.clocked.session.output != Some(device_id) {
             return;
         }
+        inner.tracker.leaves();
         let queue_version = inner.clocked.session.queue_version;
         let released = self.apply(&mut inner, Op::Output { device_id: None }, queue_version, device_id, None);
         if released.is_ok() {
@@ -1276,6 +1277,20 @@ mod tests {
         stamped(&playback, 2, 2, seen, Op::Play);
         stamped(&playback, 1, 4, seen, Op::Ended { index: 1 });
         assert!(playback.snapshot().playing, "and one taken back does not");
+    }
+
+    #[test]
+    fn a_song_across_an_output_let_go_of_is_in_the_history_once() {
+        let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let playback = Playback::listened(Place::Person(1), Some(listens));
+        let song = |id| RemoteTrack { id, duration: Some(200), ..Default::default() };
+        stamped(&playback, 1, 1, 0, Op::Load { tracks: vec![song(1), song(2)], index: 0, group: None, what: None, on: false });
+        playback.release(1);
+        assert_eq!(playback.snapshot().output, None);
+        stamped(&playback, 1, 2, 0, Op::Resume { track: 1, index: 0, position: 30.0, playing: true, row: None, played: vec![] });
+        stamped(&playback, 1, 3, playback.snapshot().version, Op::Ended { index: 0 });
+        let rows: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|listen| listen.track_id).collect();
+        assert_eq!(rows, [1]);
     }
 
     #[test]
