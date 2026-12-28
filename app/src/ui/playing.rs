@@ -20,15 +20,17 @@ use dioxus::prelude::*;
 use stelly_core::mixing::Level;
 
 /// What `what` is, over its name. `set`, the one playing, says when its slot
-/// ends.
-pub fn kind_words(what: &What, set: Option<&Playing>) -> String {
+/// ends, and `endless` whether the queue goes on by itself, which on an older
+/// server a radio may not.
+pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
     match &what.kind {
         Kind::Album { .. } => "Album".into(),
         Kind::Playlist { .. } => "Playlist".into(),
         Kind::Likes => "Your library".into(),
         Kind::Track => "One track".into(),
         Kind::Artist { .. } => "Artist".into(),
-        Kind::Radio => "Radio, goes on by itself".into(),
+        Kind::Radio if endless => "Radio, goes on by itself".into(),
+        Kind::Radio => "Radio".into(),
         Kind::Mix => "Mix".into(),
         Kind::List => "Playing from".into(),
         Kind::Night { .. } => match set {
@@ -167,7 +169,7 @@ fn Shape() -> Element {
         None if cut_off => Some((false, "The server doesn't answer".to_string(), "The music goes on for as long as this device holds it.")),
         said => said,
     };
-    let words = kind_words(&what, session.set.as_ref());
+    let words = kind_words(&what, session.set.as_ref(), *player.endless.read());
     let guest = *player.may.read() == May::Request;
 
     rsx! {
@@ -290,8 +292,9 @@ mod tests {
 
     #[test]
     fn what_plays_is_said_by_what_it_is() {
-        let words = |kind, set: Option<&Playing>| kind_words(&What::new(kind, "it"), set);
+        let words = |kind, set: Option<&Playing>| kind_words(&What::new(kind, "it"), set, true);
         assert_eq!(words(Kind::Radio, None), "Radio, goes on by itself");
+        assert_eq!(kind_words(&What::new(Kind::Radio, "it"), None, false), "Radio");
         let set = Playing { slot: Some(Slot { start: 22 * 60, end: 2 * 60, ..Slot::default() }), ..Playing::default() };
         assert_eq!(words(Kind::Night { set: 1 }, Some(&set)), "Live, ends 02:00");
         assert_eq!(words(Kind::Night { set: 1 }, Some(&Playing { ended: true, ..set })), "This set is over");
