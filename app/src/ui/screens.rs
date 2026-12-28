@@ -1437,17 +1437,16 @@ pub(super) fn play_artist(player: Player, id: i64, name: String) {
     let mut status = player.status;
     let loading = format!("loading {name}\u{2026}");
     status.set(Some(loading.clone()));
-    let asked_from = player.laid.peek().0;
+    let since = super::place::Since::now(player);
     spawn_forever(async move {
         let found = artist_tracks(id).await;
         if status.peek().as_ref() == Some(&loading) {
             status.set(None);
         }
         match found {
-            // Something else was put on meanwhile, which is what is wanted.
-            Ok(_) if player.laid.peek().0 != asked_from => {}
             Ok(tracks) if tracks.is_empty() => super::place::say(player, format!("Nothing of {name} can be played here")),
-            Ok(tracks) => play_list(player, tracks, 0, What::new(Kind::Artist { id }, name)),
+            Ok(tracks) if since.holds(player) => play_list(player, tracks, 0, What::new(Kind::Artist { id }, name)),
+            Ok(_) => {}
             Err(err) => super::place::say(player, super::generate::failure(&err)),
         }
     });

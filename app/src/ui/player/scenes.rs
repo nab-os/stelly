@@ -928,6 +928,23 @@ fn what_sounds_here_is_told_to_a_server_another_device_gave_a_queue() {
 }
 
 #[test]
+fn what_is_slow_to_make_leaves_a_queue_changed_since() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 0, 0.0);
+    let since = scene.with(crate::ui::place::Since::now);
+    scene.does(Op::Step { delta: 1 });
+    assert!(scene.with(|player| since.holds(player)), "it only played on");
+    scene.does(Op::Load { tracks: vec![track(9)], index: 0, group: None, what: None, on: false });
+    assert!(!scene.with(|player| since.holds(player)));
+    assert!(scene.with(|_| crate::ui::place::said()).is_some());
+    // A room gone to, whatever its queue.
+    let since = scene.with(crate::ui::place::Since::now);
+    scene.with(|player| { let mut room = player.room; room.set(Some(InRoom { id: 3, ..InRoom::default() })) });
+    assert!(!scene.with(|player| since.holds(player)));
+}
+
+#[test]
 fn a_push_from_before_an_answered_command_is_left_out() {
     let scene = Scene::new();
     scene.serves(&[]);

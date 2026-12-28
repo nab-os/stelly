@@ -47,6 +47,7 @@ fn start(player: Player, weights: Weights, name: String, recipe: Recipe) {
     *TUNING.write() = false;
     *STARTING.write() = Some(name.clone());
     *WANTED.write() = None;
+    let since = super::place::Since::now(player);
     spawn_forever(async move {
         let recipe = anywhere(recipe);
         let found = tracks_of(recipe.clone(), Vec::new(), weights).await;
@@ -56,6 +57,7 @@ fn start(player: Player, weights: Weights, name: String, recipe: Recipe) {
         *STARTING.write() = None;
         match found {
             Ok(tracks) if tracks.is_empty() => status.set(Some(format!("“{name}” has nothing to play yet"))),
+            Ok(_) if !since.holds(player) => {}
             Ok(tracks) => play_made(player, tracks, GroupKind::Generated { recipe }, None),
             Err(message) => status.set(Some(message)),
         }

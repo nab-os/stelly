@@ -25,6 +25,7 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use crate::backend::backend;
 use super::icons;
+use super::place::Since;
 use super::player::{play_made, Player};
 pub use crate::api::Recipe;
 use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
@@ -301,7 +302,7 @@ impl Generator {
             weights: self.weights.peek().clone(),
             exclude: played.into_iter().chain(selected).collect(),
         };
-        let room = self.player.room.peek().as_ref().map(|room| room.id);
+        let since = Since::now(self.player);
 
         // Forever, not scoped: `request` is called from the row menu, which
         // closes in the same click, and a scoped task dies with it before it
@@ -325,8 +326,7 @@ impl Generator {
                 Ok(steps) => {
                     super::remember(steps.iter().map(|step| &step.track));
                     generator.pending.set(None);
-                    // Where the listener went meanwhile, nobody asked for it.
-                    if room == generator.player.room.peek().as_ref().map(|room| room.id) {
+                    if since.holds(generator.player) {
                         generator.land(selected, &steps, recipe);
                     }
                 }
@@ -420,13 +420,16 @@ impl Generator {
         let mut generator = self;
         generator.busy.set(true);
         generator.pending.set(Some(pending));
+        let since = Since::now(self.player);
         spawn_forever(async move {
             let made = made.await;
             generator.busy.set(false);
             generator.pending.set(None);
             done(made.map(|(tracks, kind)| {
-                generator.route.set(tracks.iter().map(|track| track.id).collect());
-                play_made(generator.player, tracks, kind, name);
+                if since.holds(generator.player) {
+                    generator.route.set(tracks.iter().map(|track| track.id).collect());
+                    play_made(generator.player, tracks, kind, name);
+                }
             }));
         });
     }

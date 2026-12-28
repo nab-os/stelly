@@ -932,8 +932,7 @@ impl Library {
         if !matches!(view, View::Favourites { .. } | View::Playlist { .. }) {
             return then(seen(shelf.every_track()));
         }
-        let queue = move || (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0);
-        let asked_from = queue();
+        let since = super::place::Since::now(player);
         let mut status = player.status;
         status.set(Some(LOADING_WHOLE.into()));
         spawn_forever(async move {
@@ -944,8 +943,8 @@ impl Library {
             if status.peek().as_deref() == Some(LOADING_WHOLE) {
                 status.set(None);
             }
-            if queue() != asked_from {
-                return super::place::say(player, "The queue changed meanwhile, so it was left as it is");
+            if !since.holds(player) {
+                return;
             }
             match whole {
                 Ok(tracks) => then(seen(&Shelf { tracks, ..Default::default() }.sorted(sort).tracks)),

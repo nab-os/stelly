@@ -42,6 +42,30 @@ pub fn say(_: Player, words: impl Into<String>) {
     });
 }
 
+/// The queue as it was when something slow to make was asked for: made, it is
+/// played only if nothing was put on or changed since, here or in the room
+/// gone to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Since {
+    room: Option<i64>,
+    queue: u64,
+}
+
+impl Since {
+    pub fn now(player: Player) -> Self {
+        Since { room: player.room.peek().as_ref().map(|room| room.id), queue: player.laid.peek().0 }
+    }
+
+    /// Whether the queue is still that one. Says so when it is not.
+    pub fn holds(self, player: Player) -> bool {
+        let holds = self == Since::now(player);
+        if !holds {
+            say(player, "The queue changed meanwhile, so it was left as it is");
+        }
+        holds
+    }
+}
+
 /// Take `words` down, if they are what is said.
 pub fn unsay(words: &str) {
     if SAID.peek().as_ref().is_some_and(|(_, said)| said == words) {

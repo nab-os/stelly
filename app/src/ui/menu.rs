@@ -396,7 +396,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
     // shelf rather than held, which is what lets the same closure be used
     // from three separate `move` handlers. The tracks go in as the album's
     // group.
-    let with_tracks = move |then: fn(Player, Vec<RemoteTrack>, GroupKind)| {
+    let with_tracks = move |replaces: bool, then: fn(Player, Vec<RemoteTrack>, GroupKind)| {
         let album = library.shelf.peek().visible_albums(&blocklist).get(index).cloned();
         let Some(album) = album else { return };
         let group = GroupKind::album(&album);
@@ -405,9 +405,11 @@ fn ShelfAlbumItems(index: usize) -> Element {
             return;
         }
 
+        let since = super::place::Since::now(player);
         spawn_forever(async move {
-            if let Ok(tracks) = backend().album_tracks(&album.id).await {
-                then(player, tracks, group);
+            match backend().album_tracks(&album.id).await {
+                Ok(tracks) if !replaces || since.holds(player) => then(player, tracks, group),
+                _ => {}
             }
         });
     };
@@ -420,7 +422,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
         button {
             class: "menu-item",
             onclick: move |_| {
-                with_tracks(|player, tracks, group| play_album(player, tracks, 0, group));
+                with_tracks(true, |player, tracks, group| play_album(player, tracks, 0, group));
                 menu.set(None);
             },
             "Play"
@@ -428,7 +430,7 @@ fn ShelfAlbumItems(index: usize) -> Element {
         button {
             class: "menu-item",
             onclick: move |_| {
-                with_tracks(play_album_next);
+                with_tracks(false, play_album_next);
                 menu.set(None);
             },
             "Play next"
