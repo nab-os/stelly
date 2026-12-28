@@ -1893,6 +1893,9 @@ button.adding:disabled {
 .menu-backdrop { position: fixed; inset: 0; z-index: 30; }
 
 .context-menu {
+  /* A long press opens it, and would go on to select what is under it. */
+  user-select: none;
+  -webkit-user-select: none;
   position: fixed;
   min-width: 190px;
   max-width: min(280px, calc(100vw - 16px));
