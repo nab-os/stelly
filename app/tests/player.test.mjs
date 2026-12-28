@@ -19,11 +19,11 @@ class Audio {
   get currentTime() { return this.time; }
   // Before it can seek, WebKitGTK lands on 0.
   set currentTime(at) { this.time = this.seekable.length ? at : 0; }
-  ready(seconds) { this.duration = seconds; this.seekable = { length: 1, start: () => 0, end: () => seconds }; }
+  ready(seconds) { this.readyState = 4; this.duration = seconds; this.seekable = { length: 1, start: () => 0, end: () => seconds }; }
   play() { this.paused = false; this.fire("play"); return Promise.resolve(); }
   pause() { if (!this.paused) { this.paused = true; this.fire("pause"); } }
   removeAttribute() { this.src = ""; }
-  load() { this.loads = (this.loads || 0) + 1; }
+  load() {}
 }
 
 // The script started, its clock turned by hand.
@@ -86,15 +86,18 @@ test("a song that can't be sought in yet is waited for, not started from its top
   assert.ok(!audio.paused && Math.abs(audio.time - 68) < 0.5, `at ${audio.time}`);
 });
 
-test("a file all there whose length never comes is loaded again", async (t) => {
+test("where it can seek is not asked before the file has answered", async (t) => {
   const { audio, window, passes } = await started(t);
+  let early = 0;
+  const asked = (value) => ({ get: () => { if (audio.readyState === 0) early++; return value(); }, configurable: true });
+  const length = () => (audio.readyState ? { length: 1, start: () => 0, end: () => 200 } : { length: 0 });
+  Object.defineProperty(audio, "seekable", asked(length));
   window.stellyPlayUrl("http://x/a", 60, true, 1);
-  Object.assign(audio, { readyState: 4, duration: 0 });
-  await passes(0.8);
-  assert.equal(audio.loads, undefined);
-  await passes(0.4);
-  assert.equal(audio.loads, 1);
-  audio.ready(200);
+  // The stand-in itself looks, to place it.
+  early = 0;
+  await passes(3);
+  assert.equal(early, 0, "WebKitGTK would then have it 0 seconds long for good");
+  Object.assign(audio, { readyState: 4, duration: 200 });
   await passes(0.2);
   assert.ok(!audio.paused);
 });

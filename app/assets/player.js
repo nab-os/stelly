@@ -37,8 +37,11 @@
   let swaps = 0;
   let marked = 0;
   let ticketed = null;
-  // Whether `element` can seek to its second `at` now.
+  // Whether `element` can seek to its second `at` now. Not asked before the
+  // file has answered: WebKitGTK looks for its length to tell, finds none, and
+  // keeps to that for good, a file 0 seconds long that can't be sought in.
   function covers(element, at) {
+    if (element.readyState === 0) return false;
     const seekable = element.seekable;
     for (let i = 0; i < seekable.length; i++) {
       if (seekable.start(i) <= at && at <= seekable.end(i)) return true;
@@ -50,25 +53,16 @@
   // a stream's length, and so where it can seek, a moment after its metadata,
   // and a seek before then lands on 0: the start of the song, or another one
   // of the mix. So it waits for as long as it takes, `late()` called after
-  // five seconds. Now and then it never knows, all of the file there and its
-  // length 0: a second of that, and it is loaded again.
+  // five seconds.
   // Seconds into a stream below which a start plays from its top instead
   // of seeking there.
   const NEAR_THE_TOP = 2;
   function seekSoon(element, there, still, then, late) {
     const until = performance.now() + 5000;
-    let lost = 0;
     const settle = () => {
       if (!still()) return;
       const at = there();
       if (!covers(element, at)) {
-        lost = element.readyState === 4 && element.duration === 0 ? lost + 1 : 0;
-        if (lost === 10) {
-          lost = 0;
-          const playing = !element.paused;
-          element.load();
-          if (playing) element.play().catch(() => {});
-        }
         if (late && performance.now() >= until) late();
         setTimeout(settle, 100);
         return;
