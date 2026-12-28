@@ -824,10 +824,8 @@ async fn catch_up(player: Player) {
                 },
             );
         }
-        Err(err) => {
-            let mut status = player.status;
-            status.set(Some(crate::ui::generate::failure(&err)));
-        }
+        // Nobody asked for it, and the stream brings it all once it is back.
+        Err(err) => eprintln!("the session is not fetched: {err:#}"),
     }
 }
 
@@ -2861,6 +2859,76 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
     }
 }
 
+/// Whether the listener did this, and is owed a word when it does not get to
+/// the server: the rest the player says of itself.
+fn is_asked(op: &Op) -> bool {
+    !matches!(op, Op::Report { .. } | Op::Ended { .. } | Op::Resume { .. } | Op::Restore { .. } | Op::Volume { .. } | Op::PlanUntil { .. })
+}
+
+/// Send the server what is done here, one command at a time in order, and
+/// see to what comes of each.
+async fn send_on(player: Player, mut commands: tokio::sync::mpsc::UnboundedReceiver<Sending>) {
+    let mut status = player.status;
+    while let Some(Sending { command, reply, room, stay }) = commands.recv().await {
+        let mut sent = backend().session_command(room, &command).await;
+        if let Some(bare) = bare_edit(&command, &sent) {
+            mirror().edit_refused = true;
+            sent = backend().session_command(room, &bare).await;
+        }
+        // Made in a place left since: it is what it is there.
+        if mirror().stay != stay {
+            if let Some(reply) = reply {
+                let _ = reply.send(sent.map(|_| ()).map_err(|err| crate::ui::generate::failure(&err)));
+            }
+            continue;
+        }
+        let volume = matches!(command.op, Op::Volume { .. });
+        {
+            let mut mirror = mirror();
+            mirror.pending = mirror.pending.saturating_sub(1);
+            if volume && matches!(sent, Ok(Sent::Unknown)) {
+                // Each device keeps its own volume then, as before
+                // there was a shared one.
+                mirror.volume_refused = true;
+            }
+        }
+        let came = match &sent {
+            Ok(Sent::Applied) => Ok(()),
+            Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
+            Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
+            Err(err) => Err(crate::ui::generate::failure(err)),
+        };
+        match sent {
+            Ok(Sent::Applied) => super::place::unsay(crate::ui::generate::UNREACHED),
+            Ok(Sent::Stale) => catch_up(player).await,
+            Ok(Sent::Unknown) if volume => catch_up(player).await,
+            Ok(Sent::Unknown) => {
+                status.set(Some("the server is older than this app".into()));
+                catch_up(player).await;
+            }
+            // No outage: this copy sent whole to make up for one
+            // would be refused too, again and again. Said over the
+            // bar, as the track coming back takes the status.
+            Err(err) if crate::backend::is_refused(&err) => {
+                super::place::say(player, crate::ui::generate::failure(&err));
+                catch_up(player).await;
+            }
+            Err(err) => {
+                // What it said may never have got there.
+                mirror().outage = true;
+                // Said by whoever waits for the answer, if someone does.
+                if reply.is_none() && is_asked(&command.op) {
+                    super::place::say(player, crate::ui::generate::failure(&err));
+                }
+                catch_up(player).await;
+            }
+        }
+        if let Some(reply) = reply {
+            let _ = reply.send(came);
+        }
+    }
+}
+
 /// Join the shared session: follow what the server pushes, send what this
 /// device changes, and keep the position moving on screens that are not
 /// making the sound.
@@ -2888,7 +2956,7 @@ pub fn use_session(player: Player) {
                 }
             }
         }
-        let (outbox, mut commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
+        let (outbox, commands) = tokio::sync::mpsc::unbounded_channel::<Sending>();
         *OUTBOX.lock().unwrap_or_else(|e| e.into_inner()) = Some(outbox);
 
         // Last time's queue and track, so the bar is not empty until the
@@ -2914,64 +2982,7 @@ pub fn use_session(player: Player) {
             }
         });
 
-        spawn(async move {
-            let mut status = player.status;
-            while let Some(Sending { command, reply, room, stay }) = commands.recv().await {
-                let mut sent = backend().session_command(room, &command).await;
-                if let Some(bare) = bare_edit(&command, &sent) {
-                    mirror().edit_refused = true;
-                    sent = backend().session_command(room, &bare).await;
-                }
-                // Made in a place left since: it is what it is there.
-                if mirror().stay != stay {
-                    if let Some(reply) = reply {
-                        let _ = reply.send(sent.map(|_| ()).map_err(|err| crate::ui::generate::failure(&err)));
-                    }
-                    continue;
-                }
-                let volume = matches!(command.op, Op::Volume { .. });
-                {
-                    let mut mirror = mirror();
-                    mirror.pending = mirror.pending.saturating_sub(1);
-                    if volume && matches!(sent, Ok(Sent::Unknown)) {
-                        // Each device keeps its own volume then, as before
-                        // there was a shared one.
-                        mirror.volume_refused = true;
-                    }
-                }
-                let came = match &sent {
-                    Ok(Sent::Applied) => Ok(()),
-                    Ok(Sent::Stale) => Err(QUEUE_CHANGED.to_string()),
-                    Ok(Sent::Unknown) => Err("the server is older than this app".to_string()),
-                    Err(err) => Err(crate::ui::generate::failure(err)),
-                };
-                match sent {
-                    Ok(Sent::Applied) => {}
-                    Ok(Sent::Stale) => catch_up(player).await,
-                    Ok(Sent::Unknown) if volume => catch_up(player).await,
-                    Ok(Sent::Unknown) => {
-                        status.set(Some("the server is older than this app".into()));
-                        catch_up(player).await;
-                    }
-                    // No outage: this copy sent whole to make up for one
-                    // would be refused too, again and again. Said over the
-                    // bar, as the track coming back takes the status.
-                    Err(err) if crate::backend::is_refused(&err) => {
-                        super::place::say(player, crate::ui::generate::failure(&err));
-                        catch_up(player).await;
-                    }
-                    Err(err) => {
-                        // What it said may never have got there.
-                        mirror().outage = true;
-                        status.set(Some(crate::ui::generate::failure(&err)));
-                        catch_up(player).await;
-                    }
-                }
-                if let Some(reply) = reply {
-                    let _ = reply.send(came);
-                }
-            }
-        });
+        spawn(send_on(player, commands));
 
         let mut moved = STAY.subscribe();
         loop {
@@ -2987,7 +2998,10 @@ pub fn use_session(player: Player) {
                     event = feed.recv() => event,
                 };
                 match event {
-                    Some(SessionFeed::Update(update)) => receive(player, update),
+                    Some(SessionFeed::Update(update)) => {
+                        super::place::unsay(crate::ui::generate::UNREACHED);
+                        receive(player, update);
+                    }
                     // Maybe the server is gone: the pipeline poll is what says
                     // so, and between jobs it might not ask for seconds.
                     Some(SessionFeed::Lost) => {

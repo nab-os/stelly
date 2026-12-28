@@ -42,6 +42,18 @@ pub fn say(_: Player, words: impl Into<String>) {
     });
 }
 
+/// Take `words` down, if they are what is said.
+pub fn unsay(words: &str) {
+    if SAID.peek().as_ref().is_some_and(|(_, said)| said == words) {
+        *SAID.write() = None;
+    }
+}
+
+#[cfg(test)]
+pub fn said() -> Option<String> {
+    SAID.peek().as_ref().map(|(_, words)| words.clone())
+}
+
 /// Say that only requests are taken here now.
 pub fn only_requests(player: Player) {
     let set = player.set.peek().as_ref().map(|set| set.name.clone());

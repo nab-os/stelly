@@ -636,3 +636,32 @@ fn a_render_that_is_damaged_is_left_alone_while_the_track_plays_itself() {
     scene.does(Op::Jump { index: 1 });
     assert!(scene.given_after(told, "/stream/bad", 3 * SECOND));
 }
+
+#[test]
+fn a_server_out_of_reach_is_said_only_to_who_asked_something_of_it() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let (outbox, commands) = tokio::sync::mpsc::unbounded_channel();
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    scene.with(|player| spawn_forever(send_on(player, commands)));
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    mirror().shared = true;
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(40.0);
+    scene.answers(|_| json(502, "no"));
+    let said = |scene: &Scene| scene.with(|player| (player.status.peek().clone(), super::super::place::said()));
+    // Where it is, which it tells by itself.
+    scene.with(report_position);
+    scene.waits(SECOND / 2);
+    assert_eq!(said(&scene), (None, None));
+    scene.does(Op::Endless { on: true });
+    scene.waits(SECOND / 2);
+    let (status, words) = said(&scene);
+    assert_eq!((status, words.is_some_and(|words| words.contains("Couldn't reach the server"))), (None, true));
+    // It answers again: no longer so.
+    scene.answers(|_| json(200, serde_json::json!({})));
+    scene.with(report_position);
+    scene.waits(SECOND / 2);
+    *OUTBOX.lock().unwrap() = None;
+    assert_eq!(said(&scene), (None, None));
+}
