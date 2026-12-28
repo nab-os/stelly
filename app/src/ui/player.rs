@@ -953,6 +953,8 @@ struct CachedSession {
     /// What it was, absent from a cache written before it was said.
     #[serde(default)]
     what: Option<What>,
+    #[serde(default)]
+    set: Option<Playing>,
 }
 
 impl CachedSession {
@@ -962,18 +964,19 @@ impl CachedSession {
             groups: session.groups.clone(),
             index: session.index,
             position: session.position,
-            what: session.what_plays(),
+            what: session.what.clone(),
+            set: session.set.clone(),
         }
     }
 }
 
 const SESSION_CACHE: &str = "session.json";
 
-/// Whether the session moved to another queue, grouping or track, which is
+/// Whether the session moved to another queue, grouping, track or set, which is
 /// all the cache keeps: a position report every few seconds is not worth a
 /// write.
 fn moved(before: &Session, after: &Session) -> bool {
-    before.queue_version != after.queue_version || before.index != after.index || before.groups != after.groups
+    before.queue_version != after.queue_version || before.index != after.index || before.groups != after.groups || before.set != after.set
 }
 
 /// Fetch the whole session, after a refusal or a push that could not be
@@ -3169,6 +3172,7 @@ pub fn use_session(player: Player) {
                 set_if_changed(player.queue, cached.queue);
                 set_if_changed(player.groups, cached.groups);
                 set_if_changed(player.what, cached.what);
+                set_if_changed(player.set, cached.set);
                 set_if_changed(player.playing, false);
                 position.set((cached.position, 0.0));
             }
@@ -3639,6 +3643,14 @@ mod tests {
         assert!(bare_edit(&edit, &Ok(Sent::Applied)).is_none());
         assert!(bare_edit(&edit, &Ok(Sent::Stale)).is_none());
         assert!(bare_edit(&Command { queue_version: 4, op: Op::Volume { level: 0.5 }, stamp: None }, &Ok(Sent::Unknown)).is_none());
+    }
+
+    #[test]
+    fn a_set_over_when_it_was_cached_is_still_over() {
+        let over = Playing { name: "Friday".into(), ended: true, ..Playing::default() };
+        let session = Session { queue: vec![RemoteTrack::default()], set: Some(over.clone()), ..Session::default() };
+        let cached: CachedSession = serde_json::from_str(&serde_json::to_string(&CachedSession::of(&session)).unwrap()).unwrap();
+        assert_eq!((cached.set, cached.what), (Some(over), None));
     }
 
     #[test]

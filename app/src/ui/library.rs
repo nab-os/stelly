@@ -1909,7 +1909,6 @@ fn BrowseScreen() -> Element {
 
     let blocklist = use_context::<Blocklist>();
     let view = library.view.read().clone();
-    let home = matches!(view, View::Favourites { .. });
     let searching = matches!(view, View::Search { .. });
     // Home or a search with no chip lit: tracks, albums and artists in one
     // list, sorted together, rather than a section for each.
@@ -2008,17 +2007,17 @@ fn BrowseScreen() -> Element {
             ViewToggle {}
         }
 
-        if any_tracks || home {
+        if any_tracks {
             div { class: "actions",
-                if any_tracks {
-                    button {
-                        class: "primary",
-                        onclick: move |_| library.with_every_track(player, blocklist, move |tracks| play_list(player, tracks, 0, library.what())),
-                        "Play all"
-                    }
+                button {
+                    class: "primary",
+                    onclick: move |_| {
+                        // Now: another page may show once the list is in.
+                        let what = library.what();
+                        library.with_every_track(player, blocklist, move |tracks| play_list(player, tracks, 0, what));
+                    },
+                    "Play all"
                 }
-                // Home is what you know: the way out of it starts here, and
-                // so does staying inside it.
             }
         }
 
