@@ -1878,6 +1878,11 @@ fn heard_volume(player: Player, level: f64) {
         if mirror.turning {
             return;
         }
+        if !mirror.shared && mirror.session().queue.is_empty() {
+            // Nothing else is known yet: the queue in view is last time's.
+            drop(mirror);
+            return set_if_changed(player.volume, Some(level));
+        }
         mirror.is_output()
             && !mirror.volume_refused
             && !mirror.session().volume.is_some_and(|wanted| same_level(wanted, level))

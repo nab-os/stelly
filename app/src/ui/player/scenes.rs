@@ -948,6 +948,16 @@ fn what_is_slow_to_make_leaves_a_queue_changed_since() {
 }
 
 #[test]
+fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
+    let scene = Scene::new();
+    scene.with(|player| {
+        set_if_changed(player.queue, vec![track(1)]);
+        heard_volume(player, 0.3);
+        assert_eq!((player.queue.peek().len(), *player.volume.peek()), (1, Some(0.3)));
+    });
+}
+
+#[test]
 fn of_two_things_slow_to_come_the_last_asked_for_plays() {
     let scene = Scene::new();
     scene.serves(&[]);
