@@ -2193,13 +2193,13 @@ async fn mix_render_status(
 /// sends none, so the path carries the render's own secret, which only a
 /// device that asked for the render was given, as a provider's signed URL
 /// carries its signature.
-async fn mix_render_stream(State(state): State<AppState>, Path((key, secret)): Path<(String, String)>, headers: HeaderMap) -> Response {
+async fn mix_render_stream(State(state): State<AppState>, Path((key, secret)): Path<(String, String)>, Query(query): Query<RenderQuery>, headers: HeaderMap) -> Response {
     let render = state.hub.render().clone();
     let opened = tokio::task::spawn_blocking(move || render.open(&key, &secret)).await.ok().flatten();
     let Some(opened) = opened else {
         return Failure::not_found("no such stream; ask for the mix again").into_response();
     };
-    crate::render::respond(opened, headers.get(header::RANGE).and_then(|v| v.to_str().ok())).await
+    crate::render::respond(opened, headers.get(header::RANGE).and_then(|v| v.to_str().ok()), query.at).await
 }
 
 async fn mix_job(State(state): State<AppState>, _: AdminAuth) -> Reply<stelly_mix::api::JobStatus> {

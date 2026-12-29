@@ -1200,12 +1200,15 @@ fn a_rehearsal_starts_where_it_was_asked_the_first_time_too() {
         scene.does(op);
         assert!(scene.given_after(0, "/stream/a", 5 * SECOND));
         let given = scene.urls().pop().unwrap();
-        assert!(given.contains(&format!("/stream/a\", {at}.00")) && given.contains(", true, ") && given.ends_with("undefined, undefined, true);"), "{given}");
-        // It says where it is before it is there.
+        assert!(given.contains(&format!("/stream/a?at={at}.0")) && given.contains("\", 0, true, ") && given.ends_with("undefined, undefined, true);"), "{given}");
+        // It says where it is before it sounds.
         let cue = mirror().session().cue;
         scene.moves(0.0);
         assert_eq!(mirror().session().cue, cue);
         assert!((mirror().session().position - at.parse::<f64>().unwrap() % 100.0).abs() < 0.01, "and the screen says so");
+        // The stream it is given begins there.
+        scene.sounds(2.0);
+        assert!((mirror().streamed - at.parse::<f64>().unwrap() - 2.0).abs() < 0.01);
     }
 }
 
@@ -1217,24 +1220,25 @@ fn only_the_transitions_are_heard_one_after_the_other() {
     scene.serves(&[]);
     scene.does(rehearsing(true, 0.0, None));
     assert!(scene.given_after(0, "/stream/a", 2 * SECOND));
-    scene.sounds(92.0);
-    let sent = |scene: &Scene| scene.told.0.borrow().iter().filter(|js| js.contains("stellySeekTo(")).count();
-    scene.moves(100.5);
-    scene.moves(107.0);
-    assert_eq!((scene.row(), sent(&scene)), (1, 0), "into the next track, the stream going on");
-    scene.moves(108.2);
-    assert_eq!((scene.row(), sent(&scene)), (1, 1));
+    scene.sounds(0.0);
+    scene.moves(8.5);
+    scene.moves(15.0);
+    assert_eq!((scene.row(), scene.urls().len()), (1, 1), "into the next track, the stream going on");
+    scene.moves(16.2);
+    assert!(scene.given_after(1, "/stream/a?at=192", 2 * SECOND), "{:?}", scene.urls());
     assert!((scene.position() - 92.0).abs() < 0.5, "{}", scene.position());
-    scene.moves(192.1);
-    scene.moves(200.1);
-    scene.moves(208.1);
+    scene.sounds(0.0);
+    scene.moves(8.1);
     assert_eq!(scene.row(), 2);
+    scene.moves(16.1);
+    assert!(scene.given_after(2, "/stream/a?at=292", 2 * SECOND));
+    scene.sounds(0.0);
     // Next, pressed anywhere, goes to the next one: there is none after the
     // cut into the last track.
     let next = mirror().session().step_to(1, 92.0);
     assert_eq!(next, None);
     scene.does(Op::Ended { index: 2 });
-    assert!(scene.given_after(1, "/audio/4", 2 * SECOND));
+    assert!(scene.given_after(3, "/audio/4", 2 * SECOND));
     scene.sounds(0.0);
     scene.moves(8.1);
     assert_eq!((scene.row(), mirror().session().playing), (3, false), "over");
@@ -1265,13 +1269,24 @@ fn a_transition_not_rendered_is_waited_for_out_loud() {
             assert_eq!((scene.urls().len(), scene.trouble()), (0, Some(Trouble::Rendering)));
             assert!((scene.position() - 92.0).abs() < 0.01);
             done.store(true, Ordering::SeqCst);
-            assert!(scene.given_after(0, "/stream/a\", 92", 4 * SECOND));
-            scene.sounds(92.0);
+            assert!(scene.given_after(0, "/stream/a?at=92", 4 * SECOND));
+            scene.sounds(0.0);
             assert_eq!(scene.trouble(), None);
         } else {
             assert!(scene.given_after(0, "/audio/1\", 92", 2 * SECOND), "{:?}", scene.urls());
             scene.sounds(92.0);
             assert_eq!(scene.trouble(), Some(Trouble::Unmixed { failed: false }));
+            // Rendered, the stream takes over from a second of its own.
+            done.store(true, Ordering::SeqCst);
+            scene.with(|player| spawn_forever(watch_render(player)));
+            scene.waits(4 * SECOND);
+            let handed = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+            assert!(handed.ends_with(", true);"), "{handed}");
+            let mark = mirror().standing_in.and_then(|stand_in| stand_in.mark);
+            scene.element(serde_json::json!({ "type": "handed", "mark": mark, "begins": 96.0 }));
+            scene.moves(1.0);
+            let streamed = mirror().streamed;
+            assert_eq!((streamed, scene.trouble()), (97.0, None));
         }
     }
 }
@@ -1288,14 +1303,14 @@ fn a_place_not_rendered_yet_is_not_gone_to_in_silence() {
     });
     scene.does(rehearsing(true, 0.0, None));
     assert!(scene.given_after(0, "/stream/a", 2 * SECOND));
-    scene.sounds(92.0);
+    scene.sounds(0.0);
     scene.does(Op::Step { delta: 1 });
     scene.waits(3 * SECOND);
     assert_eq!(scene.trouble(), Some(Trouble::Rendering));
     assert!(scene.told.0.borrow().iter().any(|js| js.contains("stellyHush")));
     // Back to what is there.
     scene.does(Op::Step { delta: -1 });
-    assert!(scene.given_after(1, "/stream/a\", 92", 3 * SECOND));
+    assert!(scene.given_after(1, "/stream/a?at=92", 3 * SECOND));
 }
 
 #[test]

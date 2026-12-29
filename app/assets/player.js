@@ -194,7 +194,10 @@
   // not rendered there yet: its second `t` is then the stream's
   // `offset + t * rate`, which `until` and the takeover go by, and once the
   // stream has taken over Rust is told, with the `mark` its reports carry.
-  window.stellyHandOver = (url, until, offset, rate, mark) => {
+  //
+  // With `cut`, a rehearsal's, the server is asked for the stream from there
+  // on, whose own time begins there, see `Mirror::begins`.
+  window.stellyHandOver = (url, until, offset, rate, mark, cut) => {
     // The same file already.
     if (audio.src === url) return;
     dropHanding();
@@ -206,6 +209,7 @@
       dioxus.send({ type: "handover-failed" });
       return;
     }
+    const begins = cut ? target : 0;
     const swap = swaps;
     const next = document.createElement("audio");
     next.preload = "auto";
@@ -233,7 +237,7 @@
       const left = target - now;
       // Ready late, past where it waited: it takes over all the same when
       // it holds what is playing now.
-      if (now >= until || (left <= 0 && !holds(now))) {
+      if (now >= until || (left <= 0 && !holds(now - begins))) {
         failed();
         return;
       }
@@ -242,14 +246,14 @@
         return;
       }
       // Not seekable there yet, see `seekSoon`: a moment more.
-      if (!covers(next, there())) {
+      if (!covers(next, there() - begins)) {
         setTimeout(take, 50);
         return;
       }
       // Into what it has fetched already, so at once, and as loud.
       next.volume = audio.volume;
       next.muted = audio.muted;
-      next.currentTime = there();
+      next.currentTime = Math.max(0, there() - begins);
       next.play().then(() => {
         if (!mine()) {
           next.pause();
@@ -267,13 +271,13 @@
         endsAt = null;
         if (mark !== undefined) {
           marked = mark;
-          dioxus.send({ type: "handed", mark });
+          dioxus.send({ type: "handed", mark, begins });
         }
       }, failed);
     };
     next.addEventListener("canplaythrough", take, { once: true });
-    next.src = url;
-    next.currentTime = target;
+    next.src = cut ? `${url}?at=${target.toFixed(3)}` : url;
+    if (!cut) next.currentTime = target;
   };
   // While the queue is mixed, what the element goes on to when it ends, a
   // plain track or another stream, which Rust sets up as soon as it knows:

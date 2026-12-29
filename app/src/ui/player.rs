@@ -332,6 +332,11 @@ struct Mirror {
     /// said or was sent to: what the session's place is compared with, to
     /// tell a hand-over the stream made by itself from a jump to seek for.
     streamed: f64,
+    /// The second of the stream the element's own begins at, 0 for all of it:
+    /// a rehearsal is given the stream from where it is asked for, as
+    /// WebKitGTK gets to a place by reading all there is before it, which in
+    /// a render begun elsewhere is not there.
+    begins: f64,
     /// Bumped each time the element is sent somewhere in a mix's stream. Its
     /// reports carry the one they were made under, so one from before a seek
     /// is not read as coming from after it.
@@ -380,9 +385,6 @@ struct Mirror {
     silence: Option<Silence>,
     /// It is the render that is waited for.
     rendering: bool,
-    /// What of a render is known to be there, by its key: from one second of
-    /// its stream to another.
-    reaches: Option<(String, f64, f64)>,
     /// The tracks gone past as they could not play, and when: said for a
     /// while.
     skipped: Option<(Vec<String>, Instant)>,
@@ -428,6 +430,7 @@ impl Default for Mirror {
             confirmed: None,
             loaded: None,
             streamed: 0.0,
+            begins: 0.0,
             mark: 0,
             marks: 0,
             held: None,
@@ -448,7 +451,6 @@ impl Default for Mirror {
             edit_refused: false,
             silence: None,
             rendering: false,
-            reaches: None,
             skipped: None,
             faults: None,
             damaged: None,
@@ -588,19 +590,15 @@ impl Mirror {
         ends.unwrap_or(at + RENDER_MARGIN).max(at + RENDER_MARGIN)
     }
 
-    /// Whether a rehearsal goes on in the stream the element holds: all of
-    /// what it needs of it there is known to be rendered. Sent into the rest,
-    /// the element would wait without a word.
+    /// Whether the element goes on in what it holds, or is sent elsewhere in it
+    /// as it is. A rehearsal's is given the stream again from there, see
+    /// `begins`, unless it is there already or that is a file of this device.
     fn goes_on(&self) -> bool {
-        let Some(at) = held_place(self, self.clocked.position()).filter(|_| self.rehearsing() && self.standing_in.is_none()) else { return true };
-        let held = self.held.as_ref().map(|held| held.key.as_str());
-        self.reaches.as_ref().is_some_and(|(key, from, to)| Some(key.as_str()) == held && *from <= at && self.needs(at) <= *to)
-    }
-
-    /// What the server said of `render`, asked with the listener at second `at`.
-    fn reached_by(&mut self, render: &MixRender, at: Option<f64>) {
-        let from = at.filter(|at| *at <= render.rendered).unwrap_or(0.0);
-        self.reaches = Some((render.key.clone(), if render.done { 0.0 } else { from }, if render.done { f64::INFINITY } else { render.rendered }));
+        if !self.rehearsing() || self.standing_in.is_some() || self.loaded.is_none_or(|loaded| loaded.mix.is_none()) {
+            return true;
+        }
+        let there = held_place(self, self.clocked.position()).is_some_and(|at| (at - self.streamed).abs() <= NEAR);
+        there || self.held.as_ref().is_some_and(|held| is_here(&held.key))
     }
 
     /// Whether sound is to come out here.
@@ -1287,6 +1285,7 @@ fn follow(player: Player) {
             let taken = mirror.taken.take().expect("just looked at");
             mirror.loaded = Some(Loaded { cue, track: track.id, mix });
             mirror.held = taken.held;
+            mirror.begins = 0.0;
             mirror.mark = taken.mark;
             mirror.streamed = taken.start;
             mirror.until = if mix.is_none() { played_part(&mirror, track.id).1 } else { 0.0 };
@@ -1623,11 +1622,11 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         if row.is_now(&mirror) {
             mirror.held = Some(mix.clone());
         }
-        mirror.reached_by(&render, place);
         mix
     };
     seen_render(player, &render, None);
     let url = source(&render);
+    let from_there = rehearsed.is_some() && !is_here(&render.key);
     // The track by itself in its place would cut where the mix does not: a
     // transition is waited for instead.
     let needs = place.map(|at| mirror().needs(at)).filter(|_| rehearsed.as_ref().is_some_and(|rehearsal| rehearsal.only));
@@ -1657,8 +1656,10 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         };
         let mark = mirror.remark();
         mirror.streamed = start;
-        (start, mirror.session().playing, mark)
+        mirror.begins = if from_there { start } else { 0.0 };
+        (start - mirror.begins, mirror.session().playing, mark)
     };
+    let url = if from_there { format!("{url}?at={start:.3}", start = mirror().begins) } else { url };
     if !autoplay {
         crate::timings::end("play-cued", "play", "");
     }
@@ -1697,7 +1698,7 @@ struct StandIn {
 fn stream_time(mirror: &Mirror, time: f64) -> f64 {
     match mirror.standing_in {
         Some(StandIn { own: (offset, rate), .. }) => offset + time * rate,
-        None => time,
+        None => mirror.begins + time,
     }
 }
 
@@ -1705,7 +1706,7 @@ fn stream_time(mirror: &Mirror, time: f64) -> f64 {
 fn element_time(mirror: &Mirror, at: f64) -> f64 {
     match mirror.standing_in {
         Some(StandIn { own: (offset, rate), .. }) if rate > 0.0 => ((at - offset) / rate).max(0.0),
-        _ => at,
+        _ => (at - mirror.begins).max(0.0),
     }
 }
 
@@ -1744,9 +1745,10 @@ async fn stand_in(mut player: Player, row: &Row, mix: &MixSegment, failed: bool)
     // Of a rehearsal, the bar's own line says so.
     player.status.set((comes && !failed && player.rehearsal.peek().is_none()).then(|| MIXING_IN.into()));
     document::eval(&format!(
-        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark});",
+        "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark}, undefined, undefined, {});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
         row.ticket,
+        player.rehearsal.peek().is_some(),
     ));
     describe_now(track);
     Ok(true)
@@ -1790,8 +1792,9 @@ fn stand_down(player: Player, render: &MixRender) {
     match handing {
         Some((until, (offset, rate), mark)) => {
             document::eval(&format!(
-                "window.stellyHandOver && window.stellyHandOver({}, {until}, {offset}, {rate}, {mark});",
+                "window.stellyHandOver && window.stellyHandOver({}, {until}, {offset}, {rate}, {mark}, {});",
                 serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
+                player.rehearsal.peek().is_some() && !is_here(&render.key),
             ));
         }
         // Paused: sent to the stream itself, which nobody hears.
@@ -1804,10 +1807,11 @@ fn stand_down(player: Player, render: &MixRender) {
 
 /// The stream has taken over from the track playing itself, see
 /// `stand_down`.
-fn stood_down(player: Player, mark: u64) {
+fn stood_down(player: Player, mark: u64, begins: f64) {
     let mut mirror = mirror();
     if mirror.standing_in.is_some_and(|stand_in| stand_in.mark == Some(mark)) {
         mirror.standing_in = None;
+        mirror.begins = begins;
         mirror.mark = mark;
         let rehearsing = mirror.rehearsing();
         drop(mirror);
@@ -1823,6 +1827,11 @@ fn clear_mixing_in(mut player: Player) {
     if player.status.peek().as_deref() == Some(MIXING_IN) {
         player.status.set(None);
     }
+}
+
+/// Whether the render `key` is a file of this device.
+fn is_here(key: &str) -> bool {
+    crate::offline::url(&crate::offline::What::Mix(key.to_string())).is_some()
 }
 
 /// Where the element plays `render` from: the copy on this device when it is
@@ -3225,7 +3234,7 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
         // The stream has taken over from the track playing itself.
         Some("handed") => {
             if let Some(mark) = message.get("mark").and_then(|v| v.as_u64()) {
-                stood_down(player, mark);
+                stood_down(player, mark, number("begins"));
             }
         }
         Some("loaded") => {
@@ -3596,11 +3605,6 @@ async fn watch_render(mut player: Player) {
             Some(render) => Ok(Some(render)),
             None => backend().mix_render_status(&key, listening.then_some(at)).await,
         };
-        if let Ok(Some(render)) = &status {
-            if listening {
-                mirror().reached_by(render, Some(at));
-            }
-        }
         match status {
             Ok(Some(render)) if standing => {
                 seen_render(player, &render, None);
@@ -3678,7 +3682,7 @@ fn hand_over(player: Player, render: &MixRender) {
         if here(&held.key) && !here(&render.key) && mirror.streamed + HANDOVER_HELD < until {
             return;
         }
-        let seamless = mirror.session().playing && mirror.sounding && mirror.streamed + HANDOVER_ROOM < until;
+        let seamless = !mirror.rehearsing() && mirror.session().playing && mirror.sounding && mirror.streamed + HANDOVER_ROOM < until;
         if seamless {
             // Either stream's time means the same until then, so what the
             // element says from now on is read against the new one's.
