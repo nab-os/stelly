@@ -1025,6 +1025,17 @@ fn go_to(player: Player, whose: Whose, name: String) {
     STAY.send_modify(|stay| *stay += 1);
 }
 
+/// Until the session followed has said its first word, or will not soon: what
+/// is done before then is only done here.
+pub async fn joined() {
+    for _ in 0..50 {
+        if mirror().shared {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
 /// Whether this device may play something of its own beside what is on: it is
 /// another that plays, and the server keeps them apart.
 pub fn may_go_alone(player: Player) -> bool {
