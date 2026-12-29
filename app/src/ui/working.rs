@@ -259,21 +259,22 @@ fn held(doc: &SetDoc) -> HashSet<i64> {
 }
 
 /// How full the set is against its slot: "3 h 05 of 4 h · 55 min to fill",
-/// "4 h 07 of 4 h · 7 min over", or its length alone with no slot.
-pub fn fill_words(seconds: f64, slot_minutes: Option<u32>) -> String {
-    let have = (seconds.max(0.0) / 60.0).round() as i64;
-    let Some(slot) = slot_minutes.map(i64::from) else { return hours(have) };
-    let gap = slot - have;
-    let rest = match gap {
-        0 => "full".to_string(),
-        gap if gap > 0 => format!("{} to fill", hours(gap)),
-        gap => format!("{} over", hours(-gap)),
+/// "4 h 07 of 4 h · 7 min over", or its length alone with no slot. How far off
+/// is the set's own word, as everywhere: its last track may play past the end.
+pub fn fill_words(set: &SetSummary) -> String {
+    let have = hours((set.seconds.max(0.0) / 60.0).round() as u32);
+    let Some(slot) = &set.slot else { return have };
+    let rest = match (set.short_by, set.over_by) {
+        (Some(short), _) => format!("{} to fill", hours(short)),
+        (None, Some(over)) => format!("{} over", hours(over)),
+        (None, None) if set.tracks == 0 => "nothing in it yet".to_string(),
+        (None, None) => "fits".to_string(),
     };
-    format!("{} of {} · {rest}", hours(have), hours(slot))
+    format!("{have} of {} · {rest}", hours(slot.length()))
 }
 
 /// 185 as "3 h 05", 55 as "55 min", 240 as "4 h".
-fn hours(minutes: i64) -> String {
+fn hours(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),
@@ -317,7 +318,7 @@ pub fn WorkingCard() -> Element {
                 set.name.clone(),
                 set.slot.as_ref().map(|slot| super::sets::slot_words(slot, None)),
                 super::sets::size_words(&SetSummary { seconds: 0.0, ..set.clone() }),
-                if set.tracks > 0 { fill_words(set.seconds, slot) } else { String::new() },
+                if set.tracks > 0 { fill_words(set) } else { String::new() },
                 share.filter(|_| set.tracks > 0),
             )
         }
@@ -470,7 +471,7 @@ pub fn WorkingPill() -> Element {
     };
     let summary = working.summary.read().clone().filter(|set| set.id == id);
     let (name, fill) = match &summary {
-        Some(set) => (set.name.clone(), fill_words(set.seconds, set.slot.as_ref().map(|slot| slot.length()))),
+        Some(set) => (set.name.clone(), fill_words(set)),
         None => ("…".to_string(), String::new()),
     };
     rsx! {
@@ -512,13 +513,23 @@ pub fn AddedLine() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::fill_words;
+    use super::{fill_words, SetSummary};
+    use stelly_core::sets::Slot;
 
     #[test]
     fn fill_is_said_against_the_slot() {
-        assert_eq!(fill_words(185.0 * 60.0, Some(240)), "3 h 05 of 4 h · 55 min to fill");
-        assert_eq!(fill_words(247.0 * 60.0, Some(240)), "4 h 07 of 4 h · 7 min over");
-        assert_eq!(fill_words(240.0 * 60.0, Some(240)), "4 h of 4 h · full");
-        assert_eq!(fill_words(31.0 * 60.0, None), "31 min");
+        let set = |minutes: f64, short_by, over_by| SetSummary {
+            slot: Some(Slot { start: 22 * 60, end: 2 * 60, ..Slot::default() }),
+            tracks: 60,
+            seconds: minutes * 60.0,
+            short_by,
+            over_by,
+            ..SetSummary::default()
+        };
+        assert_eq!(fill_words(&set(185.0, Some(55), None)), "3 h 05 of 4 h · 55 min to fill");
+        assert_eq!(fill_words(&set(247.0, None, Some(7))), "4 h 07 of 4 h · 7 min over");
+        assert_eq!(fill_words(&set(243.0, None, None)), "4 h 03 of 4 h · fits", "one track past the end is no fault");
+        assert_eq!(fill_words(&SetSummary { tracks: 0, ..set(0.0, None, None) }), "0 min of 4 h · nothing in it yet");
+        assert_eq!(fill_words(&SetSummary { slot: None, ..set(31.0, None, None) }), "31 min");
     }
 }

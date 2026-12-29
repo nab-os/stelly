@@ -60,8 +60,8 @@ pub fn size_words(s: &SetSummary) -> String {
     }
 }
 
-/// What a row of the list says of set `s`, in one line: the first thing in
-/// the way of its night, a track that can't play by its title when `named`,
+/// What a row of the list says of set `s`, in one line: what is in the way of
+/// its night, the worst first, a track that can't play by its title when `named`,
 /// or "ready".
 pub fn line_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
     if s.tracks == 0 {
@@ -76,14 +76,9 @@ pub fn line_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
     if s.render_failed.is_some() {
         return "can't be rendered".into();
     }
-    if s.risky > 0 {
-        return format!("{} risky", s.risky);
-    }
-    if let Some(over) = s.over_by {
-        return format!("{over} min over");
-    }
-    if let Some(short) = s.short_by {
-        return format!("{short} min short");
+    let warnings = live_warnings(s);
+    if !warnings.is_empty() {
+        return warnings.join(" · ");
     }
     match (s.open_notes, s.render) {
         (_, Some(done)) if done < 1.0 => format!("rendering, {:.0}%", f64::from(done.max(0.0) * 100.0).floor()),
@@ -1222,7 +1217,7 @@ mod tests {
         let ready = SetSummary { slot: Some(slot(None, "23:00", "02:00")), tracks: 40, seconds: 3.0 * 3600.0, render: Some(1.0), ..Default::default() };
         let words = |set: SetSummary| line_words(&set, None);
         assert_eq!(words(ready.clone()), "ready");
-        assert_eq!(words(SetSummary { risky: 2, over_by: Some(3), open_notes: 1, ..ready.clone() }), "2 risky");
+        assert_eq!(words(SetSummary { risky: 2, over_by: Some(3), open_notes: 1, ..ready.clone() }), "2 risky · 3 min over");
         assert_eq!(words(SetSummary { over_by: Some(3), ..ready.clone() }), "3 min over");
         assert_eq!(words(SetSummary { short_by: Some(40), ..ready.clone() }), "40 min short");
         assert_eq!(words(SetSummary { render: Some(0.4), open_notes: 1, ..ready.clone() }), "rendering, 40%");
