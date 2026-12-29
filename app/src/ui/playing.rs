@@ -9,7 +9,7 @@
 
 use super::live::{gap_level, trouble_words};
 use super::menu::{menu_button, ContextMenu, MenuTarget};
-use super::player::{clock, go_back, play_whole, step, toggle, OutputPicker, Player, SeekLine, Times};
+use super::player::{clock, go_back, play_whole, step, toggle, turn_down, OutputPicker, Player, SeekLine, Times};
 use super::queue::use_clock;
 use super::screens::toggle_like;
 use super::station::{dig_near, Tuner};
@@ -269,7 +269,7 @@ fn Shape() -> Element {
                         NotForMe { track: track.clone() }
                     }
                     button {
-                        "data-key": "l",
+                        "data-key": digging.then_some("l"),
                         class: if liked { "liked" } else { "" },
                         "aria-pressed": "{liked}",
                         onclick: {
@@ -317,7 +317,7 @@ fn NotForMe(track: RemoteTrack) -> Element {
                 let id = track.id;
                 answer(id, Some(DigAnswer::Never));
                 super::place::say_undo(format!("“{}” won't be suggested again", track.title), std::rc::Rc::new(move || answer(id, None)));
-                step(player, 1);
+                turn_down(player);
             },
             {icons::close()}
             "Not for me"

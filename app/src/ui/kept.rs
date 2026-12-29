@@ -178,7 +178,7 @@ pub fn KeepButton(track: RemoteTrack, #[props(default)] key_shown: bool) -> Elem
     rsx! {
         button {
             class: if on { "on" } else { "" },
-            "data-key": "k a",
+            "data-key": key_shown.then_some("k a"),
             "aria-pressed": "{on}",
             disabled: fixed,
             onclick: move |_| {

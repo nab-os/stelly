@@ -2249,6 +2249,20 @@ pub fn play_dig(player: Player, tracks: Vec<RemoteTrack>, parts: Vec<Part>, name
     replacing(player, Op::Dig { tracks, parts, name, recipe });
 }
 
+/// On from the track playing, which is not to be heard: with nothing after it,
+/// it stops.
+pub fn turn_down(player: Player) {
+    let last = {
+        let mirror = mirror();
+        mirror.session().index + 1 >= mirror.session().queue.len()
+    };
+    if last {
+        commit(player, Op::Pause);
+    } else {
+        step(player, 1);
+    }
+}
+
 /// Hear the track playing whole, from its start.
 pub fn play_whole(player: Player) {
     commit(player, Op::Whole);

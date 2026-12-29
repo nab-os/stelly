@@ -1029,6 +1029,20 @@ fn a_part_that_is_over_is_heard_again_rather_than_past_its_end() {
     }
 }
 
+#[test]
+fn a_track_turned_down_stops_even_when_nothing_follows() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1)], vec![], 0, 0.0);
+    scene.does(dig(&[7, 8]));
+    scene.with(turn_down);
+    let row = scene.row();
+    assert_eq!((row, mirror().session().playing), (1, true));
+    scene.with(turn_down);
+    let row = scene.row();
+    assert_eq!((row, mirror().session().playing), (1, false));
+}
+
 /// The server's word of a dig says only what to come back to: this copy
 /// still has it.
 #[test]
