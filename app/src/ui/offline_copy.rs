@@ -195,9 +195,9 @@ pub fn KeptSets() -> Element {
             for copy in kept {
                 li { key: "{copy.doc.id}", class: "set-item",
                     div { class: "row",
-                        div { class: "set-open",
+                        div { class: "set-text",
                             span { class: "title ellipsis", "{copy.doc.name}" }
-                            span { class: "muted set-size", "{copy_words(copy.holds())}" }
+                            span { class: "muted set-words", "{copy_words(copy.holds())}" }
                         }
                     }
                     div { class: "actions",

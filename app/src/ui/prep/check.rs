@@ -112,7 +112,6 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
-            rehearse::OnStep { doc: doc.clone() }
             PrepHead {
                 doc: doc.clone(),
                 end: rsx! {
@@ -120,6 +119,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                 },
                 RiskyStepper { bars: laid.bars.clone(), zoom, summary: night.summary.clone() }
             }
+            rehearse::OnStep { doc: doc.clone() }
             div { class: "prep-body check",
                 div { class: "prep-main",
                     NightScroll { width: night.width, fit: zoom() == Zoom::Night,

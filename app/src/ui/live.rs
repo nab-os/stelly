@@ -407,7 +407,7 @@ fn StartHere(id: i64, idle: bool) -> Element {
     };
     let name = set.name.clone();
     let state = super::sets::start_label(&set, named.read().clone().flatten().as_ref());
-    let label = if idle { state } else { format!("open in Prep · {state}") };
+    let label = if idle { state } else { format!("the open set · {state}") };
     let ready = stelly_core::checklist::ready_to_start(&set);
 
     rsx! {
@@ -416,7 +416,7 @@ fn StartHere(id: i64, idle: bool) -> Element {
                 p { class: "muted", "Nothing is playing." }
             }
             if set.tracks == 0 {
-                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: build it in Prep, then start it here." }
+                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: build it, then start it here." }
             } else {
                 div { class: "live-start-row",
                     span { class: if ready { "card-label" } else { "card-label muted" }, "{label}" }

@@ -187,7 +187,7 @@ fn Alert(alert: SetAlert) -> Element {
                         class: "link",
                         onclick: move |_| {
                             *OPEN.write() = false;
-                            super::sets::open_in_prep(library, set);
+                            super::sets::open_set(library, set);
                         },
                         "Choose in the set"
                     }

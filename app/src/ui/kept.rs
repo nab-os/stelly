@@ -269,7 +269,7 @@ pub fn KeptList() -> Element {
                             match make_set(ids).await {
                                 Ok((id, stay)) => {
                                     if let Some(id) = id {
-                                        super::sets::open_in_prep(library, id);
+                                        super::sets::open_set(library, id);
                                     }
                                     if let Some(words) = stay_words(stay, id.is_some()) {
                                         say(player, words);

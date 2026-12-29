@@ -115,13 +115,13 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
     let starting = use_context::<crate::ui::pipeline::Pipeline>().status.read().starting.clone();
     rsx! {
         div { class: "prep",
-            rehearse::OnStep { doc: doc.clone() }
             PrepHead {
                 doc: doc.clone(),
                 end: rsx! {
                     ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
                 },
             }
+            rehearse::OnStep { doc: doc.clone() }
             div { class: "prep-body",
                 div { class: "prep-main",
                     div { class: "build-bar",

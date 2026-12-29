@@ -45,7 +45,8 @@ use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
 pub use steps::{Step, StepsBar, STEP};
 
-/// The set Prep shows, by its id; Library → Sets opens one here.
+/// The open set, by its id: the one Prep shows, and every + in the app adds
+/// to, see `working`. Kept from one start to the next.
 pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
 /// The set being built on the server, by name, and how far along, 0..1: for
@@ -925,8 +926,8 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
 }
 
 /// The head of every step: the set's name, its checklist, see
-/// `checks::ChecklistRow`, what the step puts beside them, undo, then
-/// `end`; and under it what Prep last said.
+/// `checks::ChecklistRow`, what the step puts beside them, undo, `end`, then what is done with the set as a
+/// whole, see `sets::SetMenu`; and under it what Prep last said.
 #[component]
 pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
     let prepping = use_context::<Prepping>();
@@ -948,6 +949,7 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
                 "undo"
             }
             {end}
+            crate::ui::sets::SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
         }
         if let Some(said) = (prepping.said)() {
             p { class: "section-status muted", "{said}" }

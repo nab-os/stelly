@@ -2582,7 +2582,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .check-dot.todo { background: var(--danger); }
 .check-dot.waiting { background: var(--amber); }
 .check-dot.na { background: var(--row-hover); }
-.check-dots { display: inline-flex; align-items: center; gap: 4px; }
 .checklist-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
 .checklist-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
 .checklist-item.todo { color: var(--text); }
@@ -2610,29 +2609,29 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* Library, Sets: a set's line over its actions. */
 .set-item { list-style: none; margin-bottom: 6px; }
-.set-item .actions { margin: 2px 7px 0; align-items: center; }
 .new-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 0 0 10px; }
 .new-set label, .new-set-day { display: flex; align-items: center; gap: 4px; }
 
-/* A set's track that can't be fetched to render: a line of its own under
-   the set's name, never pushing it away, and its block hatched in red. */
-.set-failed { margin: 1px 7px 0; color: var(--danger); font-size: 12px; cursor: pointer; }
+/* A set's track that can't be fetched to render: its block hatched in red. */
 .prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
 .prep-block-hatch { pointer-events: none; }
 .prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }
 
-/* A set's row: its name and slot over its size, opening it, then its
-   checklist dots and what is left in words; wrapping on a phone. */
-.set-item .row { flex-wrap: wrap; align-items: center; gap: 4px 10px; }
-.set-open { display: flex; flex-direction: column; flex: 1 1 200px; min-width: 0; cursor: pointer; }
-.set-name-line { display: flex; align-items: baseline; gap: 10px; min-width: 0; }
-.set-name-line .title { min-width: 0; }
-.set-slot { flex: none; }
-.set-size { font-size: 12px; }
-.set-checks { display: inline-flex; align-items: center; gap: 6px; min-width: 0; font-size: 12px; color: var(--text); }
-.set-left.ready { color: var(--path-a); }
-.set-item .set-open-btn { color: var(--text); font-weight: 600; }
-.set-more { flex-wrap: wrap; }
+/* A set of the list: one press opens it. Its name over its line of words,
+   when it is at the end. */
+.set-open { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 14px; justify-content: flex-start; background: var(--row); text-align: left; }
+.set-open.on { box-shadow: inset 3px 0 0 var(--accent); }
+.set-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.45; }
+.set-text .title { font-size: 15px; font-weight: 600; }
+.set-words { font-size: 13px; font-weight: 400; }
+.set-words.ready { color: var(--path-a); }
+.set-slot { flex: none; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
+/* What is done with the open set as a whole, under its head. */
+.set-more-btn { width: 36px; height: 36px; color: var(--text); font-size: 18px; }
+.set-more { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
+.set-more .live-btn { width: auto; min-height: 0; flex: none; }
+.set-asks { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
+.set-asks input { flex: 0 1 320px; min-width: 0; }
 
 .prep-block.off-vibe { fill-opacity: 0.55; }
 .vibe-note { font-size: 12px; margin: 6px 0 0; }
@@ -2905,16 +2904,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .server-state.ok { color: var(--path-a); background: color-mix(in srgb, var(--path-a) 12%, transparent); }
 .server-state.down { color: var(--danger); background: color-mix(in srgb, var(--danger) 12%, transparent); }
 
-/* ---------------------------------------------------------------- sets list
-   Each set a compact row: its marks by its name, the actions buttons, and
-   the legend of the marks above the list. */
+/* ---------------------------------------------------------------- sets list */
 .set-item { max-width: 1040px; }
-.sets-legend { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-left: 12px; font-size: 12px; }
-.sets-legend .check-dot { margin-left: 6px; }
 .check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 .check-dot.todo.check-rendered { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.set-item .actions button { font-size: 13px; padding: 5px 12px; }
-.set-item .actions .icon-btn { width: 32px; height: 30px; border-radius: 6px; }
 
 /* ------------------------------------------------- track and album pages
    Cover, names and what to do with it in a column kept in view; what there
@@ -3191,11 +3184,10 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .working-label { font-size: 11px; letter-spacing: 0.08em; text-transform: uppercase; color: var(--muted); font-weight: 600; }
 .working-name { font-weight: 700; font-size: 16px; }
 .working-when, .working-fill { font-size: 12px; }
-.working-bar { height: 6px; border-radius: 3px; background: var(--row-hover); margin-bottom: 4px; }
-.working-bar > div { height: 6px; border-radius: 3px; background: var(--accent); }
+.working-open { display: flex; flex-direction: column; align-items: stretch; gap: 3px; width: 100%; padding: 8px 10px; text-align: left; font-weight: 400; }
+.working-bar { display: block; height: 6px; border-radius: 3px; background: var(--row-hover); margin-bottom: 4px; }
+.working-bar > span { display: block; height: 6px; border-radius: 3px; background: var(--accent); }
 .working-recent { display: flex; flex-direction: column; gap: 3px; font-size: 12px; min-width: 0; }
-.working-mark { display: inline-flex; align-items: center; gap: 4px; color: var(--path-a); font-size: 13px; font-weight: 600; }
-.working-mark .icon { width: 14px; height: 14px; }
 
 /* The question before a running set is ended: see set_guard.rs. */
 .guard {
@@ -3362,11 +3354,10 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .tab:focus-visible, .side-link:focus-visible { outline: none; box-shadow: inset 0 -2px 0 var(--accent); }
 
 
-/* The Sets list: one row of buttons of one size, on a phone too. */
-.set-item .actions .live-btn { width: auto; min-height: 0; padding: 5px 12px; font-size: 13px; border-radius: 6px; flex: none; }
 @media (max-width: 900px) {
-  .set-item .actions { flex-wrap: wrap; }
-  .set-item .actions .live-btn, .set-item .actions button { min-height: 40px; }
+  .set-more-btn { width: 44px; height: 44px; }
+  .set-more button, .set-asks input { min-height: 44px; }
+  .set-asks input { flex-basis: 100%; }
 }
 
 /* Settings: Playback and Generate one under the other; side by side left a
@@ -3390,11 +3381,6 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .cover:has(> .cover-initial) { display: grid; place-items: center; container-type: size; }
 .cover-initial { font-size: 40cqmin; font-weight: 600; color: var(--muted); }
 
-/* A set's slot, checks and what is left, in columns down the list. */
-@media (min-width: 901px) {
-  .set-item .set-slot { width: 92px; text-align: right; }
-  .set-item .set-checks { width: 190px; flex: none; }
-}
 /* On a phone a track's row is two lines: what it is, then whose; beside
    them its tempo over its key. Side by side, the title had no room left. */
 @media (max-width: 900px) {
