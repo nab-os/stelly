@@ -80,8 +80,8 @@ While a set plays, anything that would replace it asks first, and offers to take
 the track as a request instead. Space plays and pauses; Escape shuts what is open.
 
 The player shows the night: what plays, how long until it mixes out, what comes
-next, and how late the end is. *Calmer*, *Hold* and *More energy* change what comes
-in ten minutes or more. *Request* finds a track, and says when it would play and how
+next, and how late the end is. *Calmer*, *As now* and *More energy* change what
+comes in ten minutes or more; with none lit, the night follows the set's own curve. *Request* finds a track, and says when it would play and how
 it mixes before you put it in. *End the night*, behind ⋯, stops the music now or
 after the track playing. What played is kept as a set, which you can throw away.
 

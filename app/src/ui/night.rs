@@ -127,7 +127,8 @@ pub fn mixed_first(session: &Session, op: Op) -> Vec<Op> {
 fn steer_name(steer: Steer) -> &'static str {
     match steer {
         Steer::Calmer => "Calmer",
-        Steer::Hold => "Hold",
+        // Not "hold", which a player may do to the music.
+        Steer::Hold => "As now",
         Steer::More => "More energy",
     }
 }
@@ -609,7 +610,7 @@ fn Controls() -> Element {
         set_steer(player, Some(which));
         let word = match which {
             Steer::Calmer => "Calmer",
-            Steer::Hold => "The energy holds",
+            Steer::Hold => "The energy stays as it is now",
             Steer::More => "More energy",
         };
         place::say(player, match *now.peek() {
