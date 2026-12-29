@@ -1955,6 +1955,10 @@ async fn stand_in(mut player: Player, row: &Row, mix: &MixSegment, failed: bool)
 /// stream is, see `hand_over`. Tried again at the next look while it can't be;
 /// never there, the stream is left where the next one takes over from it.
 async fn play_out(player: Player) {
+    // Playing itself already, it goes on so: no stream is on its way.
+    if mirror().closes() {
+        clear_mixing_in(player);
+    }
     let ready = |mirror: &Mirror| {
         let settled = mirror.is_output() && mirror.loading.is_none() && mirror.sounding && mirror.standing_in.is_none() && mirror.handed_from.is_none() && mirror.playing_out.is_none();
         settled && mirror.closes() && mirror.loaded.is_some_and(|loaded| loaded.mix.is_some())
