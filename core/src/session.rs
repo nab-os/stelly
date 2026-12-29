@@ -19,6 +19,9 @@ use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::time::Instant;
 
+mod rehearse;
+pub use rehearse::{HeardOut, Passage, Rehearsal};
+
 /// A connected device, named as it was paired, which is what the output
 /// picker lists.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -201,6 +204,10 @@ pub struct Session {
     /// saw go, and is told the rest by what `Op::Back` makes of the server's.
     #[serde(skip)]
     pub back: Option<Box<Session>>,
+    /// What is rehearsed, while that plays. After the queue, as it holds
+    /// lists. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rehearsal: Option<Rehearsal>,
     /// The room this is the session of; none for a person's own. After the
     /// queue, as it holds text. Absent from servers older than rooms.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -271,6 +278,11 @@ pub enum Kind {
     Mix,
     /// A set, played for good.
     Night { set: i64 },
+    /// A set heard before its night, or two tracks going into each other.
+    Rehearsal {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        set: Option<i64>,
+    },
     /// Tracks out of any other list, or a kind this build does not know.
     #[serde(other)]
     List,
@@ -314,8 +326,24 @@ pub enum Trouble {
     Skipped { titles: Vec<String> },
     /// No track left in the queue can play, so it stopped.
     NothingPlays,
+    /// What is rehearsed is not rendered yet where it is, `percent` of what it
+    /// waits for being there: the position holds still until it is.
+    Rendering { percent: u8 },
+    /// A rehearsal's tracks play as they are, their mix not being rendered
+    /// yet, or never to be when it `failed`.
+    Unmixed {
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        failed: bool,
+    },
     #[serde(other)]
     Other,
+}
+
+impl Trouble {
+    /// Nothing comes out while it lasts, though it should.
+    pub fn holds_still(&self) -> bool {
+        matches!(self, Trouble::Silent | Trouble::Rendering { .. })
+    }
 }
 
 /// What a room's session says of the room. The server's own.
@@ -981,6 +1009,25 @@ pub enum Op {
     /// unless it is a dig too, or has nothing left to play. Not read by
     /// servers older than it.
     Dig { tracks: Vec<RemoteTrack>, parts: Vec<Part>, name: String, recipe: Recipe },
+    /// Rehearse: `pieces` become the queue as `StartSet` makes them, and none
+    /// of what a set playing has. Heard from `second` of the night, or from
+    /// just before the transition into track `into`; a track of `parts` by its
+    /// part. What plays is kept to come back to, as with `Dig`. Not read by
+    /// servers older than it.
+    Rehearse {
+        rehearsal: Rehearsal,
+        name: String,
+        pieces: Vec<SetPiece>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        parts: Vec<Part>,
+        second: f64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        into: Option<i64>,
+    },
+    /// Hear only the transitions of what is rehearsed, or all of it.
+    Only { on: bool },
+    /// Play the row at `index` from this second of it.
+    At { index: usize, position: f64 },
     /// The track playing is heard whole, from its start.
     Whole,
     /// Put back what the dig took the place of, where it was, playing if it
@@ -1235,6 +1282,7 @@ impl Op {
                 | Op::Move { .. }
                 | Op::Shift { .. }
                 | Op::Jump { .. }
+                | Op::At { .. }
                 | Op::MoveGroup { .. }
         )
     }
@@ -1248,6 +1296,7 @@ impl Op {
             self,
             Op::Load { .. }
                 | Op::Dig { .. }
+                | Op::Rehearse { .. }
                 | Op::Back
                 | Op::Append { .. }
                 | Op::PlayNext { .. }
@@ -1366,7 +1415,7 @@ fn asks(op: &Op) -> Option<Asked> {
         Op::Play | Op::Pause | Op::Output { device_id: None } => Asked::Playing(false),
         // A copy of the queue given back is nobody's choice.
         Op::Restore { over: false, .. } => return None,
-        Op::Load { .. } | Op::Dig { .. } | Op::Back | Op::StartSet { .. } | Op::Clear | Op::Restore { .. } => Asked::Queue,
+        Op::Load { .. } | Op::Dig { .. } | Op::Rehearse { .. } | Op::Back | Op::StartSet { .. } | Op::Clear | Op::Restore { .. } => Asked::Queue,
         // A row picked, or whatever else went to another track.
         _ => Asked::Track(0),
     })
@@ -1417,6 +1466,10 @@ pub struct Update {
     /// servers older than it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub digs: bool,
+    /// The server knows of rehearsals, `Op::Rehearse` and what goes with it.
+    /// Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub rehearses: bool,
     pub session: Session,
 }
 
@@ -1534,7 +1587,7 @@ impl Session {
         let back = matches!(op, Op::Resume { .. } | Op::Restore { .. });
         let asked = Some(&op).filter(|_| from != 0 && output != Some(from)).and_then(asks);
         let gone = self.output_gone(from);
-        let puts_on = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Back | Op::StartSet { .. });
+        let puts_on = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Rehearse { .. } | Op::Back | Op::StartSet { .. });
         if from != 0 && (puts_on || matches!(op, Op::Clear | Op::Restore { over: true, .. })) {
             self.chosen = Some(from);
         }
@@ -1591,6 +1644,14 @@ impl Session {
                 }
             }
             Op::Dig { tracks, parts, name, recipe } => self.dig(tracks, parts, What::new(Kind::Dig, name), recipe, from),
+            Op::Rehearse { rehearsal, name, pieces, parts, second, into } => self.rehearse(rehearsal, name, pieces, parts, (second, into), from),
+            Op::Only { on } => self.hear_only(on),
+            Op::At { index, position } => {
+                if index < self.queue.len() {
+                    let index = self.keep_by_hand(index);
+                    self.go_to(index, position.max(0.0), from);
+                }
+            }
             Op::Whole => {
                 if let Some(track) = self.current().map(|track| track.id) {
                     self.parts.retain(|part| part.track != track);
@@ -1762,14 +1823,16 @@ impl Session {
             }
             Op::Jump { index } => {
                 let index = self.keep_by_hand(index);
+                let (index, position) = self.picked(index);
                 self.jump(index, from);
+                self.position = position;
             }
             Op::Step { delta } => {
                 // Stops at the ends rather than wrapping, so a finished queue
                 // stays finished.
-                let next = self.index as i64 + delta;
-                if next >= 0 && (next as usize) < self.queue.len() {
-                    self.jump(next as usize, from);
+                if let Some((next, position)) = self.step_to(delta, self.position) {
+                    self.jump(next, from);
+                    self.position = position;
                 }
             }
             Op::Ended { index } => {
@@ -1797,6 +1860,8 @@ impl Session {
                         self.position = from;
                         self.cue += 1;
                     }
+                    // Nor a transition heard by itself.
+                    self.hear_only(self.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.only));
                     if self.output.is_none() {
                         // Nothing was sounding anywhere, so this device starts
                         // where the session left off.
@@ -1810,6 +1875,7 @@ impl Session {
             Op::Seek { position } => {
                 self.position = position.max(0.0);
                 self.cue += 1;
+                self.hear_only(self.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.only));
             }
             Op::Report {
                 index,
@@ -2264,7 +2330,7 @@ impl Session {
         }
         // Silent, it is still where the sound stopped, and the server's clock
         // ran on.
-        let right = server.output == Some(me) && self.trouble != Some(Trouble::Silent) && server.playing && same;
+        let right = server.output == Some(me) && !self.trouble.as_ref().is_some_and(Trouble::holds_still) && server.playing && same;
         let index = server.nearest(track.id, self.index).filter(|_| !right)?;
         Some(Op::Resume { track: track.id, index, position: self.position, playing: true, row: None, played: Vec::new(), over: false })
     }
@@ -2300,6 +2366,7 @@ impl Session {
         self.auto = false;
         self.steer = None;
         self.steered_to = None;
+        self.rehearsal = None;
         if self.set.take().is_some() {
             self.mix(false);
         }
@@ -2307,31 +2374,18 @@ impl Session {
 
     /// See `Op::StartSet`.
     fn start_set(&mut self, mut playing: Playing, pieces: Vec<SetPiece>, at: usize, locked: Vec<i64>, from: i64) {
-        let mut seen = HashSet::new();
-        self.groups.clear();
         self.parts.clear();
+        self.rehearsal = None;
         self.forget_back();
         self.unlend();
         self.forget_edits();
         self.next.clear();
         self.what = None;
-        let mut queue = Vec::new();
-        for piece in pieces {
-            let tracks = unduplicated(piece.tracks, &mut seen);
-            if tracks.is_empty() {
-                continue;
-            }
-            if let Some(kind) = piece.kind {
-                self.group(kind, None, ids(&tracks));
-            }
-            queue.extend(tracks);
-        }
-        playing.last = queue.last().map(|track| track.id);
+        self.queue_pieces(pieces);
+        playing.last = self.queue.last().map(|track| track.id);
         playing.played.clear();
         playing.asked.clear();
         playing.ended = false;
-        self.queue = queue;
-        self.queue_changed();
         // Locked as what a device puts in by hand is: never by the server.
         self.locked = if from != 0 { locked.into_iter().filter(|&id| self.holds(id)).collect() } else { Vec::new() };
         self.set = Some(playing);
@@ -2345,6 +2399,25 @@ impl Session {
         } else {
             self.jump(at.min(self.queue.len() - 1), from);
         }
+    }
+
+    /// Make `pieces`, back to back, the queue, each a segment of its own.
+    fn queue_pieces(&mut self, pieces: Vec<SetPiece>) {
+        let mut seen = HashSet::new();
+        self.groups.clear();
+        let mut queue = Vec::new();
+        for piece in pieces {
+            let tracks = unduplicated(piece.tracks, &mut seen);
+            if tracks.is_empty() {
+                continue;
+            }
+            if let Some(kind) = piece.kind {
+                self.group(kind, None, ids(&tracks));
+            }
+            queue.extend(tracks);
+        }
+        self.queue = queue;
+        self.queue_changed();
     }
 
     /// Keep the set's record up to date after an op: it ends once the row
@@ -2420,15 +2493,7 @@ impl Session {
 
     /// See `Op::Dig`.
     fn dig(&mut self, tracks: Vec<RemoteTrack>, parts: Vec<Part>, what: What, recipe: Recipe, from: i64) {
-        let live = self.set.as_ref().is_some_and(|set| !set.ended);
-        let digging = self.what.as_ref().is_some_and(|what| what.kind == Kind::Dig);
-        if !digging {
-            self.forget_back();
-            if let Some(what) = self.what_plays().filter(|_| !live && self.is_busy()) {
-                self.back_to = Some(what.name);
-                self.back = Some(Box::new(self.clone()));
-            }
-        }
+        self.set_aside();
         self.groups.clear();
         self.leave_live();
         // A part is heard as it is, not mixed into the next.
@@ -2447,6 +2512,20 @@ impl Session {
             self.stop();
         } else {
             self.jump(0, from);
+        }
+    }
+
+    /// Keep what plays, for what takes its place now to come back to: not a
+    /// night, nor another dig or rehearsal, which keep what was before them.
+    fn set_aside(&mut self) {
+        if self.what.as_ref().is_some_and(|what| matches!(what.kind, Kind::Dig | Kind::Rehearsal { .. })) {
+            return;
+        }
+        self.forget_back();
+        let live = self.set.as_ref().is_some_and(|set| !set.ended);
+        if let Some(what) = self.what_plays().filter(|_| !live && self.is_busy()) {
+            self.back_to = Some(what.name);
+            self.back = Some(Box::new(self.clone()));
         }
     }
 
@@ -3459,7 +3538,7 @@ impl Clocked {
     /// Where the current track is now.
     pub fn position(&self) -> f64 {
         let session = &self.session;
-        if !session.playing || session.trouble == Some(Trouble::Silent) {
+        if !session.playing || session.trouble.as_ref().is_some_and(Trouble::holds_still) {
             return session.position;
         }
         let moved = session.position + self.since.elapsed().as_secs_f64();
@@ -4087,7 +4166,7 @@ mod tests {
         let old: Op = serde_json::from_str(r#"{"op":"load","tracks":[],"index":0}"#).unwrap();
         assert_eq!(old, Op::Load { tracks: vec![], index: 0, group: None, what: None, on: false });
         assert_eq!(serde_json::to_string(&old).unwrap(), r#"{"op":"load","tracks":[],"index":0}"#);
-        let newer: What = serde_json::from_str(r#"{"name":"Friday","kind":{"is":"rehearsal","set":3}}"#).unwrap();
+        let newer: What = serde_json::from_str(r#"{"name":"Friday","kind":{"is":"cinema","set":3}}"#).unwrap();
         assert_eq!(newer, What::new(Kind::List, "Friday"));
         let mut session = loaded(&[1], 0);
         let json = serde_json::to_string(&session).unwrap();
@@ -4280,7 +4359,7 @@ mod tests {
         let mut clocked = Clocked::new(loaded(&[1, 2], 0));
         clocked.session.output = Some(PHONE);
         let report = |trouble| Op::Report { index: 0, playing: true, position: 40.0, trouble };
-        clocked.apply(report(Some(Trouble::Silent)), 0, PHONE).unwrap();
+        clocked.apply(report(Some(Trouble::Rendering { percent: 40 })), 0, PHONE).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(clocked.position(), 40.0);
         // Back to a server whose clock ran on: from where the sound stopped.
