@@ -79,11 +79,16 @@
   // `exact`, a dig's, it is heard from `start` and nowhere before or after,
   // however long the file takes to come.
   let endsAt = null;
+  // It is over, and stands at its end until it is sent elsewhere: what is left
+  // of the file is not to be heard.
+  let over = false;
   window.stellyEndsAt = (until) => {
     endsAt = until || null;
+    over = false;
   };
   window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until, exact) => {
     endsAt = until || null;
+    over = false;
     if (mark !== undefined) marked = mark;
     ticketed = ticket;
     dropHanding();
@@ -151,6 +156,7 @@
       dioxus.send({ type: "handover-failed" });
     }
     audio.currentTime = Math.max(0, seconds);
+    over = false;
     lastAt = Infinity;
   };
 
@@ -312,6 +318,7 @@
     const { next, mark, until } = pending;
     pending = null;
     endsAt = until;
+    over = false;
     next.volume = audio.volume;
     next.muted = audio.muted;
     const old = audio;
@@ -355,7 +362,7 @@
     // tell Rust when they fire, the same as a click on the transport bar.
     // With nothing in it to play or to pause, the wish to is passed on.
     navigator.mediaSession.setActionHandler("play", () => {
-      if (ticketed === null) dioxus.send({ type: "transport", action: "play" });
+      if (ticketed === null || over) dioxus.send({ type: "transport", action: "play" });
       else audio.play().catch(() => {});
     });
     navigator.mediaSession.setActionHandler("pause", () => {
@@ -389,20 +396,24 @@
   const events = {
     volumechange: volume,
     ended: () => {
-      endsAt = null;
-      if (!goOn()) dioxus.send({ type: "ended", ticket: ticketed });
+      if (over || goOn()) return;
+      over = true;
+      dioxus.send({ type: "ended", ticket: ticketed });
+      audio.pause();
     },
     // Out of what it has fetched: in a mix, maybe waiting on the render.
     waiting: () => dioxus.send({ type: "waiting" }),
     play: () => {
+      // A file ended starts from its top again.
+      if (endsAt === null) over = false;
       looks = 0;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
       dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0, ticket: ticketed });
     },
     // At its end it pauses too, which is nobody's wish.
     pause: () => {
-      if (audio.ended) return;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+      if (audio.ended || over) return;
       dioxus.send({ type: "playing", playing: false, position: audio.currentTime || 0, ticket: ticketed });
     },
     // Signed URLs expire, so a late click on a stale queue entry lands here
@@ -413,6 +424,7 @@
     // messages.
     timeupdate: () => {
       preload();
+      if (over) return;
       if (endsAt !== null && audio.currentTime >= endsAt) {
         events.ended();
         return;

@@ -1783,11 +1783,17 @@ impl Session {
                         self.playing &= asked.unwrap_or(true);
                     } else {
                         self.playing = false;
+                        self.position = self.part_at(index).map_or(self.position, |part| part.until);
                     }
                 }
             }
             Op::Play => {
                 if !self.queue.is_empty() {
+                    // A part heard to its end is heard again, not past it.
+                    if let Some(from) = self.part_at(self.index).filter(|part| self.position >= part.until - 0.5).map(|part| part.from) {
+                        self.position = from;
+                        self.cue += 1;
+                    }
                     if self.output.is_none() {
                         // Nothing was sounding anywhere, so this device starts
                         // where the session left off.
@@ -3944,6 +3950,24 @@ mod tests {
         assert_eq!(session.parts.len(), 2);
         let read: Session = serde_json::from_str(&serde_json::to_string(&session).unwrap()).unwrap();
         assert_eq!(read, sent(&session));
+    }
+
+    #[test]
+    fn the_last_part_over_is_played_again_from_its_start() {
+        let mut session = album_on();
+        apply(&mut session, dig("Just out", &[7]));
+        session.position = 88.0;
+        apply(&mut session, Op::Ended { index: 0 });
+        assert_eq!((session.playing, session.position), (false, 90.0));
+        let cue = session.cue;
+        apply(&mut session, Op::Play);
+        assert_eq!((session.playing, session.position), (true, 60.0));
+        assert!(session.cue > cue);
+        // Paused within it, it goes on from there.
+        session.position = 70.0;
+        apply(&mut session, Op::Pause);
+        apply(&mut session, Op::Play);
+        assert_eq!(session.position, 70.0);
     }
 
     #[test]

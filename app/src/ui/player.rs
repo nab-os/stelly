@@ -3068,9 +3068,8 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             // With `next`, the second element set up by `queue_next`
             // has taken over, and plays what the session goes on to.
             let next = message.get("next").and_then(|v| v.as_u64());
-            // Said a second time, as the file ends after its music has: the
-            // next one is on its way.
-            if next.is_none() && mirror().loading.is_some() {
+            // Of what was before the load under way.
+            if next.is_none() && mirror().loading.is_some_and(|loading| Some(loading) != ticket) {
                 return;
             }
             if next.is_none() && trouble::cut_short(&mirror()) {
