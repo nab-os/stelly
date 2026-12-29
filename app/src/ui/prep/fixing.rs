@@ -406,7 +406,7 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let mut more = use_signal(|| false);
     let (id, revision) = (doc.id, doc.revision);
     let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
-    let fixing = (prepping.fixing)().is_some();
+    let fixing = (prepping.fixing)().is_some() || (prepping.moving)();
     // Read first, or it is not drawn again once it is in.
     let answer = found.read().clone().filter(|_| found.finished());
     let fixes = match answer {
@@ -445,6 +445,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
     let details = fix_details(&fix);
     let edits = fix.edits.clone();
     let shows = fix.joins.first().map(|join| join.to);
+    let revision = doc.revision;
     rsx! {
         div { class: "fix",
             p { class: "fix-words", "{fix_words(&fix, named)}" }
@@ -453,7 +454,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
                 button {
                     class: if first { "primary" } else { "" },
                     disabled: off,
-                    onclick: move |_| prepping.edits_then(edits.clone(), move |now| {
+                    onclick: move |_| prepping.edits_on(revision, edits.clone(), move |now| {
                         // What it made, if it was made.
                         if shows.is_some_and(|to| now.row_of(to).is_some()) {
                             *CHOSEN.write() = shows;

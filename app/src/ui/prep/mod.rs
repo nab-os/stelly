@@ -145,6 +145,23 @@ static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 /// What Prep says when an edit was refused because the set had changed.
 pub const CHANGED_ELSEWHERE: &str = "changed elsewhere — reloaded";
 
+/// Said when what was chosen was worked out on the set before it changed.
+const CHANGED_SINCE: &str = "The set has changed since. Look again and choose.";
+
+/// `edits` when `now` is still the set at `revision` they were worked out on.
+fn made_on(revision: u64, edits: Vec<SetEdit>, now: &SetDoc) -> Option<Vec<SetEdit>> {
+    (now.revision == revision).then_some(edits)
+}
+
+/// Whether what `edits` put in and take out of a set is so in `now`.
+fn is_there(edits: &[SetEdit], now: &SetDoc) -> bool {
+    edits.iter().all(|edit| match edit {
+        SetEdit::Place { track, .. } => now.row_of(*track).is_some(),
+        SetEdit::Remove { track } => now.row_of(*track).is_none(),
+        _ => true,
+    })
+}
+
 /// How often a running draft is asked how far it has got.
 const DRAFT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 
@@ -438,6 +455,24 @@ impl Prepping {
         self.save(move |_| Some(edits), then);
     }
 
+    /// Makes `edits`, worked out on the set as it was at `revision`, as
+    /// `edits_then` does; none of them on another, which they do not fit.
+    pub fn edits_on(self, revision: u64, edits: Vec<SetEdit>, then: impl FnOnce(&SetDoc) + 'static) {
+        let mut said = self.said;
+        self.save(
+            move |now| {
+                // Pressed twice, it is there already.
+                let there = is_there(&edits, now);
+                let made = made_on(revision, edits, now);
+                if made.is_none() && !there {
+                    said.set(Some(CHANGED_SINCE.into()));
+                }
+                made
+            },
+            then,
+        );
+    }
+
     /// Makes the edit `make` gives of the open set as it is when the edit is
     /// sent, after the ones before it are saved, so edits made quickly one
     /// after the other each keep the last; none when `make` gives none.
@@ -609,6 +644,18 @@ pub fn drop_edit(doc: &SetDoc, track: i64, at: usize) -> Option<SetEdit> {
     }
 }
 
+/// The gap of `now` that was the one before row `at` of `then`: after the track
+/// that was before it, or before the one that was after.
+fn gap_since(then: &SetDoc, now: &SetDoc, at: usize) -> usize {
+    let before = then.tracks[..at.min(then.tracks.len())].iter().rev().enumerate().find_map(|(off, row)| Some((off, now.row_of(row.id)? + 1)));
+    let after = then.tracks.iter().skip(at).enumerate().find_map(|(off, row)| Some((off, now.row_of(row.id)?)));
+    match (before, after) {
+        (Some((near, row)), Some((nearer, _))) if near <= nearer => row,
+        (_, Some((_, row))) | (Some((_, row)), None) => row,
+        (None, None) => now.tracks.len(),
+    }
+}
+
 /// Set `id`'s summary: asked for on its own, or, from a server that does
 /// not answer that, found among all the sets.
 pub async fn summary_of(id: i64) -> Option<SetSummary> {
@@ -668,10 +715,8 @@ pub fn use_prepping() -> Prepping {
     use_effect(move || {
         if let Some((track, at)) = DROPPED() {
             *DROPPED.write() = None;
-            let edit = prepping.doc.peek().as_ref().and_then(|doc| drop_edit(doc, track, at));
-            if let Some(edit) = edit {
-                prepping.edit(edit);
-            }
+            let Some(then) = prepping.doc.peek().clone() else { return };
+            prepping.edit_with(move |now| drop_edit(now, track, gap_since(&then, now, at)));
         }
     });
     // The summary, asked again on every edit and every `SUMMARY_POLL`.
@@ -1075,6 +1120,25 @@ pub(super) mod tests {
         assert_eq!(now_x_of(&doc, &laid, Some(unix), false), None, "not the set playing");
         assert_eq!(now_x_of(&doc, &laid, None, true), None, "the clock not read yet");
         assert_eq!(now_x_of(&SetDoc { slot: None, ..doc }, &laid, Some(unix), true), None, "no slot to place it in");
+    }
+
+    /// What was worked out on the set before a move or a fix changed it is not
+    /// made on it as it is now, and a track let go between two goes between them.
+    #[test]
+    fn an_edit_is_made_on_the_set_it_was_worked_out_on() {
+        let then = SetDoc { tracks: (1..=6).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect(), ..set() };
+        let mut now = then.clone();
+        assert!(made_on(then.revision, vec![], &now).is_some());
+        assert_eq!(gap_since(&then, &now, 4), 4);
+        now.apply(SetEdit::Remove { track: 1 }).unwrap();
+        now.revision += 1;
+        assert!(made_on(then.revision, vec![], &now).is_none());
+        assert!(is_there(&[SetEdit::Remove { track: 1 }], &now) && !is_there(&[SetEdit::Remove { track: 2 }], &now));
+        assert_eq!(gap_since(&then, &now, 4), 3, "between 4 and 5 still");
+        now.apply(SetEdit::Remove { track: 4 }).unwrap();
+        assert_eq!(gap_since(&then, &now, 4), 2, "before 5");
+        assert_eq!(gap_since(&then, &now, 0), 0);
+        assert_eq!(gap_since(&then, &now, 6), 4);
     }
 
     /// What works on the set goes on with its page gone, and is still shown when
