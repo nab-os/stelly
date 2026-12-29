@@ -204,19 +204,22 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
     (doc, came)
 }
 
+/// The row at which `track` of `doc` plays nearest `minute`, the others as they
+/// are; `None` when it is not in the set.
+fn row_near(doc: &SetDoc, track: i64, minute: u32) -> Option<usize> {
+    let mut others = doc.clone();
+    others.apply(SetEdit::Remove { track }).ok()?;
+    let wanted = f64::from(minute) * 60.0;
+    let mut gaps = starts(&others);
+    gaps.push(stelly_core::sets::played_seconds(&others));
+    (0..gaps.len()).min_by(|&a, &b| (gaps[a] - wanted).abs().total_cmp(&(gaps[b] - wanted).abs()))
+}
+
 /// The edits that move `track` of `doc` to where it plays nearest `minute`,
 /// the others as they are, asked for there as its own from now on: none when it
 /// is not in the set. At the row it is at already, how it is mixed stays.
 pub fn move_edits(doc: &SetDoc, track: i64, minute: u32) -> Vec<SetEdit> {
-    let Some(row) = doc.row_of(track) else { return Vec::new() };
-    let mut others = doc.clone();
-    if others.apply(SetEdit::Remove { track }).is_err() {
-        return Vec::new();
-    }
-    let wanted = f64::from(minute) * 60.0;
-    let mut gaps = starts(&others);
-    gaps.push(stelly_core::sets::played_seconds(&others));
-    let at = (0..gaps.len()).min_by(|&a, &b| (gaps[a] - wanted).abs().total_cmp(&(gaps[b] - wanted).abs())).unwrap_or(row);
+    let Some((row, at)) = doc.row_of(track).zip(row_near(doc, track, minute)) else { return Vec::new() };
     let asked = SetEdit::Move { track, to_minute: minute };
     if at != row {
         return vec![asked, SetEdit::Place { track, at, stellys: false }];
@@ -230,23 +233,67 @@ pub fn move_edits(doc: &SetDoc, track: i64, minute: u32) -> Vec<SetEdit> {
     std::iter::once(asked).chain(way(row.checked_sub(1), doc.tracks.get(row))).chain(way(Some(row), doc.tracks.get(row + 1))).collect()
 }
 
+/// A move under way: the set as it is by now, and what was said of it.
+struct Moving {
+    now: SetDoc,
+    said: Option<String>,
+    each: PrepUndo,
+    /// The risky places that are none of the move's, or were tried.
+    left: HashSet<(i64, i64)>,
+}
+
+impl Moving {
+    async fn makes<S: SetStore>(&mut self, store: &S, edits: Vec<SetEdit>) {
+        (self.now, self.said) = edit_with_undo(store, &mut self.each, &self.now, edits).await;
+    }
+
+    /// Mends the risky places the move made, those beside `track` when `beside`,
+    /// else the others.
+    async fn mends<S: SetStore>(&mut self, store: &S, track: i64, beside: bool) {
+        while self.said.is_none() {
+            let new = |pair: &(i64, i64)| !self.left.contains(pair) && (pair.0 == track || pair.1 == track) == beside;
+            let Some((from, to)) = risky_transitions(&self.now).into_iter().find(new) else { return };
+            self.left.insert((from, to));
+            // Whatever comes of it, the track is moved.
+            let Ok(Answer::Found(fixes)) = store.fixes(self.now.id, self.now.revision, FixAt::Transition { from, to }).await else { return };
+            // Nothing is taken out for a move.
+            if let Some(fix) = fixes.fixes.into_iter().find(|fix| fix.kind != FixKind::Remove) {
+                self.makes(store, fix.edits).await;
+            }
+        }
+    }
+}
+
+/// How often a track is moved on when mending made the night before it longer
+/// or shorter.
+const MOVED_ON: usize = 3;
+
 /// Moves `track` of `doc` to about `minute` as one step of `undo`: Stelly's
 /// picks stay, and only where it left and where it lands are planned again,
-/// mended by a fix where they would be risky and were not.
+/// mended by a fix where they would be risky and were not. What is mended may
+/// be longer or shorter than it was, so where it left comes first, and where it
+/// goes is then looked for again.
 pub async fn move_to<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, track: i64, minute: u32) -> (SetDoc, Option<String>) {
-    let was: HashSet<(i64, i64)> = risky_transitions(doc).into_iter().collect();
-    let mut each = PrepUndo::default();
-    let (mut now, mut said) = edit_with_undo(store, &mut each, doc, move_edits(doc, track, minute)).await;
-    let mut tried = HashSet::new();
-    while said.is_none() && !each.is_empty() {
-        let Some((from, to)) = risky_transitions(&now).into_iter().find(|pair| !was.contains(pair) && !tried.contains(pair)) else { break };
-        tried.insert((from, to));
-        // Whatever comes of it, the track is moved.
-        let Ok(Answer::Found(fixes)) = store.fixes(now.id, now.revision, FixAt::Transition { from, to }).await else { break };
-        // Nothing is taken out for a move.
-        let Some(fix) = fixes.fixes.into_iter().find(|fix| fix.kind != FixKind::Remove) else { continue };
-        (now, said) = edit_with_undo(store, &mut each, &now, fix.edits).await;
+    let mut moving = Moving { now: doc.clone(), said: None, each: PrepUndo::default(), left: risky_transitions(doc).into_iter().collect() };
+    moving.makes(store, move_edits(doc, track, minute)).await;
+    for _ in 0..MOVED_ON {
+        if moving.said.is_some() || moving.each.is_empty() {
+            break;
+        }
+        moving.mends(store, track, false).await;
+        if let Some(at) = row_near(&moving.now, track, minute).filter(|_| moving.said.is_none()) {
+            if moving.now.row_of(track) != Some(at) {
+                moving.makes(store, vec![SetEdit::Place { track, at, stellys: false }]).await;
+                // The gap it was in for a moment is as it was, or to mend.
+                moving.mends(store, track, false).await;
+            }
+        }
+        moving.mends(store, track, true).await;
+        if row_near(&moving.now, track, minute) == moving.now.row_of(track) {
+            break;
+        }
     }
+    let Moving { now, said, each, .. } = moving;
     if said.as_deref() == Some(CHANGED_ELSEWHERE) {
         undo.forget();
     } else if !each.is_empty() {
@@ -468,7 +515,7 @@ mod tests {
         assert_eq!((fix_words(&gone, named), fix_details(&gone)), ("Take «3» and «4» out: ok".into(), "7 min shorter".into()));
         let two = Fix { kind: FixKind::Two, put: vec![fix.put[0].clone(), fix.put[0].clone()], out: vec![], joins: [Some(0.6), Some(0.4), None].map(|score| FixJoin { from: 1, to: 2, score }).to_vec(), ..gone };
         assert_eq!(fix_words(&two, named), "Put «New» and «New» between: smooth, then ok, then a cut");
-        assert_eq!(why_words(Unfixed::Tempo { from: 124.4, to: 97.0, yours: true }), "the tempo goes from 124 to 97 BPM, which no track bridges, and a track here is yours");
+        assert_eq!(why_words(Unfixed::Tempo { from: 124.4, to: 97.0, yours: true }), "the tempo goes from 124 to 97 BPM, which no track bridges, and a track here is yours or asked for");
     }
 
     #[tokio::test]
@@ -509,6 +556,24 @@ mod tests {
         let store = Fake::new(doc.clone());
         let (now, _) = move_to(&store, &mut PrepUndo::default(), &doc, 3, 7).await;
         assert_eq!((now.plan.ways.len(), now.tracks[2].asked_at), (5, Some(7)));
+    }
+
+    #[tokio::test]
+    async fn a_track_moved_plays_about_when_asked_though_the_night_got_shorter() {
+        let mut doc = SetDoc { tracks: (1..=12).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect(), lengths: vec![Some(240.0); 12], ..set() };
+        for id in 2..=12 {
+            doc.set_way(way(id, 0.6));
+        }
+        let store = Fake::new(doc.clone());
+        // What takes the place of a track there is out of again after ten seconds.
+        let mut short = swap(3, 90, 1, 4, 1);
+        let Some(SetEdit::Way { way, .. }) = short.edits.last_mut() else { panic!() };
+        (way.out_at, way.into_at) = ((10.0, 12.0), (0.0, 2.0));
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![short], unfixed: None });
+        let (now, said) = move_to(&store, &mut PrepUndo::default(), &doc, 2, 25).await;
+        assert_eq!(said, None);
+        let plays = starts(&now)[now.row_of(2).unwrap()] / 60.0;
+        assert!((plays - 25.0).abs() <= 2.0, "plays {plays}");
     }
 
     #[test]
