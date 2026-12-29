@@ -11,7 +11,7 @@ pub mod generate;
 pub mod icons;
 pub mod kept;
 pub mod library;
-mod night;
+pub(crate) mod night;
 pub mod nav;
 pub mod menu;
 pub mod mix_edit;

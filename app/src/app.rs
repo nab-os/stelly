@@ -726,6 +726,7 @@ fn Shell() -> Element {
     let can_back = move || {
         crate::ui::set_guard::HELD.read().is_some()
             || menu.read().is_some()
+            || crate::ui::night::SHEET().is_some()
             || crate::ui::gone::OPEN()
             || *player.queue_open.read()
             || *player.full_open.read()
@@ -755,6 +756,8 @@ fn Shell() -> Element {
                         crate::ui::set_guard::keep();
                     } else if menu.peek().is_some() {
                         menu.set(None);
+                    } else if crate::ui::night::SHEET.peek().is_some() {
+                        *crate::ui::night::SHEET.write() = None;
                     } else if *crate::ui::gone::OPEN.peek() {
                         *crate::ui::gone::OPEN.write() = false;
                     } else if *queue_open.peek() && narrow {
