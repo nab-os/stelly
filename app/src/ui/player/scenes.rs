@@ -1863,3 +1863,37 @@ fn what_was_left_alone_last_time_does_not_come_over_what_is_put_on() {
     assert_eq!(queue(), vec![5]);
     *OUTBOX.lock().unwrap() = None;
 }
+
+/// The device a night plays on is out of reach: play and next are asked about
+/// here rather than sent to nobody, and *Play on this phone* goes on from where
+/// the clock is.
+#[test]
+fn a_night_out_of_reach_is_asked_about_and_goes_on_here() {
+    const OTHER: i64 = ME + 1;
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut night = Session { version: 9, output: Some(OTHER), ..mirror().session().clone() };
+    night.set = Some(Playing { name: "Friday".into(), ..Playing::default() });
+    (night.position, night.playing) = (30.0, true);
+    night.away = Some(crate::session::Away { name: "computer".into(), quiet: false });
+    mirror().shared = true;
+    mirror().outage = false;
+    let word = |session: Session| Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session };
+    scene.with(|player| receive(player, word(night.clone())));
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    let said = |scene: &Scene| scene.with(|player| player.away.peek().as_ref().map(super::super::away::words));
+    assert_eq!(said(&scene).as_deref(), Some("“computer” is not connected"));
+    for press in [toggle as fn(Player), |player| step(player, 1)] {
+        scene.with(press);
+        assert!(scene.with(|_| std::mem::take(&mut *super::super::away::ASKED.write())), "asked");
+        assert!(ops(&mut sent).is_empty(), "nothing is done yet");
+    }
+    scene.with(|player| resume_on(player, ME));
+    assert_eq!(ops(&mut sent), [Op::Output { device_id: Some(ME) }]);
+    assert_eq!(said(&scene), None);
+    let now = mirror().session().clone();
+    assert_eq!((now.output, now.playing, now.position.round()), (Some(ME), true, 30.0));
+    *OUTBOX.lock().unwrap() = None;
+}

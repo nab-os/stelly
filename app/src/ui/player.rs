@@ -13,7 +13,7 @@ use super::{icons, Cover, Library};
 use crate::backend::{backend, Sent, SessionFeed, Whose};
 use crate::api::{MixRender, MixSpot};
 use crate::catalogue::{Quality, RemoteTrack};
-use crate::session::{Clocked, Command, Cut, Ends, Group, GroupKind, HeardOut, InRoom, Kind, May, MixRun, MixSegment, Op, Output, Part, Pick, Played, Playing, Rehearsal, Session, SetPiece, Stamp, Steer, Trouble, Update, What, length_at};
+use crate::session::{Away, Clocked, Command, Cut, Ends, Group, GroupKind, HeardOut, InRoom, Kind, May, MixRun, MixSegment, Op, Output, Part, Pick, Played, Playing, Rehearsal, Session, SetPiece, Stamp, Steer, Trouble, Update, What, length_at};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::{HashMap, HashSet};
@@ -129,6 +129,9 @@ pub struct Player {
     /// What keeps the output from playing as it should, see
     /// `Session::trouble`.
     pub trouble: Signal<Option<Trouble>>,
+    /// The device the night plays on is out of reach of this one, see
+    /// `Session::out_of_reach`.
+    pub away: Signal<Option<Away>>,
 }
 
 /// What a device playing something of its own left to the others, see
@@ -200,6 +203,7 @@ impl Player {
             may: Signal::new(May::All),
             render: Signal::new(None),
             trouble: Signal::new(None),
+            away: Signal::new(None),
         }
     }
 
@@ -1344,6 +1348,7 @@ fn show(mut player: Player) {
     set_if_changed(player.room, session.room.clone());
     set_if_changed(player.may, may);
     set_if_changed(player.trouble, session.trouble.clone());
+    set_if_changed(player.away, session.out_of_reach(me));
 
     let current = session.current().map(|track| track.id);
     // Of the one before, on the output, until the element says better.
@@ -2930,16 +2935,25 @@ pub fn move_by(player: Player, at: usize, delta: i64) {
 }
 
 pub fn play_at(player: Player, index: usize) {
+    if super::away::asks(player) {
+        return;
+    }
     commit(player, Op::Jump { index });
 }
 
 /// Step through the queue. Stops at the ends rather than wrapping, so a
 /// finished queue stays finished.
 pub fn step(player: Player, delta: i64) {
+    if super::away::asks(player) {
+        return;
+    }
     commit(player, Op::Step { delta });
 }
 
 pub fn toggle(player: Player) {
+    if super::away::asks(player) {
+        return;
+    }
     let op = if mirror().session().playing {
         Op::Pause
     } else {
@@ -2949,7 +2963,19 @@ pub fn toggle(player: Player) {
 }
 
 fn seek(player: Player, position: f64) {
+    if super::away::asks(player) {
+        return;
+    }
     commit(player, Op::Seek { position });
+}
+
+/// Play the night on `device`, from where the clock has it, in the place of
+/// one that is out of reach.
+pub(super) fn resume_on(player: Player, device: i64) {
+    send_output(player, Some(device));
+    if !mirror().session().playing {
+        commit(player, Op::Play);
+    }
 }
 
 /// Send the sound to another device, or nowhere.
@@ -3052,6 +3078,9 @@ fn Clock(seeking: Signal<Option<f64>>, listed: f64) -> Element {
     let player = use_context::<Player>();
     let (position, duration, _) = place(player);
     let (position, total, _) = timeline(position, duration, listed, seeking());
+    if player.away.read().is_some() {
+        return rsx! {};
+    }
 
     rsx! {
         span { class: "time muted", "{time_words(position, total)}" }
@@ -3139,7 +3168,8 @@ pub fn PlayerBar() -> Element {
     let queue_length = player.queue.read().len();
     let steps = use_steps(player);
     let index = *player.index.read();
-    let playing = *player.playing.read();
+    // Out of reach, it is not known to play: what is offered is to.
+    let playing = *player.playing.read() && player.away.read().is_none();
     let volume = *player.volume.read();
     let level = volume.unwrap_or(0.0);
     // What unmuting goes back to.

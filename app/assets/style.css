@@ -2828,6 +2828,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-trouble { padding: 10px 16px; border-radius: 10px; background: var(--row); color: var(--amber); }
 .live-trouble.silent { background: var(--danger-ground); color: var(--danger-soft); }
 .live-trouble p { margin: 0; }
+.night-away { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px 16px; }
+.night-away .live-trouble-words { font-size: 20px; }
+.night-away .primary { min-height: 48px; padding: 0 18px; border-radius: 10px; font-size: 16px; }
 .live-trouble-words { font-size: clamp(18px, 3vh, 26px); font-weight: 700; }
 .night-over { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 10px; background: var(--row); }
 .night-over p { margin: 0; }

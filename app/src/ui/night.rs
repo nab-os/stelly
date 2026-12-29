@@ -170,8 +170,8 @@ fn request_at(session: &Session, position: f64, now: Option<f64>, at: usize) -> 
 /// at `now` seconds since midnight: "on time, ends 02:00", "6 min late, ends
 /// 02:06"; and whether it is late. When the music will really end, not when the
 /// slot does. Hours away from its slot it is not that night, and only the end
-/// is said.
-pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<(String, bool)> {
+/// is said. With the device that plays it `away`, it is a guess.
+pub fn ends_words(session: &Session, position: f64, now: Option<f64>, away: bool) -> Option<(String, bool)> {
     let set = session.set.as_ref().filter(|set| !set.ended)?;
     let (starts, guessed) = session.night_starts(position);
     let row = set.closing.and_then(|after| session.queue.iter().position(|track| track.id == after));
@@ -185,7 +185,7 @@ pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<
         return Some((format!("Ends after {}, at {at}", this_or_named(session, row)), false));
     }
     // Not all of it mixed yet, it is a minute or two either way.
-    let at = if guessed { format!("about {at}") } else { at };
+    let at = if guessed || away { format!("about {at}") } else { at };
     let Some(slot) = &set.slot else { return Some((format!("ends {at}"), false)) };
     // The nearest the slot's end comes to it, over midnight or not.
     let off = (now + ends) / 60.0 - f64::from(slot.end);
@@ -255,7 +255,8 @@ pub fn Night() -> Element {
     use_drop(|| *SHEET.write() = None);
     let session = player.session();
     let Some((track, set)) = session.current().cloned().zip(session.set.clone()) else { return rsx! {} };
-    let ends = ends_words(&session, player.position.read().0, now());
+    let away = player.away.read().is_some();
+    let ends = ends_words(&session, player.position.read().0, now(), away);
     let late = ends.as_ref().is_some_and(|(_, late)| *late);
 
     rsx! {
@@ -264,7 +265,7 @@ pub fn Night() -> Element {
             div { class: "playing-from",
                 b { class: "ellipsis", "{set.name}" }
                 span { class: if late { "on-air" } else { "muted" }, role: "status",
-                    if set.closing.is_none() { span { class: if ends.is_some() { "night-live" } else { "" }, "Live" } }
+                    if set.closing.is_none() && !away { span { class: if ends.is_some() { "night-live" } else { "" }, "Live" } }
                     if let Some((words, _)) = ends { "{words}" }
                 }
             }
@@ -318,7 +319,19 @@ pub fn Night() -> Element {
 #[component]
 fn Faults() -> Element {
     let player = use_context::<Player>();
-    let said = said_trouble(player, use_context::<super::Space>().offline.read().is_some());
+    let cut_off = use_context::<super::Space>().offline.read().is_some();
+    if let Some(away) = player.away.read().clone().filter(|_| !cut_off) {
+        return rsx! {
+            div { class: "live-trouble night-away", role: "alert",
+                div {
+                    p { class: "live-trouble-words", "{super::away::words(&away)}" }
+                    p { class: "live-trouble-more", "{super::away::MAY_PLAY}" }
+                }
+                super::away::PlayHere {}
+            }
+        };
+    }
+    let said = said_trouble(player, cut_off);
     let Some((silent, words, more)) = said else { return rsx! {} };
     rsx! {
         div { class: if silent { "live-trouble silent" } else { "live-trouble" }, role: "alert",
@@ -481,6 +494,7 @@ fn NowPlaying(track: RemoteTrack) -> Element {
 #[component]
 fn Countdown() -> Element {
     let player = use_context::<Player>();
+    let now = use_context::<Clock>().0;
     let session = player.session();
     let position = player.position.read().0;
     let closing = session.set.as_ref().is_some_and(|set| set.closing.is_some() && set.closing == session.current().map(|track| track.id));
@@ -492,6 +506,19 @@ fn Countdown() -> Element {
         countdown(&outgoing(&session), position, length, false)
     };
     let paused = !*player.playing.read();
+    // Nobody knows, so nothing is counted: only about when it would be.
+    if player.away.read().is_some() {
+        let left = length.map(|length| length - position).filter(|left| *left > 0.0);
+        let at = now().zip(left).map(|(now, left)| clock_at(now, left)).filter(|_| !paused);
+        return rsx! {
+            div { class: "night-countdown",
+                if let Some(at) = at {
+                    span { class: "night-countdown-words", if closing || last { "about when it ends" } else { "about when it mixes out" } }
+                    span { class: "night-countdown-time", "{at}" }
+                }
+            }
+        };
+    }
     rsx! {
         div { class: "night-countdown", role: "timer",
             if let Some(line) = said {
@@ -593,7 +620,9 @@ fn Controls() -> Element {
     let guest = *player.may.read() == May::Request;
     let session = player.session();
     let steer = session.steer;
-    let playing = *player.playing.read();
+    // Out of reach, it is not known to play: what is offered is to.
+    let away = player.away.read().is_some();
+    let playing = *player.playing.read() && !away;
     let waiting = if player.room.read().is_some() { player.crate_tracks.read().len() } else { 0 };
     let from = session.current().map_or(0, |track| track.id);
     let next = session.queue.get(session.index + 1).map_or(0, |next| next.id);
@@ -640,7 +669,7 @@ fn Controls() -> Element {
                         if playing { {icons::pause()} } else { {icons::play()} }
                     }
                     for next in std::iter::once(next) {
-                        MixNow { key: "{next}", from, off: closing }
+                        MixNow { key: "{next}", from, off: closing || away }
                     }
                     RequestButton { waiting, off: closing }
                 }
@@ -1310,7 +1339,7 @@ mod tests {
     #[test]
     fn the_night_says_when_it_ends_and_how_late_that_is() {
         // Six tracks of five minutes from their start: half an hour.
-        let at = |hours: f64, end: u16| ends_words(&night(end), 0.0, Some(hours * 3600.0)).unwrap();
+        let at = |hours: f64, end: u16| ends_words(&night(end), 0.0, Some(hours * 3600.0), false).unwrap();
         assert_eq!(at(1.5, 120), ("on time, ends 02:00".into(), false));
         assert_eq!(at(1.6, 120), ("6 min late, ends 02:06".into(), true));
         assert_eq!(at(1.25, 120), ("15 min early, ends 01:45".into(), false));
@@ -1322,11 +1351,11 @@ mod tests {
         assert_eq!(at(14.0, 120), ("ends 14:30".into(), false));
         let mut closing = night(120);
         closing.set.as_mut().unwrap().closing = Some(1);
-        assert_eq!(ends_words(&closing, 60.0, Some(3600.0)).unwrap().0, "Ends after this track, at 01:04");
+        assert_eq!(ends_words(&closing, 60.0, Some(3600.0), false).unwrap().0, "Ends after this track, at 01:04");
         closing.set.as_mut().unwrap().closing = Some(2);
-        assert_eq!(ends_words(&closing, 60.0, Some(3600.0)).unwrap().0, "Ends after “t2”, at 01:09", "the one coming in");
-        assert_eq!(ends_words(&night(120), 0.0, None), None, "the clock is not known yet");
-        assert_eq!(ends_words(&six(), 0.0, Some(0.0)), None, "no set");
+        assert_eq!(ends_words(&closing, 60.0, Some(3600.0), false).unwrap().0, "Ends after “t2”, at 01:09", "the one coming in");
+        assert_eq!(ends_words(&night(120), 0.0, None, false), None, "the clock is not known yet");
+        assert_eq!(ends_words(&six(), 0.0, Some(0.0), false), None, "no set");
     }
 
     #[test]

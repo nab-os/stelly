@@ -217,6 +217,10 @@ pub struct Session {
     /// older than it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trouble: Option<Trouble>,
+    /// The server's own: the output of a night is out of reach, see
+    /// `Session::out_of_reach`. Absent from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away: Option<Away>,
     /// The last command taken of each device, so that one knows whether a
     /// session it is sent is from before what it did since. Absent from
     /// servers older than it.
@@ -344,6 +348,17 @@ impl Trouble {
     pub fn holds_still(&self) -> bool {
         matches!(self, Trouble::Silent | Trouble::Rendering)
     }
+}
+
+/// The device a night plays on, when nothing is known of it any more: what it
+/// played last may still sound there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Away {
+    /// As it was paired, empty when that is not known.
+    pub name: String,
+    /// It is connected and says nothing, though it should: asleep, or stuck.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub quiet: bool,
 }
 
 /// What a room's session says of the room. The server's own.
@@ -2093,6 +2108,9 @@ impl Session {
             self.volume = None;
             self.cue += 1;
         }
+        if self.output != output {
+            self.away = None;
+        }
         let cued = self.cue != playback.0;
         if self.output != output && self.output.is_some() && !back {
             // Another device plays, which starts from what was asked.
@@ -3549,6 +3567,21 @@ impl Session {
         !live && self.room.is_none() && here(from) && self.output.is_some_and(|output| !here(output))
     }
 
+    /// Whether the set started is still on.
+    pub fn is_night(&self) -> bool {
+        self.set.as_ref().is_some_and(|set| !set.ended)
+    }
+
+    /// The device the night plays on, when `me` is another and that one is out
+    /// of reach. It may only have lost its line, so it keeps the sound until
+    /// someone says otherwise. A server older than `away` leaves it out of
+    /// `devices`, without a name.
+    pub fn out_of_reach(&self, me: i64) -> Option<Away> {
+        let output = self.output.filter(|&output| output != me && self.is_night())?;
+        let listed = self.devices.is_empty() || self.devices.iter().any(|device| device.device_id == output);
+        self.away.clone().or((!listed).then(Away::default))
+    }
+
     /// Drop one entry, keeping `index` on whatever is playing.
     ///
     /// Removing the playing track hands over to whatever slides into its
@@ -4064,6 +4097,26 @@ mod tests {
             session.apply(load(), 0, PHONE).unwrap();
             assert_eq!(session.output, Some(ME));
         }
+    }
+
+    #[test]
+    fn a_night_whose_output_is_out_of_reach_says_so_until_another_plays_it() {
+        let mut night = Session { set: Some(Playing::default()), ..left_by_the_output() };
+        // By an older server, which does not name it.
+        assert_eq!(night.out_of_reach(PHONE), Some(Away::default()));
+        assert_eq!(night.out_of_reach(ME), None);
+        let away = Away { name: "computer".into(), quiet: true };
+        night.away = Some(away.clone());
+        assert_eq!(night.out_of_reach(PHONE), Some(away));
+        // Nothing is guessed: a pause and a play leave the sound there.
+        for op in [Op::Pause, Op::Play] {
+            night.apply(op, 0, PHONE).unwrap();
+            assert_eq!((night.output, night.away.is_some()), (Some(ME), true));
+        }
+        night.apply(Op::Output { device_id: Some(PHONE) }, 0, PHONE).unwrap();
+        assert_eq!((night.output, night.playing, night.position, night.out_of_reach(ME)), (Some(PHONE), true, 30.0, None));
+        // Any other music is let go of by the server.
+        assert_eq!(left_by_the_output().out_of_reach(PHONE), None);
     }
 
     /// The server was started again and another device was first to give it a

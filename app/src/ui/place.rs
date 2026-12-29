@@ -556,7 +556,9 @@ pub fn RoomLine() -> Element {
             }
         }
     });
-    let line = player.room.read().as_ref().and_then(|room| {
+    // It is the night's own that is gone, which the bar and the night say.
+    let away = player.away.read().is_some();
+    let line = player.room.read().as_ref().filter(|_| !away).and_then(|room| {
         let connected: Vec<i64> = player.devices.read().iter().map(|device| device.device_id).collect();
         let set = player.set.read().as_ref().map(|set| set.name.clone());
         line_words(room, &connected, *player.may.read(), set.as_deref())

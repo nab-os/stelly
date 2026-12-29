@@ -519,6 +519,7 @@ async fn session_events(
         let mut sent_queue: Option<u64> = None;
         let mut sent_may = None;
         let mut check = tokio::time::interval(ROOM_CHECK);
+        let mut look = tokio::time::interval(LOOK);
         loop {
             tokio::select! {
                 changed = published.changed() => {
@@ -529,6 +530,10 @@ async fn session_events(
                 // Without this a closed stream would only be noticed on the
                 // next change, and the device would stay listed until then.
                 _ = sender.closed() => return,
+                _ = look.tick() => {
+                    playback.look();
+                    continue;
+                }
                 // Still its place, and what it may do there. The stream is
                 // ended when it is not: the device asks again, and is told.
                 moved = async {
@@ -563,6 +568,9 @@ async fn session_events(
 
 /// How often a stream looks again at whether its device may still follow.
 const ROOM_CHECK: Duration = Duration::from_secs(60);
+
+/// How often the output is looked at, see `Playback::look`.
+const LOOK: Duration = Duration::from_secs(5);
 
 #[derive(Deserialize)]
 struct EventsQuery {
