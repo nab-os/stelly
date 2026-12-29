@@ -12,7 +12,7 @@ use super::timeline::{note_marks, Press, Timeline};
 use super::todo::{use_off_feel, ToDo};
 use super::place_sheet::{looked_now, shown_on_night, shut, x_of, Looked, PlaceSheet, LOOKED};
 use super::undo::UNDO;
-use super::{reveal, use_night, use_reveal, NightScroll, Prepping, ZoomPicker};
+use super::{line_left, note_line_left, reveal, use_night, use_reveal, NightScroll, Prepping, ZoomPicker};
 use crate::ui::icons;
 use crate::ui::library::{Library, View};
 use crate::ui::player::Player;
@@ -122,6 +122,13 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
     }));
     let (chosen, picked) = looked.as_ref().map_or((None, None), |looked| shown_on_night(looked, &doc, &night.starts));
     use_reveal(looked.as_ref().and_then(|looked| x_of(looked, &doc, laid, &night.starts)));
+    let mut listed = use_signal(Vec::<ToCheck>::new);
+    use_effect(use_reactive!(|left| {
+        if line_left(&listed.peek(), &left) {
+            note_line_left();
+        }
+        listed.set(left);
+    }));
     let mut top = use_signal(|| 0.0);
     let busy = prepping.building(doc.id).is_some() || (prepping.fixing)().is_some_and(|under| under.id == doc.id) || (prepping.moving)();
     let (off, off_feel) = use_off_feel(&doc);
@@ -132,10 +139,8 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
         ToDo {
             doc: doc.clone(),
             left: left.clone(),
-            bars: laid.bars.clone(),
             starts: night.starts.clone(),
             titles: night.titles.clone(),
-            zoom,
             off_feel,
             busy,
             wide,
@@ -156,7 +161,6 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                 starts: night.starts.clone(),
                 titles: night.titles.clone(),
                 briefs: night.briefs.clone(),
-                zoom,
                 off: busy,
                 wide,
             }
@@ -165,7 +169,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
     let plan = rsx! { Plan { doc: doc.clone(), titles: night.titles.clone(), mine, off: busy } };
     rsx! {
         div {
-            class: "prep",
+            class: if narrow { "prep narrow" } else { "prep" },
             onresize: move |event| {
                 if let Ok(size) = event.get_content_box_size() {
                     // Only when it goes over the line: a page draws a lot.
@@ -177,6 +181,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             div {
                 class: "set-top",
                 onresize: move |event| {
+                    event.stop_propagation();
                     if let Ok(size) = event.get_border_box_size() {
                         top.set(size.height);
                     }

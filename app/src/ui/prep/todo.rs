@@ -4,9 +4,9 @@
 
 use super::editor::at_words;
 use super::fixing::{fix_words, longer_words, place_of, places, use_suggestions, FixButton, FixCame, Suggest};
-use super::layout::{silence_words, Bar, Zoom};
+use super::layout::silence_words;
 use super::left::ToCheck;
-use super::{go_to, Looked, Prepping, Tab, TAB};
+use super::{go_to, Looked, LOOKED, Prepping, Tab, TAB};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::dj_export::DjExport;
@@ -166,10 +166,8 @@ pub fn off_vibe_words(count: usize) -> Option<String> {
 pub(super) fn ToDo(
     doc: SetDoc,
     left: Vec<ToCheck>,
-    bars: Vec<Bar>,
     starts: Vec<f64>,
     titles: HashMap<i64, TrackMeta>,
-    zoom: Signal<Zoom>,
     off_feel: Option<String>,
     /// The set is being changed: nothing else is to change it.
     busy: bool,
@@ -223,13 +221,14 @@ pub(super) fn ToDo(
                     TodoLine {
                         key: "{line.item:?}",
                         off: busy,
+                        looked: matches!(LOOKED(), Some(Looked::Place(item)) if item.same(&line.item)),
                         open: {
-                            let (item, doc, bars) = (line.item.clone(), doc.clone(), bars.clone());
+                            let (item, doc) = (line.item.clone(), doc.clone());
                             move |_| {
                                 if let (ToCheck::Note { minute, .. }, true) = (&item, rehearsed) {
                                     rehearse::set(player, doc.clone(), At::Second(note_from(*minute)), None);
                                 }
-                                go_to(zoom, &bars, Looked::Place(item.clone()));
+                                go_to(Looked::Place(item.clone()));
                             }
                         },
                         line,
@@ -246,12 +245,12 @@ pub(super) fn ToDo(
 }
 
 #[component]
-fn TodoLine(line: Line, doc: SetDoc, off: bool, open: EventHandler<()>) -> Element {
+fn TodoLine(line: Line, doc: SetDoc, off: bool, looked: bool, open: EventHandler<()>) -> Element {
     let prepping = use_context::<Prepping>();
     let Line { at, what, under, does, .. } = line;
     let still = does == Does::Nothing;
     rsx! {
-        li { class: "todo-line",
+        li { class: if looked { "todo-line opens looked" } else { "todo-line opens" },
             button { class: "todo-what", disabled: still, onclick: move |_| open.call(()),
                 span { class: "todo-at", if let Some(at) = at { "{at}" } }
                 span { class: "todo-text",

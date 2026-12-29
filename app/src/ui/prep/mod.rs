@@ -33,7 +33,7 @@ use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
-use layout::{layout, Bar, Zoom, BARS_APART};
+use layout::{layout, Zoom};
 use std::collections::HashMap;
 use stelly_core::api::{FixAt, FixRequest, SetSummary};
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
@@ -55,6 +55,28 @@ pub static BUILDING: GlobalSignal<Option<(String, f32)>> = Signal::global(|| Non
 /// the count last tried, so each ask is tried once, shown or not.
 static REVEAL: GlobalSignal<u64> = Signal::global(|| 0);
 static REVEALED: GlobalSignal<u64> = Signal::global(|| 0);
+
+/// When a line last left To do. The next thing to do comes under the finger
+/// that just pressed, with other buttons.
+static LINE_LEFT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// How long after that a press that changes the set is taken for the second of
+/// two quick ones, and ignored.
+const SETTLING: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn too_soon(left_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    left_at.is_some_and(|at| now.duration_since(at) < SETTLING)
+}
+
+/// Whether a line of `was` is not in `now`.
+fn line_left(was: &[left::ToCheck], now: &[left::ToCheck]) -> bool {
+    was.iter().any(|item| !now.iter().any(|each| each.same(item)))
+}
+
+/// Notes that a line left To do.
+fn note_line_left() {
+    *LINE_LEFT.lock().unwrap_or_else(|held| held.into_inner()) = Some(std::time::Instant::now());
+}
 
 /// Has the timeline scrolled to what is looked at.
 pub fn reveal() {
@@ -484,6 +506,9 @@ impl Prepping {
     }
 
     fn save_of(self, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> + 'static, then: impl FnOnce(&SetDoc) + 'static) {
+        if too_soon(*LINE_LEFT.lock().unwrap_or_else(|held| held.into_inner()), std::time::Instant::now()) {
+            return;
+        }
         spawn_forever(self.saved(backend(), of, make, then));
     }
 
@@ -921,6 +946,8 @@ pub(crate) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> E
         div {
             class: if fit { "prep-scroll fit" } else { "prep-scroll" },
             onresize: move |event| {
+                // The page measures itself too.
+                event.stop_propagation();
                 if let Ok(size) = event.get_content_box_size() {
                     if size.width > 0.0 {
                         width.set(size.width as f32);
@@ -950,13 +977,8 @@ pub(super) fn ZoomPicker(zoom: Signal<Zoom>) -> Element {
 }
 
 /// Looks at `looked` from elsewhere than the timeline, and has the timeline
-/// show it; on a night at `zoom` whose transitions `bars` run together, an hour
-/// at a time first, so it can be told apart.
-pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], looked: Looked) {
-    let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
-    if *zoom.peek() == Zoom::Night && crowded {
-        zoom.set(Zoom::Minutes(60));
-    }
+/// show it.
+pub(super) fn go_to(looked: Looked) {
     *LOOKED.write() = Some(looked);
     reveal();
 }
@@ -992,6 +1014,20 @@ pub(super) mod tests {
         assert_eq!(to_reveal(Some(40.0), 1, 1), None, "tried: a click elsewhere does not scroll");
         assert_eq!(to_reveal(None, 2, 1), None, "not laid out");
         assert_eq!(to_reveal(Some(40.0), 3, 2), Some(40.0), "asked again for the same bar");
+    }
+
+    /// A press right after a line left To do is the second of two quick ones.
+    #[test]
+    fn a_press_just_after_a_line_left_changes_nothing() {
+        use left::ToCheck;
+        let now = std::time::Instant::now();
+        let ago = |millis| now.checked_sub(std::time::Duration::from_millis(millis));
+        assert!(!too_soon(None, now));
+        assert!(too_soon(ago(0), now) && too_soon(ago(399), now) && !too_soon(ago(400), now));
+        let both = [ToCheck::Risky { from: 1, to: 2 }, ToCheck::Risky { from: 2, to: 3 }];
+        assert!(line_left(&both, &both[1..]));
+        assert!(line_left(&both[..1], &both[1..]), "one in its place");
+        assert!(!line_left(&both[..1], &both), "one more takes no other's place");
     }
 
     /// A summary asked before the set was edited, or of another set, is

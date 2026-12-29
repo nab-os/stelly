@@ -2306,6 +2306,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    scrolls. */
 .set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .set-top { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; background: var(--panel); }
+/* Over what scrolls in the padding above it. */
+.set-top::before { content: ""; position: absolute; inset: auto 0 100%; height: 24px; background: var(--panel); }
 .set-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
 .set-head > button { flex: none; min-height: 36px; }
 .set-head > button.on { color: var(--accent); }
@@ -2329,7 +2331,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .app:has(.playing-now) .place-sheet { z-index: 26; }
 .app:has(.place-sheet:not(.wide)) .added-line { z-index: 45; }
 .place-sheet.wide { position: static; max-height: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
-.place-beside { position: sticky; top: calc(var(--set-top) + 8px); max-height: calc(100vh - var(--set-top) - 150px); min-height: 260px; overflow-y: auto; min-width: 0; }
+.place-beside { position: sticky; top: calc(var(--set-top) + 8px); max-height: calc(100vh - var(--set-top) - 250px); min-height: 200px; overflow-y: auto; min-width: 0; }
 .place-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; min-height: 48px; background: var(--panel); }
 .place-head > span { flex: 1; min-width: 0; font-size: 13px; }
 .place-head .icon-btn { width: 44px; height: 44px; flex: none; }
@@ -2388,6 +2390,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 /* Zoomed in, it scrolls: room under the clock for the scrollbar, which
    would otherwise sit over the bottom of its labels. */
 .prep-scroll:not(.fit) { padding-bottom: 10px; }
+/* On a phone it is as high zoomed in as not: a finger needs no bar. */
+.prep.narrow .prep-scroll { padding-bottom: 0; scrollbar-width: none; }
+.prep.narrow .prep-scroll::-webkit-scrollbar { display: none; }
 
 /* The night: blocks as tall as their energy, coloured by key; Stelly's
    lighter, one whose energy is not known outlined; the transitions' bars
@@ -2638,6 +2643,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .todo-does > button { flex: 1; min-height: 44px; }
 .todo-does > .rehearse-bar { flex: 1 1 0; }
 .todo-line { display: flex; align-items: center; gap: 8px; min-height: 60px; border-top: 1px solid var(--row); }
+.todo-line.opens { margin: 0 -8px; padding: 0 8px; }
+.todo-line.looked, .todo-line:has(> .todo-what:hover) { border-radius: 8px; background: var(--row-hover); }
+.todo-line > .todo-what:hover:not(:disabled) { background: none; }
 .todo-what { flex: 1; min-width: 0; display: flex; align-items: flex-start; justify-content: flex-start; gap: 12px; padding: 8px 0; background: none; text-align: left; white-space: normal; }
 .todo-at { flex: none; width: 40px; color: var(--amber); font-variant-numeric: tabular-nums; }
 .todo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }

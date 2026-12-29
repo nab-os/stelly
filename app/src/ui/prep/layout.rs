@@ -80,9 +80,6 @@ pub struct Bar {
     pub fine: bool,
 }
 
-/// Closer than this, in pixels, two transition bars run together and can't
-/// be told apart to tap.
-pub const BARS_APART: f32 = 8.0;
 /// A timeline narrower than this is a phone's.
 pub const NARROW: f32 = 640.0;
 

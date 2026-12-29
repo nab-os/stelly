@@ -6,7 +6,7 @@
 use super::crate_panel::{my_tracks, AskedTime, MyTrack};
 use super::editor::{at_words, curve_at_row, make_mine, run_first, swap_edits, swap_heading, Editor};
 use super::fixing::{place_of, Suggested};
-use super::layout::{silence_words, Bar, Layout, Zoom};
+use super::layout::{silence_words, Bar, Layout};
 use super::left::{to_check, ToCheck};
 use super::todo::{capital, line_of, row_at, title_of};
 use super::{go_to, reveal, Prepping, Tab, TAB};
@@ -192,7 +192,6 @@ pub(super) fn PlaceSheet(
     starts: Vec<f64>,
     titles: HashMap<i64, TrackMeta>,
     briefs: Vec<MixBrief>,
-    zoom: Signal<Zoom>,
     off: bool,
     /// A panel, not a sheet.
     wide: bool,
@@ -239,8 +238,7 @@ pub(super) fn PlaceSheet(
     let step = |by: isize| {
         let (_, at) = place.as_ref()?;
         let to = left.get(at.checked_add_signed(by)?)?.clone();
-        let bars = bars.clone();
-        Some(move |_| go_to(zoom, &bars, Looked::Place(to.clone())))
+        Some(move |_| go_to(Looked::Place(to.clone())))
     };
     let (previous, next) = (step(-1), step(1));
     let go = |edit: SetEdit| {
