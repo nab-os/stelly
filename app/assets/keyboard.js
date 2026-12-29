@@ -2,7 +2,8 @@
 // It comes after the focus, over the page or by making the page shorter, and
 // the field may be at the end of a page as tall as the screen: what is covered
 // is told to the style, which gives the page that much room, and the field is
-// brought back into what is left. Installed once.
+// brought back into what is left. The bar and the places leave it to the page
+// meanwhile, see `data-typing` in the style. Installed once.
 (() => {
   const view = window.visualViewport;
   if (window.stellyKeyboard || !view || !matchMedia("(pointer: coarse)").matches) return;
@@ -10,13 +11,22 @@
 
   const FIELD = "input:not([type=range], [type=checkbox], [type=radio]), textarea, [contenteditable=true]";
   const ROOM = 12;
+  // Less than this gone from the screen is not a keyboard.
+  const KEYBOARD = 150;
+  // The tallest it was, by its width: turned round, it is another screen.
+  const tallest = {};
 
   const shows = () => {
     // Zoomed in with two fingers, it is smaller for another reason.
     const covered = view.scale > 1.01 ? 0 : Math.max(0, Math.round(window.innerHeight - view.height - view.offsetTop));
     document.documentElement.style.setProperty("--keyboard", `${covered}px`);
+    const width = window.innerWidth;
+    tallest[width] = Math.max(tallest[width] ?? 0, window.innerHeight);
     const field = document.activeElement;
-    if (!field?.matches?.(FIELD)) return;
+    const writes = !!field?.matches?.(FIELD);
+    const typing = writes && view.scale <= 1.01 && tallest[width] - view.height > KEYBOARD;
+    document.documentElement.toggleAttribute("data-typing", typing);
+    if (!writes) return;
     const at = field.getBoundingClientRect();
     const top = view.offsetTop;
     if (at.top < top || at.bottom + ROOM > top + view.height) field.scrollIntoView({ block: "center" });
@@ -24,4 +34,6 @@
   view.addEventListener("resize", shows);
   // With the keyboard there already, nothing is resized.
   document.addEventListener("focusin", () => requestAnimationFrame(shows));
+  document.addEventListener("focusout", () => requestAnimationFrame(shows));
+  shows();
 })();

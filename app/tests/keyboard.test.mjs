@@ -9,8 +9,9 @@ test("a field the keyboard covers is brought back in sight, once", () => {
   const on = {};
   let at = { top: 560, bottom: 604 };
   let brought = 0;
+  let typing = false;
   const view = { scale: 1, height: 889, offsetTop: 0, addEventListener: (what, does) => (on[what] = does) };
-  const window = { visualViewport: view, innerHeight: 889 };
+  const window = { visualViewport: view, innerHeight: 889, innerWidth: 412 };
   const field = {
     matches: () => true,
     getBoundingClientRect: () => at,
@@ -21,7 +22,7 @@ test("a field the keyboard covers is brought back in sight, once", () => {
   };
   const document = {
     activeElement: field,
-    documentElement: { style: { setProperty: (name, value) => (told[name] = value) } },
+    documentElement: { style: { setProperty: (name, value) => (told[name] = value) }, toggleAttribute: (name, on) => name === "data-typing" && (typing = on) },
     addEventListener: (what, does) => (on[what] = does),
   };
   const context = { window, document, matchMedia: () => ({ matches: true }), requestAnimationFrame: (does) => does() };
@@ -29,6 +30,7 @@ test("a field the keyboard covers is brought back in sight, once", () => {
 
   on.focusin();
   assert.equal(brought, 0, "in sight as it is");
+  assert.equal(typing, false, "no keyboard yet");
   // Over the page.
   view.height = 560;
   on.resize();
@@ -38,9 +40,15 @@ test("a field the keyboard covers is brought back in sight, once", () => {
   at = { top: 560, bottom: 604 };
   window.innerHeight = 560;
   on.resize();
-  assert.deepEqual([brought, told["--keyboard"]], [2, "0px"]);
+  assert.deepEqual([brought, told["--keyboard"], typing], [2, "0px", true]);
+  // Turned round without one, it is shorter all the same.
+  Object.assign(window, { innerHeight: 390, innerWidth: 889 });
+  view.height = 390;
+  on.resize();
+  assert.equal(typing, false);
+  window.innerWidth = 412;
   // And gone.
   window.innerHeight = view.height = 889;
   on.resize();
-  assert.deepEqual([brought, told["--keyboard"]], [2, "0px"]);
+  assert.deepEqual([brought, told["--keyboard"], typing], [2, "0px", false]);
 });

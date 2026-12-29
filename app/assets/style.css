@@ -3534,6 +3534,8 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .back-to { display: flex; align-items: center; justify-content: center; gap: 8px; flex: none; width: 100%; min-width: 0; min-height: 40px; padding: 0 16px; border-radius: 0; background: var(--row-hover); font-weight: 600; }
 .back-to .icon { width: 16px; height: 16px; flex: none; }
 .playing-side .back-to { min-height: 44px; border-radius: 6px; }
+/* Writing on a phone, what is left over the keyboard is the page's. */
+[data-typing] .app > :is(.back-to, .player, .tab-bar) { display: none; }
 
 .app:has(> .back-to) .added-line { bottom: 150px; }
 .app:has(> .back-to) .player-status { bottom: calc(100% + 52px); }
