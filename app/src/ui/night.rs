@@ -720,10 +720,10 @@ fn More() -> Element {
             if !guest {
                 // Said for what they are: the track is left at once, unmixed.
                 if let Some(next) = session.queue.get(session.index + 1) {
-                    button { onclick: move |_| skip(1), {icons::next()} span { class: "ellipsis", "Skip to “{next.title}”: cuts now" } }
+                    button { onclick: move |_| skip(1), {icons::next()} span { class: "ellipsis", "Skip to “{next.title}”" } span { class: "cuts", "cuts now" } }
                 }
                 if let Some(before) = session.index.checked_sub(1).and_then(|row| session.queue.get(row)) {
-                    button { onclick: move |_| skip(-1), {icons::previous()} span { class: "ellipsis", "Back to “{before.title}”: cuts now" } }
+                    button { onclick: move |_| skip(-1), {icons::previous()} span { class: "ellipsis", "Back to “{before.title}”" } span { class: "cuts", "cuts now" } }
                 }
                 if let Some(undo) = undo {
                     button { onclick: move |_| { undo_edit(player); *SHEET.write() = None; }, {icons::back()} span { class: "ellipsis", "Undo: {undo}" } }

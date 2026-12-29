@@ -2900,6 +2900,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-more-track { display: flex; align-items: center; gap: 6px; }
 .night-more-track > button:first-child { flex: 1; min-width: 0; }
 .night-more button > .ellipsis { flex: 1; min-width: 0; }
+.night-more .cuts { flex: none; font-size: 14px; color: var(--muted); }
 .night-more button.danger { color: var(--danger); }
 .night-more .chip.more { visibility: visible; opacity: 1; color: var(--text); width: 44px; height: 44px; font-size: 18px; }
 .night-end .night-btn { flex: none; }
