@@ -621,19 +621,15 @@ pub fn SetMenu(id: i64, name: String, empty: bool) -> Element {
                 button { onclick: { let name = name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "Rename" }
                 button {
                     disabled: busy(),
-                    onclick: {
-                        let name = name.clone();
-                        move |_| {
-                            let name = name.clone();
-                            busy.set(true);
-                            spawn_forever(async move {
-                                say(match backend().duplicate_set(id).await {
-                                    Ok(made) => format!("“{name}” is also “{}”, in your sets", made.name),
-                                    Err(err) => failure(&err),
-                                });
-                                let _ = busy.try_write().map(|mut busy| *busy = false);
+                    onclick: move |_| {
+                        busy.set(true);
+                        spawn_forever(async move {
+                            say(match backend().duplicate_set(id).await {
+                                Ok(made) => format!("Copied as “{}”, in your sets", made.name),
+                                Err(err) => failure(&err),
                             });
-                        }
+                            let _ = busy.try_write().map(|mut busy| *busy = false);
+                        });
                     },
                     "Duplicate"
                 }

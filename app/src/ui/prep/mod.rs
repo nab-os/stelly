@@ -641,6 +641,7 @@ pub fn use_prepping() -> Prepping {
         }
     });
     // The summary, asked again on every edit and every `SUMMARY_POLL`.
+    let working = use_context::<crate::ui::working::WorkingSet>();
     let mut polled = use_signal(|| 0u64);
     use_future(move || async move {
         loop {
@@ -660,6 +661,9 @@ pub fn use_prepping() -> Prepping {
                 // edit asks again.
                 let current = prepping.doc.peek().as_ref().map(|doc| (doc.id, doc.revision)) == Some((id, revision));
                 if let Some(asked) = asked.filter(|_| current) {
+                    // The side bar's card says the same.
+                    let mut card = working.summary;
+                    card.set(Some(asked.clone()));
                     prepping.summary.set(Some((revision, asked)));
                 }
                 *prepping.summary_asked.write() += 1;
