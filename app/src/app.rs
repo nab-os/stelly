@@ -360,7 +360,7 @@ fn Shell() -> Element {
     let crawler = use_context_provider(Crawler::new);
     let pipeline = use_context_provider(Pipeline::new);
     use_context_provider(Family::new);
-    use_context_provider(crate::ui::working::WorkingSet::new);
+    crate::ui::working::use_open_set();
     use_context_provider(crate::ui::mixes::Mixes::new);
 
     // What is known of the space: nothing for the first frame, then what the

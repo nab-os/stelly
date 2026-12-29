@@ -237,14 +237,10 @@ fn close(id: i64) {
 }
 
 /// The set last open is open again, and what is worked on goes by the one open
-/// from then on.
-fn use_open_set(working: WorkingSet) {
-    use_hook(|| {
-        let kept = *working.id.peek();
-        if OPEN_SET.peek().is_none() && kept.is_some() {
-            *OPEN_SET.write() = kept;
-        }
-    });
+/// from then on. For as long as the app runs, whatever it shows.
+pub fn use_open_set() {
+    let working = use_context_provider(WorkingSet::new);
+    use_hook(|| *OPEN_SET.write() = *working.id.peek());
     use_effect(move || working.follow(OPEN_SET()));
 }
 
@@ -282,7 +278,6 @@ fn hours(minutes: i64) -> String {
 pub fn WorkingCard() -> Element {
     let working = use_context::<WorkingSet>();
     let library = use_context::<Library>();
-    use_open_set(working);
     // Kept up with edits made elsewhere, in Prep or on another device; the
     // card is always mounted, hidden on a phone, so this runs everywhere.
     use_future(move || async move {
@@ -312,12 +307,12 @@ pub fn WorkingCard() -> Element {
             (
                 set.name.clone(),
                 set.slot.as_ref().map(|slot| super::sets::slot_words(slot, None)),
-                set.tracks,
-                fill_words(set.seconds, slot),
-                share,
+                super::sets::size_words(&SetSummary { seconds: 0.0, ..set.clone() }),
+                if set.tracks > 0 { fill_words(set.seconds, slot) } else { String::new() },
+                share.filter(|_| set.tracks > 0),
             )
         }
-        None => ("…".to_string(), None, 0, String::new(), None),
+        None => ("…".to_string(), None, String::new(), String::new(), None),
     };
 
     rsx! {
@@ -330,7 +325,7 @@ pub fn WorkingCard() -> Element {
                 span { class: "working-name ellipsis", "{name}" }
                 span { class: "muted working-when",
                     if let Some(when) = when { "{when} · " }
-                    "{count} tracks"
+                    "{count}"
                 }
                 if !fill.is_empty() {
                     if let Some(share) = share {
