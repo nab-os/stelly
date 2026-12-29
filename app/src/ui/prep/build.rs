@@ -98,6 +98,19 @@ pub struct Built {
     pub changed: Changed,
 }
 
+/// Cancels the build that runs.
+#[component]
+fn CancelBuild() -> Element {
+    let prepping = use_context::<Prepping>();
+    // Asked for from far down another step, it would be out of sight on a phone.
+    use_effect(|| {
+        document::eval("document.querySelector('.build-bar')?.scrollIntoView({ block: 'nearest' });");
+    });
+    rsx! {
+        button { onclick: move |_| prepping.stop_draft(), "Cancel" }
+    }
+}
+
 /// Build: the build button, what the last build changed, and the night
 /// with My tracks beside it.
 #[component]
@@ -137,10 +150,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             }
                         }
                         if drafting.is_some() {
-                            button {
-                                onclick: move |_| prepping.stop_draft(),
-                                "Cancel"
-                            }
+                            CancelBuild {}
                         }
                         if !can_build {
                             span { class: "muted", "Give the set a slot in Brief to build it." }
@@ -203,6 +213,32 @@ mod tests {
 
     fn rows(ids: &[i64]) -> Vec<SetTrack> {
         ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect()
+    }
+
+    /// Rebuild may be pressed far down the page: how far the build is and its
+    /// Cancel are brought into view.
+    #[test]
+    fn a_build_that_starts_is_brought_into_view() {
+        use dioxus::document::{Document, Eval, NoOpDocument};
+        use std::{cell::RefCell, rc::Rc};
+        #[derive(Clone, Default)]
+        struct Told(Rc<RefCell<Vec<String>>>);
+        impl Document for Told {
+            fn eval(&self, js: String) -> Eval {
+                self.0.borrow_mut().push(js);
+                NoOpDocument.eval(String::new())
+            }
+        }
+        fn app() -> Element {
+            use_context_provider(Prepping::of_app);
+            rsx! { CancelBuild {} }
+        }
+        let told = Told::default();
+        let mut dom = VirtualDom::new(app);
+        dom.provide_root_context(Rc::new(told.clone()) as Rc<dyn Document>);
+        dom.rebuild_in_place();
+        dom.process_events();
+        assert!(told.0.borrow().iter().any(|js| js.contains(".build-bar") && js.contains("scrollIntoView")));
     }
 
     #[test]
