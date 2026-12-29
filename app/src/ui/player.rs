@@ -1513,6 +1513,10 @@ fn next_source(session: &Session, loaded: Loaded) -> Option<Queued> {
     if !session.mixed && session.part_at(session.index + 1).is_none() && session.rehearsal.is_none() {
         return None;
     }
+    // Nothing comes after the one the night ends with.
+    if session.set.as_ref().is_some_and(|set| !set.ended && set.closing == session.current().map(|track| track.id)) {
+        return None;
+    }
     let next = session.queue.get(session.index + 1)?;
     let streamed = session.streamed(session.index + 1);
     let mix = streamed.as_ref().map(|streamed| streamed.anchor());

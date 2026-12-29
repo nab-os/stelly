@@ -1786,3 +1786,28 @@ fn a_far_jump_on_an_older_server_is_sought_in_the_whole_stream() {
     let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
     assert!(told.ends_with(", 0, 1, undefined, false);"), "{told}");
 }
+
+/// The next song, where it comes from elsewhere than what plays, is set up
+/// ahead in a second element, which goes on to it by itself: not when the
+/// night ends after this one.
+#[test]
+fn nothing_is_set_up_after_the_track_the_night_ends_after() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let pieces = vec![SetPiece { tracks: vec![track(1)], kind: None }, SetPiece { tracks: vec![track(2)], kind: None }];
+    scene.does(Op::StartSet { playing: Playing::default(), pieces, at: 0, locked: vec![] });
+    mirror().clocked.session.mixed = true;
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(20.0);
+    scene.with(follow);
+    let set_up = |scene: &Scene| scene.told.0.borrow().iter().filter(|js| js.contains("stellyQueueNext(")).last().cloned().unwrap_or_default();
+    scene.waits(SECOND);
+    assert!(set_up(&scene).contains("/audio/2"), "{}", set_up(&scene));
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    scene.waits(SECOND);
+    assert!(!set_up(&scene).contains("/audio/"), "{}", set_up(&scene));
+    // Thought better of, it is again.
+    scene.does(Op::EndNight { when: crate::session::Ends::AsPlanned });
+    scene.waits(SECOND);
+    assert!(set_up(&scene).contains("/audio/2"), "{}", set_up(&scene));
+}
