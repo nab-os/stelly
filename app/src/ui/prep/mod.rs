@@ -13,7 +13,6 @@
 
 mod brief;
 mod build;
-mod check;
 mod crate_panel;
 mod editor;
 mod fixing;
@@ -21,10 +20,10 @@ pub mod layout;
 mod left;
 mod page;
 mod timeline;
+mod todo;
 pub(crate) use timeline::{note_marks, Press, Timeline};
 pub mod undo;
 
-use crate::ui::icons;
 use super::dj_shape::briefs_of;
 use super::player::Player;
 use crate::api::{MixBrief, SetEditRequest, TrackMeta};
@@ -33,10 +32,9 @@ use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
-use layout::{layout, step_risky, Bar, Zoom, BARS_APART};
+use layout::{layout, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
 use stelly_core::api::{FixAt, FixRequest, SetSummary};
-use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
@@ -310,20 +308,6 @@ pub fn shape_words(shape: Shape) -> &'static str {
 pub const SHAPES: [Shape; 7] =
     [Shape::WarmUp, Shape::PeakTime, Shape::Closing, Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
-/// The count the risky stepper says beside its arrows: `risky_words`,
-/// unless the checklist row of the set's `summary` already says how many
-/// are risky.
-pub fn stepper_count(bars: &[Bar], summary: Option<&SetSummary>) -> Option<String> {
-    risky_words(bars).filter(|_| summary.is_none_or(|s| s.risky == 0))
-}
-
-/// How many of the transitions are risky and not fine as is, "2 risky", when any are: the
-/// header's button that steps to the next.
-pub fn risky_words(bars: &[Bar]) -> Option<String> {
-    let risky = bars.iter().filter(|bar| bar.level == Level::Risky && !bar.fine).count();
-    (risky > 0).then(|| format!("{risky} risky"))
-}
-
 /// The open set, what Prep says of it, how far its draft has got, and its
 /// summary: shared by the steps bar, the timeline, the editor and the crate.
 #[derive(Clone, Copy, PartialEq)]
@@ -338,7 +322,7 @@ pub struct Prepping {
     pub summary: Signal<Option<(u64, SetSummary)>>,
     /// The last draft that ended with the set drafted, and what it changed.
     pub built: Signal<Option<build::Built>>,
-    /// How far *Fix all I can* is, while it runs, and what the last came to.
+    /// How far *Fix N for me* is, while it runs, and what the last came to.
     pub fixing: Signal<Option<fixing::Under>>,
     pub came: Signal<Option<fixing::Came>>,
     /// A track is on its way to another time.
@@ -364,7 +348,7 @@ impl OfSet {
 struct Kept(Prepping);
 
 impl Prepping {
-    /// The app's one: a build, a move or *Fix all I can* goes on after its page
+    /// The app's one: a build, a move or *Fix N for me* goes on after its page
     /// is left, and what it writes to must still be there.
     fn of_app() -> Self {
         if let Some(Kept(prepping)) = try_consume_context() {
@@ -479,20 +463,21 @@ impl Prepping {
     /// Makes `edits`, worked out on `doc`, as `edits_then` does; none of them on
     /// that set changed since, nor on another, which they do not fit.
     pub fn edits_on(self, doc: &SetDoc, edits: Vec<SetEdit>, then: impl FnOnce(&SetDoc) + 'static) {
+        self.save_of(OfSet::of(doc), self.worked_out_on(doc, edits), then);
+    }
+
+    /// `edits` while the set is still `doc`; none, said, once it has changed.
+    fn worked_out_on(self, doc: &SetDoc, edits: Vec<SetEdit>) -> impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> {
         let (of, on) = (OfSet::of(doc), (doc.id, doc.revision));
-        self.save_of(
-            of.clone(),
-            move |now| {
-                // Pressed twice, it is there already.
-                let there = is_there(&edits, now);
-                let made = made_on(on, edits, now);
-                if made.is_none() && !there {
-                    self.tell(&of, CHANGED_SINCE);
-                }
-                made
-            },
-            then,
-        );
+        move |now| {
+            // Pressed twice, it is there already.
+            let there = is_there(&edits, now);
+            let made = made_on(on, edits, now);
+            if made.is_none() && !there {
+                self.tell(&of, CHANGED_SINCE);
+            }
+            made
+        }
     }
 
     /// Makes the edit `make` gives of the open set as it is when the edit is
@@ -985,52 +970,6 @@ pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], to: i64) {
     choose(to);
 }
 
-/// ‹ › to step through the risky transitions of `bars`, each chosen in
-/// turn, see `go_to`, with how many there are between them unless the
-/// checklist row of the set's `summary` says it, see `stepper_count`;
-/// nothing while none are.
-#[component]
-pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<SetSummary>) -> Element {
-    if risky_words(&bars).is_none() {
-        return rsx! {};
-    }
-    let count = stepper_count(&bars, summary.as_ref());
-    let step = move |bars: &[Bar], forward: bool| {
-        if let Some(to) = step_risky(bars, CHOSEN(), forward) {
-            go_to(zoom, bars, to);
-        }
-    };
-    rsx! {
-        span { class: "prep-risky",
-            button {
-                class: "chip prep-risky-step",
-                title: "previous risky transition",
-                onclick: {
-                    let bars = bars.clone();
-                    move |_| step(&bars, false)
-                },
-                span { class: "chev chev-left", {icons::chevron()} }
-            }
-            if let Some(count) = count {
-                button {
-                    class: "chip prep-risky-count",
-                    onclick: {
-                        let bars = bars.clone();
-                        move |_| step(&bars, true)
-                    },
-                    "{count}"
-                }
-            }
-            button {
-                class: "chip prep-risky-step",
-                title: "next risky transition",
-                onclick: move |_| step(&bars, true),
-                span { class: "chev chev-right", {icons::chevron()} }
-            }
-        }
-    }
-}
-
 /// Once the chosen transition is laid out at `chosen_x` where it is asked
 /// to be shown, see `reveal`, scrolls the timeline to have it in the
 /// middle, once an ask.
@@ -1251,8 +1190,8 @@ pub(super) mod tests {
         .await;
     }
 
-    /// A move asked for behind another change goes on in its own set; *Fix all I
-    /// can*, which stops once its set is left, says that it did not start.
+    /// A move asked for behind another change goes on in its own set; *Fix N for
+    /// me*, which stops once its set is left, says that it did not start.
     #[tokio::test]
     async fn a_move_and_a_fix_of_all_that_wait_stay_with_their_set() {
         in_app(async {
@@ -1285,11 +1224,14 @@ pub(super) mod tests {
         pub elsewhere: RefCell<Option<(usize, SetEdit)>>,
         /// What it finds for each place, nothing for the others.
         pub fixes: RefCell<HashMap<FixAt, stelly_core::api::Fixes>>,
+        /// How many places it is asked about now, and the most at once.
+        pub asked_about: std::cell::Cell<usize>,
+        pub most_at_once: std::cell::Cell<usize>,
     }
 
     impl Fake {
         pub fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default() }
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default(), asked_about: Default::default(), most_at_once: Default::default() }
         }
     }
 
@@ -1339,6 +1281,11 @@ pub(super) mod tests {
         }
 
         async fn fixes(&self, _: i64, revision: u64, at: FixAt) -> Result<fixing::Answer> {
+            self.asked.borrow_mut().push(format!("fixes of {at:?}"));
+            self.asked_about.set(self.asked_about.get() + 1);
+            self.most_at_once.set(self.most_at_once.get().max(self.asked_about.get()));
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            self.asked_about.set(self.asked_about.get() - 1);
             if revision != self.doc.borrow().revision {
                 return Ok(fixing::Answer::Stale(Box::new(self.doc.borrow().clone())));
             }
@@ -1485,21 +1432,5 @@ pub(super) mod tests {
         assert_eq!(drop_edit(&doc, 3, 3), None);
         // A track from outside goes in at the gap.
         assert_eq!(dropped(2, 9), vec![1, 2, 9, 3, 4, 5]);
-    }
-
-    /// The risky transitions are counted on Check's head, to step through;
-    /// one called fine is not.
-    #[test]
-    fn the_risky_transitions_are_counted() {
-        let bar = |level| Bar { from: 1, to: 2, x: 0.0, level, why: None, seam: false, fine: false };
-        let fine = Bar { fine: true, ..bar(Level::Risky) };
-        let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky), fine];
-        assert_eq!(risky_words(&bars), Some("2 risky".to_string()), "one called fine is not counted");
-        assert_eq!(risky_words(&bars[..1]), None);
-        // Said once: not beside the arrows when the checklist row says it.
-        let counted = SetSummary { risky: 2, ..SetSummary::default() };
-        assert_eq!(stepper_count(&bars, Some(&counted)), None);
-        assert_eq!(stepper_count(&bars, None), Some("2 risky".to_string()), "while the summary is checked");
-        assert_eq!(stepper_count(&bars, Some(&SetSummary::default())), Some("2 risky".to_string()), "a summary from before the edit");
     }
 }

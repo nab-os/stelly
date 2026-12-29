@@ -19,9 +19,6 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::sets::{last_plays_for, render_runs, starts, SetDoc, SetEdit};
 
-/// What an older server is said to lack, over a set's steps.
-const OLD_SERVER: &str = "Update the server to rehearse here.";
-
 /// Where a set is rehearsed from.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum At {
@@ -289,17 +286,18 @@ fn Hour(before: String, #[props(default)] after: String) -> Element {
     }
 }
 
-/// Over the steps of set `doc` that show its night: what puts it on, and while
-/// it is rehearsed where it is and what is done with it.
+/// What puts set `doc` on to rehearse, all of it or, where there is `room`, its
+/// transitions only; and while it is rehearsed where it is and what is done
+/// with it, the transitions only too.
 #[component]
-pub fn OnStep(doc: SetDoc) -> Element {
+pub fn OnStep(doc: SetDoc, room: bool) -> Element {
     let player = use_context::<Player>();
     use_effect(use_reactive!(|doc| read_now(&doc)));
     if doc.tracks.is_empty() {
         return rsx! {};
     }
     if old_server(player) {
-        return rsx! { p { class: "muted rehearse-bar", "{OLD_SERVER}" } };
+        return rsx! {};
     }
     let session = player.session();
     let coming = on_its_way(&Asked::Set(doc.id));
@@ -315,13 +313,15 @@ pub fn OnStep(doc: SetDoc) -> Element {
                     {icons::play()}
                     if coming { "Getting it ready…" } else { "Rehearse" }
                 }
-                button {
-                    disabled: coming,
-                    onclick: {
-                        let doc = doc.clone();
-                        move |_| set(player, doc.clone(), At::Second(0.0), Some(true))
-                    },
-                    "Rehearse the transitions only"
+                if room {
+                    button {
+                        disabled: coming,
+                        onclick: {
+                            let doc = doc.clone();
+                            move |_| set(player, doc.clone(), At::Second(0.0), Some(true))
+                        },
+                        "Transitions only"
+                    }
                 }
             }
         };

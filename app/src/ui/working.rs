@@ -274,7 +274,7 @@ pub fn fill_words(set: &SetSummary) -> String {
 }
 
 /// 185 as "3 h 05", 55 as "55 min", 240 as "4 h".
-fn hours(minutes: u32) -> String {
+pub fn hours(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),

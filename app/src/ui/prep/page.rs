@@ -5,11 +5,11 @@
 
 use super::brief::Plan;
 use super::build::BuildBar;
-use super::check::{use_off_feel, ToDo};
 use super::crate_panel::{my_tracks, MyTracks};
 use super::layout::Zoom;
 use super::left::{ready_done, to_check, ToCheck};
 use super::timeline::{note_marks, Press, Timeline};
+use super::todo::{use_off_feel, ToDo};
 use super::undo::UNDO;
 use super::{use_night, use_reveal, NightScroll, Prepping, ZoomPicker, BLOCK, CHOSEN};
 use crate::ui::icons;
@@ -119,6 +119,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             briefs: night.briefs.clone(),
             zoom,
             off_feel,
+            wide,
         }
     };
     let my_tracks = rsx! {
@@ -169,22 +170,19 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                     }
                 }
             }
-            div { class: "set-under-night",
-                rehearse::OnStep { doc: doc.clone() }
-                if rehearsed {
-                    span { class: "muted", "Press anywhere on the night to hear it from there." }
-                }
-                if wide {
-                    ZoomPicker { zoom }
+            if wide || rehearsed {
+                div { class: "set-under-night",
+                    if wide { rehearse::OnStep { doc: doc.clone(), room: true } }
+                    if rehearsed {
+                        span { class: "muted", "Press anywhere on the night to hear it from there." }
+                    }
+                    if wide { ZoomPicker { zoom } }
                 }
             }
             BuildBar { doc: doc.clone() }
             if wide {
                 div { class: "set-cols",
-                    section {
-                        Titled { name: "To do", count: left.len() }
-                        {todo}
-                    }
+                    section { {todo} }
                     if tab == Tab::Plan {
                         section {
                             div { class: "set-part-head",
@@ -195,7 +193,9 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                         }
                     } else {
                         section {
-                            Titled { name: "My tracks", count: mine }
+                            div { class: "set-part-head",
+                                h3 { "My tracks" if mine > 0 { span { class: "set-count", " {mine}" } } }
+                            }
                             {my_tracks}
                         }
                     }
@@ -223,15 +223,6 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
     }
 }
 
-#[component]
-fn Titled(name: &'static str, count: usize) -> Element {
-    rsx! {
-        div { class: "set-part-head",
-            h3 { "{name}" if count > 0 { span { class: "set-count", " {count}" } } }
-        }
-    }
-}
-
 /// Back, the name, ⋯, Undo and Start, and the line that says how it stands.
 #[component]
 fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool) -> Element {
@@ -252,7 +243,7 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
                 {icons::back()}
             }
             h2 { class: "prep-name ellipsis", "{doc.name}" }
-            SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
+            SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty(), rendered: summary.as_ref().is_some_and(|summary| summary.render.is_some_and(|done| done >= 1.0)) }
             p { class: "set-line ellipsis",
                 if let Some(slot) = slot { span { class: "prep-slot", "{slot}" } " · " }
                 if let Some(tracks) = tracks_words(&doc) { "{tracks} · " }

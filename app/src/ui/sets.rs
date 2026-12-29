@@ -680,7 +680,7 @@ fn SetRow(set: SetSummary, now: i64) -> Element {
 
 /// The open set's ⋯, on the head of its page: what is done with it as a whole.
 #[component]
-pub fn SetMenu(id: i64, name: String, empty: bool) -> Element {
+pub fn SetMenu(id: i64, name: String, empty: bool, rendered: bool) -> Element {
     let library = use_context::<Library>();
     let player = use_context::<Player>();
     let prepping = use_context::<super::prep::Prepping>();
@@ -748,6 +748,10 @@ pub fn SetMenu(id: i64, name: String, empty: bool) -> Element {
                         }
                     },
                     "Save to {provider_title}"
+                }
+                if !empty {
+                    super::offline_copy::CopyButton { id, rendered }
+                    super::dj_export::DjExport { id }
                 }
                 button { class: "danger", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
                 match asking() {

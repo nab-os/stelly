@@ -453,9 +453,9 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
 
 /// Under the night, what is chosen on it: the card of the track clicked,
 /// while it is still in the set, or the editor of the transition chosen,
-/// with what a swap just came to; else `hint`, how to choose one.
+/// with what a swap just came to.
 #[component]
-pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, briefs: Vec<MixBrief>, hint: String) -> Element {
+pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, briefs: Vec<MixBrief>) -> Element {
     let title = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into());
     let chosen = CHOSEN().and_then(|to| bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
@@ -482,8 +482,6 @@ pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles
                     bar,
                     doc: doc.clone(),
                 }
-            } else {
-                p { class: "muted", "{hint}" }
             }
         }
     }

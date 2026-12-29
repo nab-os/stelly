@@ -2318,6 +2318,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-under-night .prep-zoom { margin-left: auto; }
 .set-tabs button { flex: 1; min-height: 40px; white-space: nowrap; }
 .set-count { font-weight: 400; opacity: .75; }
+.set-cols > section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .set-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; align-items: start; }
 .set-part-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; }
 .set-part-head h3 { margin: 0; font-size: 16px; }
@@ -2349,9 +2350,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-name { margin: 0; font-weight: 600; }
 .set-head:not(.wide) .prep-name { flex: 1 1 0; min-width: 0; }
 .set-head.wide .prep-name { max-width: 34%; }
-.prep-risky { display: inline-flex; align-items: center; gap: 2px; }
-.prep-risky .chip { padding: 2px 8px; }
-.prep-risky .prep-risky-count { color: var(--danger); }
 .prep-swapped { font-size: 12px; color: var(--accent); }
 .prep-shape { width: auto; }
 .prep-zoom { margin-left: auto; }
@@ -2451,16 +2449,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .build-hint { font-size: 12px; }
 .build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
 
-/* Check: what is left to check beside the night, each a line to click to
-   go to it, with room under it for a suggested fix. */
-.to-check { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.to-check h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-.to-check p { margin: 0; }
-.to-check ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); column-gap: 16px; align-items: start; }
-.to-check-item { padding: 2px 0; border-bottom: 1px solid var(--row); }
-.to-check-go { display: block; width: 100%; min-height: 32px; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.to-check-go:hover { background: var(--row-hover); }
-.to-check-fix:empty { display: none; }
 .prep-card-yours { font-size: 12px; align-self: center; }
 
 /* The transition editor: the two waveforms with the ways as mix points on
@@ -2503,18 +2491,15 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-gap.drop-gap.target { transform: none; }
 .prep-gap.target rect { fill-opacity: 0.85; }
 
-/* The mark of what stands how: a dot. */
+/* The mark of a track that can't play. */
 .check-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.check-dot.done { background: var(--path-a); }
 .check-dot.todo { background: var(--danger); }
-.check-dot.waiting { background: var(--amber); }
-.check-dot.na { background: var(--row-hover); }
+.check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 
 @media (max-width: 900px) {
         .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
   .prep-card { flex-wrap: wrap; }
-  .to-check-go { min-height: 44px; }
 }
 
 /* Library, Sets: a set's line over its actions. */
@@ -2546,19 +2531,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-asks input { flex: 0 1 320px; min-width: 0; }
 
 .prep-block.off-vibe { fill-opacity: 0.55; }
-.vibe-note { font-size: 12px; margin: 6px 0 0; }
 
 .prep-note.open { fill: var(--accent); }
 .prep-note.done { fill: var(--muted); opacity: .45; }
-.to-check-item { display: flex; flex-wrap: wrap; align-items: center; }
-.to-check-item .to-check-go { flex: 1 1 8em; width: auto; }
-.to-check-item .to-check-fix { flex-basis: 100%; }
-.to-check-note { min-height: 28px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.to-check-note:hover { background: var(--row-hover); color: inherit; }
-.to-check-done { margin-top: 6px; }
-.to-check-done-item .to-check-go { color: var(--muted); cursor: default; }
-@media (max-width: 900px) { .to-check-note { min-height: 44px; } }
-
+@media (max-width: 900px) {
 /* Rehearsing the set, over its steps and in the player: what is done with it,
    the playhead on the night, and where the night is pressed, which on a step
    leaves the transitions' own hit areas to them. */
@@ -2631,22 +2607,32 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-bar-line.high { fill: var(--star); opacity: .55; }
 .prep-now { stroke: var(--text); stroke-width: 1.5; }
 
-.to-check-item { display: flex; align-items: center; gap: 4px; }
-.to-check-item::before { content: ""; flex: none; width: 12px; height: 12px; margin-left: 6px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; }
-.to-check-item.mark-risky::before { border-color: var(--danger); }
-.to-check-item.mark-gone::before { border-color: var(--danger); background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; }
-.to-check-item.mark-note::before { border-color: var(--amber); background: var(--amber); }
-/* What would fix the place chosen, and all of them: see fixing.rs. */
-.fix-all { display: grid; gap: 8px; margin-bottom: 8px; }
-.fix-all:empty { display: none; }
-.fix-all > button { justify-self: start; min-height: 36px; }
+/* To do: a line each, its time, what it is with its fix under it, and the
+   button that does it. As high while its fix is looked for. */
+.todo, .todo-none ul { margin: 0; padding: 0; list-style: none; }
+.todo-does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.todo-does > button { flex: 1; min-height: 44px; }
+.todo-does > .rehearse-bar { flex: 1 1 0; }
+.todo-line { display: flex; align-items: center; gap: 8px; min-height: 60px; border-top: 1px solid var(--row); }
+.todo-what { flex: 1; min-width: 0; display: flex; align-items: flex-start; justify-content: flex-start; gap: 12px; padding: 8px 0; background: none; text-align: left; white-space: normal; }
+.todo-at { flex: none; width: 40px; color: var(--amber); font-variant-numeric: tabular-nums; }
+.todo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.todo-text .title { font-size: 14px; font-weight: 600; }
+.todo-under { font-size: 13px; line-height: 1.4; }
+.todo-do { flex: none; min-width: 64px; min-height: 40px; background: var(--row); }
+.todo-do.plain { background: none; color: var(--accent); }
+.todo-more { align-self: flex-start; min-height: 40px; background: none; color: var(--muted); }
+.todo-none { display: flex; flex-direction: column; gap: 10px; }
+.todo-none h3 { margin: 0; font-size: 16px; }
+.todo-none li { display: flex; align-items: center; gap: 8px; min-height: 48px; border-top: 1px solid var(--row); color: var(--muted); }
+.todo-none li.done { color: var(--text); }
+.todo-tick { flex: none; width: 18px; color: var(--path-a); }
+@media (max-width: 900px) { .todo-do, .todo-more { min-height: 44px; } }
+/* What would fix the place chosen: see fixing.rs. */
 .fix-came { padding: 8px 10px; border-radius: 8px; background: var(--row); font-size: 13px; }
 .fix-came-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fix-came > p { line-height: 1.4; }
 .fix-came > button { margin-top: 6px; min-height: 32px; background: var(--row-hover); }
-.to-check-item:has(.to-check-fix) { flex-wrap: wrap; }
-.to-check-fix { flex: 1 0 100%; padding: 0 6px 8px 22px; }
-.to-check-why { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .fix-said { font-size: 13px; line-height: 1.4; }
 .fixes { display: grid; gap: 10px; }
 .fix { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--row); }
@@ -2658,9 +2644,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .fix-does .hear-named { min-width: 112px; }
 .fix-more { justify-self: start; }
 @media (max-width: 900px) {
-  .fix-all > button, .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
+  .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
 }
-.to-check-item .to-check-go { flex: 1; }
 .prep-name { font-size: 20px; letter-spacing: 0.005em; }
 /* The transition editor: the blend a segmented choice, the rest actions,
    rectangles; a toggled action lit with the accent ring. */
@@ -2673,7 +2658,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    night's marks; the slot beside the set's name; icons, not glyphs. */
 .prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, var(--glow) 0%, var(--sky) 75%); border: 1px solid var(--neatline); }
 .prep-ring { fill: var(--glow); }
-.check-dot.todo.check-risky, .prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
 .chev { display: inline-flex; }
 .chev .icon { width: 14px; height: 14px; }
 .chev-left .icon { transform: rotate(90deg); }
@@ -2936,8 +2920,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* ---------------------------------------------------------------- sets list */
 .set-item { max-width: 1040px; }
-.check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.check-dot.todo.check-rendered { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 
 /* ------------------------------------------------- track and album pages
    Cover, names and what to do with it in a column kept in view; what there

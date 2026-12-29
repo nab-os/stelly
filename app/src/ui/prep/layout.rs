@@ -76,7 +76,7 @@ pub struct Bar {
     pub why: Option<String>,
     /// A new run starts at `to`: the set is split here.
     pub seam: bool,
-    /// The user called it fine as is: drawn faint, and stepped over.
+    /// The user called it fine as is: drawn faint.
     pub fine: bool,
 }
 
@@ -85,22 +85,6 @@ pub struct Bar {
 pub const BARS_APART: f32 = 8.0;
 /// A timeline narrower than this is a phone's.
 pub const NARROW: f32 = 640.0;
-
-/// The track the next risky transition after the one into `from` goes
-/// into, `forward` or back, round from the last to the first; from none,
-/// the first, or back, the last; one called fine is stepped over. `None`
-/// when none is risky.
-pub fn step_risky(bars: &[Bar], from: Option<i64>, forward: bool) -> Option<i64> {
-    let risky: Vec<(usize, i64)> = bars.iter().enumerate().filter(|(_, bar)| bar.level == Level::Risky && !bar.fine).map(|(i, bar)| (i, bar.to)).collect();
-    let at = from.and_then(|to| bars.iter().position(|bar| bar.to == to));
-    let found = match (at, forward) {
-        (None, true) => risky.first(),
-        (None, false) => risky.last(),
-        (Some(at), true) => risky.iter().find(|(i, _)| *i > at).or(risky.first()),
-        (Some(at), false) => risky.iter().rev().find(|(i, _)| *i < at).or(risky.last()),
-    };
-    found.map(|(_, to)| *to)
-}
 
 /// How far either side of its middle a transition answers a click at most.
 pub const HIT_HALF: f32 = 12.0;
@@ -346,27 +330,6 @@ pub fn shape_of(curve: &Curve) -> Option<Shape> {
 mod tests {
     use super::*;
 
-    fn levelled(levels: &[Level]) -> Vec<Bar> {
-        levels.iter().enumerate().map(|(i, &level)| Bar { from: i as i64, to: i as i64 + 1, x: i as f32 * 20.0, level, why: None, seam: false, fine: false }).collect()
-    }
-
-    /// ‹ and › go from risky transition to risky transition, by the track
-    /// each goes into, round from the last to the first.
-    #[test]
-    fn stepping_goes_from_risky_to_risky() {
-        use Level::{Ok, Risky, Smooth};
-        // Into 1 smooth, 2 risky, 3 ok, 4 risky.
-        let bars = levelled(&[Smooth, Risky, Ok, Risky]);
-        assert_eq!(step_risky(&bars, None, true), Some(2), "nothing chosen: the first");
-        assert_eq!(step_risky(&bars, None, false), Some(4), "nothing chosen, back: the last");
-        assert_eq!(step_risky(&bars, Some(2), true), Some(4));
-        assert_eq!(step_risky(&bars, Some(4), true), Some(2), "round to the first");
-        assert_eq!(step_risky(&bars, Some(2), false), Some(4), "round to the last");
-        assert_eq!(step_risky(&bars, Some(3), true), Some(4), "from one that is not risky");
-        assert_eq!(step_risky(&bars, Some(3), false), Some(2));
-        assert_eq!(step_risky(&levelled(&[Smooth, Ok]), None, true), None);
-    }
-
     /// A transition answers a click to halfway to the next, wider than it
     /// is drawn but never over its neighbour's.
     #[test]
@@ -526,7 +489,7 @@ mod tests {
     }
 
     #[test]
-    fn fine_transitions_are_drawn_apart_and_stepped_over() {
+    fn fine_transitions_are_drawn_apart() {
         let mut doc = set(4, night());
         doc.plan.ways = vec![way(2, 0.2), way(3, 0.2), way(4, 0.8)];
         doc.fine = vec![(2, 3)];
@@ -535,7 +498,6 @@ mod tests {
             laid.bars.iter().map(|bar| (bar.to, bar.level, bar.fine)).collect::<Vec<_>>(),
             vec![(2, Level::Risky, false), (3, Level::Risky, true), (4, Level::Smooth, false)]
         );
-        assert_eq!(step_risky(&laid.bars, Some(2), true), Some(2), "the fine one is passed over");
     }
 
     #[test]

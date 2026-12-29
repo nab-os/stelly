@@ -1,7 +1,7 @@
 //! What would fix a place of the set, as the server finds it, see
 //! `fixes.rs` there: said under the place chosen in *To check* in a sentence
 //! with what it comes to, heard before it is kept, and kept as one undo step.
-//! *Fix all I can* keeps the best of each place left, one after the other, and
+//! *Fix N for me* keeps the best of each place left, one after the other, and
 //! says of the rest why they need the person. And a track moved to another
 //! time, which leaves the others where they are.
 
@@ -15,6 +15,7 @@ use crate::ui::player::{clock, Player};
 use crate::ui::rehearse;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use futures_util::StreamExt;
 use std::collections::{HashMap, HashSet};
 use stelly_core::api::{Fix, FixAt, FixJoin, FixKind, Fixes, SetSummary, Unfixed};
 use stelly_core::mixing::{level_of_score, Level};
@@ -38,16 +39,95 @@ pub fn place_of(item: &ToCheck, doc: &SetDoc) -> Option<FixAt> {
         ToCheck::CantPlay(unplayable) => Some(FixAt::Track { track: unplayable.track }),
         ToCheck::CantRender { track, .. } => Some(FixAt::Track { track: *track }),
         ToCheck::Note { minute, .. } => {
-            let row = super::check::row_at(&starts(doc), f64::from(*minute) * 60.0)?;
+            let row = super::todo::row_at(&starts(doc), f64::from(*minute) * 60.0)?;
             Some(FixAt::Track { track: doc.tracks.get(row)?.id })
         }
         ToCheck::Outside { .. } | ToCheck::RenderFailed { .. } | ToCheck::NoPlace { .. } | ToCheck::Length { .. } => None,
     }
 }
 
-/// The places *Fix all I can* goes through, in the order they are listed: not
+/// How a place left may be fixed.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Suggest {
+    /// Not answered yet.
+    Looking,
+    /// One press keeps it.
+    Keep(Fix),
+    /// Only the person can, and why; no words from a server that knows no fixes.
+    Open(String),
+}
+
+pub fn suggest_of(answer: &Answer) -> Suggest {
+    match answer {
+        Answer::Stale(_) => Suggest::Looking,
+        Answer::Unknown => Suggest::Open(String::new()),
+        Answer::Found(Fixes { fixes, costly, unfixed }) => match (fixes.first(), costly.first().and_then(|fix| fix.asked.first())) {
+            (Some(best), _) => Suggest::Keep(best.clone()),
+            (None, Some(asked)) => Suggest::Open(format!("The only fix takes out one asked for from {}", asked.from)),
+            (None, None) => Suggest::Open(match unfixed.unwrap_or(Unfixed::Other) {
+                Unfixed::Tempo { from, to, .. } => format!("{from:.0} to {to:.0} BPM: no track bridges it"),
+                why => {
+                    let words = why_words(why);
+                    format!("{}{}", words[..1].to_uppercase(), &words[1..])
+                }
+            }),
+        },
+    }
+}
+
+/// How many places are asked about at once.
+const AT_ONCE: usize = 3;
+
+/// Asks what would fix each of `places` of the set `on` (its id and revision),
+/// telling `told` of each in their order. False once the set is no longer at
+/// that revision: nothing said of it holds.
+pub async fn suggestions<S: SetStore>(store: &S, on: (i64, u64), places: Vec<FixAt>, mut told: impl FnMut(FixAt, Suggest)) -> bool {
+    let asked = places.into_iter().map(|at| async move { (at, store.fixes(on.0, on.1, at).await) });
+    let mut answers = futures_util::stream::iter(asked).buffered(AT_ONCE);
+    while let Some((at, answer)) = answers.next().await {
+        match answer {
+            Ok(Answer::Stale(_)) => return false,
+            Ok(answer) => told(at, suggest_of(&answer)),
+            Err(err) => told(at, Suggest::Open(failure(&err))),
+        }
+    }
+    true
+}
+
+/// What is known of the places of a set at a revision, kept so that a tab left
+/// and opened again asks nothing twice.
+#[derive(Default)]
+struct Known {
+    on: (i64, u64),
+    of: HashMap<FixAt, Suggest>,
+}
+
+static KNOWN: GlobalSignal<Known> = Signal::global(Known::default);
+
+/// How each of `places` of `doc` may be fixed, asked as needed, but not while
+/// the set is being changed, `busy`.
+pub(super) fn use_suggestions(doc: &SetDoc, places: Vec<FixAt>, busy: bool) -> HashMap<FixAt, Suggest> {
+    let on = (doc.id, doc.revision);
+    // Dropped, and so stopped, when the set changes or is left.
+    use_resource(use_reactive!(|on, places, busy| async move {
+        if busy {
+            return;
+        }
+        if KNOWN.peek().on != on {
+            *KNOWN.write() = Known { on, of: HashMap::new() };
+        }
+        let left = places.into_iter().filter(|at| !KNOWN.peek().of.contains_key(at)).collect();
+        if !suggestions(backend(), on, left, |at, suggest| _ = KNOWN.write().of.insert(at, suggest)).await {
+            KNOWN.write().of.clear();
+        }
+    }));
+    let known = KNOWN.read();
+    if known.on == on { known.of.clone() } else { HashMap::new() }
+}
+
+/// The places *Fix N for me* goes through, in the order they are listed: not
 /// a note's, as only who wrote it knows what is wrong there.
-fn places(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<FixAt> {
+pub(super) fn places(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<FixAt> {
     let mut places = Vec::new();
     for item in to_check(doc, summary).iter().filter(|item| !matches!(item, ToCheck::Note { .. })) {
         if let Some(place) = place_of(item, doc).filter(|place| !places.contains(place)) {
@@ -71,7 +151,7 @@ fn listed(names: &[String]) -> String {
     }
 }
 
-/// What `fix` does and what it comes to: "Swap «X» for «Y»: smooth in, ok
+/// What `fix` does and what it comes to: "Swap X for Y: smooth in, ok
 /// out"; `named` gives a track's title.
 pub fn fix_words(fix: &Fix, named: impl Fn(i64) -> String) -> String {
     let whose = |id: i64| fix.asked.iter().find(|asked| asked.track == id).map(|asked| &asked.from);
@@ -82,7 +162,7 @@ pub fn fix_words(fix: &Fix, named: impl Fn(i64) -> String) -> String {
     if fix.out.last().is_some_and(|id| whose(*id).is_some()) {
         out.push(',');
     }
-    let put = listed(&fix.put.iter().map(|put| format!("«{}»", put.track.title)).collect::<Vec<_>>());
+    let put = listed(&fix.put.iter().map(|put| put.track.title.clone()).collect::<Vec<_>>());
     let does = match fix.kind {
         FixKind::Swap => format!("Swap {out} for {put}"),
         FixKind::One | FixKind::Two => format!("Put {put} between"),
@@ -104,9 +184,13 @@ pub fn fix_details(fix: &Fix) -> String {
         Some(seconds) => format!("{}, {}", put.track.artist, clock(seconds)),
         None => put.track.artist.clone(),
     });
+    put.chain(longer_words(fix)).collect::<Vec<_>>().join(" · ")
+}
+
+/// How much longer or shorter `fix` makes the night, from a minute on.
+pub fn longer_words(fix: &Fix) -> Option<String> {
     let minutes = (fix.longer.abs() / 60.0).round();
-    let longer = (minutes >= 1.0).then(|| format!("{minutes:.0} min {}", if fix.longer > 0.0 { "longer" } else { "shorter" }));
-    put.chain(longer).collect::<Vec<_>>().join(" · ")
+    (minutes >= 1.0).then(|| format!("{minutes:.0} min {}", if fix.longer > 0.0 { "longer" } else { "shorter" }))
 }
 
 /// Why nothing fixes a place, in words that go on from it.
@@ -123,7 +207,7 @@ pub fn why_words(why: Unfixed) -> String {
     }
 }
 
-/// How far *Fix all I can* has got in set `id`: which of how many it is at.
+/// How far *Fix N for me* has got in set `id`: which of how many it is at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Under {
     pub id: i64,
@@ -132,8 +216,7 @@ pub struct Under {
     pub stop: bool,
 }
 
-/// What *Fix all I can* came to, of set `id`: how many places it fixed, and
-/// those that need the person, with why.
+/// What *Fix N for me* came to, of set `id`.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Came {
     pub id: i64,
@@ -141,47 +224,23 @@ pub struct Came {
     /// said here is no longer so.
     pub revision: u64,
     pub fixed: usize,
-    pub left: Vec<Left>,
+    /// How many places need the person, and at how many the tempo jumps.
+    pub left: usize,
+    pub tempo: usize,
     /// It was stopped, or could not go on, and why.
     pub ended: Option<String>,
 }
 
-/// A place *Fix all I can* left, and why.
-#[derive(Clone, Debug, PartialEq)]
-pub struct Left {
-    pub at: FixAt,
-    pub why: String,
-    /// The tempo jumps there.
-    pub tempo: bool,
-}
-
-impl Left {
-    fn new(at: FixAt, fixes: &Fixes) -> Self {
-        let unfixed = fixes.unfixed.unwrap_or(Unfixed::Other);
-        let words = why_words(unfixed);
-        let mut why = format!("{}{}.", words[..1].to_uppercase(), &words[1..]);
-        if let Some(asked) = fixes.costly.first().and_then(|fix| fix.asked.first()) {
-            why.push_str(&format!(" Open it for a fix that takes out one asked for from {}.", asked.from));
-        }
-        Self { at, why, tempo: matches!(unfixed, Unfixed::Tempo { .. }) }
-    }
-}
-
 impl Came {
-    /// The place `at`, when it was left.
-    pub fn left_at(&self, at: FixAt) -> Option<&Left> {
-        self.left.iter().find(|left| left.at == at)
-    }
-
     /// Whether most of what is left is tempo jumps, which a build goes about.
     fn mostly_tempo(&self) -> bool {
-        self.left.iter().filter(|left| left.tempo).count() * 2 > self.left.len()
+        self.tempo * 2 > self.left
     }
 }
 
 /// "Fixed 7. 2 need you."
 pub fn came_words(came: &Came) -> String {
-    let left = match came.left.len() {
+    let left = match came.left {
         0 => String::new(),
         1 => " 1 needs you.".into(),
         n => format!(" {n} need you."),
@@ -227,7 +286,8 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
             }
         };
         let Some(best) = fixes.fixes.first().cloned() else {
-            came.left.push(Left::new(place, &fixes));
+            came.left += 1;
+            came.tempo += usize::from(matches!(fixes.unfixed, Some(Unfixed::Tempo { .. })));
             continue;
         };
         let before = places(&doc, summary.as_ref()).len();
@@ -367,7 +427,7 @@ impl Prepping {
         let id = of.id;
         // It stops once its set is left, so it does not start there either.
         if *OPEN_SET.peek() != Some(id) {
-            return self.tell(&of, "Fix all was not started, as the set was closed.");
+            return self.tell(&of, "Nothing was fixed, as the set was closed.");
         }
         let Some(doc) = self.at_its_turn(store, &of).await else { return };
         let (mut fixing, mut came) = (self.fixing, self.came);
@@ -393,7 +453,7 @@ impl Prepping {
         } else {
             self.settle(now, None);
             if said.is_some() {
-                self.tell(&of, "Fix all stopped: the set was changed elsewhere.");
+                self.tell(&of, "Fixing it stopped: the set was changed elsewhere.");
             }
         }
         came.set(Some(ended));
@@ -401,47 +461,47 @@ impl Prepping {
 }
 
 impl Prepping {
-    /// What *Fix all I can* came to, while `doc` is as it left it.
+    /// What *Fix N for me* came to, while `doc` is as it left it.
     pub(super) fn came_of(self, doc: &SetDoc) -> Option<Came> {
         (self.came)().filter(|came| (came.id, came.revision) == (doc.id, doc.revision))
     }
 }
 
-/// *Fix all I can*, how far it is, and what it came to, over *To check*, where
-/// each place left says why.
+/// *Fix N for me*, `keeps` being how many places have a fix one press keeps; how
+/// far it is and *Stop* while it runs.
 #[component]
-pub(super) fn FixAll(doc: SetDoc, building: bool) -> Element {
+pub(super) fn FixButton(id: i64, keeps: usize, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let mut fixing = prepping.fixing;
-    let mut came = prepping.came;
-    let of = places(&doc, prepping.summary_for(&doc).as_ref()).len();
     rsx! {
-        div { class: "fix-all",
-            if let Some(under) = fixing().filter(|under| under.id == doc.id) {
-                p { role: "status", "Fixing {under.at} of {under.of}…" }
-                button {
-                    disabled: under.stop,
-                    onclick: move |_| fixing.set(Some(Under { stop: true, ..under })),
-                    if under.stop { "Stopping…" } else { "Stop" }
-                }
-            } else if of > 0 {
-                button { class: "primary", disabled: building, onclick: move |_| prepping.fix_all(), "Fix all I can" }
+        if let Some(under) = fixing().filter(|under| under.id == id) {
+            span { class: "muted fix-under", role: "status", "Fixing {under.at} of {under.of}…" }
+            button {
+                disabled: under.stop,
+                onclick: move |_| fixing.set(Some(Under { stop: true, ..under })),
+                if under.stop { "Stopping…" } else { "Stop" }
             }
-            if let Some(ended) = prepping.came_of(&doc) {
-                div { class: "fix-came", role: "status",
-                    div { class: "fix-came-head",
-                        p { "{came_words(&ended)}" if let Some(why) = &ended.ended { " {why}" } }
-                        button { class: "to-check-note", "aria-label": "Close", onclick: move |_| came.set(None), "×" }
-                    }
-                    if ended.mostly_tempo() && super::draftable(&doc) {
-                        p { class: "muted", "Most are tempo jumps. A rebuild around your tracks can take them out." }
-                        button {
-                            disabled: building,
-                            onclick: move |_| prepping.draft(),
-                            "Rebuild"
-                        }
-                    }
-                }
+        } else if keeps > 0 {
+            button { class: "primary", disabled: off, onclick: move |_| prepping.fix_all(), "Fix {keeps} for me" }
+        }
+    }
+}
+
+/// What *Fix N for me* came to, until the set changes.
+#[component]
+pub(super) fn FixCame(doc: SetDoc, off: bool) -> Element {
+    let prepping = use_context::<Prepping>();
+    let mut came = prepping.came;
+    let Some(ended) = prepping.came_of(&doc) else { return rsx! {} };
+    rsx! {
+        div { class: "fix-came", role: "status",
+            div { class: "fix-came-head",
+                p { "{came_words(&ended)}" if let Some(why) = &ended.ended { " {why}" } }
+                button { class: "icon-btn", "aria-label": "Close", onclick: move |_| came.set(None), {crate::ui::icons::close()} }
+            }
+            if ended.mostly_tempo() && super::draftable(&doc) {
+                p { class: "muted", "Most are tempo jumps. A rebuild can take these out." }
+                button { disabled: off, onclick: move |_| prepping.draft(), "Rebuild" }
             }
         }
     }
@@ -490,7 +550,7 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
 fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: bool, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
-    let named = |id: i64| titles.get(&id).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {id}"));
+    let named = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| format!("track {id}"));
     let details = fix_details(&fix);
     let edits = fix.edits.clone();
     let shows = fix.joins.first().map(|join| join.to);
@@ -521,7 +581,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
 
 #[cfg(test)]
 mod tests {
-    use super::super::tests::{set, Fake};
+    use super::super::tests::{in_app, set, Fake};
     use super::super::undo::undo_last;
     use super::*;
     use stelly_core::api::{AskedOut, FixTrack, MixWay};
@@ -558,19 +618,19 @@ mod tests {
 
     #[test]
     fn a_fix_says_what_it_does_and_what_it_comes_to() {
-        let named = |id: i64| format!("«{id}»");
+        let named = |id: i64| id.to_string();
         let fix = swap(3, 9, 2, 4, 2);
-        assert_eq!(fix_words(&fix, named), "Swap «3» for «New»: smooth in, ok out");
+        assert_eq!(fix_words(&fix, named), "Swap 3 for New: smooth in, ok out");
         assert_eq!(fix_details(&fix), "Someone, 4:12");
         // Whose it is that goes, when it was asked for.
         let asked = Fix { asked: vec![AskedOut { track: 3, from: "Gesaffelstein".into() }], ..fix.clone() };
-        assert_eq!(fix_words(&asked, named), "Swap «3», asked for from Gesaffelstein, for «New»: smooth in, ok out");
-        assert_eq!(fix_words(&Fix { out: vec![2, 3], ..asked.clone() }, named), "Swap «2» and «3», asked for from Gesaffelstein, for «New»: smooth in, ok out");
-        assert_eq!(fix_words(&Fix { kind: FixKind::Remove, put: vec![], joins: vec![], ..asked }, named), "Take «3», asked for from Gesaffelstein, out");
+        assert_eq!(fix_words(&asked, named), "Swap 3, asked for from Gesaffelstein, for New: smooth in, ok out");
+        assert_eq!(fix_words(&Fix { out: vec![2, 3], ..asked.clone() }, named), "Swap 2 and 3, asked for from Gesaffelstein, for New: smooth in, ok out");
+        assert_eq!(fix_words(&Fix { kind: FixKind::Remove, put: vec![], joins: vec![], ..asked }, named), "Take 3, asked for from Gesaffelstein, out");
         let gone = Fix { asked: vec![], kind: FixKind::Remove, out: vec![3, 4], put: vec![], joins: vec![FixJoin { from: 2, to: 5, score: Some(0.4) }], longer: -400.0, edits: vec![] };
-        assert_eq!((fix_words(&gone, named), fix_details(&gone)), ("Take «3» and «4» out: ok".into(), "7 min shorter".into()));
+        assert_eq!((fix_words(&gone, named), fix_details(&gone)), ("Take 3 and 4 out: ok".into(), "7 min shorter".into()));
         let two = Fix { kind: FixKind::Two, put: vec![fix.put[0].clone(), fix.put[0].clone()], out: vec![], joins: [Some(0.6), Some(0.4), None].map(|score| FixJoin { from: 1, to: 2, score }).to_vec(), ..gone };
-        assert_eq!(fix_words(&two, named), "Put «New» and «New» between: smooth, then ok, then a cut");
+        assert_eq!(fix_words(&two, named), "Put New and New between: smooth, then ok, then a cut");
         assert_eq!(why_words(Unfixed::Tempo { from: 124.4, to: 97.0, yours: true }), "the tempo goes from 124 to 97 BPM, which no track bridges, and a track here is yours or asked for");
     }
 
@@ -586,7 +646,7 @@ mod tests {
         let (now, came) = fix_all(&store, &mut undo, doc.clone(), None, |_, _| {}, |at, of| { heard.push((at, of)); true }).await;
         assert_eq!(heard, [(1, 2), (2, 2)]);
         assert_eq!(now.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 9, 4, 5, 6]);
-        assert_eq!((came.fixed, came.left.len(), came_words(&came).as_str()), (1, 1, "Fixed 1. 1 needs you."));
+        assert_eq!((came.fixed, came.left, came_words(&came).as_str()), (1, 1, "Fixed 1. 1 needs you."));
         assert_eq!(undo.len(), 1, "a step each");
         // One that takes out what was asked for is the person's to choose.
         let costly = Fix { asked: vec![AskedOut { track: 3, from: "Mirage".into() }], ..swap(3, 9, 2, 4, 2) };
@@ -594,15 +654,69 @@ mod tests {
         *store.doc.borrow_mut() = doc.clone();
         let (now, came) = fix_all(&store, &mut PrepUndo::default(), doc.clone(), None, |_, _| {}, |_, _| true).await;
         assert_eq!((now.tracks.len(), now.row_of(3), came.fixed), (6, Some(2), 0));
-        assert_eq!(came.left[0].why, "The tempo goes from 124 to 97 BPM, which no track bridges. Open it for a fix that takes out one asked for from Mirage.");
-        assert_eq!(came.left[1].why, "The tracks here are yours or asked for, and nothing goes between them.");
-        assert!(!came.mostly_tempo(), "one of two");
-        let came = Came { left: came.left[..1].to_vec(), ..came };
-        assert!(came.mostly_tempo() && !Came { left: vec![], ..came }.mostly_tempo());
+        assert!((came.left, came.tempo) == (2, 1) && !came.mostly_tempo(), "one of two");
+        assert!(Came { left: 1, ..came }.mostly_tempo() && !Came::default().mostly_tempo());
         // Stopped, it stays where it is.
         let store = Fake::new(doc.clone());
         let (now, came) = fix_all(&store, &mut PrepUndo::default(), doc.clone(), None, |_, _| {}, |_, _| false).await;
         assert_eq!((now, came.fixed, came.ended.as_deref()), (doc, 0, Some("Stopped.")));
+    }
+
+    #[test]
+    fn a_place_says_how_it_may_be_fixed() {
+        let found = |fixes: Fixes| suggest_of(&Answer::Found(fixes));
+        let fix = swap(3, 9, 2, 4, 2);
+        let costly = Fix { asked: vec![AskedOut { track: 3, from: "Mirage".into() }], ..fix.clone() };
+        assert_eq!(found(Fixes { fixes: vec![fix.clone()], costly: vec![costly.clone()], ..Fixes::default() }), Suggest::Keep(fix));
+        assert_eq!(found(Fixes { costly: vec![costly], unfixed: Some(Unfixed::Nothing), ..Fixes::default() }), Suggest::Open("The only fix takes out one asked for from Mirage".into()));
+        assert_eq!(found(Fixes { unfixed: Some(Unfixed::Tempo { from: 160.2, to: 146.0, yours: false }), ..Fixes::default() }), Suggest::Open("160 to 146 BPM: no track bridges it".into()));
+        assert_eq!(found(Fixes { unfixed: Some(Unfixed::Nothing), ..Fixes::default() }), Suggest::Open("Nothing that suits this set mixes here".into()));
+        assert_eq!(suggest_of(&Answer::Unknown), Suggest::Open(String::new()));
+        assert_eq!(suggest_of(&Answer::Stale(Box::new(set()))), Suggest::Looking);
+    }
+
+    /// Sixty places are asked about in order and three at a time; the set
+    /// changed meanwhile, the rest are not asked about.
+    #[tokio::test]
+    async fn places_are_asked_about_three_at_a_time() {
+        let store = Fake::new(night());
+        let places: Vec<FixAt> = (1..=60).map(|track| FixAt::Track { track }).collect();
+        let mut told = Vec::new();
+        assert!(suggestions(&store, (3, 5), places.clone(), |at, _| told.push(at)).await);
+        assert_eq!((told, store.most_at_once.get()), (places.clone(), 3));
+        let store = Fake::new(night());
+        let asked = std::cell::Cell::new(0);
+        let kept = suggestions(&store, (3, 5), places, |_, _| {
+            asked.set(asked.get() + 1);
+            if asked.get() == 10 {
+                store.doc.borrow_mut().revision += 1;
+            }
+        });
+        assert!(!kept.await);
+        assert_eq!(asked.get(), 10);
+        assert!(store.asked.borrow().len() <= 10 + AT_ONCE, "none after the ones under way");
+    }
+
+    /// Kept twice, or on two lines that share a track, a fix is made once.
+    #[tokio::test]
+    async fn a_fix_pressed_twice_is_kept_once() {
+        in_app(async {
+            let doc = night();
+            let store = Fake::new(doc.clone());
+            let mut prepping = Prepping::of_app();
+            *OPEN_SET.write() = Some(3);
+            prepping.doc.set(Some(doc.clone()));
+            let keep = |fix: Fix| prepping.saved(&store, OfSet::of(&doc), prepping.worked_out_on(&doc, fix.edits), |_| {});
+            futures_util::future::join(keep(swap(3, 9, 2, 4, 2)), keep(swap(3, 9, 2, 4, 2))).await;
+            let order = || store.doc.borrow().tracks.iter().map(|row| row.id).collect::<Vec<_>>();
+            assert_eq!((order(), store.edits.borrow().len()), (vec![1, 2, 9, 4, 5, 6], 4));
+            assert_eq!(*prepping.said.peek(), None, "it is there already");
+            // The next line's takes out the same track.
+            keep(swap(3, 8, 2, 4, 2)).await;
+            assert_eq!((order(), store.edits.borrow().len()), (vec![1, 2, 9, 4, 5, 6], 4));
+            assert_eq!(prepping.said.peek().as_deref(), Some("The set has changed since. Look again and choose."));
+        })
+        .await;
     }
 
     #[tokio::test]

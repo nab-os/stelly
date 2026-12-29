@@ -9,8 +9,6 @@ use crate::session::Playing;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashMap;
-use stelly_core::api::SetSummary;
-use stelly_core::checklist::{checklist, Check, Item, Mark};
 use stelly_core::sets::{render_runs, SetDoc};
 
 /// What is under way or went wrong for a set: with nothing here, a set
@@ -27,32 +25,6 @@ static CHANGED: GlobalSignal<u64> = Signal::global(|| 0);
 
 /// How often the copies are looked at for sets edited since.
 const LOOK_EVERY: std::time::Duration = std::time::Duration::from_secs(60);
-
-/// Where a set's copy stands, as the last item of its checklist: `kept`,
-/// how many of its tracks the copy holds, of how many.
-fn item(kept: Option<(usize, usize)>, doing: Option<&Doing>) -> Item {
-    let (mark, words) = match (doing, kept) {
-        // One there already still plays while the new one comes.
-        (Some(Doing::Getting(share)), _) => (Mark::Waiting, format!("copying to this device {:.0}%", (share * 100.0).floor())),
-        (Some(Doing::Failed(_)), _) => (Mark::Todo, "the offline copy failed".to_string()),
-        (None, Some((there, all))) if there < all => (Mark::Todo, format!("only {there} of {all} tracks play offline")),
-        (None, Some(_)) => (Mark::Done, "plays offline".to_string()),
-        // Not something left to do: a set plays without one.
-        (None, None) => (Mark::Unavailable, "no offline copy".to_string()),
-    };
-    Item { check: Check::Offline, mark, words }
-}
-
-/// Set `summary`'s checklist with this device's copy in it, which the
-/// server does not know of.
-pub fn with_copy(summary: &SetSummary) -> Vec<Item> {
-    let _ = CHANGED();
-    let doing = DOING.read();
-    checklist(summary)
-        .into_iter()
-        .map(|each| if each.check == Check::Offline { item(offline::of(summary.id).map(|copy| copy.holds()), doing.get(&summary.id)) } else { each })
-        .collect()
-}
 
 /// Make set `id`'s copy, or bring it up to date.
 fn get(id: i64) {
@@ -83,6 +55,11 @@ fn get(id: i64) {
     });
 }
 
+/// One there already still plays while the new one comes.
+fn getting_words(share: f32) -> String {
+    format!("Copying to this device, {:.0}%", (share * 100.0).floor())
+}
+
 /// "570 MB", as a copy's size is said.
 fn size_words(bytes: u64) -> String {
     match bytes as f64 / 1e6 {
@@ -100,8 +77,8 @@ fn copy_words((there, all): (usize, usize)) -> String {
     }
 }
 
-/// Ready's button for the copy: make one once the set is `rendered`, or drop
-/// the one there is, saying what it takes.
+/// The set's copy here: made once the set is mixed whole, `rendered`, or
+/// dropped, saying what it takes; how far it is while it is made.
 #[component]
 pub fn CopyButton(id: i64, rendered: bool) -> Element {
     let _ = CHANGED();
@@ -109,29 +86,28 @@ pub fn CopyButton(id: i64, rendered: bool) -> Element {
     let kept = offline::of(id);
     rsx! {
         match (doing, kept) {
-            (Some(Doing::Getting(_)), _) => rsx! {},
+            (Some(Doing::Getting(share)), _) => rsx! { span { class: "muted", role: "status", "{getting_words(share)}" } },
             (Some(Doing::Failed(why)), _) => rsx! {
                 span { class: "error", "{why}" }
-                button { class: "chip", onclick: move |_| get(id), "try again" }
+                button { onclick: move |_| get(id), "Try again" }
             },
             (None, Some(kept)) => rsx! {
+                span { class: "muted", "{copy_words(kept.holds())}" }
                 button {
-                    class: "chip",
                     onclick: move |_| {
                         if let Err(err) = offline::remove(id) {
                             DOING.write().insert(id, Doing::Failed(failure(&err)));
                         }
                         *CHANGED.write() += 1;
                     },
-                    "remove · {size_words(kept.bytes())}"
+                    "Remove the copy, {size_words(kept.bytes())}"
                 }
             },
             (None, None) => rsx! {
                 button {
-                    class: "chip",
                     disabled: !rendered,
                     onclick: move |_| get(id),
-                    if rendered { "keep a copy here" } else { "keep a copy here, once rendered" }
+                    if rendered { "Keep a copy here" } else { "Keep a copy here, once mixed" }
                 }
             },
         }
@@ -212,18 +188,11 @@ pub fn KeptSets() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stelly_core::checklist::all_done;
 
     #[test]
-    fn a_copy_is_optional_until_it_is_asked_for() {
-        assert!(all_done(&[item(None, None)]), "a set is ready without one");
-        assert_eq!(item(Some((8, 8)), None).words, "plays offline");
-        let part = item(Some((60, 105)), None);
-        assert_eq!((part.mark, part.words.as_str()), (Mark::Todo, "only 60 of 105 tracks play offline"));
+    fn a_copy_says_what_it_holds() {
         assert_eq!(copy_words((60, 105)), "only 60 of 105 tracks play with no network");
-        let getting = item(Some((8, 8)), Some(&Doing::Getting(0.437)));
-        assert_eq!((getting.mark, getting.words.as_str()), (Mark::Waiting, "copying to this device 43%"));
-        assert_eq!(item(None, Some(&Doing::Failed("x".into()))).mark, Mark::Todo);
+        assert_eq!(getting_words(0.437), "Copying to this device, 43%");
         assert_eq!(size_words(571_400_000), "571 MB");
         assert_eq!(size_words(1_240_000_000), "1.2 GB");
     }
