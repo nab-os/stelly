@@ -896,6 +896,10 @@ impl MixSetRequest {
 pub struct SetSummary {
     pub id: i64,
     pub name: String,
+    /// The document's, to tell a set edited elsewhere. Absent from servers
+    /// older than it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     pub slot: Option<crate::sets::Slot>,
     pub tracks: usize,
     /// The set's length in seconds, as far as the server knows it.

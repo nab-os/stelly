@@ -151,7 +151,7 @@ const DRAFT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const ZOOMS: [(Zoom, &str); 3] = [(Zoom::Night, "night"), (Zoom::Minutes(60), "1 h"), (Zoom::Minutes(20), "20 min")];
 
 /// How often the open set's summary is asked again, besides on every edit.
-const SUMMARY_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+const SUMMARY_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The width the timeline lays out to until it has been measured.
 const FIRST_WIDTH: f32 = 1000.0;
@@ -659,6 +659,13 @@ pub fn use_prepping() -> Prepping {
                 // An answer about a revision since edited is dropped: the
                 // edit asks again.
                 let current = prepping.doc.peek().as_ref().map(|doc| (doc.id, doc.revision)) == Some((id, revision));
+                // Edited on another device: read again, unless an edit or a
+                // build of this one is under way, which reads it itself.
+                let moved = asked.as_ref().and_then(|asked| asked.revision).is_some_and(|now| now > revision);
+                if current && moved && prepping.drafting.peek().is_none() && SAVING.try_lock().is_ok() {
+                    *RELOAD.write() += 1;
+                    return;
+                }
                 if let Some(asked) = asked.filter(|_| current) {
                     // The side bar's card says the same.
                     let mut card = working.summary;

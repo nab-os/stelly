@@ -333,6 +333,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
     SetSummary {
         id: doc.id,
         name: doc.name.clone(),
+        revision: Some(doc.revision),
         slot: doc.slot.clone(),
         tracks: doc.tracks.len(),
         seconds: played_seconds(doc),
