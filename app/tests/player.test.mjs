@@ -206,6 +206,11 @@ test("a part that is over stops there, whether anything follows or not", async (
   audio.time = 90.1;
   audio.fire("timeupdate");
   assert.equal(said("ended").length, 2, "again, it ends again");
+  // Not sent back first: a song whose music is over, with more put next since.
+  window.stellyResume();
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 3);
+  assert.ok(audio.paused);
   // The next one set up, and not come yet.
   await over();
   window.stellyQueueNext("http://x/b", 30, 7, 60, true);

@@ -419,8 +419,8 @@
     // Out of what it has fetched: in a mix, maybe waiting on the render.
     waiting: () => dioxus.send({ type: "waiting" }),
     play: () => {
-      // A file ended starts from its top again.
-      if (endsAt === null) over = false;
+      // Played again it ends again, and what was put next since comes then.
+      over = false;
       looks = 0;
       tellPlace();
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
