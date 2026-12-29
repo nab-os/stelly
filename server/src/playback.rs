@@ -510,7 +510,8 @@ impl Playback {
         } else {
             HashSet::new()
         };
-        let hosts = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Back | Op::StartSet { .. });
+        let hosts = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::StartSet { .. });
+        let back = matches!(op, Op::Back);
         let undoes = matches!(op, Op::Undo);
         let was = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
         let ignored = matches!(op, Op::Ended { .. }) && from != 0 && inner.clocked.session.output != Some(from);
@@ -550,6 +551,10 @@ impl Playback {
                 room.added.clear();
             }
             inner.attribute(who, true, false, &HashSet::new());
+        } else if in_room && back {
+            // All of it was somebody's already.
+            let all = held(&inner.clocked.session.queue, &inner.clocked.session.crate_tracks);
+            inner.attribute(None, false, false, &all);
         } else if in_room && restored {
             // A copy that does not say whose it is, an app's from before
             // rooms or a device's own music, is whoever's device brings it,
@@ -958,6 +963,22 @@ mod tests {
         send(&room, &lou, Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false }).unwrap();
         let of = room.snapshot().room.unwrap();
         assert_eq!((of.host, of.adder(0), of.adder(1)), (Some(2), Some("Lou"), Some("Lou")));
+    }
+
+    #[tokio::test]
+    async fn what_comes_back_after_a_dig_is_still_whose_it_was() {
+        let sessions = Sessions::default();
+        let (room, sam, lou, _streams) = room(&sessions);
+        send(&room, &sam, Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false }).unwrap();
+        send(&room, &lou, Op::Append { tracks: tracks(2..3), group: None }).unwrap();
+        let recipe = stelly_core::api::Recipe::Other;
+        send(&room, &lou, Op::Dig { tracks: tracks(5..7), parts: vec![], name: "New to you".into(), recipe }).unwrap();
+        let of = room.snapshot().room.unwrap();
+        assert_eq!((of.host, of.adder(5)), (Some(2), Some("Lou")));
+        send(&room, &lou, Op::Back).unwrap();
+        let of = room.snapshot().room.unwrap();
+        assert_eq!([0, 1, 2].map(|track| of.adder(track).map(str::to_string)), [Some("Sam".into()), Some("Sam".into()), Some("Lou".into())]);
+        assert_eq!((of.host, of.adder(5)), (Some(1), None));
     }
 
     #[tokio::test]

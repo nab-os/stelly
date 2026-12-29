@@ -2462,6 +2462,15 @@ impl Session {
             back_to: None,
             back: None,
             trouble: None,
+            // The room as it is now, with whose what comes back was.
+            room: now.room.map(|room| match back.room.clone() {
+                Some(was) => {
+                    let since = room.added.into_iter().filter(|(track, _)| !was.added.iter().any(|(known, _)| known == track));
+                    let people = room.people.into_iter().filter(|(id, _)| !was.people.iter().any(|(known, _)| known == id));
+                    InRoom { host: was.host, added: was.added.iter().copied().chain(since).collect(), people: was.people.iter().cloned().chain(people).collect(), ..room }
+                }
+                None => room,
+            }),
             ..*back
         };
         self.forget_edits();
