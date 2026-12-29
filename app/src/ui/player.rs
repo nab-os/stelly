@@ -333,6 +333,8 @@ struct Mirror {
     held: Option<MixSegment>,
     /// The second of the track it stops at, 0 at its end, see `played_part`.
     until: f64,
+    /// The track the screens were last told the place of.
+    shown: Option<i64>,
     /// The one it is being handed over from, for as long as that may fail.
     handed_from: Option<MixSegment>,
     /// What the element is to go on to when it ends, while the queue is
@@ -413,6 +415,7 @@ impl Default for Mirror {
             marks: 0,
             held: None,
             until: 0.0,
+            shown: None,
             handed_from: None,
             queued: None,
             taken: None,
@@ -1109,7 +1112,10 @@ fn show(mut player: Player) {
     set_if_changed(player.may, may);
     set_if_changed(player.trouble, session.trouble.clone());
 
-    if session.output != Some(me) {
+    let current = session.current().map(|track| track.id);
+    // Of the one before, on the output, until the element says better.
+    let another = std::mem::replace(&mut mirror().shown, current) != current;
+    if session.output != Some(me) || another {
         player.position.set((position, 0.0));
     }
     follow(player);
@@ -3021,7 +3027,8 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             }
             let due = {
                 let mut mirror = mirror();
-                if !mirror.is_output() {
+                // Another track on its way, it is the old one's time.
+                if !mirror.is_output() || (!streaming && mirror.loading.is_some()) {
                     return;
                 }
                 if !streaming {

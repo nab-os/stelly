@@ -1043,6 +1043,22 @@ fn a_track_turned_down_stops_even_when_nothing_follows() {
     assert_eq!((row, mirror().session().playing), (1, false));
 }
 
+/// Where the last track was is no place in the one after it, which is not
+/// heard yet.
+#[test]
+fn another_track_is_shown_from_where_it_starts() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1)], vec![], 0, 150.0);
+    scene.sounds(150.0);
+    scene.does(dig(&[7, 8]));
+    let shown = |scene: &Scene| scene.with(|player| place(player).0);
+    assert!(shown(&scene) < 1.0);
+    // The old one sounds on for a moment.
+    scene.moves(151.0);
+    assert!(shown(&scene) < 1.0, "{}", shown(&scene));
+}
+
 /// The server's word of a dig says only what to come back to: this copy
 /// still has it.
 #[test]
