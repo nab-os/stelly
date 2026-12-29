@@ -2813,7 +2813,7 @@ pub async fn request(player: Player, track: RemoteTrack, now: Option<f64>) -> Re
         let went = backend().request_track(whose, &track).await.map_err(|err| crate::ui::generate::failure(&err))?;
         return Ok(match went.at {
             Some(at) => super::night::request_words(&session, position, now, at, went.mixes),
-            None => "set aside: whoever runs the set can place it".into(),
+            None => "is asked for: whoever runs the set places it".into(),
         });
     }
     // The whole session, its queue version with it: the place is sent

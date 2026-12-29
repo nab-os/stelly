@@ -818,6 +818,8 @@ pub enum Spot {
     Played,
     /// It could not be weighed.
     Unknown,
+    /// It waits for whoever runs the set, who places it.
+    Theirs,
 }
 
 /// Where `track` would go in `session`, as `fits` weigh its places, see
@@ -849,6 +851,7 @@ pub fn spot_words(spot: &Spot) -> (String, bool) {
         Spot::Coming(when) => (format!("coming up already{}", at(when)), false),
         Spot::Now => ("playing now".into(), false),
         Spot::Played => ("played already tonight".into(), false),
+        Spot::Theirs => ("whoever runs the set places it".into(), false),
         Spot::Unknown => ("its place is found once it is put in".into(), false),
     }
 }
@@ -960,6 +963,9 @@ fn Asked(track: RemoteTrack, asking: Signal<Option<i64>>, #[props(default)] by: 
         Some(Some(Err(_))) => Some(Spot::Unknown),
         _ => None,
     });
+    // A guest's waits aside there, on a server older than the app.
+    let waits_aside = *player.may.read() == May::Request && !session.mixed && !*player.nights.read();
+    let where_to = where_to.map(|spot| if waits_aside && matches!(spot, Spot::Mixes(..) | Spot::Cuts(_) | Spot::Unknown) { Spot::Theirs } else { spot });
     let there = matches!(where_to, Some(Spot::Coming(_) | Spot::Now | Spot::Played));
     let (words, warns) = where_to.as_ref().map(spot_words).unwrap_or(("finding its place…".into(), false));
     rsx! {

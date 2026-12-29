@@ -479,6 +479,15 @@ impl Playback {
         }
     }
 
+    /// Mix the queue, unless it is already: the server's own, for a request.
+    pub fn turn_mixed(&self) {
+        let mut inner = self.inner.lock().unwrap();
+        let version = inner.clocked.session.queue_version;
+        if !inner.clocked.session.mixed && self.apply(&mut inner, Op::Mixed { on: true }, version, 0, None).is_ok() {
+            self.publish(&mut inner);
+        }
+    }
+
     /// Put `op`, what `device` asked for, in as an edit called `label`,
     /// whatever else it may do here: a request the server placed.
     pub fn request(&self, device: &Device, op: Op, label: String, queue_version: u64) -> Result<(), Stale> {
