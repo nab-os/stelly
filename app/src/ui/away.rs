@@ -53,7 +53,10 @@ pub fn back_line(player: Player, now: Option<f64>) -> Option<String> {
     Some(back_words(name, (unix - since).max(0) as f64, now))
 }
 
-pub const MAY_PLAY: &str = "It may still be playing there.";
+/// What it does there, as far as is known.
+pub fn there(away: &Away) -> &'static str {
+    if away.paused { "It was paused." } else { "It may still be playing there." }
+}
 
 /// Where the night would go on, pressed on `me`, and what that is called: on
 /// `me`, or in a room on another of its speakers. None when there is none
@@ -123,7 +126,7 @@ pub fn AwayAsk() -> Element {
                 "aria-label": "{title}",
                 onclick: move |event| event.stop_propagation(),
                 h2 { "{title}" }
-                p { "{MAY_PLAY} Played from here, it stops there as soon as it is back." }
+                p { "{there(&away)}" if !away.paused { " Played from here, it stops there as soon as it is back." } }
                 div { class: "guard-actions",
                     PlayHere { focus: true }
                     button { onclick: shut, "Leave it" }
@@ -140,9 +143,11 @@ mod tests {
 
     #[test]
     fn a_device_out_of_reach_is_named_and_what_is_known_said() {
-        let away = |name: &str, quiet| Away { name: name.into(), quiet };
+        let away = |name: &str, quiet| Away { name: name.into(), quiet, paused: false };
         assert_eq!(words(&away("computer", false)), "“computer” is not connected");
         assert_eq!(words(&away("computer", true)), "“computer” does not answer");
+        assert_eq!(there(&away("", false)), "It may still be playing there.");
+        assert_eq!(there(&Away { paused: true, ..Away::default() }), "It was paused.");
         assert_eq!(words(&away("", false)), "The device that plays is not connected");
     }
 

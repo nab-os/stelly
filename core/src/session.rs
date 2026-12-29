@@ -364,6 +364,9 @@ pub struct Away {
     /// It is connected and says nothing, though it should: asleep, or stuck.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub quiet: bool,
+    /// It was paused when it went, and nobody pressed play since.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub paused: bool,
 }
 
 /// What a room's session says of the room. The server's own.
@@ -4113,7 +4116,7 @@ mod tests {
         // By an older server, which does not name it.
         assert_eq!(night.out_of_reach(PHONE), Some(Away::default()));
         assert_eq!(night.out_of_reach(ME), None);
-        let away = Away { name: "computer".into(), quiet: true };
+        let away = Away { name: "computer".into(), quiet: true, paused: false };
         night.away = Some(away.clone());
         assert_eq!(night.out_of_reach(PHONE), Some(away));
         // Nothing is guessed: a pause and a play leave the sound there.

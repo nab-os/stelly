@@ -326,7 +326,7 @@ fn Faults() -> Element {
             div { class: "live-trouble night-away", role: "alert",
                 div {
                     p { class: "live-trouble-words", "{super::away::words(&away)}" }
-                    p { class: "live-trouble-more", "{super::away::MAY_PLAY}" }
+                    p { class: "live-trouble-more", "{super::away::there(&away)}" }
                 }
                 super::away::PlayHere {}
             }

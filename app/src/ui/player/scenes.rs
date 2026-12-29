@@ -1877,7 +1877,7 @@ fn a_night_out_of_reach_is_asked_about_and_goes_on_here() {
     let mut night = Session { version: 9, output: Some(OTHER), ..mirror().session().clone() };
     night.set = Some(Playing { name: "Friday".into(), ..Playing::default() });
     (night.position, night.playing) = (30.0, true);
-    night.away = Some(crate::session::Away { name: "computer".into(), quiet: false });
+    night.away = Some(crate::session::Away { name: "computer".into(), ..Default::default() });
     mirror().shared = true;
     mirror().outage = false;
     let word = |session: Session| Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session };

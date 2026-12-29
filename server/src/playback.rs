@@ -154,6 +154,8 @@ struct Inner {
     paused: Option<Instant>,
     /// Since when the output of a night is out of reach, see `Inner::away`.
     away: Option<Instant>,
+    /// It was paused when it went, and nobody asked it to play since.
+    stood: bool,
     /// When the output last said anything, or was last asked to.
     heard: Option<Instant>,
     /// What the devices that were here are called.
@@ -260,7 +262,7 @@ impl Inner {
         let gone = !self.connected.contains_key(&output);
         let holds = session.trouble.as_ref().is_some_and(|trouble| trouble.holds_still());
         let quiet = session.playing && !holds && self.heard.is_some_and(|heard| heard.elapsed() >= QUIET);
-        (gone || quiet).then(|| Away { name: self.names.get(&output).cloned().unwrap_or_default(), quiet: !gone })
+        (gone || quiet).then(|| Away { name: self.names.get(&output).cloned().unwrap_or_default(), quiet: !gone, paused: self.stood })
     }
 
     fn devices(&self) -> Vec<Output> {
@@ -971,6 +973,7 @@ impl Playback {
     /// here, under the lock, and again for every listening device.
     fn publish(&self, inner: &mut Inner) {
         inner.clocked.session.devices = inner.devices();
+        inner.stood = inner.away().is_some() && !inner.clocked.session.playing && (inner.away.is_none() || inner.stood);
         let away = inner.away();
         inner.away = away.as_ref().map(|_| inner.away.unwrap_or_else(Instant::now));
         inner.clocked.session.away = away;
@@ -1546,7 +1549,7 @@ mod tests {
         send(&playback, &laptop, night()).unwrap();
         assert_eq!(playback.snapshot().away, None);
         drop(speaks);
-        let away = Some(Away { name: laptop.name.clone(), quiet: false });
+        let away = Some(Away { name: laptop.name.clone(), ..Away::default() });
         playback.release(1);
         let session = playback.snapshot();
         assert_eq!((session.output, session.playing, session.away), (Some(1), true, away.clone()));
@@ -1557,6 +1560,15 @@ mod tests {
         // Back, there is nothing to say.
         let (_, speaks) = playback.connect(&laptop);
         assert_eq!(playback.snapshot().away, None);
+        // Paused before it went, it is known not to play, until someone asks.
+        send(&playback, &laptop, Op::Pause).unwrap();
+        drop(speaks);
+        let paused = || playback.snapshot().away.unwrap().paused;
+        assert!(paused());
+        send(&playback, &phone, Op::Play).unwrap();
+        send(&playback, &phone, Op::Pause).unwrap();
+        assert!(!paused(), "it may have heard the play and not the pause");
+        let (_, speaks) = playback.connect(&laptop);
         // Gone for longer, play is an app's that can't ask: it is done there.
         drop(speaks);
         send(&playback, &phone, Op::Pause).unwrap();
