@@ -123,8 +123,8 @@ pub fn trouble_words(trouble: &Trouble, here: bool) -> Option<(bool, String, &'s
         Trouble::Silent => (true, "No sound".into(), "The device that plays is still trying: it starts again by itself."),
         Trouble::NothingPlays => (true, "Nothing in the queue can play".into(), "Queue something else, or press play to try again."),
         Trouble::Skipped { titles } => (false, skipped_words(titles)?, ""),
-        Trouble::Rendering => (false, "This transition is being rendered".into(), "It starts by itself as soon as it is."),
-        Trouble::Unmixed { failed: false } => (false, "Not mixed yet".into(), "The track plays as it is until its mix is rendered."),
+        Trouble::Rendering => (false, "Rendering this transition".into(), "It starts by itself."),
+        Trouble::Unmixed { failed: false } => (false, "Not mixed yet".into(), "The track plays as it is until then."),
         Trouble::Unmixed { failed: true } => (false, "This mix could not be rendered".into(), "The track plays as it is."),
         Trouble::Other => return None,
     })

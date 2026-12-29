@@ -2661,7 +2661,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .rehearse-does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .rehearse-note { flex: 1 1 200px; min-width: 0; }
 .rehearse-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--amber); }
-.rehearse-waits { flex-basis: 100%; margin: 0; color: var(--amber); }
+.rehearse-waits { margin: 0; color: var(--amber); }
 .rehearse-words { margin: 0; }
 .prep-scroll { position: relative; }
 .night-press { position: absolute; left: 0; cursor: pointer; }
@@ -2673,7 +2673,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .playing-now .rehearse-does .segmented button { min-height: 38px; }
 @media (max-width: 900px) {
   .rehearse-bar button, .rehearse-does button { min-height: 44px; flex: 1 1 auto; justify-content: center; }
-  .rehearse-bar > .rehearse-hour { flex-basis: 100%; }
+  .rehearse-bar > .rehearse-hour, .rehearse-bar > .rehearse-waits { flex-basis: 100%; order: -1; }
+  .rehearse-bar:has(> .rehearse-waits) > .rehearse-hour { display: none; }
   .rehearse-does { flex: 1 1 100%; }
   .rehearse-does .segmented { flex: 1 1 100%; }
   .rehearse-note { flex-basis: 100%; min-height: 44px; }

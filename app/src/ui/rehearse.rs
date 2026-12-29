@@ -257,11 +257,17 @@ pub fn OnStep(doc: SetDoc) -> Element {
     }
 }
 
+/// Whether `trouble` is that a rehearsal's mix is not rendered where it is.
+/// Said in the place of the hour, so that nothing moves as it comes and goes.
+pub fn waits(trouble: &Trouble) -> bool {
+    matches!(trouble, Trouble::Rendering | Trouble::Unmixed { .. })
+}
+
 /// Why it does not play as the night would, if it does not.
 #[component]
 fn Waits() -> Element {
     let player = use_context::<Player>();
-    let words = player.trouble.read().as_ref().filter(|trouble| matches!(trouble, Trouble::Rendering | Trouble::Unmixed { .. })).and_then(|trouble| trouble_words(trouble, true));
+    let words = player.trouble.read().as_ref().filter(|trouble| waits(trouble)).and_then(|trouble| trouble_words(trouble, true));
     rsx! {
         if let Some((_, words, more)) = words { p { class: "rehearse-waits", role: "status", "{words}. {more}" } }
     }
@@ -434,9 +440,13 @@ fn WholeNight(doc: SetDoc) -> Element {
         if !is_as_now(&player.session(), &doc) {
             Changed { doc }
         }
-        p { class: "muted rehearse-words",
-            Hour { before: "It is ", after: " in your night. " }
-            if only { "Next goes to the next transition." } else { "Next goes to the next track." }
+        if player.trouble.read().as_ref().is_some_and(waits) {
+            Waits {}
+        } else {
+            p { class: "muted rehearse-words",
+                Hour { before: "It is ", after: " in your night. " }
+                if only { "Next goes to the next transition." } else { "Next goes to the next track." }
+            }
         }
     }
 }
