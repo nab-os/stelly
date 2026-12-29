@@ -740,6 +740,9 @@ fn EndIt() -> Element {
     }
 }
 
+/// How long the server is given to say it has kept what played.
+const KEEPS_WITHIN: std::time::Duration = std::time::Duration::from_secs(20);
+
 /// Once the night is over: what became of what played.
 #[component]
 pub fn AfterIt() -> Element {
@@ -748,8 +751,15 @@ pub fn AfterIt() -> Element {
     let mut full_open = player.full_open;
     // Thrown away, or kept by hand, here.
     let mut done = use_signal(|| None::<String>);
+    // The server keeps it by itself, but for an older one, and for one that
+    // has not said so by now.
+    let mut waited = use_signal(|| false);
+    use_future(move || async move {
+        tokio::time::sleep(KEEPS_WITHIN).await;
+        waited.set(true);
+    });
+    let by_hand = !*player.nights.read() || waited();
     let Some(set) = player.set.read().clone().filter(|set| set.ended) else { return rsx! {} };
-    let by_hand = !*player.nights.read();
     let keep = move |_| {
         let Some((name, plan)) = player.peek_session().as_played() else { return };
         spawn(async move {
