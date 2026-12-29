@@ -1814,14 +1814,20 @@ async fn start_draft(
             let (mix, space, energies, closeness, sourced, styles, artists) = handle
                 .block_on(draft_inputs(&job_state, user, &doc))
                 .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
-            if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
-                job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
+            let say = |words: String| job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), words);
+            let unheard = crate::draft::vibe_said(&doc, closeness.as_ref());
+            if let Some(words) = unheard {
+                say(words.to_string());
             }
             let energy = |track: i64| energies.get(&track).copied();
             let (kept_to, by_track) = &styles;
             let styled = crate::draft::Styled { styles: &kept_to.styles, tracks: by_track };
-            let asked = crate::draft::Asked { sources: &sourced, artists: Some(&artists), welcome: artists_asked(&doc) };
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &asked, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
+            let asked = crate::draft::Asked { sources: &sourced, artists: Some(&artists), welcome: artists_asked(&doc), ..Default::default() };
+            let drafted = crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &asked, &job_state.drafts.kept.for_mix(&mix), cancel, progress)?;
+            if let Some(words) = crate::draft::missed_words(&asked.missed.borrow()) {
+                say(unheard.map_or(words.clone(), |unheard| format!("{unheard}. {words}")));
+            }
+            Ok(drafted)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;

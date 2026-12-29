@@ -57,6 +57,15 @@ const OPENS_BY: f64 = 2.0;
 const EARLY: f64 = 120.0;
 /// Seconds of a cut's better timing a way into the track is still worth.
 const PREFER_WAY: f64 = 60.0;
+/// How many tracks of an artist or album are tried at each place, those
+/// nearest the curve's energy.
+const SOURCE_TRIED: usize = 40;
+/// Where none goes in the place of one track: how many of them are tried with
+/// others leading there and back, from how many rows either side of where it is
+/// wanted, and how many may lead each way.
+const SOURCE_LED: usize = 6;
+const SOURCE_ROWS: usize = 5;
+const SOURCE_AROUND: usize = 2;
 /// Seconds off its time a way into a track lands it near enough, however
 /// near a cut would.
 const NEAR_ENOUGH: f64 = 120.0;
@@ -177,6 +186,23 @@ pub struct Asked<'a> {
     pub artists: Option<&'a HashMap<i64, i64>>,
     /// The artists asked for, who may fill the night.
     pub welcome: HashSet<i64>,
+    /// Of whom fewer went in than were asked for, as the rest mix nowhere in
+    /// the night: by name, how many did, and how many were wanted. The
+    /// draft's own.
+    pub missed: std::cell::RefCell<Vec<(String, usize, usize)>>,
+}
+
+/// What is said of those a draft `missed`: "nothing from Traum und Existenz
+/// fits the tempo here", "1 of 3 from Gesaffelstein fits".
+pub fn missed_words(missed: &[(String, usize, usize)]) -> Option<String> {
+    let each = missed.iter().map(|(name, went, count)| match went {
+        0 => format!("nothing from {name} mixes anywhere in this night"),
+        1 => format!("1 of {count} from {name} mixes in"),
+        went => format!("{went} of {count} from {name} mix in"),
+    });
+    let words = each.collect::<Vec<_>>().join("; ");
+    let mut letters = words.chars();
+    Some(letters.next()?.to_uppercase().chain(letters).collect())
 }
 
 /// How many tracks of an artist nobody asked for play within `ARTIST_WITHIN`
@@ -530,9 +556,6 @@ pub fn draft(
             drafter.used.insert(track);
             pieces.push(Piece { rows: vec![drafter.row(track)], ways: vec![None], at });
         }
-        for (track, at) in drafter.source_spots(sources, &pieces)? {
-            pieces.push(Piece { rows: vec![drafter.row(track)], ways: vec![None], at });
-        }
         pieces.sort_by(|a, b| a.at.total_cmp(&b.at));
     }
     if pieces.first().is_none_or(|piece| piece.at > OPENS_BY) {
@@ -559,6 +582,16 @@ pub fn draft(
     }
     let minutes = drafter.minutes;
     drafter.stretch(None, minutes)?;
+    if !doc.crate_only {
+        let went = drafter.place_sources(sources)?;
+        // Theirs may be shorter than what they took the place of.
+        drafter.stretch(None, minutes)?;
+        for ((source, went), (count, _)) in doc.sources.iter().zip(went).zip(sources) {
+            if went < usize::from(*count) {
+                asked.missed.borrow_mut().push((source.name.clone(), went, usize::from(*count)));
+            }
+        }
+    }
     Ok(drafter.into_doc(doc))
 }
 
@@ -566,7 +599,7 @@ pub fn draft(
 /// the night: the night cut in `count` stretches, the one nearest in energy
 /// to the middle of each, each another song, and none of `taken`. A source
 /// with too few gives what it has. For a set of only the person's tracks;
-/// see `Drafter::source_spots` for the others.
+/// see `Drafter::place_sources` for the others.
 pub fn source_picks(
     mix: &Mix,
     energy: &dyn Fn(i64) -> Option<f32>,
@@ -600,6 +633,16 @@ pub fn source_picks(
         }
     }
     picked
+}
+
+/// Where a source's `track` goes in: `tracks` in the place of the rows from
+/// `at` to before `until`, and the `ways` into each and out of the last.
+struct Spot {
+    at: usize,
+    until: usize,
+    track: i64,
+    tracks: Vec<i64>,
+    ways: Vec<MixWay>,
 }
 
 /// What drafts keep for the next: the scales of the bands they drafted in,
@@ -1054,48 +1097,191 @@ impl Drafter<'_> {
         others.iter().any(|other| good(transitions::from(other, std::slice::from_ref(&crated), &into)))
     }
 
-    /// Of each source, `count` of its tracks and where each goes, spread
-    /// over the night: the night cut in `count` stretches, in each the track
-    /// nearest the curve in energy at its middle that fits, as a loose crate
-    /// track must, and is another song than the night's; placed at that
-    /// middle, or the nearest minute at least `CRATE_SPACING` from the
-    /// pieces and the others. A source with too few that fit gives those.
-    fn source_spots(&mut self, sources: &[(u8, Vec<i64>)], pieces: &[Piece]) -> Result<Vec<(i64, f64)>, Drafted> {
-        let mut taken: Vec<f64> = pieces.iter().map(|piece| piece.at).collect();
-        let minutes: Vec<f64> = (OPENS_BY as i64 + 1..=(self.minutes - 4.0) as i64).map(|m| m as f64).collect();
-        let mut spots = Vec::new();
-        if minutes.is_empty() {
-            return Ok(spots);
-        }
+    /// Puts a few tracks of each source in the night as it is, spread over it:
+    /// the night cut in as many stretches as are asked for, in each a track in
+    /// the place of one of Stelly's picks, mixing in from the one before and
+    /// out into the one after at the tempo they play at. The place nearest the
+    /// middle of its stretch among the smooth ones, then among the ok. What
+    /// fits nowhere stays out: brought in at a tempo of its own it is cut into
+    /// and out of, and was most of what was risky in a night. How many of each
+    /// went in.
+    fn place_sources(&mut self, sources: &[(u8, Vec<i64>)]) -> Result<Vec<usize>, Drafted> {
+        let mut placed: HashSet<i64> = HashSet::new();
+        let mut counts = Vec::with_capacity(sources.len());
         for (count, ids) in sources {
-            let candidates: Vec<(f32, i64)> = ids
+            let candidates: Vec<i64> = ids
                 .iter()
                 .copied()
-                .filter(|&id| self.mix.track(id).is_some_and(|track| set::steady(track) && track.bpm().is_some()))
-                .filter_map(|id| Some(((self.energy)(id)?, id)))
+                .filter(|&id| self.mix.track(id).is_some_and(|track| set::steady(track) && track.bpm().is_some() && track.analysis.seconds <= LONGEST_PICK))
+                .filter(|&id| (self.energy)(id).is_some())
                 .collect();
+            let mut went = 0;
             for stretch in 0..*count {
                 self.check()?;
-                let aim = self.minutes * (f64::from(stretch) + 0.5) / f64::from(*count);
-                let wanted = self.curve_at(aim);
-                let mut nearest: Vec<&(f32, i64)> = candidates.iter().filter(|(_, id)| !self.used.contains(id)).collect();
-                let (styles, _) = self.styles_at(aim);
-                nearest.sort_by(|a, b| {
-                    let off_style = |id: i64| !self.is_of(id, styles);
-                    off_style(a.1).cmp(&off_style(b.1)).then((a.0 - wanted).abs().total_cmp(&(b.0 - wanted).abs())).then(a.1.cmp(&b.1))
-                });
-                let Some(&(_, track)) = nearest.into_iter().find(|(_, id)| !self.clashes(*id) && self.fits(*id)) else { break };
-                let room = |m: f64| taken.iter().map(|t| (t - m).abs()).fold(f64::INFINITY, f64::min);
-                let minutes = self.in_style(track, &minutes);
-                let spaced: Vec<f64> = minutes.iter().copied().filter(|&m| room(m) >= CRATE_SPACING).collect();
-                let among = if spaced.is_empty() { &minutes } else { &spaced };
-                let at = among.iter().copied().min_by(|a, b| (a - aim).abs().total_cmp(&(b - aim).abs())).expect("minutes to choose from");
-                self.used.insert(track);
-                taken.push(at);
-                spots.push((track, at));
+                let each = self.minutes / f64::from(*count);
+                let aim = each * (f64::from(stretch) + 0.5);
+                let spot = self.source_spot(&candidates, &placed, aim, each / 2.0).or_else(|| self.source_spot(&candidates, &placed, aim, f64::INFINITY));
+                let spot = match spot {
+                    Some(found) => Some(found),
+                    None => self.source_among(&candidates, &placed, aim)?,
+                };
+                let Some(Spot { at, until, track, tracks, ways }) = spot else { break };
+                let mut ways: Vec<Option<MixWay>> = ways.into_iter().map(Some).collect();
+                if ways.len() > tracks.len() {
+                    self.ways[until] = ways.pop().flatten();
+                }
+                for gone in &self.rows[at..until] {
+                    self.used.remove(&gone.id);
+                }
+                self.used.extend(&tracks);
+                let rows: Vec<SetTrack> = tracks.iter().map(|&id| self.row(id)).collect();
+                let lengths: Vec<Option<f64>> = tracks.iter().map(|&id| self.length(id)).collect();
+                self.ways.splice(at..until, ways);
+                self.rows.splice(at..until, rows);
+                self.lengths.splice(at..until, lengths);
+                placed.insert(track);
+                self.count_again();
+                went += 1;
+            }
+            counts.push(went);
+        }
+        Ok(counts)
+    }
+
+    /// Whether row `at` is Stelly's to change, mixed into, and none of the
+    /// sources' `placed`.
+    fn may_change(&self, at: usize, placed: &HashSet<i64>) -> bool {
+        let Some(row) = self.rows.get(at) else { return false };
+        at > 0 && self.ways[at].is_some() && row.open && !row.mine && row.asked_at.is_none() && !placed.contains(&row.id)
+    }
+
+    /// The tempo the run row `at` is in plays at.
+    fn tempo_at(&self, at: usize) -> Option<f64> {
+        let first = (0..=at).rev().find(|&row| self.ways[row].is_none()).unwrap_or(0);
+        self.tempo_of(self.rows[first].id)
+    }
+
+    /// Those of `candidates` not in the night, the nearest the curve in energy
+    /// at minute `aim` first.
+    fn nearest(&self, candidates: &[i64], aim: f64, most: usize) -> Vec<i64> {
+        let off = |id: i64| ((self.energy)(id).unwrap_or(0.5) - self.curve_at(aim)).abs();
+        let mut nearest: Vec<i64> = candidates.iter().copied().filter(|id| !self.used.contains(id) && !self.clashes(*id)).collect();
+        nearest.sort_by(|&a, &b| off(a).total_cmp(&off(b)).then(a.cmp(&b)));
+        nearest.truncate(most);
+        nearest
+    }
+
+    /// A place for one of `candidates` near minute `aim` where none goes in the
+    /// place of one track: a few others lead there from one row and back into
+    /// another, in the place of those between, about as many.
+    fn source_among(&self, candidates: &[i64], placed: &HashSet<i64>, aim: f64) -> Result<Option<Spot>, Drafted> {
+        let near = self.starts.iter().rposition(|&start| start <= aim).unwrap_or(0);
+        let Some(tempo) = self.tempo_at(near) else { return Ok(None) };
+        let rows = near.saturating_sub(SOURCE_ROWS)..(near + SOURCE_ROWS + 1).min(self.rows.len());
+        let nearest = self.nearest(candidates, aim, SOURCE_TRIED);
+        for &track in nearest.iter().filter(|&&id| self.tempo_of(id).is_some_and(|bpm| reaches(tempo, bpm))).take(SOURCE_LED) {
+            // The fewest that lead there from each row, and back into each.
+            let mut there = Vec::new();
+            for row in rows.clone() {
+                self.check()?;
+                there.extend((0..=SOURCE_AROUND).find_map(|between| self.leading(self.rows[row].id, track, between, self.starts[row], tempo, &[])).map(|plan| (row, plan)));
+            }
+            let mut best: Option<(usize, Spot)> = None;
+            for back_at in rows.clone() {
+                self.check()?;
+                // What is between goes, all of it Stelly's, in one run.
+                let goes = |row: usize| back_at > row + 1 && (row + 1..back_at).all(|row| self.may_change(row, placed)) && self.ways[back_at].is_some();
+                for (row, there) in there.iter().filter(|(row, _)| goes(*row)) {
+                    let not = &there.tracks[1..];
+                    let Some(back) = (0..=SOURCE_AROUND).find_map(|between| self.leading(track, self.rows[back_at].id, between, self.starts[back_at], tempo, not)) else { continue };
+                    let tracks: Vec<i64> = there.tracks[1..].iter().chain(&back.tracks[1..back.tracks.len() - 1]).copied().collect();
+                    let off = tracks.len().abs_diff(back_at - row - 1);
+                    if best.as_ref().is_none_or(|(held, _)| off < *held) {
+                        best = Some((off, Spot { at: row + 1, until: back_at, track, tracks, ways: there.ways.iter().chain(&back.ways).cloned().collect() }));
+                    }
+                }
+            }
+            if let Some((_, spot)) = best {
+                return Ok(Some(spot));
             }
         }
-        Ok(spots)
+        Ok(None)
+    }
+
+    /// The pool's tracks that suit minute `at` of a run at `tempo`, and the
+    /// scale the night is weighed by there, see `bridge`.
+    fn suiting(&self, at: f64, tempo: f64) -> (Vec<i64>, SoundScale) {
+        let (styles, _) = self.styles_at(at);
+        let pool: Vec<i64> = self.pool.iter().copied().filter(|&id| self.tempo_of(id).is_some_and(|bpm| reaches(tempo, bpm)) && self.is_of(id, styles)).collect();
+        let band = band(self.energy, &pool, self.curve_at(at), &self.used);
+        let sound = self.band_sound(&pool, band, Some(tempo), false, styles);
+        let crowded = self.crowded(at);
+        let suits = |id: &i64| (self.energy)(*id).is_some_and(|e| e >= band.0 && e <= band.1) && !self.used.contains(id) && self.artist(*id).is_none_or(|artist| !crowded.contains(&artist));
+        (pool.into_iter().filter(suits).collect(), sound)
+    }
+
+    /// `from` into `to` through `between` of the pool's tracks that suit minute
+    /// `at`, none of `not`, every transition at least ok at `tempo`.
+    fn leading(&self, from: i64, to: i64, between: usize, at: f64, tempo: f64, not: &[i64]) -> Option<MixPlan> {
+        let (mut among, sound) = self.suiting(at, tempo);
+        among.retain(|id| !not.contains(id));
+        if between > 0 {
+            among.retain(|id| !self.clashes(*id));
+        }
+        bridges::chain(self.mix, sound, from, to, &among, between, tempo)
+    }
+
+    /// The best place for one of `candidates` within `reach` minutes of `aim`,
+    /// in that of one track, see `place_sources`.
+    fn source_spot(&self, candidates: &[i64], placed: &HashSet<i64>, aim: f64, reach: f64) -> Option<Spot> {
+        let nearest = self.nearest(candidates, aim, SOURCE_TRIED);
+        let off = |id: i64, minute: f64| ((self.energy)(id).unwrap_or(0.5) - self.curve_at(minute)).abs();
+        let mut rows: Vec<usize> = (1..self.rows.len()).filter(|&at| self.may_change(at, placed) && (self.starts[at] - aim).abs() <= reach).collect();
+        rows.sort_by(|&a, &b| (self.starts[a] - aim).abs().total_cmp(&(self.starts[b] - aim).abs()));
+        let mut ok = None;
+        for at in rows {
+            let Some(tempo) = self.tempo_at(at) else { continue };
+            let (_, sound) = self.suiting(self.starts[at], tempo);
+            let after = self.rows.get(at + 1).filter(|_| self.ways[at + 1].is_some()).map(|row| row.id);
+            let best = nearest
+                .iter()
+                .filter(|&&id| self.tempo_of(id).is_some_and(|bpm| reaches(tempo, bpm)) && off(id, self.starts[at]) <= BAND_MOST)
+                .filter_map(|&id| {
+                    let way = |from: i64, to: i64| bridges::ways(self.mix, sound, from, to, Some(tempo), None, false, 1).ok()?.into_iter().next().filter(|way| way.score >= OK_FROM);
+                    let into = way(self.rows[at - 1].id, id)?;
+                    let out = match after {
+                        Some(after) => Some(way(id, after)?),
+                        None => None,
+                    };
+                    let worst = into.score.min(out.as_ref().map_or(1.0, |out| out.score));
+                    Some((worst, Spot { at, until: at + 1, track: id, tracks: vec![id], ways: std::iter::once(into).chain(out).collect() }))
+                })
+                .max_by(|a, b| a.0.total_cmp(&b.0));
+            match best {
+                Some((worst, found)) if worst >= SMOOTH_FROM => return Some(found),
+                Some((_, found)) => ok = ok.or(Some(found)),
+                None => {}
+            }
+        }
+        ok
+    }
+
+    /// When each row starts, counted again after one was changed; the night
+    /// cut back to the first to start past its end.
+    fn count_again(&mut self) {
+        let mut clock = 0.0;
+        self.starts.resize(self.rows.len(), 0.0);
+        for row in 0..self.rows.len() {
+            if row > 0 {
+                clock += self.ways[row].as_ref().map_or(self.lengths[row - 1].unwrap_or(UNKNOWN_LENGTH), advance);
+            }
+            self.starts[row] = clock / 60.0;
+        }
+        self.clock = clock;
+        while self.rows.len() > 2 && self.starts[self.rows.len() - 2] >= self.minutes {
+            let rows = self.rows.len() - 1;
+            self.back_to(rows, self.starts[rows - 1] * 60.0);
+        }
     }
 
     /// Where each loose crate track that fits goes: the minute the curve's
@@ -1527,7 +1713,7 @@ mod tests {
     use rand::rngs::StdRng;
     use rand::SeedableRng;
     use stelly_core::api::VIBE_UNAVAILABLE;
-    use stelly_core::sets::{CrateEntry, SetEdit, Shape, Slot, Vibe};
+    use stelly_core::sets::{CrateEntry, SetEdit, Shape, Slot, Source, Vibe};
     use crate::bridges::{LIKE_FLOOR, LIKE_WEIGHT};
     use stelly_mix::transitions::{same_recording, same_song};
 
@@ -2568,13 +2754,45 @@ mod tests {
         assert!(*heard.last().unwrap() > 0.5, "{heard:?}");
     }
 
+    /// An album at a tempo of its own is left out, and that said, rather than
+    /// cut into and out of; one that mixes goes in where it does.
+    #[test]
+    fn a_source_that_mixes_nowhere_stays_out_and_is_said() {
+        let (mut entries, ids) = (synthetic(3000, 5), (1..=3000).collect::<Vec<i64>>());
+        let mut rng = StdRng::seed_from_u64(9);
+        let genre = near(&[0.0; DIMENSIONS], 2.0, &mut rng);
+        entries.extend((1..=8).map(|id| (5000 + id, track(5000 + id as usize, 97.0, 240.0, &genre, &mut rng))));
+        let mix = Mix::new(entries);
+        let mut doc = set(60, Shape::Steady);
+        doc.sources = vec![Source { name: "Slow".into(), count: 2, ..source() }, Source { name: "Quick".into(), count: 2, id: "2".into(), ..source() }];
+        let near: Vec<i64> = drafted(&mix, &ids, &set(60, Shape::Steady)).tracks.iter().skip(1).step_by(2).map(|row| row.id).collect();
+        let sources = vec![(2u8, (5001..=5008).collect()), (2u8, near.clone())];
+        let asked = Asked { sources: &sources, ..Asked::default() };
+        let out = draft(&mix, &energy, &ids, &doc, None, None, &asked, &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+        assert!(out.tracks.iter().all(|row| row.id < 5000));
+        assert_eq!(missed_words(&asked.missed.borrow()).as_deref(), Some("Nothing from Slow mixes anywhere in this night"));
+        for row in 1..out.tracks.len() {
+            let theirs = |row: usize| out.tracks.get(row).is_some_and(|row| near.contains(&row.id));
+            if theirs(row) || theirs(row - 1) {
+                assert!(way_into(&out, row).is_some_and(|way| way.score >= OK_FROM), "row {row}");
+            }
+        }
+        assert_eq!(missed_words(&[("A".into(), 1, 3), ("B".into(), 2, 3)]).as_deref(), Some("1 of 3 from A mixes in; 2 of 3 from B mix in"));
+    }
+
+    fn source() -> Source {
+        Source { kind: stelly_core::sets::SourceKind::Album, id: "1".into(), name: String::new(), count: 2 }
+    }
+
     /// Of an artist's tracks, the draft takes as many as the set asks and no
     /// more, and none from a source it can't use.
     #[test]
     fn a_few_of_a_sources_tracks_go_in() {
-        let (mix, ids) = library(400);
-        let (artist, rest) = ids.split_at(12);
+        let (mix, ids) = library(3000);
         let doc = set(60, Shape::Steady);
+        // An artist of the night's own sound and tempo.
+        let artist: Vec<i64> = drafted(&mix, &ids, &doc).tracks.iter().skip(1).step_by(2).map(|row| row.id).collect();
+        let rest = &ids;
         let sources = vec![(2u8, artist.to_vec())];
         let out = draft(&mix, &energy, rest, &doc, None, None, &Asked { sources: &sources, ..Asked::default() }, &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
         let taken = out.tracks.iter().filter(|row| artist.contains(&row.id)).count();
@@ -2583,7 +2801,7 @@ mod tests {
         let zeros = zeros(&out);
         let at: Vec<f64> = out.tracks.iter().zip(&zeros).filter(|(row, _)| artist.contains(&row.id)).map(|(_, zero)| zero / 60.0).collect();
         assert!(at[0] < 30.0 && at[1] >= 30.0, "{at:?}");
-        let picks = source_picks(&mix, &energy, doc.curve.as_ref().unwrap(), &HashSet::new(), &[(3, artist.to_vec()), (5, vec![])]);
+        let picks = source_picks(&mix, &energy, doc.curve.as_ref().unwrap(), &HashSet::new(), &[(3, artist.clone()), (5, vec![])]);
         assert_eq!(picks.len(), 3);
         assert!(picks.iter().all(|id| artist.contains(id)));
     }
