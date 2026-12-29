@@ -112,12 +112,17 @@ impl WorkingSet {
         this.refresh();
     }
 
-    /// Ask again what the set is and holds. A set deleted since is let go.
+    /// Ask again what the set is and holds. A set deleted since is let go. An
+    /// answer that comes once another set is open is not about that one.
     pub fn refresh(self) {
         let Some(id) = *self.id.peek() else { return };
         let mut this = self;
         spawn_forever(async move {
-            if let Ok(sets) = backend().sets().await {
+            let sets = backend().sets().await;
+            if *this.id.peek() != Some(id) {
+                return;
+            }
+            if let Ok(sets) = sets {
                 match sets.into_iter().find(|set| set.id == id) {
                     Some(set) => this.summary.set(Some(set)),
                     None => {
@@ -126,7 +131,11 @@ impl WorkingSet {
                     }
                 }
             }
-            if let Ok(doc) = backend().set(id).await {
+            let doc = backend().set(id).await;
+            if *this.id.peek() != Some(id) {
+                return;
+            }
+            if let Ok(doc) = doc {
                 this.holds.set(held(&doc));
                 this.sources.set(doc.sources.iter().map(|source| (source.kind, source.id.clone())).collect());
             }
