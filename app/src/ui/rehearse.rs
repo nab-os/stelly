@@ -54,6 +54,30 @@ pub fn is_as_now(session: &Session, doc: &SetDoc) -> bool {
         && render_runs(doc).iter().filter(|run| run.tracks.len() > 1).all(|run| mixes().any(|mix| mix.ways == run.ways && mix.tracks() == run.tracks))
 }
 
+/// The second of the night of `doc`, as it is now, that second `position` of
+/// the track playing is: changed since it was put on, that track may start at
+/// another, and what is before it be another length. None once it is taken out.
+fn second_now(session: &Session, position: f64, doc: &SetDoc) -> Option<f64> {
+    if is_as_now(session, doc) {
+        return session.night_second(position);
+    }
+    let row = doc.row_of(session.current()?.id)?;
+    let night = night_of(doc, false);
+    let next = night.starts.get(row + 1).map_or(night.ends, |(_, start)| *start);
+    Some((night.starts[row].1 + position.max(0.0)).min(next))
+}
+
+/// The set rehearsed as it is now, as a step or the player last read it: a
+/// note and what is fixed go by it.
+static NOW: GlobalSignal<Option<SetDoc>> = Signal::global(|| None);
+
+fn read_now(doc: &SetDoc) {
+    let newer = NOW.peek().as_ref().is_none_or(|now| now.id != doc.id || now.revision <= doc.revision);
+    if newer && NOW.peek().as_ref() != Some(doc) {
+        *NOW.write() = Some(doc.clone());
+    }
+}
+
 /// What the rehearsal of set `doc` says of its night.
 fn night_of(doc: &SetDoc, only: bool) -> Rehearsal {
     let starts = starts(doc);
@@ -212,6 +236,7 @@ fn Hour(before: String, #[props(default)] after: String) -> Element {
 #[component]
 pub fn OnStep(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
+    use_effect(use_reactive!(|doc| read_now(&doc)));
     if doc.tracks.is_empty() {
         return rsx! {};
     }
@@ -282,7 +307,7 @@ fn Changed(doc: SetDoc) -> Element {
             button {
                 disabled: coming,
                 onclick: move |_| {
-                    let second = player.peek_session().night_second(player.position.peek().0).unwrap_or(0.0);
+                    let second = second_now(&player.peek_session(), player.position.peek().0, &doc).unwrap_or(0.0);
                     set(player, doc.clone(), At::Second(second), None);
                 },
                 if coming { "Getting it ready…" } else { "Rehearse it as it is now" }
@@ -306,6 +331,10 @@ pub fn Does(set: i64) -> Element {
         return rsx! {};
     }
     let building = BUILDING.read().is_some();
+    // By the set as it is now, which the note goes in.
+    let now = NOW.read().clone().filter(|doc| doc.id == set);
+    let held = now.as_ref().is_some_and(|doc| player.session().current().is_some_and(|track| doc.row_of(track.id).is_some()));
+    let hour = |second: f64| now.as_ref().map_or_else(|| rehearsal.hour(second), |doc| night_of(doc, false).hour(second));
     let mut keep = move || {
         let Some(second) = noting().filter(|_| !keeping()) else { return };
         keeping.set(true);
@@ -339,8 +368,8 @@ pub fn Does(set: i64) -> Element {
                 input {
                     class: "rehearse-note",
                     r#type: "text",
-                    placeholder: "What is there at {rehearsal.hour(second)}?",
-                    "aria-label": "What is there at {rehearsal.hour(second)}?",
+                    placeholder: "What is there at {hour(second)}?",
+                    "aria-label": "What is there at {hour(second)}?",
                     maxlength: "200",
                     autofocus: true,
                     onmounted: move |field| async move {
@@ -360,16 +389,22 @@ pub fn Does(set: i64) -> Element {
             } else {
                 button {
                     "data-key": "n",
-                    disabled: building,
-                    title: if building { "A build is running: it would be stopped by a note" } else { "" },
+                    disabled: building || !held,
+                    title: match (building, held) {
+                        (true, _) => "A build is running: it would be stopped by a note",
+                        (false, false) => "This track is no longer in the set",
+                        _ => "",
+                    },
                     onclick: move |_| {
                         text.set(String::new());
-                        noting.set(player.peek_session().night_second(player.position.peek().0));
+                        let now = NOW.peek().clone().filter(|doc| doc.id == set);
+                        noting.set(now.and_then(|doc| second_now(&player.peek_session(), player.position.peek().0, &doc)));
                     },
                     "Note this moment"
                     super::playing::KeyName { name: "N" }
                 }
                 button {
+                    disabled: !held,
                     onclick: move |_| {
                         let session = player.peek_session();
                         let into = session.transition_near(session.position).and_then(|row| session.queue.get(row));
@@ -404,6 +439,7 @@ pub fn Rehearsed(set: i64) -> Element {
 #[component]
 fn WholeNight(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
+    use_effect(use_reactive!(|doc| read_now(&doc)));
     let night = use_night(&doc, true);
     let guest = *player.may.read() == May::Request;
     let only = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.only);
@@ -490,6 +526,23 @@ mod tests {
         assert!(!is_as_now(&session, &set_of(&[1, 3, 2], 200.0)));
         assert!(!is_as_now(&session, &SetDoc { id: 6, ..doc.clone() }));
         assert!(!is_as_now(&Session::default(), &doc));
+    }
+
+    /// One track fewer before it, or another way into it, the track playing is
+    /// at another hour of the set as it is now.
+    #[test]
+    fn where_it_is_in_a_set_changed_since_goes_by_the_track_playing() {
+        let doc = set_of(&[1, 2, 3, 4], 200.0);
+        let mut session = rehearsing(&doc);
+        session.index = 2;
+        assert_eq!(second_now(&session, 0.0, &doc), session.night_second(0.0));
+        // 3 played from 410 and now does from 210.
+        let shorter = set_of(&[1, 3, 4], 200.0);
+        assert_eq!(second_now(&session, 50.0, &shorter), Some(260.0));
+        assert_eq!(second_now(&session, 9999.0, &shorter), Some(410.0), "no further than it plays");
+        assert_eq!(second_now(&session, 50.0, &set_of(&[1, 2, 4], 200.0)), None, "taken out");
+        session.index = 3;
+        assert_eq!(second_now(&session, 40.0, &shorter), Some(450.0), "the last");
     }
 
     #[test]

@@ -829,7 +829,7 @@ impl SetDoc {
         self.slot.as_ref().map_or(played, |slot| played.max(slot.length() + ANCHOR_SLACK))
     }
 
-    fn row_of(&self, track: i64) -> Option<usize> {
+    pub fn row_of(&self, track: i64) -> Option<usize> {
         self.tracks.iter().position(|row| row.id == track)
     }
 
