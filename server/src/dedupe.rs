@@ -269,7 +269,15 @@ pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32)
     .bind::<Text, _>(&into_s)
     .bind::<BigInt, _>(from)
     .execute(conn)?;
-    for table in ["features", "layout", "failures", "mix", "mix_peaks", "mix_music", "mix_failures", "mix_queue", "dedupe_seen"] {
+    // And what it is sung in, when nobody looked `into` up.
+    text(
+        "INSERT OR IGNORE INTO lyrics (track_id, status, language, confidence, reliable, checked_at)
+         SELECT ?, status, language, confidence, reliable, checked_at FROM lyrics WHERE track_id = ?",
+    )
+    .bind::<BigInt, _>(into)
+    .bind::<BigInt, _>(from)
+    .execute(conn)?;
+    for table in crate::db::TRACK_TABLES {
         text(&format!("DELETE FROM {table} WHERE track_id = ?")).bind::<BigInt, _>(from).execute(conn)?;
     }
     text("DELETE FROM tracks WHERE id = ?").bind::<BigInt, _>(from).execute(conn)?;
@@ -457,6 +465,8 @@ mod tests {
              INSERT INTO mix_queue (track_id, priority, reason, queued_at) VALUES (2, 1, 'liked', '');
              INSERT INTO mix (track_id, version, entry_json, analysed_at)
                VALUES (2, 1, '{\"origin\":{\"source\":\"stelly\",\"item\":{\"id\":\"2\"}}}', 'then');
+             INSERT INTO layout (track_id, x, y) VALUES (2, 0, 0);
+             INSERT INTO lyrics (track_id, status, language, checked_at) VALUES (2, 'lyrics', 'ita', 'then');
              INSERT INTO mix_peaks (track_id, peaks, made_at) VALUES (2, X'0102', 'then');",
         )
         .unwrap();
@@ -496,5 +506,7 @@ mod tests {
         // With its waveform.
         assert_eq!(crate::peaks::stored(conn, 1).unwrap(), Some(vec![1, 2]));
         assert_eq!(crate::peaks::stored(conn, 2).unwrap(), None);
+        // And what it is sung in.
+        assert_eq!(diesel::sql_query("SELECT COUNT(*) AS n FROM lyrics WHERE track_id = 1 AND language = 'ita'").get_result::<Count>(conn).unwrap().n, 1);
     }
 }
