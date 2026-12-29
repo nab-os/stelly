@@ -975,6 +975,9 @@ struct SpaceSearchQuery {
     desc: bool,
     #[serde(default = "default_space_limit")]
     limit: usize,
+    /// By their artists' names too, not only their titles.
+    #[serde(default)]
+    artists: bool,
 }
 
 fn default_space_limit() -> usize {
@@ -987,7 +990,7 @@ async fn space_search(
     Query(query): Query<SpaceSearchQuery>,
 ) -> Reply<SpaceSearch> {
     Ok(Json(
-        on_space(&state, move |space| space.search(&query.q, query.sort, query.desc, query.limit)).await?,
+        on_space(&state, move |space| space.search(&query.q, query.sort, query.desc, query.limit, query.artists)).await?,
     ))
 }
 

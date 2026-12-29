@@ -2798,6 +2798,17 @@ impl Session {
         !self.mixed && self.mixed(row).is_some()
     }
 
+    /// How long the track the set is to end after plays: to its own end, not
+    /// only its part of the stream, which stops where the next comes in.
+    pub fn closing_length(&self) -> Option<f64> {
+        let row = self.queue.iter().position(|track| Some(track.id) == self.set.as_ref().and_then(|set| set.closing))?;
+        let itself = self.streamed(row).and_then(|streamed| {
+            let (at, rate) = streamed.render.cues.get(streamed.cue)?.own?;
+            Some(at + self.queue[row].duration? as f64 * rate - streamed.start)
+        });
+        itself.or(self.length(row))
+    }
+
     /// Whether the row's track was put in by hand: locked, pinned, or the
     /// start or end of a way picked.
     pub fn held_by_hand(&self, row: usize) -> bool {

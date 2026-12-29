@@ -1,12 +1,10 @@
 //! The steps a set is prepared in, across the top of the Set screen in
 //! place of tabs: *Brief*, its slot and shape; *Build*, its tracks; *Check*,
 //! what is left to look at; *Ready*, every check done. Each is ticked when
-//! done by its own rule, see `step_done`, and any can be opened at any time;
-//! *Live* sits beside them. Opening a set lands on the first step with
-//! something to do, see `landing`. With no set open, only *Live* shows.
+//! done by its own rule, see `step_done`, and any can be opened at any time.
+//! Opening a set lands on the first step with something to do, see `landing`.
 
 use super::{Prepping, OPEN_SET};
-use crate::ui::dj::{Tab, TAB};
 use dioxus::prelude::*;
 use stelly_core::api::{SetSummary, Unavailable, Unplayable};
 use stelly_core::checklist::{all_done, checklist};
@@ -150,57 +148,40 @@ pub fn step_label(at: usize, name: &str, done: bool) -> String {
     format!("{} {name}{}", at + 1, if done { " ✓" } else { "" })
 }
 
-/// The steps of the open set, each ticked when done, then Live; only Live
-/// with no set open.
+/// The steps of the open set, each ticked when done.
 #[component]
 pub fn StepsBar() -> Element {
     let prepping = use_context::<Prepping>();
-    let tab = TAB();
     let step = STEP();
     let open = OPEN_SET();
     let doc = prepping.doc.read().clone().filter(|doc| Some(doc.id) == open);
     let summary = doc.as_ref().and_then(|doc| prepping.summary_for(doc));
     let left = doc.as_ref().map(|doc| to_check(doc, summary.as_ref())).unwrap_or_default();
-    let live = tab == Tab::Live || open.is_none();
-    // With no set open there is only Live, and a lone tab says nothing.
     if open.is_none() {
         return rsx! {};
     }
     rsx! {
         div { class: "set-tabs", role: "tablist",
-            if open.is_some() {
-                for (at, (each, name)) in STEPS.into_iter().enumerate() {
-                    {
-                        let done = doc.as_ref().is_some_and(|doc| step_done(each, doc, summary.as_ref(), &left));
-                        let label = step_label(at, name, done);
-                        let active = !live && step == Some(each);
-                        rsx! {
-                            button {
-                                class: if active { "set-tab active" } else { "set-tab" },
-                                role: "tab",
-                                aria_selected: active,
-                                aria_label: "{label}",
-                                onclick: move |_| {
-                                    *TAB.write() = Tab::Prep;
-                                    *STEP.write() = Some(each);
-                                },
-                                span { class: "step-at", "{at + 1}" }
-                                span { class: "step-name", "{name}" }
-                                if done {
-                                    span { class: "step-done", title: "done", {crate::ui::icons::check()} }
-                                }
+            for (at, (each, name)) in STEPS.into_iter().enumerate() {
+                {
+                    let done = doc.as_ref().is_some_and(|doc| step_done(each, doc, summary.as_ref(), &left));
+                    let label = step_label(at, name, done);
+                    let active = step == Some(each);
+                    rsx! {
+                        button {
+                            class: if active { "set-tab active" } else { "set-tab" },
+                            role: "tab",
+                            aria_selected: active,
+                            aria_label: "{label}",
+                            onclick: move |_| *STEP.write() = Some(each),
+                            span { class: "step-at", "{at + 1}" }
+                            span { class: "step-name", "{name}" }
+                            if done {
+                                span { class: "step-done", title: "done", {crate::ui::icons::check()} }
                             }
                         }
                     }
                 }
-                span { class: "set-tabs-gap" }
-            }
-            button {
-                class: if live { "set-tab set-live active" } else { "set-tab set-live" },
-                role: "tab",
-                aria_selected: live,
-                onclick: move |_| *TAB.write() = Tab::Live,
-                "Live"
             }
         }
     }

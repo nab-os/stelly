@@ -14,7 +14,7 @@
 //! it, see `mix_pick`.
 
 use super::generate::Generator;
-use super::live::gap_level;
+use super::night::gap_level;
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
 use super::mix_drag::{use_mix_drag, DropGap};
 use super::mix_edit::remove_row;

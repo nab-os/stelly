@@ -17,7 +17,7 @@ struct Step {
     targets: &'static [&'static str],
 }
 
-const FIVE: &str = "Five places";
+const FOUR: &str = "Four places";
 
 const STEPS: &[Step] = &[
     Step {
@@ -28,10 +28,10 @@ const STEPS: &[Step] = &[
         targets: &[],
     },
     Step {
-        title: FIVE,
+        title: FOUR,
         body: "Library is everything you have liked, Discover plays you what you have not \
-               heard, Sets is where you prepare a night, \
-               Live is what plays now and next, and the Map is the whole space as a night \
+               heard, Sets is where you prepare a night \
+               and start it, and the Map is the whole space as a night \
                sky. Search sits above them and searches the catalogue or your space.",
         targets: &[".side-nav", ".tab-bar"],
     },
@@ -128,7 +128,7 @@ pub fn TourView() -> Element {
     let step = &STEPS[at];
     // A server from before Discover has four.
     let (title, body) = match step.title {
-        FIVE if !super::discover::offered() => ("Four places", step.body.replace("Discover plays you what you have not heard, ", "")),
+        FOUR if !super::discover::offered() => ("Four places", step.body.replace("Discover plays you what you have not heard, ", "")),
         title => (title, step.body.to_string()),
     };
     let last = at + 1 == STEPS.len();

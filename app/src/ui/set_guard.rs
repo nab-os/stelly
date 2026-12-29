@@ -4,10 +4,12 @@
 //! `clear_queue`, so a new button is guarded without knowing of it.
 //!
 //! What is asked is what the person likely meant: with a track pressed, a
-//! request, put in the set where it mixes best, as Live's own does.
+//! request, put in the set where it mixes best, as the night's own does; and
+//! while another device plays the night, to hear it on this one alone.
 
 use super::dj::local_seconds;
-use super::player::{replace_queue, request, Player};
+use super::place::ONLY_HERE;
+use super::player::{go_alone, may_go_alone, replace_queue, request, Player};
 use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, Kind, Op, Playing, Session};
 use dioxus::prelude::*;
@@ -19,6 +21,8 @@ pub enum Over {
     Set(String),
     /// It is a dig or a rehearsal, and everyone in this room would hear it.
     Room(String),
+    /// This set is someone else's to run: it can't be ended.
+    Theirs(String),
 }
 
 /// What is held until answered: the op, and why.
@@ -108,6 +112,8 @@ pub fn SetGuard() -> Element {
     let asking = ASKING();
     let track = pressed(&held.op).cloned();
     let room = matches!(held.over, Over::Room(_));
+    let theirs = matches!(held.over, Over::Theirs(_));
+    let alone = may_go_alone(player) && !matches!(held.op, Op::Clear);
     let clearing = matches!(held.op, Op::Clear);
     let rehearsing = matches!(held.op, Op::Rehearse { .. });
 
@@ -125,17 +131,18 @@ pub fn SetGuard() -> Element {
                 class: "guard-card",
                 role: "alertdialog",
                 "aria-modal": "true",
-                "aria-label": match held.over { Over::Set(_) => "A set is on", Over::Room(_) => "Everyone would hear it" },
+                "aria-label": match held.over { Over::Set(_) | Over::Theirs(_) => "A set is on", Over::Room(_) => "Everyone would hear it" },
                 onclick: move |event| event.stop_propagation(),
                 h2 {
                     match &held.over {
-                        Over::Set(set) if *player.playing.read() => format!("“{set}” is playing"),
-                        Over::Set(set) => format!("“{set}” is paused"),
+                        Over::Set(set) | Over::Theirs(set) if *player.playing.read() => format!("“{set}” is playing"),
+                        Over::Set(set) | Over::Theirs(set) => format!("“{set}” is paused"),
                         Over::Room(room) => format!("Everyone in {room} would hear it"),
                     }
                 }
                 p {
                     match track.as_ref().map(|track| track.title.as_str()).or(made(&held.op)) {
+                        _ if theirs => "It is someone else's to run.".to_string(),
                         _ if room && rehearsing => "A rehearsal tries a set out before its night.".to_string(),
                         _ if room => "A dig plays the best 30 seconds of one track after the other.".to_string(),
                         Some(name) if rehearsing => format!("Rehearsing “{name}” now would end the set."),
@@ -156,6 +163,17 @@ pub fn SetGuard() -> Element {
                         onclick: move |_| keep(),
                         if room { "Leave the room as it is" } else { "Keep the set" }
                     }
+                    if alone {
+                        button {
+                            disabled: asking,
+                            onclick: move |_| {
+                                if let Some(held) = HELD.write().take() {
+                                    go_alone(player, std::iter::once(held.op).chain(held.then).collect());
+                                }
+                            },
+                            "Play it {ONLY_HERE.to_lowercase()}"
+                        }
+                    }
                     if let Some(track) = track {
                         button {
                             disabled: asking,
@@ -175,6 +193,7 @@ pub fn SetGuard() -> Element {
                             if asking { "Finding its place…" } else { "Add as a request" }
                         }
                     }
+                    if !theirs {
                     button {
                         class: if room { "" } else { "danger" },
                         disabled: asking,
@@ -191,6 +210,7 @@ pub fn SetGuard() -> Element {
                             _ if clearing => "End the set and clear",
                             _ => "End the set and play",
                         }
+                    }
                     }
                 }
             }

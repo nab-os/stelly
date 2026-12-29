@@ -498,7 +498,7 @@ fn the_place_stands_still_and_no_sound_stays_said_whatever_the_server_pushes() {
     let at = scene.position();
     // A server that does not know of trouble, whose clock ran on.
     let session = Session { position: at + 60.0, trouble: None, version: 99, ..mirror().session().clone() };
-    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, session }));
+    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session }));
     scene.waits(Duration::from_millis(300));
     assert!((scene.position() - at).abs() < 0.01, "at {} rather than {at}", scene.position());
     assert_eq!(scene.trouble(), Some(Trouble::Silent));
@@ -691,7 +691,7 @@ impl Scene {
     }
 
     fn pushes(&self, session: &Session) {
-        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, session: session.clone() };
+        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session: session.clone() };
         self.with(|player| receive(player, update));
     }
 
@@ -1132,7 +1132,7 @@ fn a_push_from_before_an_answered_command_is_left_out() {
     scene.pushes(&Session { version: 52, index: 3, reached: scene.reached(said), ..server.clone() });
     assert_eq!(scene.row(), 3);
     // Another place counts for itself.
-    enter(&mut mirror(), None);
+    enter(&mut mirror(), Whose::Ours, String::new());
     assert_eq!(mirror().answered, 0);
     *OUTBOX.lock().unwrap() = None;
 }
@@ -1652,4 +1652,81 @@ fn a_hand_over_after_a_far_jump_keeps_the_place() {
     scene.moves(2.0);
     assert!((streamed() - 3708.0).abs() < 0.1, "{}", streamed());
     assert_eq!(scene.urls().len(), 1);
+}
+
+/// A night to end after the track playing: that is heard to its own end, out of
+/// the stream that would mix the next one in, and then nothing.
+#[test]
+fn the_track_the_night_ends_after_plays_out_by_itself() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, Scene::render("a", true), Scene::render("a", true));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(20.0);
+    scene.with(|player| spawn_forever(watch_render(player)));
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    scene.waits(SECOND);
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over to the track");
+    assert!(told.contains("/audio/1") && told.contains(", 0, 1, "), "{told}");
+    let mark = mirror().playing_out.unwrap().mark;
+    scene.element(serde_json::json!({ "type": "handed", "mark": mark, "begins": 0.0 }));
+    // Past where the next one comes in, it is still the one.
+    scene.moves(130.0);
+    assert_eq!((scene.row(), mirror().heard), (0, 130.0));
+    scene.waits(4 * SECOND);
+    assert_eq!((handed(&scene), scene.urls().len()), (1, 1), "nor is it given back to the stream");
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    let session = mirror().session().clone();
+    assert_eq!((session.index, session.playing, session.set.unwrap().ended), (0, false, true));
+}
+
+/// Thought better of, the stream takes over again.
+#[test]
+fn a_night_that_goes_on_after_all_is_mixed_again() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, Scene::render("a", true), Scene::render("a", true));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(20.0);
+    scene.with(|player| spawn_forever(watch_render(player)));
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    scene.waits(SECOND);
+    // It did not come in time: the stream plays on, and it is tried again.
+    scene.element(serde_json::json!({ "type": "handover-failed" }));
+    assert_eq!((scene.urls().len(), mirror().loading), (1, None));
+    scene.waits(4 * SECOND);
+    let mark = mirror().playing_out.expect("tried again").mark;
+    scene.element(serde_json::json!({ "type": "handed", "mark": mark, "begins": 0.0 }));
+    scene.moves(30.0);
+    scene.does(Op::EndNight { when: crate::session::Ends::AsPlanned });
+    scene.waits(4 * SECOND);
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().unwrap();
+    assert!(told.contains("/stream/a"), "{told}");
+}
+
+/// Playing alone, nothing done reaches the night, and none of its sound comes.
+#[test]
+fn what_is_played_on_this_device_alone_is_in_a_session_of_its_own() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let night = Session { queue: vec![track(1), track(2)], output: Some(9), playing: true, set: Some(Playing { name: "Friday".into(), ..Playing::default() }), ..Session::default() };
+    mirror().clocked = Clocked::new(night.clone());
+    mirror().nights = true;
+    mirror().shared = true;
+    scene.with(show);
+    assert!(scene.with(may_go_alone));
+    let load = Op::Load { tracks: vec![track(5)], index: 0, group: None, what: None, on: false };
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    scene.with(|player| go_alone(player, vec![load]));
+    let sending = sent.try_recv().unwrap();
+    assert_eq!((sending.whose, sending.command.op.clone()), (Whose::Alone, Op::Load { tracks: vec![track(5)], index: 0, group: None, what: None, on: false }));
+    assert!(scene.given_after(0, "/audio/5", 3 * SECOND), "it sounds here");
+    // A server that would take it for everyone's: back at once.
+    let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: false, session: night };
+    scene.with(|player| receive(player, update));
+    assert_eq!(mirror().whose, Whose::Ours);
+    while let Ok(sending) = sent.try_recv() {
+        assert!(sending.whose == Whose::Alone, "only its own sound was stopped: {:?}", sending.command.op);
+    }
+    *OUTBOX.lock().unwrap() = None;
 }

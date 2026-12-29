@@ -1,9 +1,8 @@
-//! The app's four places, Library, Sets, Live and the Map, by name: down the
+//! The app's places, Library, Discover, Sets and the Map, by name: down the
 //! side on a wide screen, with search, new releases, the set being worked
 //! on and settings; along the foot on a phone, where the top bar keeps
 //! search and settings.
 
-use super::dj::open_dj;
 use super::icons;
 use super::library::{Library, View};
 use super::player::Player;
@@ -19,20 +18,16 @@ enum Place {
     Library,
     Discover,
     Sets,
-    Live,
     Map,
 }
 
-/// Which place the view on screen belongs to. The Set screen is Live, or,
-/// with a set open in Prep, part of Sets.
-fn place_of(view: &View, map_open: bool, live: bool) -> Option<Place> {
+/// Which place the view on screen belongs to.
+fn place_of(view: &View, map_open: bool) -> Option<Place> {
     if map_open {
         return Some(Place::Map);
     }
     match view {
-        View::Dj if live => Some(Place::Live),
-        View::Dj => Some(Place::Sets),
-        View::Sets | View::Mixes | View::SavedMix { .. } => Some(Place::Sets),
+        View::Dj | View::Sets => Some(Place::Sets),
         View::Discover | View::Releases => Some(Place::Discover),
         View::Settings | View::Search { .. } => None,
         _ => Some(Place::Library),
@@ -40,7 +35,7 @@ fn place_of(view: &View, map_open: bool, live: bool) -> Option<Place> {
 }
 
 /// Go to a place, closing the map unless it is the map.
-fn go(place: Place, library: Library, player: Player, map: MapView) {
+fn go(place: Place, library: Library, map: MapView) {
     match place {
         Place::Map => {
             if !*map.map_open.peek() {
@@ -53,7 +48,6 @@ fn go(place: Place, library: Library, player: Player, map: MapView) {
                 Place::Library => library.home(),
                 Place::Discover => library.go(View::Discover),
                 Place::Sets => library.go(View::Sets),
-                Place::Live => open_dj(library, player),
                 Place::Map => {}
             }
         }
@@ -66,14 +60,13 @@ fn places() -> impl Iterator<Item = (Place, &'static str)> {
     PLACES.into_iter().filter(move |(place, _)| offered || *place != Place::Discover)
 }
 
-const PLACES: [(Place, &str); 5] = [(Place::Library, "Library"), (Place::Discover, "Discover"), (Place::Sets, "Sets"), (Place::Live, "Live"), (Place::Map, "Map")];
+const PLACES: [(Place, &str); 4] = [(Place::Library, "Library"), (Place::Discover, "Discover"), (Place::Sets, "Sets"), (Place::Map, "Map")];
 
 fn icon(place: Place) -> Element {
     match place {
         Place::Library => icons::home(),
         Place::Discover => icons::compass(),
         Place::Sets => icons::record(),
-        Place::Live => icons::live(),
         Place::Map => icons::constellation(),
     }
 }
@@ -82,12 +75,10 @@ fn icon(place: Place) -> Element {
 #[component]
 pub fn SideNav() -> Element {
     let library = use_context::<Library>();
-    let player = use_context::<Player>();
     let map = use_context::<MapView>();
     let search = use_context::<Search>();
     let view = library.view.read().clone();
-    let here = place_of(&view, *map.map_open.read(), super::dj::showing_live());
-    let playing_set = player.set.read().as_ref().is_some_and(|set| !set.ended);
+    let here = place_of(&view, *map.map_open.read());
 
     rsx! {
         nav { class: "side-nav", "aria-label": "Main",
@@ -112,12 +103,9 @@ pub fn SideNav() -> Element {
                     key: "{label}",
                     class: if here == Some(place) { "side-link on" } else { "side-link" },
                     "aria-current": if here == Some(place) { "page" } else { "false" },
-                    onclick: move |_| go(place, library, player, map),
+                    onclick: move |_| go(place, library, map),
                     {icon(place)}
                     "{label}"
-                    if place == Place::Live && playing_set {
-                        span { class: "side-live", "playing" }
-                    }
                 }
             }
             // Discover's now, "just out"; a server without it has them here.
@@ -134,11 +122,7 @@ pub fn SideNav() -> Element {
                     "New releases"
                 }
             }
-            // Live has the set that plays; everywhere else, the one being
-            // worked on.
-            if here != Some(Place::Live) {
-                WorkingCard {}
-            }
+            WorkingCard {}
             span { class: "spacer" }
             super::gone::GoneMark {}
             Failures {}
@@ -297,10 +281,9 @@ pub fn FailuresButton() -> Element {
 #[component]
 pub fn TabBar() -> Element {
     let library = use_context::<Library>();
-    let player = use_context::<Player>();
     let map = use_context::<MapView>();
     let view = library.view.read().clone();
-    let here = place_of(&view, *map.map_open.read(), super::dj::showing_live());
+    let here = place_of(&view, *map.map_open.read());
 
     rsx! {
         nav { class: "tab-bar", "aria-label": "Main",
@@ -309,7 +292,7 @@ pub fn TabBar() -> Element {
                     key: "{label}",
                     class: if here == Some(place) { "tab on" } else { "tab" },
                     "aria-current": if here == Some(place) { "page" } else { "false" },
-                    onclick: move |_| go(place, library, player, map),
+                    onclick: move |_| go(place, library, map),
                     {icon(place)}
                     span { "{label}" }
                 }
@@ -344,12 +327,11 @@ mod tests {
     #[test]
     fn each_view_lights_its_place() {
         for view in [View::Discover, View::Releases] {
-            assert!(place_of(&view, false, false) == Some(Place::Discover));
+            assert!(place_of(&view, false) == Some(Place::Discover));
         }
-        assert!(place_of(&View::Dj, false, true) == Some(Place::Live));
-        assert!(place_of(&View::Dj, false, false) == Some(Place::Sets), "Prep is part of Sets");
-        assert!(place_of(&View::Sets, false, true) == Some(Place::Sets));
-        assert!(place_of(&View::Settings, false, true).is_none());
-        assert!(place_of(&View::Dj, true, true) == Some(Place::Map), "the map is over whatever is under it");
+        assert!(place_of(&View::Dj, false) == Some(Place::Sets));
+        assert!(place_of(&View::Sets, false) == Some(Place::Sets));
+        assert!(place_of(&View::Settings, false).is_none());
+        assert!(place_of(&View::Dj, true) == Some(Place::Map), "the map is over whatever is under it");
     }
 }

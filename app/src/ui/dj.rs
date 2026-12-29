@@ -1,71 +1,20 @@
-//! The Set screen: a page of the main area of its own. Across its top, the
-//! steps a set is prepared in, Brief, Build, Check and Ready, see
-//! `prep::steps`, for planning a set ahead of time in Prep, see `prep`;
-//! beside them *Live*, for playing a night, see `live`. How the tracks go into each other, and what to put
-//! where, is handled here.
-//!
-//! **Now**: the track playing, its waveform with the transition out of it
-//! laid over, where it mixes out, which is where the next track comes in,
-//! and where the basses swap, a line that follows it, and how long until
-//! it mixes out. That is so whether it plays from a mix segment's stream or
-//! a mixed queue's run's, see `Session::streamed`; played plainly, it is
-//! how long until it ends. Beside the countdown, *mix now* brings the next
-//! track in at the soonest way out that can still be rendered in time, see
-//! `soonest`, and says why when it cannot. Under the waveform, the next
-//! track's, lined up over the transition.
-//!
-//! The rest of the view's old Prep, its timeline of the queue, shape strip,
-//! way chooser, picker and crate, is gone: Prep is now a set's night, see
-//! `prep`, and what is here is what Live is built from.
+//! A set's page, its steps over whichever is open, see `prep`; and what a mixed
+//! queue is told by: how each track goes into the next, when, how long is left
+//! before it does, and *Mix now*, which brings the next one in at the soonest
+//! way out that can still be rendered in time, see `soonest`. The player's
+//! night is made of these, see `night`.
 
-use crate::ui::backend;
-use stelly_core::mixing::Level;
 use super::dj_ways::{heard, played_to};
 use super::generate::Generator;
-use super::library::{Library, View};
+use super::library::Library;
 use super::mix_edit::{mix_now, mix_now_ways};
 use super::player::Player;
 use super::waveform::{Along, Coming, Incoming, MixWave};
-use super::Cover;
 use crate::api::{MixState, MixWay};
-use crate::catalogue::RemoteTrack;
-use crate::session::{Gap, GroupKind, Session};
+use crate::session::{Gap, Session};
 use dioxus::prelude::*;
 use std::ops::Range;
-use stelly_core::mixing::{CutWhy, UNKNOWN_LENGTH};
-
-/// The track before the gap the shelf works for, by id so it stays with it
-/// while rows move; the track playing when none is chosen, or when the one
-/// chosen has played or left the queue. The way chooser moves it on too,
-/// see `dj_ways`.
-pub static AIM: GlobalSignal<Option<i64>> = Signal::global(|| None);
-
-/// What the Set screen shows: Live, to play and steer the night, or Prep,
-/// to plan it, at the step chosen on the steps bar.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum Tab {
-    Prep,
-    #[default]
-    Live,
-}
-
-/// What the Set screen shows.
-pub static TAB: GlobalSignal<Tab> = Signal::global(Tab::default);
-
-/// How long what an undo came to stays in the controls.
-const UNDONE_SHOWN: std::time::Duration = std::time::Duration::from_secs(5);
-
-/// Open the DJ view, at Live. The queue is over the screens, so it is shut
-/// to show the view.
-pub fn open_dj(library: Library, player: Player) {
-    *AIM.write() = None;
-    // Live, not Prep, whichever the screen showed last: every way here is
-    // a way to what plays.
-    *TAB.write() = Tab::Live;
-    library.go(View::Dj);
-    let mut queue_open = player.queue_open;
-    queue_open.set(false);
-}
+use stelly_core::mixing::UNKNOWN_LENGTH;
 
 /// How the row at `row` goes on into the next one.
 #[derive(Clone, Debug, PartialEq)]
@@ -92,50 +41,7 @@ pub fn link(session: &Session, row: usize) -> Option<Link> {
     })
 }
 
-/// Whether the transition out of a row is ready to be heard.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub enum Ready {
-    /// Mixed, and the stream is rendered past the end of its way.
-    Rendered,
-    /// Mixed, the stream is being followed, and it has not been rendered
-    /// that far yet.
-    Rendering,
-    /// Mixed, but this device does not know how far the stream is rendered:
-    /// it is not the one being followed, or nothing is playing from it here.
-    Unknown,
-    /// Cut into the next row, for this reason.
-    Cut(CutWhy),
-    /// Neither: played whole, waiting on the server, or the queue's end.
-    Plain,
-}
-
-/// Whether the row at `row` goes into the next ready to be heard. `rendered`
-/// is how many seconds of the stream it plays from are rendered, when that
-/// is the one being followed: a mixed gap is rendered once that reaches the
-/// end of its way, the next cue's `transition.1`. `None` otherwise, when a
-/// mixed gap is `Unknown`.
-pub fn ready(session: &Session, row: usize, rendered: Option<f64>) -> Ready {
-    match link(session, row) {
-        Some(Link::Mixed(_)) => {
-            let end = session
-                .streamed(row)
-                .and_then(|streamed| streamed.render.cues.get(streamed.cue)?.transition)
-                .map(|(_, end)| end);
-            match (rendered, end) {
-                (Some(rendered), Some(end)) if rendered >= end => Ready::Rendered,
-                (Some(_), Some(_)) => Ready::Rendering,
-                _ => Ready::Unknown,
-            }
-        }
-        Some(Link::Cut) => match session.gap(row) {
-            Some(Gap::Cut(why)) => Ready::Cut(why),
-            _ => Ready::Plain,
-        },
-        _ => Ready::Plain,
-    }
-}
-
-/// The transition out of the track playing, as the Now deck draws it.
+/// The transition out of the track playing, as its waveform is drawn.
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Outgoing {
     /// Laid over its waveform, in its own seconds.
@@ -237,16 +143,10 @@ fn row_times(session: &Session, position: f64, end: usize, unknown: Option<f64>)
 }
 
 /// Seconds from now at which the gap after each row in `rows` mixes, one
-/// entry a row: `None` for a row with nothing after it, one not still to
-/// come or playing, or whose length, or one before it, is not known. One
-/// already mixing, or past its time, is now.
-pub fn mix_times(session: &Session, position: f64, rows: Range<usize>) -> Vec<Option<f64>> {
-    mix_times_counting(session, position, rows, None)
-}
-
-/// `mix_times`, a row of unknown length counted as `UNKNOWN_LENGTH`, as the
-/// keepers count it: for Live, which says roughly when a gap comes rather
-/// than nothing, the tracks the server puts in carrying no length.
+/// entry a row: `None` for a row with nothing after it, or one not still to
+/// come or playing. One already mixing, or past its time, is now. A row of
+/// unknown length counts as `UNKNOWN_LENGTH`, as the keepers count it: roughly
+/// when is better than nothing.
 pub fn mix_times_guessed(session: &Session, position: f64, rows: Range<usize>) -> Vec<Option<f64>> {
     mix_times_counting(session, position, rows, Some(UNKNOWN_LENGTH))
 }
@@ -385,58 +285,25 @@ pub fn mix_now_from(session: &Session) -> Result<Option<MixNowFrom>, NotNow> {
     Ok(Some(MixNowFrom { row, from: session.queue[row].id, to: session.queue[row + 1].id, position, current }))
 }
 
-/// Whether the Set screen shows Live rather than Prep.
-pub fn showing_live() -> bool {
-    TAB() != Tab::Prep || super::prep::OPEN_SET().is_none()
-}
-
-/// The Set screen: the steps bar, and Prep at the step chosen, or Live,
-/// which it falls back to with no set open.
+/// The page of the open set.
 #[component]
 pub fn DjScreen() -> Element {
     super::prep::use_prepping();
     let library = use_context::<Library>();
-    // The set shown was closed, or deleted from elsewhere.
+    // It was closed, or deleted from elsewhere.
     use_effect(move || {
-        if TAB() == Tab::Prep && super::prep::OPEN_SET().is_none() {
+        if super::prep::OPEN_SET().is_none() {
             library.go(super::View::Sets);
         }
     });
-    let prep = TAB() == Tab::Prep && super::prep::OPEN_SET().is_some();
     rsx! {
         div { class: "set",
             super::prep::StepsBar {}
-            if prep {
+            if super::prep::OPEN_SET().is_some() {
                 super::prep::Prep {}
-            } else {
-                super::live::Live {}
             }
         }
     }
-}
-
-/// What the last undo came to, see `Session::undone`, for `UNDONE_SHOWN`
-/// after each undo, the same word twice included; what it was when the view
-/// opened is not shown.
-pub(super) fn use_undone(player: Player) -> Signal<Option<(u64, String)>> {
-    let mut shown = use_signal(|| None::<(u64, String)>);
-    let mut seen = use_signal(|| player.undone.peek().clone());
-    use_effect(move || {
-        let now = player.undone.read().clone();
-        if now == *seen.peek() {
-            return;
-        }
-        seen.set(now.clone());
-        let Some(said) = now else { return };
-        shown.set(Some(said.clone()));
-        spawn(async move {
-            tokio::time::sleep(UNDONE_SHOWN).await;
-            if shown.peek().as_ref() == Some(&said) {
-                shown.set(None);
-            }
-        });
-    });
-    shown
 }
 
 /// The track the playing one mixes into, for its lane under the waveform:
@@ -455,128 +322,44 @@ fn incoming_of(session: &Session) -> Option<Incoming> {
     })
 }
 
-/// The track playing: its waveform with the transition out of it, its line,
-/// and the countdown, and *mix now* beside it unless `mix_now` is false,
-/// where the page shows it elsewhere. Keyed by the track where it is drawn.
+/// The waveform of the track playing with the transition out of it, and the
+/// next one's under it. Keyed by the track where it is drawn.
 #[component]
-pub(super) fn NowDeck(track: RemoteTrack, #[props(default = true)] mix_now: bool) -> Element {
+pub(super) fn NowWave(track_id: i64) -> Element {
     let player = use_context::<Player>();
-    let state = super::screens::use_mix_state(track.id);
+    let state = super::screens::use_mix_state(track_id);
     let session = player.session();
     let out = outgoing(&session);
-    let next = session.queue.get(session.index + 1).cloned();
-    // The next track's waveform is made ready now, to show at once when it
-    // starts; again whenever the track after this one changes.
-    let next_id = next.as_ref().map(|next| next.id);
+    // The next one's is made ready now, to show at once when it starts.
+    let next_id = session.queue.get(session.index + 1).map(|next| next.id);
     use_effect(use_reactive!(|next_id| {
         if let Some(id) = next_id {
             spawn(super::waveform::prefetch(id));
         }
     }));
     let incoming = incoming_of(&session);
-    // On Live, the deck says its tempo and key where the DJ view says how
-    // it plays; and the countdown wears the way in's mark.
-    let id = track.id;
-    let brief = use_resource(move || async move { backend().mix_briefs(vec![id]).await.ok().and_then(|briefs| briefs.into_iter().find(|brief| brief.track_id == id)) });
-    let shape = brief.read().clone().flatten().map(|brief| [brief.bpm.map(|bpm| format!("{} BPM", bpm.round())), brief.camelot].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")).filter(|shape| !shape.is_empty());
-    let way = super::live::gap_level(session.gap(session.index)).0.filter(|_| !super::live::needs_mixing(&session));
-    let how = match session.streamed(session.index) {
-        Some(_) if session.mixed(session.index).is_some() => {
-            let group = session.mixed(session.index).map(|mixed| mixed.group);
-            let name = group
-                .and_then(|id| session.groups.iter().find(|group| group.id == id))
-                .and_then(|group| match &group.kind {
-                    GroupKind::Mix(mix) => Some(format!("in the mix from {}", mix.from)),
-                    _ => None,
-                });
-            name.unwrap_or_else(|| "in a mix".into())
-        }
-        Some(_) => "in the mixed queue".to_string(),
-        None if session.mixed => "played whole".to_string(),
-        None => "played whole: the queue is not mixed".to_string(),
-    };
-
     rsx! {
-        section { class: "dj-now",
-            div { class: "dj-now-head",
-                Cover { url: track.image.clone(), class: "dj-now-cover" }
-                div { class: "dj-now-text",
-                    span { class: "card-label", "now" }
-                    span { class: "title ellipsis", "{track.title}" }
-                    if mix_now {
-                        span { class: "muted ellipsis", "{track.artist} · {how}" }
-                    } else {
-                        span { class: "muted ellipsis", {match &shape { Some(shape) => format!("{} · {shape}", track.artist), None => track.artist.clone() }} }
-                    }
-                }
-                Countdown { out, length: track.duration.map(|seconds| seconds as f64), next: next.clone().map(|next| next.title), way }
-                if mix_now {
-                    for next_id in std::iter::once(next.as_ref().map_or(0, |next| next.id)) {
-                        MixNow { key: "{next_id}", from: track.id }
-                    }
-                }
-            }
+        section { class: "night-wave",
             match &*state.read() {
                 Some(Ok(MixState::Analysed { summary })) => rsx! {
-                    MixWave { track_id: track.id, summary: (**summary).clone(), coming: out.coming, along: out.along, incoming }
+                    MixWave { track_id, summary: (**summary).clone(), coming: out.coming, along: out.along, incoming }
                 },
-                Some(Ok(MixState::Queued { .. } | MixState::Analysing)) => rsx! {
-                    p { class: "muted dj-now-note", "being analysed for mixing: its waveform comes once it is" }
-                },
-                Some(Ok(_)) => rsx! {
-                    p { class: "muted dj-now-note", "not analysed for mixing: analyse it under “For mixing” on its page to see its waveform" }
-                },
-                Some(Err(err)) => rsx! { p { class: "muted dj-now-note", "{err}" } },
+                Some(Ok(MixState::Queued { .. } | MixState::Analysing)) => rsx! { p { class: "muted", "Its waveform comes once it is analysed." } },
+                Some(Ok(_)) => rsx! { p { class: "muted", "It is not analysed for mixing, so it has no waveform." } },
+                Some(Err(err)) => rsx! { p { class: "muted", "{err}" } },
                 None => rsx! {},
             }
         }
     }
 }
 
-/// How long until the transition, or until the end of a track played whole,
-/// its own component so that the position, which moves twice a second,
-/// redraws this and not the deck.
+/// *Mix now*: the next track brought in at the soonest way out of the track
+/// playing that can still be rendered in time, see `mix_edit::mix_now`. Off,
+/// saying why under its name, when it cannot, reckoned as the position moves
+/// against the ways out weighed when it was drawn, or for the reason `off`.
+/// Keyed by the next track.
 #[component]
-fn Countdown(out: Outgoing, length: Option<f64>, next: Option<String>, #[props(default)] way: Option<Level>) -> Element {
-    let player = use_context::<Player>();
-    let position = player.position.read().0;
-    let line = countdown(&out, position, length, next.is_none());
-    rsx! {
-        div { class: "dj-countdown",
-            if let Some(line) = line {
-                {
-                    // The words small, the time itself at the deck's size.
-                    let (words, time) = line.rsplit_once(' ').unwrap_or(("", line.as_str()));
-                    rsx! {
-                        span { class: "dj-countdown-time",
-                            if !words.is_empty() {
-                                span { class: "dj-countdown-words", "{words} " }
-                            }
-                            "{time}"
-                        }
-                    }
-                }
-            }
-            if let Some(next) = next {
-                span { class: format!("muted ellipsis live-way {}", way.map_or("unknown", super::mix_next::level_words)),
-                    span { class: "live-way-mark" }
-                    {match way { Some(level) => format!("then {}, {}", next.trim(), super::mix_next::level_words(level)), None => format!("then {}", next.trim()) }}
-                }
-            }
-        }
-    }
-}
-
-/// Mix now, beside the countdown: the next track brought in at the soonest
-/// way out of the track playing that can still be rendered in time, see
-/// `mix_edit::mix_now`. Greyed out, saying why, when it cannot, reckoned as
-/// the position moves against the ways out weighed when it was drawn; not
-/// shown when the track plays whole into the next. With `said`, why it
-/// cannot, or that an edit is under way, is written beside it too, not only
-/// in its tooltip. Keyed by the
-/// next track.
-#[component]
-pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
+pub(super) fn MixNow(from: i64, off: Option<&'static str>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let mut pressing = use_signal(|| false);
@@ -587,7 +370,7 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
     });
     let session = Session { position: player.position.read().0, ..player.session() };
     let at = match mix_now_from(&session) {
-        Ok(None) => return rsx! {},
+        Ok(None) => Err("this one plays to its end".to_string()),
         Ok(Some(at)) => Ok(at),
         Err(not) => Err(not.to_string()),
     };
@@ -597,14 +380,11 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
         _ => Ok(()),
     });
     let busy = *generator.busy.read() || pressing();
-    let why_not = mix_now_why(&verdict, busy);
-    let title = why_not.clone().unwrap_or_else(|| "bring the next track in at the soonest way out that can still be rendered in time".into());
-    let why = why_not.filter(|_| said);
+    let why_not = off.map(str::to_string).or(mix_now_why(&verdict, busy));
     rsx! {
         button {
-            class: if said { "live-btn dj-mix-now" } else { "chip dj-mix-now" },
-            title: "{title}",
-            disabled: verdict.is_err() || busy,
+            class: "night-btn night-mix",
+            disabled: why_not.is_some(),
             onclick: move |_| {
                 pressing.set(true);
                 spawn(async move {
@@ -614,10 +394,10 @@ pub(super) fn MixNow(from: i64, #[props(default)] said: bool) -> Element {
                     pressing.set(false);
                 });
             },
-            "mix now"
-        }
-        if let Some(why) = why {
-            span { class: "live-why muted", "{why}" }
+            span { "Mix now" }
+            if let Some(why) = &why_not {
+                span { class: "night-why ellipsis", "{why}" }
+            }
         }
     }
 }
@@ -679,6 +459,9 @@ mod tests {
         }
     }
     use super::*;
+    use crate::catalogue::RemoteTrack;
+    use crate::session::GroupKind;
+    use stelly_core::mixing::CutWhy;
     use crate::api::MixCue;
     use crate::session::{Group, MixSegment};
 
@@ -802,12 +585,12 @@ mod tests {
         // from 100, in 90. 12 plays 115 to 215, from 105 seconds on, and
         // mixes out from 200, which is 85 into it.
         let session = session();
-        assert_eq!(mix_times(&session, 10.0, 1..3), vec![Some(90.0), Some(190.0)]);
+        assert_eq!(mix_times_counting(&session, 10.0, 1..3, None), vec![Some(90.0), Some(190.0)]);
         // Only the gaps of the rows asked for.
-        assert_eq!(mix_times(&session, 10.0, 2..3), vec![Some(190.0)]);
-        assert_eq!(mix_times(&session, 10.0, 0..2), vec![None, Some(90.0)], "a row before the one playing has none");
+        assert_eq!(mix_times_counting(&session, 10.0, 2..3, None), vec![Some(190.0)]);
+        assert_eq!(mix_times_counting(&session, 10.0, 0..2, None), vec![None, Some(90.0)], "a row before the one playing has none");
         // Already mixing out is now.
-        assert_eq!(mix_times(&session, 110.0, 1..2), vec![Some(0.0)]);
+        assert_eq!(mix_times_counting(&session, 110.0, 1..2, None), vec![Some(0.0)]);
     }
 
     #[test]
@@ -817,13 +600,13 @@ mod tests {
         session.cuts = vec![13];
         // 13 plays 215 to 330 of the stream, 115 seconds, starting 205 from
         // now; the last track has no gap after it.
-        assert_eq!(mix_times(&session, 10.0, 3..5), vec![Some(320.0), None]);
+        assert_eq!(mix_times_counting(&session, 10.0, 3..5, None), vec![Some(320.0), None]);
         // A plain track played whole.
         session.index = 0;
-        assert_eq!(mix_times(&session, 50.0, 0..1), vec![Some(250.0)]);
+        assert_eq!(mix_times_counting(&session, 50.0, 0..1, None), vec![Some(250.0)]);
         // A length not known ends the times.
         session.queue[0].duration = None;
-        assert_eq!(mix_times(&session, 50.0, 0..2), vec![None, None]);
+        assert_eq!(mix_times_counting(&session, 50.0, 0..2, None), vec![None, None]);
     }
 
     /// A way out at `out` seconds of the playing track's own, scored `score`.
@@ -911,38 +694,7 @@ mod tests {
     }
 
     #[test]
-    fn a_gap_is_rendered_once_the_stream_passes_its_way() {
-        let session = session();
-        // 11's way into 12 ends at 130 of the stream.
-        assert_eq!(ready(&session, 1, Some(130.0)), Ready::Rendered);
-        assert_eq!(ready(&session, 1, Some(500.0)), Ready::Rendered);
-    }
-
-    #[test]
-    fn a_gap_short_of_it_is_rendering() {
-        let session = session();
-        assert_eq!(ready(&session, 1, Some(129.0)), Ready::Rendering);
-        assert_eq!(ready(&session, 0, Some(500.0)), Ready::Plain, "played whole");
-        assert_eq!(ready(&session, 4, None), Ready::Plain, "the end of the queue");
-    }
-
-    #[test]
-    fn a_gap_on_a_stream_not_followed_is_not_known() {
-        // Viewed from a device that is not following the stream: no render
-        // status is held, so neither rendered nor rendering is claimed.
-        let session = session();
-        assert_eq!(ready(&session, 1, None), Ready::Unknown);
-        assert_eq!(ready(&session, 2, None), Ready::Unknown);
-    }
-
-    #[test]
     fn a_cut_gap_says_why() {
-        let mut session = session();
-        session.mixed = true;
-        session.cuts = vec![13];
-        assert_eq!(ready(&session, 3, None), Ready::Cut(CutWhy::Unknown), "the server did not say");
-        session.cut_why = vec![(13, CutWhy::NotAnalysed(5))];
-        assert_eq!(ready(&session, 3, None), Ready::Cut(CutWhy::NotAnalysed(5)));
         for (why, words) in [
             (CutWhy::NotAnalysed(5), "not analysed for mixing"),
             (CutWhy::Tempo, "tempo too far"),

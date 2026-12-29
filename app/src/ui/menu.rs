@@ -12,7 +12,7 @@
 //! since gone.
 
 use super::generate::Generator;
-use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, remove_row, replaceable, Spot};
+use super::mix_edit::{fill_between, fillable, insertable, keep_to, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
     clear_queue, move_by, play_album, play_album_next, play_at, play_track, toggle_pin,
@@ -538,7 +538,7 @@ fn ShelfArtistItems(index: usize, similar: bool) -> Element {
 }
 
 /// A row of the queue. How it is placed and mixed is under *More*, the
-/// mixing only where rows are mixed: in a mix, a set or a mixed queue.
+/// mixing only in a night.
 #[component]
 fn QueueItems(index: usize) -> Element {
     let mut more = use_context::<More>().0;
@@ -607,14 +607,12 @@ fn PlaceItems(index: usize) -> Element {
     };
     let current = session.index;
     let group = session.group_of(track.id);
-    // Its mix, when it is a track of one, and whether a mix is there to
-    // take it when it is not.
+    // Its mix, when it is a track of one.
     let mix = group.filter(|group| matches!(group.kind, GroupKind::Mix(_))).map(|group| group.id);
     // Its segment, which a picker for it is opened under; 0 for a row in
     // none, as the queue has it.
     let segment = group.map_or(0, |group| group.id);
-    let mixes = mix.is_some() || session.mixed || session.set.is_some();
-    let can_add = mix.is_none() && index > current && has_mix(player);
+    let mixes = session.set.as_ref().is_some_and(|set| !set.ended);
     let pinned = session.pins.contains(&track.id);
     let id = track.id;
     let mut pick = move |group: u64, spot: Spot| {
@@ -691,19 +689,6 @@ fn PlaceItems(index: usize) -> Element {
                         },
                         "Fill from here to the next pin"
                     }
-                }
-            }
-            if can_add {
-                button {
-                    class: "menu-item",
-                    onclick: {
-                        let track = track.clone();
-                        move |_| {
-                            add_to_mix(player, generator, track.clone());
-                            menu.set(None);
-                        }
-                    },
-                    "Mix it in next"
                 }
             }
         }

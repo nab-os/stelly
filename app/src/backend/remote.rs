@@ -415,9 +415,9 @@ impl Remote {
 
     // --------------------------------------------------------------- session
 
-    /// The session of `room`, or of this device's own place.
-    pub async fn session(&self, room: Option<i64>) -> Result<Session> {
-        self.get(&in_room("/api/session", room)).await
+    /// The session of `whose`.
+    pub async fn session(&self, whose: Whose) -> Result<Session> {
+        self.get(&whose.path("/api/session")).await
     }
 
     /// The rooms this device may play in from where it is; none from a
@@ -529,21 +529,20 @@ impl Remote {
     }
 
     /// Ask for a track where someone else runs what plays.
-    pub async fn request_track(&self, room: Option<i64>, track: &RemoteTrack) -> Result<crate::api::Requested> {
-        self.post(&in_room("/api/session/request", room), &serde_json::json!({ "track": track })).await
+    pub async fn request_track(&self, whose: Whose, track: &RemoteTrack) -> Result<crate::api::Requested> {
+        self.post(&whose.path("/api/session/request"), &serde_json::json!({ "track": track })).await
     }
 
-    /// Send one change to the shared session, `room`'s or this device's own
-    /// place's.
+    /// Send one change to the session of `whose`.
     ///
     /// Commands go out one at a time, so one that hangs holds up every play
     /// and skip behind it: hence a short timeout, and the caller catching up
     /// once it runs out.
-    pub async fn session_command(&self, room: Option<i64>, command: &Command) -> Result<Sent> {
+    pub async fn session_command(&self, whose: Whose, command: &Command) -> Result<Sent> {
         let started = crate::timings::clock();
         let send = || {
             self.http
-                .post(self.url(&in_room("/api/session", room)))
+                .post(self.url(&whose.path("/api/session")))
                 .bearer_auth(&self.token)
                 .json(command)
                 .timeout(SESSION_TIMEOUT)
@@ -569,14 +568,14 @@ impl Remote {
     /// Reconnects on its own when the stream drops, saying so with `Lost`.
     /// Sends `Unsupported` and stops when the server is older than the
     /// session, and the app then plays on its own as it used to.
-    pub fn follow_session(&self, room: Option<i64>) -> tokio::sync::mpsc::UnboundedReceiver<SessionFeed> {
+    pub fn follow_session(&self, whose: Whose) -> tokio::sync::mpsc::UnboundedReceiver<SessionFeed> {
         let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
         let http = self.http.clone();
         // Splices of the queue rather than all of it on every change. A
         // server from before them ignores the parameter and sends it whole.
         let mut url = self.url("/api/session/events?splices=true");
-        if let Some(room) = room {
-            url.push_str(&format!("&room={room}"));
+        if let Some(asked) = whose.asked() {
+            url.push_str(&format!("&{asked}"));
         }
         let token = self.token.clone();
 
@@ -863,6 +862,16 @@ impl Remote {
         descending: bool,
         limit: usize,
     ) -> Result<SpaceSearch> {
+        self.space_search_by(query, sort, descending, limit, false).await
+    }
+
+    /// `space_search`, by the artists' names too, which an older server leaves
+    /// out.
+    pub async fn space_search_all(&self, query: &str, limit: usize) -> Result<SpaceSearch> {
+        self.space_search_by(query, SpaceSort::Rank, false, limit, true).await
+    }
+
+    async fn space_search_by(&self, query: &str, sort: SpaceSort, descending: bool, limit: usize, artists: bool) -> Result<SpaceSearch> {
         let sort = match sort {
             SpaceSort::Rank => "rank",
             SpaceSort::Title => "title",
@@ -870,7 +879,7 @@ impl Remote {
             SpaceSort::Album => "album",
         };
         self.get(&format!(
-            "/api/space/search?q={}&sort={sort}&desc={descending}&limit={limit}",
+            "/api/space/search?q={}&sort={sort}&desc={descending}&limit={limit}&artists={artists}",
             urlencode(query)
         ))
         .await
@@ -1320,9 +1329,30 @@ pub enum SessionFeed {
     Refused(String),
 }
 
-/// `path`, about `room` when there is one.
-fn in_room(path: &str, room: Option<i64>) -> String {
-    room.map_or(path.to_string(), |room| format!("{path}?room={room}"))
+/// Whose session is followed and changed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Whose {
+    /// The person's, or the room's this device is a speaker of.
+    #[default]
+    Ours,
+    Room(i64),
+    /// This device's alone, beside the person's: only of a server that says
+    /// `Update::nights`, as an older one would take it for theirs.
+    Alone,
+}
+
+impl Whose {
+    fn asked(self) -> Option<String> {
+        match self {
+            Whose::Ours => None,
+            Whose::Room(id) => Some(format!("room={id}")),
+            Whose::Alone => Some("alone=true".into()),
+        }
+    }
+
+    fn path(self, path: &str) -> String {
+        self.asked().map_or(path.to_string(), |asked| format!("{path}?{asked}"))
+    }
 }
 
 /// The code the server refuses a room with.
@@ -1643,7 +1673,7 @@ mod tests {
                 let _ = socket.read(&mut [0u8; 1024]).await;
                 let _ = socket.write_all(format!("HTTP/1.1 {answer}\r\ncontent-length: 2\r\n\r\nno").as_bytes()).await;
             });
-            let sent = Remote::new(&base, "token").session_command(None, &Command { queue_version: 0, op: crate::session::Op::Play, stamp: None }).await;
+            let sent = Remote::new(&base, "token").session_command(Whose::Ours, &Command { queue_version: 0, op: crate::session::Op::Play, stamp: None }).await;
             let Err(err) = sent else { panic!("{answer} was taken") };
             assert_eq!(is_refused(&err), refused, "{answer}: {err:#}");
         }

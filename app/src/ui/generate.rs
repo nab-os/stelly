@@ -13,9 +13,9 @@ use crate::backend::backend;
 use super::place::Since;
 use super::player::{play_made, Player};
 pub use crate::api::Recipe;
-use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Step, TrackMeta};
+use crate::api::{GenerateRequest, Step, TrackMeta};
 use crate::catalogue::RemoteTrack;
-use crate::session::{GroupKind, MixSegment};
+use crate::session::GroupKind;
 use std::collections::HashMap;
 
 /// Minutes a set is planned for, per track asked for: a track in a mix is
@@ -180,62 +180,6 @@ impl Generator {
         play_made(self.player, tracks, GroupKind::Generated { recipe }, None);
     }
 
-    /// A DJ mix of `count` tracks from `seed`, sounding like `like` if that
-    /// says anything: planned by the server, which starts rendering it as one
-    /// stream at once, and played. See `GroupKind::Mix`.
-    pub fn mix_of(self, seed: i64, like: Option<String>, count: usize) {
-        let generator = self;
-        let like = like.map(|like| like.trim().to_string()).filter(|like| !like.is_empty());
-        let from = super::side::title_for(seed);
-        let what = match &like {
-            Some(like) => format!("Mix from {from}, sounding like “{like}”"),
-            None => format!("Mix from {from}"),
-        };
-        let pending = Pending { what, doing: "planning it…".into(), failed: false };
-        let failed = pending.clone();
-        self.land_mix(pending, None, make_mix(seed, like, count, generator), move |done| {
-            if let Err(message) = done {
-                let mut generator = generator;
-                generator.pending.set(Some(failed.failed_with(message)));
-            }
-        });
-    }
-
-    /// Play a saved mix again: its plan rendered, or its render found if the
-    /// server still has it, playing as a mix made now does. `then` hears how
-    /// it went: `None` once it plays, else why not, which `is_stale_plan`
-    /// tells apart when the tracks' analyses have moved on from the plan.
-    pub fn replay(self, name: String, plan: MixPlan, like: Option<String>, then: impl FnOnce(Option<anyhow::Error>) + 'static) {
-        let pending = Pending { what: name.clone(), doing: "starting the render…".into(), failed: false };
-        self.land_mix(pending, Some(name), render_mix(plan, like, self), move |done| then(done.err()));
-    }
-
-    /// Wait for a mix being made, said as `pending` meanwhile, and play it
-    /// when it comes, under `name` when it has one. `done` hears whether it was, or why not.
-    fn land_mix<E: 'static>(
-        self,
-        pending: Pending,
-        name: Option<String>,
-        made: impl std::future::Future<Output = Result<(Vec<RemoteTrack>, GroupKind), E>> + 'static,
-        done: impl FnOnce(Result<(), E>) + 'static,
-    ) {
-        let mut generator = self;
-        generator.busy.set(true);
-        generator.pending.set(Some(pending));
-        let since = Since::now(self.player);
-        spawn_forever(async move {
-            let made = made.await;
-            generator.busy.set(false);
-            generator.pending.set(None);
-            done(made.map(|(tracks, kind)| {
-                if since.holds(generator.player) {
-                    generator.route.set(tracks.iter().map(|track| track.id).collect());
-                    play_made(generator.player, tracks, kind, name);
-                }
-            }));
-        });
-    }
-
     /// Say what making a list is doing now.
     pub(super) fn doing(self, doing: &str) {
         let mut pending = self.pending;
@@ -256,47 +200,6 @@ pub(crate) fn failure(err: &anyhow::Error) -> String {
     } else {
         format!("{err:#}")
     }
-}
-
-/// Plan a mix, have it rendered, and make its rows and its segment, see
-/// `render_mix`.
-async fn make_mix(seed: i64, like: Option<String>, count: usize, generator: Generator) -> Result<(Vec<RemoteTrack>, GroupKind), String> {
-    let request = MixSetRequest::from(seed, like.clone(), count as f64 * MIX_MINUTES_PER_TRACK);
-    let plan = backend().mix_set(&request).await.map_err(|err| mix_failure(seed, &err))?.first(count);
-    if plan.tracks.len() < 2 {
-        return Err(format!("nothing mixes well enough from {}", super::side::title_for(seed)));
-    }
-    render_mix(plan, like, generator).await.map_err(|err| mix_failure(seed, &err))
-}
-
-/// Whether a planned mix was refused because the tracks' analyses have moved
-/// on from it: a track analysed again since names its phrases otherwise, or
-/// no longer has an analysis at all. The server says "plan the mix again".
-pub(crate) fn is_stale_plan(err: &anyhow::Error) -> bool {
-    let message = format!("{err:#}");
-    message.contains("plan the mix again") || message.contains("has no mix analysis")
-}
-
-/// Have a planned mix rendered, or its render found, and make its rows and
-/// its segment: the tracks from the space's rows, in plan order. One the
-/// space does not hold still gets a row, under the name it is known by, so
-/// the mix's rows stay in its order and its stream plays through.
-async fn render_mix(plan: MixPlan, like: Option<String>, generator: Generator) -> anyhow::Result<(Vec<RemoteTrack>, GroupKind)> {
-    generator.doing("starting the render…");
-    let render = backend().mix_render(&plan).await?;
-    generator.doing("fetching its tracks…");
-    let tracks = mix_rows(&plan.tracks, &[]).await;
-    let from = tracks.first().map(|track| track.title.clone()).unwrap_or_default();
-    let kind = GroupKind::Mix(MixSegment {
-        from,
-        like,
-        key: render.key,
-        stream: render.stream,
-        seconds: render.seconds,
-        cues: render.tracks,
-        ways: plan.ways,
-    });
-    Ok((tracks, kind))
 }
 
 /// A mix's tracks as rows of the queue, in its order: those of `known` as

@@ -24,7 +24,7 @@ pub mod layout;
 mod ready;
 pub mod steps;
 mod timeline;
-pub(crate) use timeline::{note_marks, NightStrip, Press, Timeline};
+pub(crate) use timeline::{note_marks, Press, Timeline};
 pub mod undo;
 
 use crate::ui::icons;
@@ -89,13 +89,12 @@ fn choose(to: i64) {
 }
 
 /// A transition to choose once a set is open, by the set and the track it
-/// goes into: Live's *Coming up* asks it of the set playing.
+/// goes into.
 static CHOOSE_ON_OPEN: GlobalSignal<Option<(i64, i64)>> = Signal::global(|| None);
 
 /// Opens set `set` in Check with the transition into `to` chosen on its
-/// night, as Live's *Coming up* does for the set playing.
+/// night.
 pub fn check_transition(set: i64, to: i64) {
-    *crate::ui::dj::TAB.write() = crate::ui::dj::Tab::Prep;
     *STEP.write() = Some(Step::Check);
     if *OPEN_SET.peek() == Some(set) {
         choose(to);
@@ -601,7 +600,7 @@ pub fn use_prepping() -> Prepping {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
         let mut prepping = prepping;
-        // Nothing chosen on a set just opened, but what Live asked for.
+        // Nothing chosen on a set just opened, but what was asked for from elsewhere.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
         // Read again, it keeps what is chosen on it.

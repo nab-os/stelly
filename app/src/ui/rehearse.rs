@@ -3,7 +3,7 @@
 //! is done with it while it plays. Two tracks going into each other, and a
 //! part of a track that would take a gone one's place, are heard the same way.
 
-use super::live::trouble_words;
+use super::night::trouble_words;
 use super::generate::{as_remote, failure, mix_rows};
 use super::place::{say, Since};
 use super::player::{hear_only, rehearse, rehearse_to, toggle, Player};

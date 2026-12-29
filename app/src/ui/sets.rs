@@ -282,22 +282,21 @@ pub fn now_unix() -> i64 {
 pub fn open_set(library: Library, id: i64) {
     *super::prep::OPEN_SET.write() = Some(id);
     *super::prep::STEP.write() = None;
-    *super::dj::TAB.write() = super::dj::Tab::Prep;
     library.go(View::Dj);
 }
 
-/// Start a set in Live: the set as saved now becomes the queue, one mix
+/// Start a set: the set as saved now becomes the queue, one mix
 /// segment for each of its pieces, back to back, see `sets::starting`,
 /// played from where the clock says inside its slot, its tracks not marked
-/// open locked; then Live is shown. `then` hears why not, when it can't.
-/// `player` and `library` are taken by the component that asks.
-pub fn start_set(player: Player, library: Library, id: i64, then: impl FnOnce(Option<String>) + 'static) {
+/// open locked; then its night is shown. `then` hears why not, when it can't.
+pub fn start_set(player: Player, id: i64, then: impl FnOnce(Option<String>) + 'static) {
     spawn_forever(async move {
         match loaded(id).await {
             Ok((playing, pieces, at, locked)) => {
                 super::player::start_set(player, playing, pieces, at, locked);
-                *super::dj::TAB.write() = super::dj::Tab::Live;
-                library.go(View::Dj);
+                let (mut full_open, mut queue_open) = (player.full_open, player.queue_open);
+                queue_open.set(false);
+                full_open.set(true);
                 then(None);
             }
             Err(err) => then(Some(failure(&err))),
@@ -484,9 +483,9 @@ pub fn asks_first(player: Player) -> bool {
 
 /// Starts set `id` as *Start set* does, see `start_set`, saying on `note`
 /// "starting…", then why not when it can't.
-pub fn start_noted(player: Player, library: Library, id: i64, mut note: Signal<Option<(i64, Note)>>) {
+pub fn start_noted(player: Player, id: i64, mut note: Signal<Option<(i64, Note)>>) {
     note.set(Some((id, ("starting…".into(), false))));
-    start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+    start_set(player, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
 }
 
 /// What *Start set* asks before it replaces the queue: replace and start,
@@ -497,25 +496,30 @@ pub fn ReplaceAsk(name: String, start: EventHandler<()>, cancel: EventHandler<()
     rsx! {
         div { class: "actions",
             span { class: "muted", "{words}" }
-            button { class: "chip", onclick: move |_| start.call(()), "replace and start" }
-            button { class: "chip", onclick: move |_| cancel.call(()), "never mind" }
+            button { class: "chip", onclick: move |_| start.call(()), "Start it" }
+            button { class: "chip", onclick: move |_| cancel.call(()), "Not yet" }
         }
     }
 }
 
-/// *Start this set*, for set `id` named `name`, as Live and Prep's Ready
-/// offer it, see `start_noted`: asking first when it would replace a queue,
+/// *Start this set*, for set `id` named `name`, as Ready offers it, see `start_noted`: asking first when it would replace a queue,
 /// then saying how starting went. Drawn as the one thing to do when
 /// `primary`.
 #[component]
 pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
     let player = use_context::<Player>();
-    let library = use_context::<Library>();
     let mut asking = use_signal(|| false);
     let note = use_signal(|| None::<(i64, Note)>);
     let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
     let starting = said.as_ref().is_some_and(|(_, failed)| !failed);
-    let start = move || start_noted(player, library, id, note);
+    let start = move || start_noted(player, id, note);
+    let mut full_open = player.full_open;
+    // It is on: there is nothing to start.
+    if player.set.read().as_ref().is_some_and(|set| set.id == id && !set.ended) {
+        return rsx! {
+            button { class: if primary { "live-btn primary" } else { "live-btn" }, onclick: move |_| full_open.set(true), "Open the night" }
+        };
+    }
     rsx! {
         button {
             class: if primary { "live-btn primary" } else { "live-btn" },

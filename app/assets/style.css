@@ -1232,7 +1232,9 @@ button.adding:disabled {
 /* The player open, it has what the bar has, but for the volume, the speaker
    and the queue, which stay where they are. */
 @media (min-width: 901px) {
-  .app:has(.playing-now) .player > :is(.seek-line, .now, .transport),
+  /* The night has no transport of its own there: the bar's stays. */
+  .app:has(.playing-now) .player > :is(.seek-line, .now),
+  .app:has(.playing-now):not(:has(.night)) .player > .transport,
   .playing-head .icon-btn[aria-label="Queue"], .playing-does .output-picker { visibility: hidden; }
 }
 @media (max-width: 900px) {
@@ -1315,10 +1317,6 @@ button.adding:disabled {
 .playing-does .output-btn { width: auto; max-width: 100%; height: 44px; padding: 0 14px; border-radius: 6px; background: var(--row); color: var(--text); }
 .playing-does .output-btn.active { color: var(--accent); }
 .playing-does .output-name { display: inline; font-size: 13px; font-weight: 600; }
-.playing-next { display: flex; align-items: center; gap: 12px; padding: 10px; border-radius: 10px; background: var(--row); }
-.playing-next .thumb { width: 52px; height: 52px; }
-.playing-next .title { font-weight: 600; font-size: 15px; }
-.playing-last { margin: 0; }
 .playing-trouble { margin: 0; color: var(--amber); }
 .playing-trouble.silent { color: var(--danger); font-weight: 600; }
 
@@ -1431,8 +1429,7 @@ button.adding:disabled {
 .queue-end { margin: 10px 6px; }
 .queue-text { display: flex; flex-direction: column; flex: 1; min-width: 0; }
 .queue-text .title, .queue-text .muted { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.queue-row .duration, .playing-next .duration { flex: none; font-variant-numeric: tabular-nums; }
-.queue-row.playing { background: var(--row); }
+.queue-row .duration, .queue-row.playing { background: var(--row); }
 .queue-row.past { opacity: 0.5; }
 .mark-asked { flex: none; color: var(--amber); font-size: 12px; }
 .mark-risky-word { flex: none; color: var(--danger); font-size: 12px; }
@@ -2091,7 +2088,7 @@ button.adding:disabled {
   .playing-body { grid-template-columns: minmax(0, 1fr); gap: 18px; margin: auto; padding: 8px 30px 24px; }
   .playing-now .playing-art { width: min(100%, 42dvh); justify-self: center; }
   /* With more under it, all of it still fits. */
-  .playing-body:has(.tuner, .playing-next) .playing-art { width: min(100%, 28dvh); }
+  .playing-body:has(.tuner, .night-over) .playing-art { width: min(100%, 28dvh); }
   .playing-body:has(.playing-dig) .playing-art { width: min(100%, 21dvh); }
   .playing-body:has(.playing-dig) { gap: 12px; margin-bottom: 0; padding-bottom: 12px; }
   .playing-body:has(.playing-dig) .playing-side { gap: 10px; }
@@ -2299,26 +2296,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .mix-wave-legend i.mix-out { height: 8px; background: color-mix(in srgb, var(--accent) 50%, transparent); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
-/* The Set screen's Live page: the track playing and what comes. */
-.dj-empty { margin: 12px 0; }
-
-.dj-now { display: flex; flex-direction: column; gap: 10px; padding: 12px; border-radius: 12px; background: var(--panel); }
-.dj-now-head { display: flex; align-items: center; gap: 12px; min-width: 0; }
-.dj-now-cover { flex: none; width: 64px; height: 64px; border-radius: 8px; }
-.dj-now-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; flex: 1; }
-.dj-now-text .title { font-size: 16px; font-weight: 600; }
-.dj-now-note { margin: 0; }
-.dj-now .mix-wave { height: 120px; }
-.dj-now .mix-wave.mix-wave-in { height: 56px; margin-top: -4px; }
-.dj-countdown { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; max-width: 40%; text-align: right; }
-.dj-countdown-time { font-size: 18px; color: var(--accent); font-variant-numeric: tabular-nums; }
-.dj-mix-now { flex: none; }
-
-@media (max-width: 900px) {
-  .dj-countdown-time { font-size: 15px; }
-}
-
-/* The Set screen: the steps of a set and Live over the page. */
+/* A set's page: its steps over it. */
 .set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .set-tabs { display: flex; gap: 4px; }
 .set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
@@ -2326,72 +2304,23 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    otherwise grey it, the pointer still over it from the click. */
 .set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
 .set-tab .step-name { margin-left: 6px; }
-/* No room lost to the side: the bar fits a 360 px phone, Live in it. */
+/* No room lost to the side: the bar fits a 360 px phone. */
 .set-tabs { min-width: 0; }
 .set-tab { min-width: 0; white-space: nowrap; }
 .set-tab .step-done { margin-left: 4px; }
-.set-tabs-gap { width: 1px; background: var(--row-hover); margin: 4px 6px; }
 
-/* Live: the two decks side by side, what comes up, and big controls. */
-.live { display: flex; flex-direction: column; gap: 14px; padding: 4px 0 28px; min-width: 0; }
-.live-decks { display: grid; grid-template-columns: 3fr 2fr; gap: 12px; align-items: start; min-width: 0; }
-.live-next .dj-now-head { align-items: flex-start; }
-.live-state { flex: none; font-size: 15px; font-weight: 600; }
-.live-state.ready { color: var(--path-a); }
-.live-state.rendering, .live-state.mixed { color: var(--accent); }
-.live-state.cuts { color: var(--danger); max-width: 45%; text-align: right; }
-.live-coming { display: flex; flex-direction: column; gap: 6px; padding: 12px; border-radius: 12px; background: var(--panel); }
-/* A card label is narrow beside a track; here it heads the list on its own. */
-.live-coming > .card-label { width: auto; white-space: nowrap; }
-.live-coming ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px; }
-.live-coming-line {
-  display: flex; align-items: center; gap: 10px; width: 100%; min-height: 40px; padding: 6px 8px;
-  border: none; border-radius: 8px; background: transparent; color: var(--text); font: inherit; font-size: 14px; text-align: left; cursor: pointer;
-}
-.live-coming-line:hover { background: var(--row-hover); }
-.live-coming-line > .ellipsis { flex: 1; min-width: 0; }
-.live-at { flex: none; font-variant-numeric: tabular-nums; }
-.live-level { flex: none; font-weight: 600; }
-.live-level.smooth { color: var(--path-a); }
-.live-level.ok { color: var(--amber); }
-.live-level.risky { color: var(--danger); }
-.live-controls { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* An action, or a choice among actions. */
 .live-btn {
-  min-height: 40px; padding: 8px 16px; border: none; border-radius: 20px;
+  min-height: 40px; padding: 8px 16px; border: none; border-radius: 8px;
   background: var(--row); color: var(--text); font: inherit; font-size: 14px; white-space: nowrap; cursor: pointer;
 }
 .live-btn:hover:not(:disabled) { background: var(--row-hover); }
-.live-btn.on, .live-btn.primary { background: var(--accent); color: var(--on-accent); font-weight: 600; }
-.live-btn.on:hover:not(:disabled), .live-btn.primary:hover:not(:disabled) { background: var(--accent-lit); }
+.live-btn.primary { padding: 10px 18px; background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.live-btn.primary:hover:not(:disabled) { background: var(--accent-lit); }
 .live-btn:disabled { opacity: 0.5; cursor: default; }
-.live-undo-label { color: var(--muted); font-size: 12px; }
-.live-mix-now { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.live-why { max-width: 260px; }
 .live-said { margin: 0; }
-.live-set { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.live-set .live-said { flex-basis: 100%; }
-.live-start { display: flex; flex-direction: column; gap: 8px; }
-.live-start p { margin: 0; }
-.live-start-row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
-.live-start-row > .card-label { width: auto; }
-.live-start-row > .actions, .live-start-row > .live-said { flex-basis: 100%; }
-.live-start.idle { padding: 16px; border-radius: 12px; background: var(--panel); }
-.live-start.idle .live-start-row .title { font-size: 17px; }
-.live-unmixed { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
-.live-request { padding: 10px; border-radius: 12px; background: var(--panel); }
-.live-request .mix-pick-search input { font-size: 14px; padding: 6px 10px; }
-
-/* On a phone: the decks stacked, Coming up under them, and the controls a
-   grid of large targets at the bottom, after them rather than held over
-   them, so that nothing is covered; the screen's own bottom padding lets
-   the last row scroll clear of the map button. */
 @media (max-width: 900px) {
-  .live-decks { grid-template-columns: 1fr; }
-  .live-controls { display: grid; grid-template-columns: repeat(2, 1fr); padding: 8px 0; }
   .live-btn { min-height: 48px; width: 100%; border-radius: 12px; }
-  .live-mix-now { grid-column: 1 / -1; flex-direction: column; align-items: stretch; }
-  .live-why { max-width: none; text-align: center; }
-  .live-coming-line { min-height: 48px; }
   .set-tab { min-height: 44px; flex: 1; }
 }
 
@@ -2777,98 +2706,202 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .set-tab .step-done { margin-right: 2px; }
 }
 
-/* ------------------------------------------------------------------ live
-   The Focus card: the night as a strip on top, what plays now at stage
-   size with its countdown in amber, the next track in a tray under it with
-   the marks of its way in and out, the request the one filled action. */
-.night-strip { display: block; }
-.night-strip .prep-star.played, .night-strip .prep-star.played + * { opacity: .35; }
-.night-strip-now { stroke: var(--text); stroke-width: 2; }
-.live .prep-scroll { min-height: 64px; }
-.live-focus { grid-template-columns: minmax(0, 1fr); gap: 10px; }
-.live .live-focus > .dj-now:first-child { padding: 28px; border: 1px solid var(--neatline); border-radius: 14px; gap: 18px; }
-.live .live-focus > .dj-now:first-child .dj-now-head { align-items: center; gap: 28px; }
-.live .live-focus > .dj-now:first-child .dj-now-cover { width: 168px; height: 168px; border-radius: 10px; }
-.live .live-focus > .dj-now:first-child .dj-now-text { gap: 6px; }
-.live .live-focus > .dj-now:first-child .dj-now-text .title { font-size: 44px; font-weight: 700; line-height: 1.05; white-space: normal; }
-.live .live-focus > .dj-now:first-child .dj-now-text .muted { font-size: 16px; }
-.live .live-focus > .dj-now:first-child .dj-countdown { max-width: none; gap: 6px; }
-.live .live-focus > .dj-now:first-child .dj-countdown-time { font-size: 88px; font-weight: 700; line-height: 1; color: var(--amber); }
-.live .live-focus > .dj-now:first-child .dj-countdown .muted { font-size: 15px; }
-.live .live-next { background: var(--tray); border: 1px solid var(--tray-edge); padding: 16px 22px; }
-.live .live-next .dj-now-cover { width: 48px; height: 48px; }
-.live .live-next .dj-now-text .title { font-size: 22px; font-weight: 700; }
-.live-ways { display: flex; flex-wrap: wrap; gap: 18px; font-size: 15px; }
-.live-way { display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
-.live-way-mark { width: 14px; height: 14px; flex: none; }
-.live-way.smooth .live-way-mark { height: 2px; background: var(--star); }
+/* --------------------------------------------------------------- the night
+   The player while a set is live, read at two metres in the dark: what plays,
+   how long is left of it and what comes in next are the largest things in the
+   app. All of it fits the screen, whatever its height, and nothing scrolls. */
+.night-head { padding-bottom: 6px; }
+.night-head .playing-from { flex-direction: row; align-items: baseline; gap: 12px; text-align: left; }
+.night-head .playing-from b { font-size: 17px; }
+.night-head .playing-from span { flex: none; font-size: 15px; }
+@media (min-width: 901px) { .night-head .icon-btn[aria-label="Queue"] { display: none; } }
+.night-head .icon-btn { font-size: 24px; color: var(--text); }
+.night-clock { font-size: 28px; font-weight: 700; color: var(--amber); font-variant-numeric: tabular-nums; }
+.night {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: clamp(8px, 1.8vh, 18px);
+  padding: 0 24px clamp(10px, 2vh, 20px);
+}
+.night > * { flex: none; }
+.night-now { display: flex; align-items: center; gap: clamp(14px, 2vw, 28px); min-width: 0; }
+.night-cover { flex: none; width: clamp(72px, 21vh, 212px); height: clamp(72px, 21vh, 212px); border-radius: 10px; }
+.night-names { flex: 1; min-width: 0; }
+.night-title, .night-next-title {
+  margin: 0;
+  color: var(--text);
+  font-weight: 700;
+  line-height: 1.08;
+  letter-spacing: 0;
+  text-transform: none;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+}
+.night-title { font-size: clamp(28px, 6.4vh, 64px); }
+.night-artist { margin: 8px 0 0; font-size: clamp(16px, 2.8vh, 28px); color: var(--muted); }
+.night-countdown { flex: none; display: flex; flex-direction: column; align-items: flex-end; min-width: 4.2ch; font-variant-numeric: tabular-nums; }
+.night-countdown-words { font-size: clamp(14px, 2.4vh, 24px); color: var(--muted); }
+.night-countdown-time { font-size: clamp(60px, 13.5vh, 136px); font-weight: 700; line-height: 1; color: var(--amber); }
+.night-wave .mix-wave { height: clamp(40px, 7vh, 64px); }
+.night-wave .mix-wave.mix-wave-in, .night-wave .mix-wave-legend { display: none; }
+.night-wave p { margin: 0; }
+.night-next {
+  flex: 1;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  align-items: center;
+  gap: 12px 32px;
+  padding: clamp(10px, 2vh, 24px);
+  border: 1px solid var(--tray-edge);
+  border-radius: 12px;
+  background: var(--tray);
+  overflow: hidden;
+}
+.night-next-one { display: flex; align-items: center; gap: clamp(12px, 1.6vw, 24px); min-width: 0; }
+.night-next-cover { flex: none; width: clamp(64px, 14vh, 144px); height: clamp(64px, 14vh, 144px); border-radius: 10px; }
+.night-next-one .muted { font-size: clamp(14px, 2vh, 20px); }
+.night-next-title { font-size: clamp(24px, 5vh, 50px); }
+.night-next-artist { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 18px; margin: 6px 0 0; font-size: clamp(16px, 2.6vh, 26px); color: var(--muted); }
+.night-coming { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: clamp(4px, 1.4vh, 16px); font-size: clamp(16px, 2.4vh, 24px); }
+.night-coming li { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.night-at { flex: none; color: var(--amber); font-variant-numeric: tabular-nums; }
+.night-coming-title { flex: 1; min-width: 0; }
+.night-asked { flex: none; font-size: 0.8em; color: var(--amber); }
+/* Its mark says it is smooth, which most are. */
+.night-coming .live-way.smooth { font-size: 0; gap: 0; }
+.night-last { margin: 0; font-size: clamp(18px, 3vh, 28px); font-weight: 600; }
+.night-closing { display: flex; flex-wrap: wrap; justify-content: space-between; }
+.live-way { flex: none; display: inline-flex; align-items: center; gap: 8px; color: var(--text); }
+.live-way-mark { width: 0.8em; height: 0.8em; min-width: 14px; flex: none; }
+.live-way.smooth .live-way-mark { height: 3px; border-radius: 2px; background: var(--star); font-size: 24px; }
 .live-way.ok { color: var(--amber); }
-.live-way.ok .live-way-mark { height: 0; border-top: 2px dashed var(--amber); }
+.live-way.ok .live-way-mark { height: 0; border-top: 3px dashed var(--amber); }
 .live-way.risky { color: var(--danger); }
-.live-way.risky .live-way-mark { border: 1.6px solid var(--danger); border-radius: 50%; box-sizing: border-box; }
+.live-way.risky .live-way-mark { border: 2px solid var(--danger); border-radius: 50%; box-sizing: border-box; }
 .live-way.unknown { color: var(--muted); }
 .live-way.unknown .live-way-mark { border: 1px dashed var(--muted); border-radius: 50%; box-sizing: border-box; }
-.live-btn.primary { padding: 10px 18px; font-size: 14px; }
-.live-btn.danger.armed { background: var(--danger); color: var(--on-accent); font-weight: 600; }
-@media (max-width: 900px) {
-  .live .live-focus > .dj-now:first-child { padding: 18px; }
-  .live .live-focus > .dj-now:first-child .dj-now-head { flex-wrap: wrap; gap: 14px; }
-  .live .live-focus > .dj-now:first-child .dj-now-cover { width: 72px; height: 72px; }
-  .live .live-focus > .dj-now:first-child .dj-now-text .title { font-size: 28px; }
-  .live .live-focus > .dj-now:first-child .dj-countdown { flex-basis: 100%; align-items: flex-start; text-align: left; }
-  .live .live-focus > .dj-now:first-child .dj-countdown-time { font-size: 64px; }
-}
-/* Live's focus card: the countdown's words small over the time; one slim
-   waveform with its mix point, the incoming one left to the DJ view. */
-.dj-countdown-words { font-size: inherit; }
-.live .live-focus > .dj-now:first-child .dj-countdown-time { display: flex; flex-direction: column; align-items: flex-end; }
-.live .live-focus > .dj-now:first-child .dj-countdown-words { font-size: 16px; font-weight: 400; color: var(--muted); }
-.live .live-focus > .dj-now:first-child .mix-wave { height: 84px; }
-.live .live-focus > .dj-now:first-child .mix-wave.mix-wave-in { display: none; }
-@media (max-width: 900px) {
-  .live .live-focus > .dj-now:first-child .dj-countdown-time { align-items: flex-start; }
-}
-/* Live's buttons are actions and choices among actions: rectangles. */
-.live-btn { border-radius: 8px; }
-@media (max-width: 900px) {
-  .live-set .live-btn { width: auto; flex: none; }
-  .live .live-focus > .dj-now:first-child .mix-wave-legend { display: none; }
-  .live .live-focus > .dj-now:first-child .mix-wave { height: 64px; }
-}
-
-/* Live after review: no labels over the titles, the wave quiet, the
-   request in the tray, the clock along the strip, room for the map button. */
-.live .live-focus .dj-now .card-label { display: none; }
-.live .live-focus > .dj-now:first-child .mix-wave-legend { display: none; }
-.live .live-focus > .dj-now:first-child .mix-wave text { display: none; }
-.live .live-focus .dj-countdown .live-way { display: inline-flex; align-items: center; gap: 8px; justify-content: flex-end; }
-.live .live-next { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px 18px; }
-.live .live-next .dj-now-head { grid-column: 1 / -1; }
-.live .live-next .live-ways { grid-column: 1; }
-.live .live-request { grid-column: 2; justify-self: end; }
-.live-state { display: inline-flex; align-items: center; gap: 6px; }
-.live-state .icon { width: 16px; height: 16px; }
+.night-strip { min-width: 0; overflow: hidden; border-radius: 10px; background: radial-gradient(ellipse 70% 90% at 50% 35%, var(--glow) 0%, var(--panel) 75%); }
+.night-strip svg { display: block; }
+.night-strip .prep-star.played { opacity: .35; }
+.night-strip-now { stroke: var(--text); stroke-width: 2; }
 .night-strip-tick { stroke: var(--amber); opacity: .6; }
-.night-strip-clock { fill: var(--amber); font-size: 10px; }
-@media (max-width: 900px) {
-  .live { padding-bottom: 96px; }
-  .live .live-focus .dj-countdown .live-way { justify-content: flex-start; }
-  .live .live-next { grid-template-columns: minmax(0, 1fr); }
-  .live .live-request { grid-column: 1; justify-self: stretch; }
+.night-strip-clock { fill: var(--amber); font-size: 12px; }
+.night-controls { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; }
+.night-steer { display: flex; border-radius: 10px; background: var(--row); overflow: hidden; }
+.night-steer button { flex: 1; min-height: 64px; padding: 0 8px; border-radius: 0; background: transparent; font-size: 17px; }
+.night-steer button:hover:not(:disabled) { background: var(--row-hover); }
+.night-steer button.on, .night-steer button.on:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); font-weight: 600; }
+.night-acts { display: flex; gap: 12px; min-width: 0; }
+.night-btn {
+  flex: 1;
+  min-width: 0;
+  min-height: 64px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  padding: 0 18px;
+  border-radius: 10px;
+  background: var(--row);
+  color: var(--text);
+  font-size: 17px;
+  font-weight: 600;
 }
-.live .live-focus > .dj-now:first-child .mix-wave-tag.came, .live .live-focus > .dj-now:first-child .mix-wave-tag.swap { display: none; }
-.live .live-state { flex-direction: row; white-space: nowrap; }
-.night-strip-at { fill: var(--text); font-size: 10px; font-weight: 600; }
-@media (max-width: 900px) {
-  /* On a phone the countdown says when; the wave goes, so the next track
-     and the request reach the first screen, clear of the map button. */
-  .live .live-focus > .dj-now:first-child .mix-wave { display: none; }
-  .live .live-focus > .dj-now:first-child .dj-countdown .live-way { padding-right: 8px; }
-  .live .live-next { padding-right: 76px; }
-  .live .live-next .dj-now-head { grid-row: 1; }
-  .live .live-request { grid-row: 2; }
-  .live .live-next .live-ways { grid-row: 3; }
+.night-btn.primary { background: var(--accent); color: var(--on-accent); }
+.night-btn.primary:hover:not(:disabled) { background: var(--accent-lit); }
+.night-btn.danger { color: var(--danger); }
+.night-btn.quiet { background: transparent; color: var(--muted); }
+.night-mix { flex-direction: column; gap: 2px; }
+.night-mix:disabled { opacity: 1; }
+.night-mix:disabled > span:first-child { opacity: .5; }
+.night-why { max-width: 100%; font-size: 12px; font-weight: 400; color: var(--muted); }
+.night-closing .night-btn { flex: none; min-height: 52px; }
+.live-trouble { padding: 10px 16px; border-radius: 10px; background: var(--row); color: var(--amber); }
+.live-trouble.silent { background: var(--danger-ground); color: var(--danger-soft); }
+.live-trouble p { margin: 0; }
+.live-trouble-words { font-size: clamp(18px, 3vh, 26px); font-weight: 700; }
+.night-over { display: flex; flex-direction: column; gap: 10px; padding: 14px 16px; border-radius: 10px; background: var(--row); }
+.night-over p { margin: 0; }
+.night-over .playing-does > button { background: var(--row-hover); }
+@media (min-width: 901px) {
+  /* The night under what comes, over what steers it. */
+  .night > .night-strip { order: 1; }
+  .night > .night-controls { order: 2; }
 }
+@media (max-width: 900px) {
+  .night-head { gap: 2px; padding: 6px 10px 2px; }
+  .night-head .playing-from { flex-direction: column; gap: 0; }
+  .night-head .playing-from b { font-size: 16px; }
+  .night-head .playing-from span { font-size: 13px; }
+  .night-clock { display: none; }
+  .night { gap: clamp(6px, 1.2vh, 12px); padding: 0 16px 14px; }
+  .night-now { flex-wrap: wrap; gap: 2px 14px; }
+  .night-cover { width: 68px; height: 68px; }
+  .night-title { font-size: clamp(22px, 3.4vh, 29px); }
+  .night-artist { margin-top: 4px; font-size: 16px; }
+  .night-countdown { flex: 1 0 100%; flex-direction: row-reverse; justify-content: flex-end; align-items: baseline; gap: 14px; }
+  .night-countdown-time { font-size: clamp(52px, 8.6vh, 76px); }
+  .night-countdown-words { font-size: 17px; }
+  .night-next { grid-template-columns: minmax(0, 1fr); align-content: space-evenly; padding: 10px 14px; }
+  .night-next-cover { width: 64px; height: 64px; }
+  .night-next-title { font-size: clamp(20px, 3.1vh, 26px); }
+  .night-next-artist { font-size: 16px; margin-top: 2px; }
+  .night-coming { gap: 8px; font-size: 16px; }
+  .night-coming li { gap: 10px; }
+  /* Clear of the two edges, which are Android's Back. */
+  .night-controls { grid-template-columns: minmax(0, 1fr); gap: 10px; padding: 0 16px; }
+  .night-steer button, .night-btn { min-height: 54px; font-size: 16px; }
+  .night-steer button { padding: 0 4px; }
+  .night-acts { gap: 10px; }
+  .night-btn { padding: 0 10px; }
+  .night-pause { flex: 0 0 56px; padding: 0; }
+  .night-pause .icon { width: 24px; height: 24px; }
+  .night-mix { flex: 1 1 0; }
+  .night-acts .primary { flex: 1 0 auto; }
+}
+/* A short screen, a phone with its keyboard up or lying down: what matters
+   least goes first. */
+@media (max-height: 700px) { .night-coming li:nth-child(3) { display: none; } }
+@media (max-height: 600px) { .night-strip { display: none; } }
+
+/* A sheet over the player: from the bottom on a phone, in the middle on a
+   computer. The page under it does not move. */
+.sheet-over { position: fixed; inset: 0; z-index: 35; display: grid; place-items: center; background: rgba(4, 7, 18, .62); }
+.sheet { display: flex; flex-direction: column; gap: 12px; width: min(620px, calc(100vw - 32px)); max-height: min(720px, calc(100vh - 80px)); box-sizing: border-box; padding: 16px 20px 20px; border-radius: 14px; background: var(--panel); border: 1px solid var(--tray-edge); }
+.sheet p { margin: 0; }
+.sheet-head { display: flex; align-items: center; gap: 8px; }
+.sheet-head h2 { flex: 1; min-width: 0; margin: 0; font-size: 20px; font-weight: 700; color: var(--text); letter-spacing: 0; text-transform: none; }
+.sheet-head .icon-btn { width: 44px; height: 44px; flex: none; }
+.sheet-search { position: relative; flex: none; }
+.sheet-search .icon { position: absolute; left: 14px; top: 50%; width: 20px; height: 20px; transform: translateY(-50%); color: var(--muted); }
+.sheet-search input { width: 100%; box-sizing: border-box; min-height: 52px; padding: 0 14px 0 46px; font-size: 17px; }
+.sheet-list { flex: 1; min-height: 0; overflow-y: auto; }
+.sheet-list h3 { margin: 0 0 6px; }
+.sheet-list ul { list-style: none; margin: 0; padding: 0; }
+.night-request { height: min(720px, calc(100vh - 80px)); }
+.asked { display: flex; align-items: center; gap: 12px; padding: 8px 0; }
+.asked .thumb { flex: none; width: 52px; height: 52px; }
+.asked-text { flex: 1; min-width: 0; display: flex; flex-direction: column; font-size: 14px; }
+.asked-text .title { font-size: 16px; font-weight: 600; }
+.asked-where.warns { color: var(--danger); }
+.asked .night-btn { flex: none; min-height: 48px; padding: 0 16px; font-size: 15px; }
+.night-more > button { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 14px; border-radius: 10px; background: var(--row); font-size: 16px; text-align: left; }
+.night-more > button > .ellipsis { flex: 1; min-width: 0; }
+.night-more > button.danger { color: var(--danger); }
+.night-more .chip.more { visibility: visible; opacity: 1; color: var(--text); width: 44px; height: 44px; font-size: 18px; }
+.night-end .night-btn { flex: none; }
+@media (max-width: 900px) {
+  .sheet-over { place-items: end stretch; padding-bottom: var(--keyboard, 0px); }
+  .sheet { width: 100%; max-height: 88dvh; padding: 12px 24px max(20px, env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; border-width: 1px 0 0; }
+  .night-request { height: 88dvh; }
+}
+.app:has(.sheet-over) .added-line { z-index: 45; }
 
 /* ---------------------------------------------------------- library polish
    The kinds one segmented choice, the actions rectangles, a play button on
@@ -3279,7 +3312,6 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .side-link.on { background: var(--row); color: var(--text); font-weight: 600; box-shadow: inset 3px 0 0 var(--accent); }
 .side-link.minor { font-size: 13px; color: var(--muted); padding: 7px 12px; }
 .side-link.minor.on { color: var(--text); }
-.side-live { margin-left: auto; font-size: 11px; color: var(--path-a); }
 .side-nav .working-card { margin: 10px 4px 0; }
 .side-nav .spacer { flex: 1; min-height: 12px; }
 
@@ -3423,13 +3455,15 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .place-ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .room-line { flex: none; padding: 7px 16px; text-align: center; font-size: 13px; background: var(--row); color: var(--text); }
 .room-line.here { display: none; }
+.room-line.alone { display: flex; justify-content: center; align-items: center; gap: 6px 16px; flex-wrap: wrap; color: var(--accent); font-weight: 600; }
+.room-line.alone .link { min-height: 36px; font-size: 13px; }
 @media (max-width: 900px) {
   .room-line.here { display: block; padding: 4px 16px; font-size: 12px; font-weight: 600; color: var(--accent); }
 }
 .output-menu .menu-item { justify-content: flex-start; }
 .queue-who { font-size: 12px; }
 /* A guest of someone else's set: what is not theirs to press is not there. */
-.app:has(.room-line.guest) :is(.transport > .icon-btn, .volume, .queue-remove, .live-controls, .live-set .live-btn, .live-mix-now, .live-unmixed .live-btn) { display: none; }
+.app:has(.room-line.guest) :is(.transport > .icon-btn, .volume, .queue-remove) { display: none; }
 .app:has(.room-line.guest) :is(.seek-line, .seek-wide) { pointer-events: none; }
 .rooms .room-card { display: flex; flex-direction: column; gap: 14px; padding: 12px 14px; margin-bottom: 10px; border-radius: 10px; background: var(--row); }
 .room-head { display: flex; align-items: center; gap: 10px; }
@@ -3441,8 +3475,6 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .room-home { display: flex; align-items: center; gap: 8px; }
 .room-hint { margin: 0; font-size: 12px; }
 .room-line .link { margin-left: 10px; font-weight: 700; color: var(--accent); }
-.live-asked-line { display: flex; align-items: center; gap: 10px; min-height: 48px; }
-.live-asked-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* Centred by its left edge, it had only half the screen to be wide in. */
 .added-line { width: max-content; }
 
