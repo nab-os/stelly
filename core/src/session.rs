@@ -421,6 +421,10 @@ pub struct Playing {
     /// are absent from servers older than them.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub closing: Option<i64>,
+    /// How long a track of it is heard, on average, as it was prepared: what
+    /// one not mixed again yet counts for once it is steered.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub part: Option<f64>,
     /// What played of it, kept as a set by the server once it ended.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kept: Option<KeptAs>,
@@ -2441,6 +2445,7 @@ impl Session {
         self.what = None;
         self.queue_pieces(pieces);
         playing.last = self.queue.last().map(|track| track.id);
+        playing.part = self.mean_laid();
         playing.played.clear();
         playing.asked.clear();
         playing.ended = false;
@@ -2808,16 +2813,21 @@ impl Session {
         !self.mixed && self.mixed(row).is_some()
     }
 
-    /// `row_starts` as far as a night can be told ahead: in a mixed queue, a
-    /// row no stream has yet counts for as long as those that have one are
-    /// heard, on average, being cut into the next as they are. And whether any
-    /// was so counted.
-    pub fn night_starts(&self, position: f64) -> (Vec<f64>, bool) {
+    /// How long the rows that have a stream are heard, on average.
+    fn mean_laid(&self) -> Option<f64> {
         let laid: Vec<f64> = (0..self.queue.len()).filter_map(|row| Some(self.streamed(row)?.length())).collect();
-        if !self.mixed || laid.is_empty() {
+        (!laid.is_empty()).then(|| laid.iter().sum::<f64>() / laid.len() as f64)
+    }
+
+    /// `row_starts` as far as a night can be told ahead: in a mixed queue, a
+    /// row no stream has yet counts for as long as the set's were prepared to
+    /// be heard, or those that have one are, on average, being cut into the
+    /// next as they are. And whether any was so counted.
+    pub fn night_starts(&self, position: f64) -> (Vec<f64>, bool) {
+        let prepared = self.set.as_ref().and_then(|set| set.part);
+        let Some(mean) = prepared.or_else(|| self.mean_laid()).filter(|_| self.mixed) else {
             return (self.row_starts(position), false);
-        }
-        let mean = laid.iter().sum::<f64>() / laid.len() as f64;
+        };
         let mut guessed = false;
         let mut start = -position;
         let mut starts = vec![start];
@@ -6995,6 +7005,26 @@ mod tests {
         let (starts, guessed) = session.night_starts(0.0);
         assert!(guessed);
         assert_eq!(starts, vec![0.0, laid[0], laid[0] + laid[1], laid[0] + laid[1] + 240.0, laid[0] + laid[1] + 240.0 + mean, laid[0] + laid[1] + 240.0 + 2.0 * mean]);
+    }
+
+    #[test]
+    fn a_set_steered_is_still_counted_as_it_was_prepared() {
+        let doc = set_doc(&[1, 2, 3, 4, 5], &[]);
+        let mut session = Session::default();
+        start(&mut session, &doc, clock(20, 0));
+        let prepared = session.row_starts(0.0);
+        let part = session.set.as_ref().unwrap().part.unwrap();
+        assert!((part * 5.0 - prepared[5]).abs() < 1.0);
+        // Its stream broken, and one short row laid again: the others are not
+        // as short for that.
+        session.groups.clear();
+        session.mixed = true;
+        let cue = |track_id: i64, enters: f64| MixCue { track_id, enters, leaves: enters + 110.0, transition: None, swap: None, own: None };
+        session.mixing = vec![MixSegment { key: "run".into(), seconds: 200.0, cues: vec![cue(1, 0.0), cue(2, 100.0)], ways: vec![into(2, 90.0)], ..MixSegment::default() }];
+        let (starts, guessed) = session.night_starts(0.0);
+        assert!(guessed);
+        let each = part.min(crate::mixing::UNKNOWN_LENGTH);
+        assert!(starts[5] - starts[2] >= 3.0 * each - 1.0, "{starts:?} {part}");
     }
 
     #[test]
