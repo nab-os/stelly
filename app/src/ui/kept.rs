@@ -23,6 +23,11 @@ use stelly_core::sets::SetEdit;
 /// against one older than Kept.
 static KEPT: GlobalSignal<Option<Vec<Kept>>> = Signal::global(|| None);
 
+/// Whether the server knows Kept.
+pub fn offered() -> bool {
+    KEPT.read().is_some()
+}
+
 /// How many show before all are asked for.
 const SHOWN: usize = 6;
 

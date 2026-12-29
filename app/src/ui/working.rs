@@ -279,7 +279,9 @@ pub fn WorkingCard() -> Element {
         return rsx! {
             section { class: "working-card empty", "aria-label": "The set you are working on",
                 span { class: "working-label", "Working on" }
-                p { class: "muted", "No set picked: Keep puts a track in Kept, over your sets. Pick one, and it goes there." }
+                p { class: "muted",
+                    if super::kept::offered() { "No set picked: Keep puts a track in Kept, over your sets. Pick one, and it goes there." } else { "No set picked. Pick one, and each track gets a + that puts it there." }
+                }
                 button { onclick: move |_| library.go(View::Sets), "Pick a set" }
             }
         };
