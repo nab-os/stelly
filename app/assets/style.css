@@ -2494,7 +2494,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .prep-card-cover { flex: none; width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
 .prep-card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; }
-.prep-card-actions { display: flex; gap: 6px; flex: none; }
+.prep-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .prep-energy { display: inline-flex; align-items: center; gap: 6px; }
 .prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
 .prep-energy-bar span { display: block; height: 100%; background: var(--amber); }
