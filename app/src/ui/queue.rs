@@ -444,4 +444,32 @@ mod tests {
         let slide = format!("transform {}ms", SLIDE.as_millis());
         assert!(rule.contains(&slide), "{rule}");
     }
+
+    /// A block left open swallows every rule after it: a computer then loses
+    /// them all. What is in a block is indented, so none starts a line there.
+    #[test]
+    fn every_block_of_the_stylesheet_is_closed() {
+        let mut css = include_str!("../../assets/style.css").to_string();
+        while let Some(at) = css.find("/*") {
+            let end = at + css[at..].find("*/").expect("a comment closed") + 2;
+            // Its lines stay counted.
+            let lines = "\n".repeat(css[at..end].matches('\n').count());
+            css.replace_range(at..end, &lines);
+        }
+        let mut open: Vec<usize> = Vec::new();
+        for (at, line) in css.lines().enumerate() {
+            let starts = line.starts_with(|c: char| !c.is_whitespace() && c != '}');
+            if let (true, Some(from)) = (starts && line.contains('{'), open.last()) {
+                panic!("line {}, \"{line}\", is in the block of line {from}", at + 1);
+            }
+            for c in line.chars() {
+                match c {
+                    '{' => open.push(at + 1),
+                    '}' => _ = open.pop().unwrap_or_else(|| panic!("line {} closes nothing", at + 1)),
+                    _ => {}
+                }
+            }
+        }
+        assert!(open.is_empty(), "never closed: {open:?}");
+    }
 }

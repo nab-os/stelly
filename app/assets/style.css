@@ -2518,7 +2518,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 
 @media (max-width: 900px) {
-        .prep-zoom { margin-left: 0; }
+  .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
   .prep-card { flex-wrap: wrap; }
 }
@@ -2555,7 +2555,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 .prep-note.open { fill: var(--accent); }
 .prep-note.done { fill: var(--muted); opacity: .45; }
-@media (max-width: 900px) {
 /* Rehearsing the set, over its steps and in the player: what is done with it,
    the playhead on the night, and where the night is pressed, which on a step
    leaves the transitions' own hit areas to them. */
