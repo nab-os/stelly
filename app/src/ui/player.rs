@@ -1159,6 +1159,9 @@ fn receive(player: Player, update: Update) {
         // this device did with the connection gone.
         let behind = match session.reached_by(mirror.me, *RUN) {
             Some(number) => number < mirror.said,
+            // This device's alone, left from another time: nobody else is to
+            // have changed it since.
+            None if mirror.whose == Whose::Alone => true,
             None => session.version < mirror.session().version,
         };
         if mirror.pending > 0 && behind {

@@ -1833,3 +1833,33 @@ fn what_is_put_on_after_a_mixed_queue_plays_as_it_is() {
         *OUTBOX.lock().unwrap() = None;
     }
 }
+
+/// Gone alone, what is put on there is on its way when the session is first
+/// heard of: as it was left the last time, which is not what plays.
+#[test]
+fn what_was_left_alone_last_time_does_not_come_over_what_is_put_on() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    mirror().shared = true;
+    let load = Op::Load { tracks: vec![track(5)], index: 0, group: None, what: None, on: false };
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    scene.with(|player| go_alone(player, vec![load]));
+    let left = Session { queue: vec![track(1), track(2)], version: 9, queue_version: 3, ..Session::default() };
+    let word = |session: Session| Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session };
+    scene.with(|player| receive(player, word(left.clone())));
+    let queue = || mirror().session().queue.iter().map(|track| track.id).collect::<Vec<_>>();
+    assert_eq!(queue(), vec![5]);
+    // The server's word once it has it.
+    let sending = sent.try_recv().unwrap();
+    let mut done = Clocked::new(left);
+    let stamp = sending.command.stamp.expect("numbered");
+    assert!(done.session.reaches(ME, &stamp));
+    done.apply(sending.command.op, 3, ME).unwrap();
+    mirror().pending = 0;
+    let after = done.snapshot();
+    assert_eq!(after.queue.len(), 1);
+    scene.with(|player| receive(player, word(after)));
+    assert_eq!(queue(), vec![5]);
+    *OUTBOX.lock().unwrap() = None;
+}
