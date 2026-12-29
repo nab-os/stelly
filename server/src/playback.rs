@@ -317,7 +317,7 @@ impl Published {
         };
         let splice = splice.map(|json| format!(r#""splice":{json},"#)).unwrap_or_default();
         let may = if may == May::Request { r#""may":"request","# } else { "" };
-        format!(r#"{{"you":{you},"same_queue":{same_queue},"digs":true,{may}{splice}"session":{head}{queue}{tail}}}"#)
+        format!(r#"{{"you":{you},"same_queue":{same_queue},"digs":true,"rehearses":true,{may}{splice}"session":{head}{queue}{tail}}}"#)
     }
 }
 
@@ -510,7 +510,7 @@ impl Playback {
         } else {
             HashSet::new()
         };
-        let hosts = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::StartSet { .. });
+        let hosts = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Rehearse { .. } | Op::StartSet { .. });
         let back = matches!(op, Op::Back);
         let undoes = matches!(op, Op::Undo);
         let was = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
@@ -1187,7 +1187,7 @@ mod tests {
             if same_queue {
                 session.queue = Vec::new();
             }
-            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, digs: true, session }).unwrap();
+            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, digs: true, rehearses: true, session }).unwrap();
             assert_eq!(published.update(1, May::All, sent, false), old);
             sent = Some(published.queue_version());
         }
@@ -1377,6 +1377,25 @@ mod tests {
         }
         assert_eq!(told, [(1, false), (5, true), (6, true), (6, false)]);
         assert_eq!(playback.snapshot().queue.len(), 2);
+    }
+
+    #[test]
+    fn what_is_rehearsed_is_not_in_the_history() {
+        use stelly_core::session::{Rehearsal, SetPiece};
+        let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let playback = Playback::listened(Place::Person(1), Some(listens));
+        let of = device(1);
+        send(&playback, &of, Op::Load { tracks: tracks(1..3), index: 0, group: None, what: None, on: false }).unwrap();
+        let rehearsal = Rehearsal { set: Some(4), ..Rehearsal::default() };
+        // The same track as what played before it.
+        let pieces = vec![SetPiece { tracks: tracks(1..6), kind: None }];
+        send(&playback, &of, Op::Rehearse { rehearsal, name: "Saturday".into(), pieces, parts: vec![], second: 0.0, into: None }).unwrap();
+        send(&playback, &of, Op::Ended { index: 0 }).unwrap();
+        send(&playback, &of, Op::Step { delta: 1 }).unwrap();
+        send(&playback, &of, Op::Back).unwrap();
+        send(&playback, &of, Op::Step { delta: 1 }).unwrap();
+        let told: Vec<_> = std::iter::from_fn(|| heard.try_recv().ok()).map(|listen| listen.track_id).collect();
+        assert_eq!(told, [1, 1], "what played before it, and after");
     }
 
     #[test]
