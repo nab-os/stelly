@@ -2861,6 +2861,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .night-title { font-size: clamp(22px, 3.4vh, 29px); }
   .night-artist { margin-top: 4px; font-size: 16px; }
   .night-countdown { flex: 1 0 100%; flex-direction: row-reverse; justify-content: flex-end; align-items: baseline; gap: 14px; }
+  .night-countdown.guessed { flex-direction: row; justify-content: flex-start; }
   .night-countdown-time { font-size: clamp(52px, 8.6vh, 76px); }
   .night-countdown-words { font-size: 17px; }
   .night-next { grid-template-columns: minmax(0, 1fr); align-content: space-evenly; padding: 10px 14px; }

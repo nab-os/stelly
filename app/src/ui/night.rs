@@ -511,9 +511,9 @@ fn Countdown() -> Element {
         let left = length.map(|length| length - position).filter(|left| *left > 0.0);
         let at = now().zip(left).map(|(now, left)| clock_at(now, left)).filter(|_| !paused);
         return rsx! {
-            div { class: "night-countdown",
+            div { class: "night-countdown guessed",
                 if let Some(at) = at {
-                    span { class: "night-countdown-words", if closing || last { "about when it ends" } else { "about when it mixes out" } }
+                    span { class: "night-countdown-words", if closing || last { "ends about" } else { "mixes out about" } }
                     span { class: "night-countdown-time", "{at}" }
                 }
             }
