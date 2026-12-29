@@ -1800,7 +1800,7 @@ fn nothing_is_set_up_after_the_track_the_night_ends_after() {
     assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
     scene.sounds(20.0);
     scene.with(follow);
-    let set_up = |scene: &Scene| scene.told.0.borrow().iter().filter(|js| js.contains("stellyQueueNext(")).last().cloned().unwrap_or_default();
+    let set_up = |scene: &Scene| scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyQueueNext(")).cloned().unwrap_or_default();
     scene.waits(SECOND);
     assert!(set_up(&scene).contains("/audio/2"), "{}", set_up(&scene));
     scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
