@@ -1828,7 +1828,7 @@ fn what_is_put_on_after_a_mixed_queue_plays_as_it_is() {
         scene.with(|player| play_list(player, vec![track(5), track(6)], 0, what()));
         let now = mirror().session().clone();
         assert_eq!((now.mixed, now.queue[0].id), (false, 5));
-        let off = ops(&mut sent).iter().any(|op| *op == Op::Mixed { on: false });
+        let off = ops(&mut sent).contains(&Op::Mixed { on: false });
         assert_eq!(off, mixed, "said only when it is on");
         *OUTBOX.lock().unwrap() = None;
     }

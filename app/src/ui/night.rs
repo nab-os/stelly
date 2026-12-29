@@ -186,8 +186,8 @@ pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<
     };
     let now = now?;
     let at = clock_at(now, ends);
-    if row.is_some() {
-        return Some((format!("Ends after this track, at {at}"), false));
+    if let Some(row) = row {
+        return Some((format!("Ends after {}, at {at}", this_or_named(session, row)), false));
     }
     // Not all of it mixed yet, it is a minute or two either way.
     let at = if guessed { format!("about {at}") } else { at };
@@ -204,6 +204,15 @@ pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<
         3..=180 => (format!("{long} early, ends {at}"), false),
         _ => (format!("ends {at}"), false),
     })
+}
+
+/// The track at `row` in a sentence: "this track", or by its title when it is
+/// another than the one playing.
+fn this_or_named(session: &Session, row: usize) -> String {
+    match session.queue.get(row).filter(|_| row != session.index) {
+        Some(track) => format!("“{}”", track.title),
+        None => "this track".into(),
+    }
 }
 
 /// From when lighting a steer changes anything, seconds from now: the first
@@ -567,10 +576,13 @@ fn Next() -> Element {
 #[component]
 fn Closing() -> Element {
     let player = use_context::<Player>();
+    let session = player.session();
+    let closing = session.set.as_ref().and_then(|set| set.closing);
+    let after = session.queue.iter().position(|track| Some(track.id) == closing).map(|row| this_or_named(&session, row)).unwrap_or_default();
     let guest = *player.may.read() == May::Request;
     rsx! {
         section { class: "night-next night-closing",
-            p { class: "night-last", "The night ends after this track." }
+            p { class: "night-last", "The night ends after {after}." }
             if !guest {
                 button { class: "night-btn", onclick: move |_| end_night(player, Ends::AsPlanned), "Go on as planned" }
             }
@@ -735,6 +747,9 @@ fn EndIt() -> Element {
     let nights = *player.nights.read();
     let session = player.session();
     let name = session.set.as_ref().map(|set| set.name.clone()).unwrap_or_default();
+    // Mixed into already, the next one is what is heard.
+    let ends_after = session.would_end_after(player.position.read().0).map(|track| track.id);
+    let after = session.queue.iter().position(|track| Some(track.id) == ends_after).map(|row| this_or_named(&session, row)).unwrap_or_default();
     let end = move |when| {
         end_night(player, when);
         *SHEET.write() = None;
@@ -743,7 +758,7 @@ fn EndIt() -> Element {
         Over { name: "End “{name}”", class: "night-end",
             p { class: "muted", if nights { "What played is kept as a set." } else { "What played can be kept once it is over." } }
             if nights && session.set.as_ref().is_some_and(|set| set.closing.is_none()) {
-                button { class: "night-btn", onclick: move |_| end(Ends::AfterThis), "After this track" }
+                button { class: "night-btn", onclick: move |_| end(Ends::AfterThis), "After {after}" }
             }
             button { class: "night-btn danger", onclick: move |_| end(Ends::Now), "Now, the music stops" }
             button { class: "night-btn quiet", onclick: move |_| *SHEET.write() = None, "Not yet" }
@@ -1258,6 +1273,8 @@ mod tests {
         let mut closing = night(120);
         closing.set.as_mut().unwrap().closing = Some(1);
         assert_eq!(ends_words(&closing, 60.0, Some(3600.0)).unwrap().0, "Ends after this track, at 01:04");
+        closing.set.as_mut().unwrap().closing = Some(2);
+        assert_eq!(ends_words(&closing, 60.0, Some(3600.0)).unwrap().0, "Ends after “t2”, at 01:09", "the one coming in");
         assert_eq!(ends_words(&night(120), 0.0, None), None, "the clock is not known yet");
         assert_eq!(ends_words(&six(), 0.0, Some(0.0)), None, "no set");
     }

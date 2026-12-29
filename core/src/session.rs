@@ -2059,9 +2059,7 @@ impl Session {
                 }
             }
             Op::EndNight { when } => {
-                // The one coming in is heard already: it is the one that ends.
-                let row = self.index + usize::from(self.mixing_out_at(self.position));
-                let after = self.queue.get(row).or(self.current()).map(|track| track.id);
+                let after = self.would_end_after(self.position).map(|track| track.id);
                 if let Some(set) = self.set_on() {
                     set.closing = after.filter(|_| when == Ends::AfterThis);
                     set.ended = when == Ends::Now;
@@ -2833,6 +2831,13 @@ impl Session {
             starts.push(start);
         }
         (starts, guessed)
+    }
+
+    /// The track the set would end after, asked to at `position` of the one
+    /// playing: that one, or the one coming in, which is heard already.
+    pub fn would_end_after(&self, position: f64) -> Option<&RemoteTrack> {
+        let row = self.index + usize::from(self.mixing_out_at(position));
+        self.queue.get(row).or(self.current())
     }
 
     /// How long the track the set is to end after plays: to its own end, not
@@ -7038,6 +7043,7 @@ mod tests {
         let mut session = night();
         session.position = 1805.0;
         let mixes = session.mixing_out_at(1805.0);
+        assert_eq!(session.would_end_after(1805.0).unwrap().id, 3);
         apply(&mut session, end(Ends::AfterThis));
         assert_eq!((mixes, set(&session).closing), (true, Some(3)));
         apply(&mut session, Op::Ended { index: 1 });
