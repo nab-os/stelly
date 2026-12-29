@@ -600,8 +600,12 @@ impl Prepping {
             self.doc.set(Some(doc));
             self.said.set(said);
         } else if let Some(said) = said {
-            let why = if said == CHANGED_ELSEWHERE { "it had changed elsewhere." } else { &said };
-            self.tell(&OfSet::of(&doc), &format!("Your last change was not made: {why}"));
+            let words = match said {
+                said if said == CHANGED_ELSEWHERE => "Your last change was not made: it had changed elsewhere.".into(),
+                said if said.contains(undo::HALFWAY) => said,
+                why => format!("Your last change was not made. {why}"),
+            };
+            self.tell(&OfSet::of(&doc), &words);
         }
     }
 
@@ -1346,6 +1350,13 @@ pub(super) mod tests {
             opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(vec![]), |_| {})).await;
             let said = crate::ui::place::last_said().expect("said");
             assert_eq!(said, "«Saturday»: Your last change was not made. The set is deleted.");
+            // Nor is one that was half made called not made.
+            let edits = vec![SetEdit::CrateOnly { on: true }, SetEdit::NoLyrics { on: true }];
+            let store = Fake::new(set());
+            *store.elsewhere.borrow_mut() = Some((1, SetEdit::Rename { name: "Late".into() }));
+            opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(edits), |_| {})).await;
+            let said = crate::ui::place::last_said().expect("said");
+            assert_eq!(said, "«Late»: Your last change stopped halfway, and Undo takes it back. The set was changed elsewhere.");
         })
         .await;
     }
@@ -1380,13 +1391,15 @@ pub(super) mod tests {
         /// The edits made, in order.
         pub edits: RefCell<Vec<SetEdit>>,
         pub drafts: RefCell<Vec<DraftStatus>>,
+        /// An edit from elsewhere, made once this many are in.
+        pub elsewhere: RefCell<Option<(usize, SetEdit)>>,
         /// What it finds for each place, nothing for the others.
         pub fixes: RefCell<HashMap<FixAt, stelly_core::api::Fixes>>,
     }
 
     impl Fake {
         pub fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), fixes: RefCell::default() }
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default() }
         }
     }
 
@@ -1404,6 +1417,9 @@ pub(super) mod tests {
             }
             self.asked.borrow_mut().push(format!("edit at {revision}"));
             let mut doc = self.doc.borrow_mut();
+            if let Some((_, other)) = self.elsewhere.borrow_mut().take_if(|(after, _)| *after == self.edits.borrow().len()) {
+                doc.apply(other).map_err(anyhow::Error::msg)?;
+            }
             if revision != doc.revision {
                 return Ok(Edited::Stale(doc.clone()));
             }

@@ -6,7 +6,7 @@
 //! time, which leaves the others where they are.
 
 use super::steps::{to_check, Step, ToCheck, STEP};
-use super::undo::{edit_with_undo, PrepUndo};
+use super::undo::{edit_with_undo, Made, PrepUndo, HALFWAY};
 use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
 use crate::backend::backend;
@@ -274,32 +274,30 @@ pub fn move_edits(doc: &SetDoc, track: i64, minute: u32) -> Vec<SetEdit> {
     std::iter::once(asked).chain(way(row.checked_sub(1), doc.tracks.get(row))).chain(way(Some(row), doc.tracks.get(row + 1))).collect()
 }
 
-/// A move under way: the set as it is by now, and what was said of it.
+/// A move under way.
 struct Moving {
-    now: SetDoc,
-    said: Option<String>,
-    each: PrepUndo,
+    made: Made,
     /// The risky places that are none of the move's, or were tried.
     left: HashSet<(i64, i64)>,
 }
 
 impl Moving {
-    async fn makes<S: SetStore>(&mut self, store: &S, edits: Vec<SetEdit>) {
-        (self.now, self.said) = edit_with_undo(store, &mut self.each, &self.now, edits).await;
-    }
-
     /// Mends the risky places the move made, those beside `track` when `beside`,
     /// else the others.
     async fn mends<S: SetStore>(&mut self, store: &S, track: i64, beside: bool) {
-        while self.said.is_none() {
+        while self.made.said.is_none() {
             let new = |pair: &(i64, i64)| !self.left.contains(pair) && (pair.0 == track || pair.1 == track) == beside;
-            let Some((from, to)) = risky_transitions(&self.now).into_iter().find(new) else { return };
+            let Some((from, to)) = risky_transitions(&self.made.now).into_iter().find(new) else { return };
             self.left.insert((from, to));
             // Whatever comes of it, the track is moved.
-            let Ok(Answer::Found(fixes)) = store.fixes(self.now.id, self.now.revision, FixAt::Transition { from, to }).await else { return };
+            let fixes = match store.fixes(self.made.now.id, self.made.now.revision, FixAt::Transition { from, to }).await {
+                Ok(Answer::Found(fixes)) => fixes,
+                Ok(Answer::Stale(now)) => return self.made.changed_elsewhere(*now),
+                _ => return,
+            };
             // Nothing is taken out for a move.
             if let Some(fix) = fixes.fixes.into_iter().find(|fix| fix.kind != FixKind::Remove) {
-                self.makes(store, fix.edits).await;
+                self.made.makes(store, fix.edits).await;
             }
         }
     }
@@ -315,32 +313,26 @@ const MOVED_ON: usize = 3;
 /// be longer or shorter than it was, so where it left comes first, and where it
 /// goes is then looked for again.
 pub async fn move_to<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, track: i64, minute: u32) -> (SetDoc, Option<String>) {
-    let mut moving = Moving { now: doc.clone(), said: None, each: PrepUndo::default(), left: risky_transitions(doc).into_iter().collect() };
-    moving.makes(store, move_edits(doc, track, minute)).await;
+    let mut moving = Moving { made: Made::from(doc), left: risky_transitions(doc).into_iter().collect() };
+    moving.made.makes(store, move_edits(doc, track, minute)).await;
     for _ in 0..MOVED_ON {
-        if moving.said.is_some() || moving.each.is_empty() {
+        if moving.made.said.is_some() || !moving.made.any(doc) {
             break;
         }
         moving.mends(store, track, false).await;
-        if let Some(at) = row_near(&moving.now, track, minute).filter(|_| moving.said.is_none()) {
-            if moving.now.row_of(track) != Some(at) {
-                moving.makes(store, vec![SetEdit::Place { track, at, stellys: false }]).await;
+        if let Some(at) = row_near(&moving.made.now, track, minute).filter(|_| moving.made.said.is_none()) {
+            if moving.made.now.row_of(track) != Some(at) {
+                moving.made.makes(store, vec![SetEdit::Place { track, at, stellys: false }]).await;
                 // The gap it was in for a moment is as it was, or to mend.
                 moving.mends(store, track, false).await;
             }
         }
         moving.mends(store, track, true).await;
-        if row_near(&moving.now, track, minute) == moving.now.row_of(track) {
+        if row_near(&moving.made.now, track, minute) == moving.made.now.row_of(track) {
             break;
         }
     }
-    let Moving { now, said, each, .. } = moving;
-    if said.as_deref() == Some(CHANGED_ELSEWHERE) {
-        undo.forget();
-    } else if !each.is_empty() {
-        undo.push(doc.clone());
-    }
-    (now, said)
+    moving.made.kept(undo, doc, &[track], "The move")
 }
 
 impl Prepping {
@@ -395,8 +387,15 @@ impl Prepping {
         let (now, ended) = fix_all(store, &mut undo, doc, summary, shown, under).await;
         keep_undo(id, undo);
         fixing.set(None);
-        let said = ended.ended.clone().filter(|said| said == CHANGED_ELSEWHERE);
-        self.settle(now, said);
+        let said = ended.ended.clone().filter(|said| said == CHANGED_ELSEWHERE || said.contains(HALFWAY));
+        if *OPEN_SET.peek() == Some(id) {
+            self.settle(now, said);
+        } else {
+            self.settle(now, None);
+            if said.is_some() {
+                self.tell(&of, "Fix all stopped: the set was changed elsewhere.");
+            }
+        }
         came.set(Some(ended));
     }
 }
@@ -459,7 +458,7 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let prepping = use_context::<Prepping>();
     let mut more = use_signal(|| false);
     let (id, revision) = (doc.id, doc.revision);
-    let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| failure(&err)) }));
+    let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
     let fixing = (prepping.fixing)().is_some_and(|under| under.id == id) || (prepping.moving)();
     // Read first, or it is not drawn again once it is in.
     let answer = found.read().clone().filter(|_| found.finished());
@@ -527,6 +526,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
 #[cfg(test)]
 mod tests {
     use super::super::tests::{set, Fake};
+    use super::super::undo::undo_last;
     use super::*;
     use stelly_core::api::{AskedOut, FixTrack, MixWay};
     use stelly_core::sets::{CrateEntry, SetTrack};
@@ -627,6 +627,30 @@ mod tests {
         let store = Fake::new(doc.clone());
         let (now, _) = move_to(&store, &mut PrepUndo::default(), &doc, 3, 7).await;
         assert_eq!((now.plan.ways.len(), now.tracks[2].asked_at), (5, Some(7)));
+    }
+
+    /// Cut short by an edit from elsewhere, a move says it stopped halfway, and
+    /// Undo takes back all of it and nothing of the other's.
+    #[tokio::test]
+    async fn a_move_cut_short_from_elsewhere_can_be_undone() {
+        let mut doc = night();
+        doc.crate_tracks = vec![CrateEntry { track: 2, anchor: None }];
+        let others = [SetEdit::Rename { name: "Late".into() }, SetEdit::Remove { track: 6 }, SetEdit::Place { track: 8, at: 0, stellys: false }];
+        // Its time asked for, then moved, then each edit of the mending.
+        for (after, other) in (1..=5).flat_map(|after| others.iter().map(move |other| (after, other.clone()))) {
+            let store = Fake::new(doc.clone());
+            store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![swap(3, 9, 1, 4, 1)], unfixed: None, ..Fixes::default() });
+            *store.elsewhere.borrow_mut() = Some((after, other.clone()));
+            let mut undo = PrepUndo::default();
+            let (now, said) = move_to(&store, &mut undo, &doc, 2, 15).await;
+            assert!(said.as_deref().is_some_and(|said| said.contains("stopped halfway")), "{after} {other:?}: {said:?}");
+            let (back, said) = undo_last(&store, &mut undo, &now).await.expect("a step to undo");
+            assert_eq!(said, None);
+            let mut wanted = doc.clone();
+            wanted.apply(other).unwrap();
+            wanted.revision = back.revision;
+            assert_eq!(back, wanted, "after {after}");
+        }
     }
 
     #[tokio::test]
