@@ -270,7 +270,8 @@ pub async fn request(
             continue;
         }
         let (at, mixes) = request_spot(&session, session.position, &weigh(&state, &session, track.id).await?);
-        let put = Op::Place { track: track.clone(), at, replace: false };
+        let track = crate::routes::with_lengths(&state, &playback, vec![track.clone()]).await.remove(0);
+        let put = Op::Place { track, at, replace: false };
         // It leaves the queue version as it was.
         playback.turn_mixed();
         keep_going(&state, &playback);

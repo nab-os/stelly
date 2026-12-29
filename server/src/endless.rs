@@ -24,7 +24,7 @@
 
 use crate::playback::Playback;
 use std::sync::Arc;
-use crate::routes::{generate_for, on_space, plan_set, render_plan};
+use crate::routes::{generate_for, on_space, plan_set, render_plan, with_lengths};
 use crate::AppState;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
@@ -87,7 +87,7 @@ impl Hands for Server {
         let (state, user_id) = (&self.state, self.playback.acts_for());
         let request = GenerateRequest { weights: state.hub.tuning(user_id).await.unwrap_or_default(), ..request };
         match generate_for(state, user_id, request).await {
-            Ok(steps) => (steps.iter().map(|step| step.track.as_remote()).collect(), steps.into_iter().filter_map(|step| step.part).collect()),
+            Ok(steps) => (with_lengths(state, &self.playback, steps.iter().map(|step| step.track.as_remote()).collect()).await, steps.into_iter().filter_map(|step| step.part).collect()),
             Err(err) => {
                 eprintln!("endless: generating for user {user_id} failed: {}", err.message());
                 Default::default()
@@ -106,7 +106,7 @@ impl Hands for Server {
 
     async fn rows(&self, ids: Vec<i64>) -> Vec<RemoteTrack> {
         match on_space(&self.state, move |space| space.tracks(&ids)).await {
-            Ok(found) => found.iter().map(|track| track.as_remote()).collect(),
+            Ok(found) => with_lengths(&self.state, &self.playback, found.iter().map(|track| track.as_remote()).collect()).await,
             Err(_) => Vec::new(),
         }
     }

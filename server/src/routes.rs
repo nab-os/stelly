@@ -449,7 +449,7 @@ async fn session_command(
     PlayAuth(device): PlayAuth,
     origin: Origin,
     Query(query): Query<InRoom>,
-    Json(command): Json<Command>,
+    Json(mut command): Json<Command>,
 ) -> Reply<serde_json::Value> {
     use stelly_core::session::Op;
     let op = sent(&command.op);
@@ -464,6 +464,13 @@ async fn session_command(
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
     let playback = room_routes::place_of(&state, &device, &query, origin)?;
+    let op = match &mut command.op {
+        Op::Edit { edit, .. } => edit,
+        op => op,
+    };
+    if let Op::Place { track, .. } = op {
+        *track = with_lengths(&state, &playback, vec![track.clone()]).await.remove(0);
+    }
     playback.command(&device, command).map_err(room_routes::refusal)?;
     if turns_on {
         room_routes::keep_going(&state, &playback);
@@ -815,6 +822,20 @@ async fn pipeline_log(State(state): State<AppState>, _: PlayAuth) -> impl IntoRe
 
 fn not_built() -> Failure {
     Failure::unavailable("no space has been built yet, run build-space and layout")
+}
+
+/// `rows` for `playback`'s queue, when it is mixed: each with its length as
+/// measured to mix it, where it has none. A track from the space comes
+/// without one, and when a night ends could not be said.
+pub(crate) async fn with_lengths(state: &AppState, playback: &crate::playback::Playback, mut rows: Vec<RemoteTrack>) -> Vec<RemoteTrack> {
+    if !playback.snapshot().mixed || rows.iter().all(|row| row.duration.is_some()) {
+        return rows;
+    }
+    let Ok(mix) = state.hub.mix().mix().await else { return rows };
+    for row in rows.iter_mut().filter(|row| row.duration.is_none()) {
+        row.duration = mix.track(row.id).map(|track| track.analysis.seconds.round() as i64);
+    }
+    rows
 }
 
 /// Run something against the loaded space off the async threads: a radio

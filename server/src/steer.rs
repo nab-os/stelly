@@ -62,7 +62,7 @@ impl SteerHands for Server {
             best: false,
         };
         match crate::routes::generate_for(state, user_id, request).await {
-            Ok(steps) => steps.iter().take(count).map(|step| step.track.as_remote()).collect(),
+            Ok(steps) => crate::routes::with_lengths(state, &self.playback, steps.iter().take(count).map(|step| step.track.as_remote()).collect()).await,
             Err(err) => {
                 eprintln!("steer: walking for user {user_id} failed: {}", err.message());
                 Vec::new()
