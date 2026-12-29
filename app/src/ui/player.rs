@@ -1369,13 +1369,19 @@ fn show(mut player: Player) {
     let current = session.current().map(|track| track.id);
     // Of the one before, on the output, until the element says better.
     let another = std::mem::replace(&mut mirror().shown, current) != current;
-    if session.output != Some(me) || another {
+    if session.output != Some(me) || another || at_its_end(&session) {
         player.position.set((position, 0.0));
     }
     follow(player);
     follow_volume(player);
     #[cfg(target_os = "android")]
     announce();
+}
+
+/// Whether the night ended with its track, which is back at its start: what the
+/// element says last is still of where it stopped.
+fn at_its_end(session: &Session) -> bool {
+    !session.playing && session.position == 0.0 && session.set.as_ref().is_some_and(|set| set.ended)
 }
 
 // ------------------------------------------------------------- the output
@@ -3476,7 +3482,7 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             let due = {
                 let mut mirror = mirror();
                 // Another track on its way, it is the old one's time.
-                if !mirror.is_output() || (!streaming && mirror.loading.is_some()) {
+                if !mirror.is_output() || at_its_end(mirror.session()) || (!streaming && mirror.loading.is_some()) {
                     return;
                 }
                 if !streaming {

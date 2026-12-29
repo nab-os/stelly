@@ -1897,3 +1897,25 @@ fn a_night_out_of_reach_is_asked_about_and_goes_on_here() {
     assert_eq!((now.output, now.playing, now.position.round()), (Some(ME), true, 30.0));
     *OUTBOX.lock().unwrap() = None;
 }
+
+/// Over, the night is back at the start of its last track, here too: the
+/// element's last word was of its end.
+#[test]
+fn a_night_that_is_over_shows_the_start_of_its_last_track() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let pieces = vec![SetPiece { tracks: vec![track(1)], kind: None }, SetPiece { tracks: vec![track(2)], kind: None }];
+    scene.does(Op::StartSet { playing: Playing::default(), pieces, at: 0, locked: vec![] });
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(99.0);
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    let shown = |scene: &Scene| scene.with(|player| player.position.peek().0);
+    assert_eq!(shown(&scene), 99.0);
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    let now = mirror().session().clone();
+    assert_eq!((now.playing, now.position), (false, 0.0));
+    assert_eq!(shown(&scene), 0.0);
+    scene.moves(100.0);
+    assert_eq!(shown(&scene), 0.0);
+}
