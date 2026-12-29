@@ -18,7 +18,7 @@ use super::dj::{clock_at, countdown, local_seconds, mix_times_guessed, outgoing,
 use super::library::Library;
 use super::menu::{menu_button, ContextMenu, MenuTarget};
 use super::mix_next::level_words;
-use super::player::{end_night, request, set_steer, toggle, undo_edit, weigh, OutputPicker, Player};
+use super::player::{end_night, request, set_steer, step, toggle, undo_edit, weigh, OutputPicker, Player};
 use super::queue::use_clock;
 use super::screens::toggle_like;
 use super::{icons, place, Cover};
@@ -692,6 +692,10 @@ fn More() -> Element {
     let Some((track, set)) = session.current().cloned().zip(session.set.clone()) else { return rsx! {} };
     let liked = library.is_liked("track", &track.id.to_string());
     let mut full_open = player.full_open;
+    let skip = move |delta| {
+        step(player, delta);
+        *SHEET.write() = None;
+    };
     rsx! {
         Over { name: set.name.clone(), class: "night-more",
             div { class: "night-more-track",
@@ -707,6 +711,13 @@ fn More() -> Element {
             }
             button { onclick: move |_| *WAVE.write() = !WAVE(), {icons::waveform()} if WAVE() { "Hide the waveform" } else { "Show the waveform and where it mixes" } }
             if !guest {
+                // Said for what they are: the track is left at once, unmixed.
+                if let Some(next) = session.queue.get(session.index + 1) {
+                    button { onclick: move |_| skip(1), {icons::next()} span { class: "ellipsis", "Skip to “{next.title}”: cuts now" } }
+                }
+                if let Some(before) = session.index.checked_sub(1).and_then(|row| session.queue.get(row)) {
+                    button { onclick: move |_| skip(-1), {icons::previous()} span { class: "ellipsis", "Back to “{before.title}”: cuts now" } }
+                }
                 if let Some(undo) = undo {
                     button { onclick: move |_| { undo_edit(player); *SHEET.write() = None; }, {icons::back()} span { class: "ellipsis", "Undo: {undo}" } }
                 }
