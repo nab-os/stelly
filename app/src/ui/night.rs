@@ -14,7 +14,7 @@
 //! What it says of a transition, a silence or a request is used by the rest of
 //! the app too.
 
-use super::dj::{clock_at, countdown, local_seconds, mix_times_guessed, outgoing, plan_ends, MixNow, NowWave};
+use super::dj::{clock_at, countdown, local_seconds, outgoing, MixNow, NowWave};
 use super::library::Library;
 use super::menu::{menu_button, ContextMenu, MenuTarget};
 use super::mix_next::level_words;
@@ -68,17 +68,15 @@ pub fn gap_level(gap: Option<Gap>) -> (Option<Level>, Option<String>) {
 pub fn coming_up(session: &Session, position: f64, n: usize) -> Vec<ComingUp> {
     let first = session.index + 2;
     let rows = first..(first + n).min(session.queue.len()).max(first);
-    // Each comes in as the gap after the row before it mixes, a length not
-    // known counted as the keepers count it.
-    let times = mix_times_guessed(session, position, first - 1..rows.end - 1);
-    rows.enumerate()
-        .map(|(at, row)| {
+    // As the queue says them.
+    let (starts, _) = session.night_starts(position);
+    rows.map(|row| {
             let (level, why) = gap_level(session.gap(row - 1));
             ComingUp {
                 from: session.queue[row - 1].clone(),
                 to: session.queue[row].clone(),
                 row,
-                at: times.get(at).copied().flatten(),
+                at: starts.get(row - session.index).copied(),
                 level,
                 why,
             }
@@ -160,15 +158,11 @@ pub fn request_words(session: &Session, position: f64, now: Option<f64>, at: usi
     words
 }
 
-/// When a request put in at row `at` comes in, on the clock.
+/// When a request put in at row `at` comes in, on the clock: in the place of
+/// the row there, or as the queue ends.
 fn request_at(session: &Session, position: f64, now: Option<f64>, at: usize) -> Option<String> {
-    let row = at.checked_sub(1)?;
-    let starts = if row + 1 < session.queue.len() {
-        mix_times_guessed(session, position, row..row + 1).into_iter().next().flatten()
-    } else {
-        plan_ends(session, position, row + 1)
-    };
-    now.zip(starts).map(|(now, starts)| clock_at(now, starts))
+    let starts = *session.night_starts(position).0.get(at.checked_sub(session.index)?)?;
+    now.map(|now| clock_at(now, starts))
 }
 
 /// What the night says of its end, `position` seconds into the track playing
@@ -872,7 +866,7 @@ pub fn already(session: &Session, position: f64, now: Option<f64>, track: i64) -
     let row = session.queue.iter().position(|queued| queued.id == track)?;
     let ahead = row.checked_sub(session.index).filter(|ahead| *ahead > 0);
     Some(match ahead {
-        Some(ahead) => Spot::Coming(now.zip(session.row_starts(position).get(ahead).copied()).map(|(now, at)| clock_at(now, at))),
+        Some(ahead) => Spot::Coming(now.zip(session.night_starts(position).0.get(ahead).copied()).map(|(now, at)| clock_at(now, at))),
         None if row == session.index => Spot::Now,
         None => Spot::Played,
     })
@@ -1119,9 +1113,10 @@ mod tests {
             ],
             "Next's own way in, 1 into 2, is not among them"
         );
-        // Each at the time its gap mixes: 2 mixes out 190 seconds from now.
-        assert_eq!(got[0].at, Some(190.0));
-        assert_eq!(got.iter().map(|up| up.at).collect::<Vec<_>>(), crate::ui::dj::mix_times_guessed(&session, 10.0, 1..4));
+        // Each at the time it takes over: 3 does 205 seconds from now.
+        assert_eq!(got[0].at, Some(205.0));
+        let queued = super::super::queue::night_rows(&session, 10.0, Some(0.0));
+        assert_eq!(got.iter().map(|up| up.at.map(|at| clock_at(0.0, at))).collect::<Vec<_>>(), queued[2..5].iter().map(|row| row.at.clone()).collect::<Vec<_>>(), "as the queue says");
         // Fewer near the queue's end.
         assert_eq!(coming_up(&Session { index: 3, ..session.clone() }, 10.0, 3).len(), 1);
         assert!(coming_up(&Session { index: 5, ..session }, 10.0, 3).is_empty());

@@ -13,8 +13,6 @@ use super::waveform::{Along, Coming, Incoming, MixWave};
 use crate::api::{MixState, MixWay};
 use crate::session::{Gap, Session};
 use dioxus::prelude::*;
-use std::ops::Range;
-use stelly_core::mixing::UNKNOWN_LENGTH;
 
 /// How the row at `row` goes on into the next one.
 #[derive(Clone, Debug, PartialEq)]
@@ -113,59 +111,6 @@ pub fn countdown(out: &Outgoing, position: f64, length: Option<f64>, last: bool)
     let end = out.ends_at.or(length).filter(|end| position < *end)?;
     let what = if last { "the queue ends" } else { "ends" };
     Some(format!("{what} in {}", clock(end - position)))
-}
-
-/// For each row from the one playing up to the row `end`: seconds from now
-/// until its gap mixes and until it ends, where its part ends and the next
-/// row's begins. A row mixed into the next starts to mix out where its way's
-/// transition starts in the stream; a row cut or played whole into it mixes
-/// at its end. Rows follow one another by their lengths, the one playing
-/// having `position` seconds of its own behind it. Ends at the first row
-/// whose length is not known, unless `unknown` says what one counts for.
-fn row_times(session: &Session, position: f64, end: usize, unknown: Option<f64>) -> Vec<(f64, f64)> {
-    let mut start = -position;
-    let mut times = Vec::new();
-    for row in session.index..end.min(session.queue.len()) {
-        let Some(length) = session.length(row).or(unknown) else { break };
-        let mixes = match (link(session, row), session.streamed(row)) {
-            (Some(Link::Mixed(_)), Some(streamed)) => streamed
-                .render
-                .cues
-                .get(streamed.cue)
-                .and_then(|cue| cue.transition)
-                .map_or(length, |(from, _)| (from - streamed.start).max(0.0)),
-            _ => length,
-        };
-        times.push((start + mixes, start + length));
-        start += length;
-    }
-    times
-}
-
-/// Seconds from now at which the gap after each row in `rows` mixes, one
-/// entry a row: `None` for a row with nothing after it, or one not still to
-/// come or playing. One already mixing, or past its time, is now. A row of
-/// unknown length counts as `UNKNOWN_LENGTH`, as the keepers count it: roughly
-/// when is better than nothing.
-pub fn mix_times_guessed(session: &Session, position: f64, rows: Range<usize>) -> Vec<Option<f64>> {
-    mix_times_counting(session, position, rows, Some(UNKNOWN_LENGTH))
-}
-
-fn mix_times_counting(session: &Session, position: f64, rows: Range<usize>, unknown: Option<f64>) -> Vec<Option<f64>> {
-    let times = row_times(session, position, rows.end, unknown);
-    rows.map(|row| {
-        let (mixes, _) = *times.get(row.checked_sub(session.index)?)?;
-        (row + 1 < session.queue.len()).then(|| mixes.max(0.0))
-    })
-    .collect()
-}
-
-/// Seconds from now until the plan ends: the last of the rows up to `end`
-/// has played out. `None` when a length on the way is not known.
-pub fn plan_ends(session: &Session, position: f64, end: usize) -> Option<f64> {
-    let times = row_times(session, position, end, None);
-    let wanted = end.min(session.queue.len()).saturating_sub(session.index);
-    (wanted > 0 && times.len() == wanted).then(|| times[wanted - 1].1.max(0.0))
 }
 
 const DAY: f64 = 86400.0;
@@ -578,36 +523,6 @@ mod tests {
         assert_eq!(out.coming.window, Some((120.0, 150.0)), "the way's own out_at");
         assert_eq!(out.coming.swap, None);
         assert_eq!(out.along.and_then(|along| along.own_at(10.0)), None, "no line");
-    }
-
-    #[test]
-    fn gaps_mix_at_their_ways_out() {
-        // 11 plays 0 to 115 of the stream and is 10 seconds in: it mixes out
-        // from 100, in 90. 12 plays 115 to 215, from 105 seconds on, and
-        // mixes out from 200, which is 85 into it.
-        let session = session();
-        assert_eq!(mix_times_counting(&session, 10.0, 1..3, None), vec![Some(90.0), Some(190.0)]);
-        // Only the gaps of the rows asked for.
-        assert_eq!(mix_times_counting(&session, 10.0, 2..3, None), vec![Some(190.0)]);
-        assert_eq!(mix_times_counting(&session, 10.0, 0..2, None), vec![None, Some(90.0)], "a row before the one playing has none");
-        // Already mixing out is now.
-        assert_eq!(mix_times_counting(&session, 110.0, 1..2, None), vec![Some(0.0)]);
-    }
-
-    #[test]
-    fn a_cut_gap_mixes_at_the_tracks_end() {
-        let mut session = session();
-        session.mixed = true;
-        session.cuts = vec![13];
-        // 13 plays 215 to 330 of the stream, 115 seconds, starting 205 from
-        // now; the last track has no gap after it.
-        assert_eq!(mix_times_counting(&session, 10.0, 3..5, None), vec![Some(320.0), None]);
-        // A plain track played whole.
-        session.index = 0;
-        assert_eq!(mix_times_counting(&session, 50.0, 0..1, None), vec![Some(250.0)]);
-        // A length not known ends the times.
-        session.queue[0].duration = None;
-        assert_eq!(mix_times_counting(&session, 50.0, 0..2, None), vec![None, None]);
     }
 
     /// A way out at `out` seconds of the playing track's own, scored `score`.
