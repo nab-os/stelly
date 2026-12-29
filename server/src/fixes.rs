@@ -28,6 +28,8 @@ use crate::draft::crowding;
 /// The most fixes offered for a place, and of one kind.
 const OFFERED: usize = 4;
 const OF_A_KIND: usize = 2;
+/// The longest run at a tempo of its own that is swapped as a whole.
+const APART: usize = 4;
 /// How far from the curve a track put in may be, in energy, and how far when
 /// fewer than `ENOUGH` are that near.
 const NEAR: f32 = 0.08;
@@ -150,6 +152,16 @@ impl Place<'_> {
             of(FixKind::Two, Some(first), Some(last), 2),
             of(FixKind::Swap, before, next, 1),
             of(FixKind::Swap, before, next, 2),
+        ]);
+        // A few tracks at a tempo of their own, cut into and out of: as many
+        // that go on from what is before, into what is after when that plays at
+        // the tempo too, else with one cut there for the two there were.
+        let ends = (last + 1..rows).find(|&row| !self.mixed_into(row)).unwrap_or(rows);
+        if !self.mixed_into(last) && (2..=APART).contains(&(ends - last)) {
+            let whole = of(FixKind::Swap, Some(first), after(ends), ends - last);
+            tries.extend([whole, Try { cut: true, ..whole }]);
+        }
+        tries.extend([
             of(FixKind::Remove, Some(first), next, 0),
             of(FixKind::Remove, before, Some(last), 0),
             of(FixKind::Remove, Some(first), after(last + 2), 0),
@@ -180,6 +192,7 @@ impl Place<'_> {
             (0, (Some(from), Some(to))) => self.chained(from, to, &[], 0, tempo).into_iter().collect(),
             // The first or the last of the night leaves nothing to mix.
             (0, _) if rows.len() == 1 => vec![(Vec::new(), Vec::new())],
+            (0, _) => Vec::new(),
             (1, (from, to)) => {
                 let pool = self.suiting(rows.start, tempo, &rows);
                 let found = bridges::through(library.mix, library.scale, from, to, &pool, tempo);
@@ -194,7 +207,24 @@ impl Place<'_> {
                 }
                 kept.into_iter().map(|one| (vec![one.track], [one.into, one.out].into_iter().flatten().collect())).collect()
             }
-            (_, (Some(from), Some(to))) => self.chained(from, to, &self.suiting(rows.start, tempo, &rows), between, tempo).into_iter().collect(),
+            (_, (Some(from), to)) => {
+                let pool = self.suiting(rows.start, tempo, &rows);
+                // On from it one at a time, and the last two looked for from
+                // both ends.
+                let steps = if to.is_some() { between.saturating_sub(2) } else { between };
+                let on = self.onward(from, &pool, steps, tempo);
+                on.and_then(|(mut tracks, mut ways)| {
+                    if let Some(to) = to {
+                        let left: Vec<i64> = pool.iter().copied().filter(|&id| !tracks.iter().any(|&held| self.same(held, id))).collect();
+                        let (last, joined) = self.chained(tracks.last().copied().unwrap_or(from), to, &left, between - steps, tempo)?;
+                        tracks.extend(last);
+                        ways.extend(joined);
+                    }
+                    Some((tracks, ways))
+                })
+                .into_iter()
+                .collect()
+            }
             _ => Vec::new(),
         };
         plans.into_iter().filter_map(|(put, ways)| self.fix(wanted, rows.clone(), put, ways)).collect()
@@ -203,6 +233,19 @@ impl Place<'_> {
     fn chained(&self, from: i64, to: i64, pool: &[i64], between: usize, tempo: f64) -> Option<(Vec<i64>, Vec<MixWay>)> {
         let plan = bridges::chain(self.library.mix, self.library.scale, from, to, pool, between, tempo)?;
         Some((plan.tracks[1..=between].to_vec(), plan.ways))
+    }
+
+    /// `steps` tracks of `pool` on from `from`, each the one that mixes in best.
+    fn onward(&self, from: i64, pool: &[i64], steps: usize, tempo: f64) -> Option<(Vec<i64>, Vec<MixWay>)> {
+        let library = self.library;
+        let (mut tracks, mut ways): (Vec<i64>, Vec<MixWay>) = (Vec::new(), Vec::new());
+        for _ in 0..steps {
+            let last = tracks.last().copied().unwrap_or(from);
+            let next = bridges::through(library.mix, library.scale, Some(last), None, pool, tempo).into_iter().find(|next| !self.same(next.track, last) && !tracks.iter().any(|&held| self.same(held, next.track)))?;
+            tracks.push(next.track);
+            ways.extend(next.into);
+        }
+        Some((tracks, ways))
     }
 
     /// Whether row `to` and what is mixed on from it play in a run at `tempo`
@@ -258,6 +301,11 @@ impl Place<'_> {
     /// `put` in the place of `rows`, mixed by `ways`, as edits; none when they
     /// can't all be made.
     fn fix(&self, wanted: Try, rows: std::ops::Range<usize>, put: Vec<i64>, ways: Vec<MixWay>) -> Option<Found> {
+        // Each has room for one of his by itself: together they may be too many.
+        let artists: Vec<i64> = put.iter().filter_map(|id| self.library.artists.get(id)).copied().filter(|artist| !self.library.welcome.contains(artist)).collect();
+        if artists.iter().enumerate().any(|(k, artist)| artists[..k].contains(artist)) {
+            return None;
+        }
         let out: Vec<i64> = rows.clone().map(|row| self.id(row)).collect();
         let mut edits: Vec<SetEdit> = out.iter().map(|&track| SetEdit::Remove { track }).collect();
         edits.extend(put.iter().enumerate().map(|(k, &track)| SetEdit::Place { track, at: rows.start + k, stellys: true }));
@@ -333,8 +381,10 @@ mod tests {
         for pair in ids.windows(2) {
             let first = doc.run_first(ids.iter().position(|id| *id == pair[0]).unwrap()).unwrap();
             let tempo = mix.track(first).unwrap().bpm().unwrap();
-            if let Some(plan) = bridges::chain(mix, scale, pair[0], pair[1], &[], 0, tempo) {
-                doc.set_way(plan.ways[0].clone());
+            // At one tempo they mix here, whatever they sound like.
+            if reaches(tempo, mix.track(pair[1]).unwrap().bpm().unwrap()) {
+                let plain = MixWay { to: pair[1], score: 0.4, ratio: 1.0, out_at: (200.0, 216.0), into_at: (0.0, 16.0), ..MixWay::default() };
+                doc.set_way(bridges::chain(mix, scale, pair[0], pair[1], &[], 0, tempo).map_or(plain, |plan| plan.ways[0].clone()));
             }
         }
         doc
@@ -384,7 +434,7 @@ mod tests {
         // Locked is as good as theirs.
         doc.crate_tracks.clear();
         doc.tracks[2].open = false;
-        assert!(found(&mix, &pool, &doc, FixAt::Transition { from: 3, to: 4 }).is_err());
+        assert_eq!(found(&mix, &pool, &doc, FixAt::Transition { from: 3, to: 4 }).map_err(|_| ()), Err(()));
     }
 
     #[test]
@@ -405,6 +455,21 @@ mod tests {
         let doc = set(&mix, bridges::Scales::default().of(&mix), &[1, 2, 3, 4, 5, 6, 7]);
         let why = found(&mix, &pool, &doc, FixAt::Transition { from: 2, to: 3 }).unwrap_err();
         assert!(matches!(why, Unfixed::Tempo { yours: false, .. }), "{why:?}");
+    }
+
+    #[test]
+    fn a_few_tracks_at_a_tempo_of_their_own_are_swapped_together() {
+        let (mix, pool) = library(&[(1, 124.0), (2, 124.0), (3, 97.0), (4, 97.0), (5, 97.0), (6, 125.0), (7, 160.0)]);
+        let scale = bridges::Scales::default().of(&mix);
+        let doc = set(&mix, scale, &[1, 2, 3, 4, 5, 6]);
+        let best = &found(&mix, &pool, &doc, FixAt::Transition { from: 2, to: 3 }).unwrap()[0];
+        assert_eq!((best.kind, &best.out[..], best.put.len()), (FixKind::Swap, &[3, 4, 5][..], 3));
+        assert!(risky_transitions(&made(&doc, best)).is_empty());
+        // What is after plays at another tempo still: one cut for the two.
+        let doc = set(&mix, scale, &[1, 2, 3, 4, 7]);
+        let best = &found(&mix, &pool, &doc, FixAt::Transition { from: 2, to: 3 }).unwrap()[0];
+        assert_eq!((&best.out[..], best.joins.last().unwrap().score), (&[3, 4][..], None));
+        assert_eq!((risky_transitions(&doc).len(), risky_transitions(&made(&doc, best)).len()), (2, 1));
     }
 
     #[test]
