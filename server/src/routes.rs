@@ -1928,14 +1928,16 @@ async fn set_fixes(
         drop(tokio::time::timeout(std::time::Duration::ZERO, service.mix()).await.ok());
         return Ok(Json(Fixes { unfixed: Some(Unfixed::Reading), ..Fixes::default() }).into_response());
     }
-    let (mix, space, energies, _, _, (kept_to, by_track), artists) = draft_inputs(&state, user, &doc).await?;
+    let (mix, space, energies, _, sourced, (kept_to, by_track), artists) = draft_inputs(&state, user, &doc).await?;
     let of = mix.clone();
     let found = tokio::task::spawn_blocking(move || {
         let wanted = stelly_core::styles::mask(&kept_to.styles);
+        // The rest of theirs stays out, as in a build.
+        let asked: HashSet<i64> = sourced.into_iter().flat_map(|(_, ids)| ids).collect();
         // From the person's tracks alone, Stelly has none to put in.
-        let pool: Vec<i64> = space.into_iter().filter(|id| !doc.crate_only && (wanted == 0 || by_track.get(id).is_some_and(|styles| styles & wanted != 0))).collect();
+        let pool: Vec<i64> = space.into_iter().filter(|id| !doc.crate_only && !asked.contains(id) && (wanted == 0 || by_track.get(id).is_some_and(|styles| styles & wanted != 0))).collect();
         let energy = |track: i64| energies.get(&track).copied();
-        let library = crate::fixes::Library { mix: &of, scale: service.scale(&of), energy: &energy, pool: &pool, artists: &artists, welcome: artists_asked(&doc) };
+        let library = crate::fixes::Library { mix: &of, scale: service.scale(&of), energy: &energy, pool: &pool, artists: &artists, welcome: artists_asked(&doc), asked };
         crate::fixes::search(&doc, request.at, &library)
     })
     .await

@@ -4,7 +4,8 @@
 //! when nothing goes there, one or two taken out.
 //!
 //! Only Stelly's own picks are touched: one in My tracks, put there by hand or
-//! locked stays, whatever stands beside it. What goes in is what a build could
+//! locked stays, whatever stands beside it, and so does one of the few asked for
+//! of an artist or album. What goes in is what a build could
 //! have picked there. Every transition a fix makes is at least ok at the tempo
 //! of the run it is in, which is the one its first track sets, so what follows
 //! has to play at that tempo too.
@@ -46,6 +47,8 @@ pub struct Library<'a> {
     pub artists: &'a HashMap<i64, i64>,
     /// The artists asked for, see `draft::Asked`.
     pub welcome: HashSet<i64>,
+    /// The tracks of the artists and albums a few are asked for of.
+    pub asked: HashSet<i64>,
 }
 
 /// A fix, as it is found.
@@ -77,11 +80,19 @@ struct Place<'a> {
     doc: &'a SetDoc,
     library: &'a Library<'a>,
     starts: Vec<f64>,
+    /// What a risky place beside it is no reason to take out: a track of what a
+    /// few were asked for of, and both of a pair called fine as it is.
+    spared: HashSet<i64>,
 }
 
 /// The fixes of the place `at` of `doc`, the best first; or, with none, why.
 pub fn search(doc: &SetDoc, at: FixAt, library: &Library) -> Result<Vec<Found>, Unfixed> {
-    let place = Place { doc, library, starts: starts(doc) };
+    let spared = match at {
+        FixAt::Transition { .. } => library.asked.iter().copied().chain(doc.fine.iter().flat_map(|&(from, to)| [from, to])).collect(),
+        // The track itself won't do.
+        FixAt::Track { .. } => HashSet::new(),
+    };
+    let place = Place { doc, library, starts: starts(doc), spared };
     let tries = place.tries(at);
     let mut found: Vec<Found> = Vec::new();
     for wanted in tries {
@@ -116,7 +127,7 @@ impl Place<'_> {
 
     /// Whether Stelly may take row `row` out.
     fn may_go(&self, row: usize) -> bool {
-        self.doc.tracks.get(row).is_some_and(|it| !self.doc.is_mine(it.id) && it.asked_at.is_none())
+        self.doc.tracks.get(row).is_some_and(|it| !self.doc.is_mine(it.id) && it.asked_at.is_none() && !self.spared.contains(&it.id))
     }
 
     fn mixed_into(&self, row: usize) -> bool {
@@ -392,7 +403,7 @@ mod tests {
 
     fn found(mix: &Mix, pool: &[i64], doc: &SetDoc, at: FixAt) -> Result<Vec<Found>, Unfixed> {
         let scale = bridges::Scales::default().of(mix);
-        let library = Library { mix, scale, energy: &|_| Some(0.5), pool, artists: &HashMap::new(), welcome: HashSet::new() };
+        let library = Library { mix, scale, energy: &|_| Some(0.5), pool, artists: &HashMap::new(), welcome: HashSet::new(), asked: HashSet::new() };
         search(doc, at, &library)
     }
 
@@ -435,6 +446,23 @@ mod tests {
         doc.crate_tracks.clear();
         doc.tracks[2].open = false;
         assert_eq!(found(&mix, &pool, &doc, FixAt::Transition { from: 3, to: 4 }).map_err(|_| ()), Err(()));
+    }
+
+    #[test]
+    fn a_risky_place_takes_out_none_of_the_few_asked_for_nor_of_a_fine_pair() {
+        let (mix, pool) = library(&[(1, 124.0), (2, 124.0), (3, 97.0), (4, 125.0), (5, 124.0)]);
+        let scale = bridges::Scales::default().of(&mix);
+        let doc = set(&mix, scale, &[1, 2, 3, 4, 5]);
+        let at = FixAt::Transition { from: 2, to: 3 };
+        let search_with = |doc: &SetDoc, asked: HashSet<i64>, at| {
+            search(doc, at, &Library { mix: &mix, scale, energy: &|_| Some(0.5), pool: &pool, artists: &HashMap::new(), welcome: HashSet::new(), asked })
+        };
+        let takes_3 = |found: Result<Vec<Found>, Unfixed>| found.unwrap_or_default().iter().any(|fix| fix.out.contains(&3));
+        assert!(takes_3(search_with(&doc, HashSet::new(), at)));
+        assert!(!takes_3(search_with(&doc, HashSet::from([3]), at)));
+        assert!(takes_3(search_with(&doc, HashSet::from([3]), FixAt::Track { track: 3 })), "one that can't play is of no use");
+        let fine = SetDoc { fine: vec![(3, 4)], ..doc };
+        assert!(!takes_3(search_with(&fine, HashSet::new(), at)));
     }
 
     #[test]
@@ -489,7 +517,7 @@ mod tests {
         let doc = set(&mix, bridges::Scales::default().of(&mix), &[1, 2, 3, 4, 5]);
         // All but one are of an artist with three there already.
         let artists: HashMap<i64, i64> = pool.iter().filter(|id| **id != 1007).chain(&[1, 2, 4, 5]).map(|&id| (id, 9)).collect();
-        let library = Library { mix: &mix, scale: bridges::Scales::default().of(&mix), energy: &|_| Some(0.5), pool: &pool, artists: &artists, welcome: HashSet::new() };
+        let library = Library { mix: &mix, scale: bridges::Scales::default().of(&mix), energy: &|_| Some(0.5), pool: &pool, artists: &artists, welcome: HashSet::new(), asked: HashSet::new() };
         for fix in search(&doc, FixAt::Transition { from: 2, to: 3 }, &library).unwrap_or_default() {
             assert!(fix.put.iter().all(|id| *id == 1007), "{:?}", fix.put);
         }

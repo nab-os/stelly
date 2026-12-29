@@ -105,9 +105,9 @@ pub fn fix_details(fix: &Fix) -> String {
 /// Why nothing fixes a place, in words that go on from it.
 pub fn why_words(why: Unfixed) -> String {
     match why {
-        Unfixed::Yours => "the tracks here are yours, and nothing goes between them".into(),
+        Unfixed::Yours => "the tracks here are yours or asked for, and nothing goes between them".into(),
         Unfixed::Tempo { from, to, yours } => {
-            let whose = if yours { ", and a track here is yours" } else { "" };
+            let whose = if yours { ", and a track here is yours or asked for" } else { "" };
             format!("the tempo goes from {from:.0} to {to:.0} BPM, which no track bridges{whose}")
         }
         Unfixed::Nothing => "nothing that suits this set mixes here".into(),
