@@ -7,7 +7,7 @@
 use super::remote::{NoRoute, Remote, REQUEST_TIMEOUT};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
-use stelly_core::api::{SetEditRequest, SetRenders};
+use stelly_core::api::{FixRequest, Fixes, SetEditRequest, SetRenders};
 use stelly_core::sets::SetDoc;
 
 /// What the server made of an edit.
@@ -105,6 +105,21 @@ impl Remote {
         }
         Self::check(response).await?;
         Ok(None)
+    }
+
+    /// What would fix a place of the set as it is at `request.revision`; the
+    /// set as it is now when that is older than the server's. None from a server
+    /// older than fixes.
+    pub async fn set_fixes(&self, id: i64, request: &FixRequest) -> Result<Option<Result<Fixes, SetDoc>>> {
+        let sent = self.http.post(self.url(&format!("/api/sets/{id}/fixes"))).bearer_auth(&self.token).json(request).timeout(REQUEST_TIMEOUT).send().await?;
+        if sent.status() == reqwest::StatusCode::CONFLICT {
+            return Ok(Some(Err(sent.json().await?)));
+        }
+        match Self::check(sent).await {
+            Ok(found) => Ok(Some(Ok(found.json().await?))),
+            Err(err) if err.downcast_ref::<NoRoute>().is_some() => Ok(None),
+            Err(err) => Err(err),
+        }
     }
 
     /// Notes that the set was opened: the renders of sets nobody opens go

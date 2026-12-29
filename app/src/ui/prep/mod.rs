@@ -20,6 +20,7 @@ mod check;
 pub mod checks;
 mod crate_panel;
 mod editor;
+mod fixing;
 pub mod layout;
 mod ready;
 pub mod steps;
@@ -38,7 +39,7 @@ use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
 use layout::{first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
-use stelly_core::api::SetSummary;
+use stelly_core::api::{FixAt, FixRequest, SetSummary};
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
@@ -170,6 +171,8 @@ pub trait SetStore {
     /// Notes that the set was opened, which renders of sets nobody opens
     /// go before.
     async fn opened(&self, id: i64) -> Result<()>;
+    /// What would fix a place of the set as it is at `revision`.
+    async fn fixes(&self, id: i64, revision: u64, at: FixAt) -> Result<fixing::Answer>;
 }
 
 impl SetStore for Remote {
@@ -195,6 +198,14 @@ impl SetStore for Remote {
 
     async fn opened(&self, id: i64) -> Result<()> {
         self.set_opened(id).await
+    }
+
+    async fn fixes(&self, id: i64, revision: u64, at: FixAt) -> Result<fixing::Answer> {
+        Ok(match self.set_fixes(id, &FixRequest { revision, at }).await? {
+            None => fixing::Answer::Unknown,
+            Some(Err(now)) => fixing::Answer::Stale(Box::new(now)),
+            Some(Ok(found)) => fixing::Answer::Found(found),
+        })
     }
 }
 
@@ -321,6 +332,11 @@ pub struct Prepping {
     pub summary_asked: Signal<u32>,
     /// The last draft that ended with the set drafted, and what it changed.
     pub built: Signal<Option<build::Built>>,
+    /// How far *Fix all I can* is, while it runs, and what the last came to.
+    pub fixing: Signal<Option<fixing::Under>>,
+    pub came: Signal<Option<fixing::Came>>,
+    /// A track is on its way to another time.
+    pub moving: Signal<bool>,
 }
 
 /// The summary `held` when it is of set `doc` as it is now, asked at its
@@ -595,7 +611,10 @@ pub fn use_prepping() -> Prepping {
     let summary = use_signal(|| None::<(u64, SetSummary)>);
     let summary_asked = use_signal(|| 0u32);
     let built = use_signal(|| None::<build::Built>);
-    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_asked, built });
+    let fixing = use_signal(|| None::<fixing::Under>);
+    let came = use_signal(|| None::<fixing::Came>);
+    let moving = use_signal(|| false);
+    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_asked, built, fixing, came, moving });
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
@@ -1050,11 +1069,13 @@ pub(super) mod tests {
         /// The edits made, in order.
         pub edits: RefCell<Vec<SetEdit>>,
         pub drafts: RefCell<Vec<DraftStatus>>,
+        /// What it finds for each place, nothing for the others.
+        pub fixes: RefCell<HashMap<FixAt, stelly_core::api::Fixes>>,
     }
 
     impl Fake {
         pub fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default() }
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), fixes: RefCell::default() }
         }
     }
 
@@ -1092,6 +1113,13 @@ pub(super) mod tests {
         async fn opened(&self, id: i64) -> Result<()> {
             self.asked.borrow_mut().push(format!("opened {id}"));
             Ok(())
+        }
+
+        async fn fixes(&self, _: i64, revision: u64, at: FixAt) -> Result<fixing::Answer> {
+            if revision != self.doc.borrow().revision {
+                return Ok(fixing::Answer::Stale(Box::new(self.doc.borrow().clone())));
+            }
+            Ok(fixing::Answer::Found(self.fixes.borrow().get(&at).cloned().unwrap_or_default()))
         }
     }
 

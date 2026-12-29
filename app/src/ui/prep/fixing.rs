@@ -1,0 +1,518 @@
+//! What would fix a place of the set, as the server finds it, see
+//! `fixes.rs` there: said under the place chosen in *To check* in a sentence
+//! with what it comes to, heard before it is kept, and kept as one undo step.
+//! *Fix all I can* keeps the best of each place left, one after the other, and
+//! says of the rest why they need the person. And a track moved to another
+//! time, which leaves the others where they are.
+
+use super::steps::{to_check, ToCheck};
+use super::undo::{edit_with_undo, PrepUndo};
+use super::{keep_undo, undo_of, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
+use crate::api::TrackMeta;
+use crate::backend::backend;
+use crate::ui::mix_next::level_words;
+use crate::ui::player::{clock, Player};
+use crate::ui::rehearse;
+use dioxus::core::spawn_forever;
+use dioxus::prelude::*;
+use std::collections::{HashMap, HashSet};
+use stelly_core::api::{Fix, FixAt, FixJoin, FixKind, Fixes, SetSummary, Unfixed};
+use stelly_core::mixing::{level_of_score, Level};
+use stelly_core::sets::{risky_transitions, starts, SetDoc, SetEdit};
+
+/// What the server answers of a place.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Answer {
+    Found(Fixes),
+    /// The set has changed since: as it is now.
+    Stale(Box<SetDoc>),
+    /// A server from before fixes.
+    Unknown,
+}
+
+/// The place `item` of `doc` is at, for a fix; none for what a fix is not for:
+/// a time outside the slot, a render that failed of itself.
+pub fn place_of(item: &ToCheck, doc: &SetDoc) -> Option<FixAt> {
+    match item {
+        ToCheck::Risky { from, to } | ToCheck::Silence { from, to, .. } => Some(FixAt::Transition { from: *from, to: *to }),
+        ToCheck::CantPlay(unplayable) => Some(FixAt::Track { track: unplayable.track }),
+        ToCheck::CantRender { track, .. } => Some(FixAt::Track { track: *track }),
+        ToCheck::Note { minute, .. } => {
+            let row = super::check::row_at(&starts(doc), f64::from(*minute) * 60.0)?;
+            Some(FixAt::Track { track: doc.tracks.get(row)?.id })
+        }
+        ToCheck::Outside { .. } | ToCheck::RenderFailed { .. } => None,
+    }
+}
+
+/// The places *Fix all I can* goes through, in the order they are listed: not
+/// a note's, as only who wrote it knows what is wrong there.
+fn places(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<FixAt> {
+    let mut places = Vec::new();
+    for item in to_check(doc, summary).iter().filter(|item| !matches!(item, ToCheck::Note { .. })) {
+        if let Some(place) = place_of(item, doc).filter(|place| !places.contains(place)) {
+            places.push(place);
+        }
+    }
+    places
+}
+
+/// How good a transition a fix makes is.
+fn join_level(join: &FixJoin) -> Level {
+    join.score.map_or(Level::Risky, level_of_score)
+}
+
+/// "A", "A and B", "A, B and C".
+fn listed(names: &[String]) -> String {
+    match names.split_last() {
+        None => String::new(),
+        Some((one, [])) => one.clone(),
+        Some((last, before)) => format!("{} and {last}", before.join(", ")),
+    }
+}
+
+/// What `fix` does and what it comes to: "Swap «X» for «Y»: smooth in, ok
+/// out"; `named` gives a track's title.
+pub fn fix_words(fix: &Fix, named: impl Fn(i64) -> String) -> String {
+    let out = listed(&fix.out.iter().map(|id| named(*id)).collect::<Vec<_>>());
+    let put = listed(&fix.put.iter().map(|put| format!("«{}»", put.track.title)).collect::<Vec<_>>());
+    let does = match fix.kind {
+        FixKind::Swap => format!("Swap {out} for {put}"),
+        FixKind::One | FixKind::Two => format!("Put {put} between"),
+        FixKind::Remove => format!("Take {out} out"),
+    };
+    let level = |join: &FixJoin| if join.score.is_none() { "a cut" } else { level_words(join_level(join)) };
+    let comes_to = match (&fix.joins[..], fix.put.len()) {
+        ([], _) => return does,
+        ([into, out], 1) => format!("{} in, {} out", level(into), level(out)),
+        (joins, _) => joins.iter().map(level).collect::<Vec<_>>().join(", then "),
+    };
+    format!("{does}: {comes_to}")
+}
+
+/// Who what is put in is by and how long it is, and how much longer or shorter
+/// that makes the night, from a minute on.
+pub fn fix_details(fix: &Fix) -> String {
+    let put = fix.put.iter().map(|put| match put.seconds {
+        Some(seconds) => format!("{}, {}", put.track.artist, clock(seconds)),
+        None => put.track.artist.clone(),
+    });
+    let minutes = (fix.longer.abs() / 60.0).round();
+    let longer = (minutes >= 1.0).then(|| format!("{minutes:.0} min {}", if fix.longer > 0.0 { "longer" } else { "shorter" }));
+    put.chain(longer).collect::<Vec<_>>().join(" · ")
+}
+
+/// Why nothing fixes a place, in words that go on from it.
+pub fn why_words(why: Unfixed) -> String {
+    match why {
+        Unfixed::Yours => "the tracks here are yours, and nothing goes between them".into(),
+        Unfixed::Tempo { from, to, yours } => {
+            let whose = if yours { ", and a track here is yours" } else { "" };
+            format!("the tempo goes from {from:.0} to {to:.0} BPM, which no track bridges{whose}")
+        }
+        Unfixed::Nothing => "nothing that suits this set mixes here".into(),
+        Unfixed::Reading => "the library is still being read: try again in a minute".into(),
+        Unfixed::Other => "nothing found".into(),
+    }
+}
+
+/// How far *Fix all I can* has got: which of how many it is at.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Under {
+    pub at: usize,
+    pub of: usize,
+    pub stop: bool,
+}
+
+/// What *Fix all I can* came to, of set `id`: how many places it fixed, and
+/// those that need the person, with why.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Came {
+    pub id: i64,
+    pub fixed: usize,
+    pub left: Vec<(FixAt, String)>,
+    /// It was stopped, or could not go on, and why.
+    pub ended: Option<String>,
+}
+
+/// "Fixed 7. 2 need you."
+pub fn came_words(came: &Came) -> String {
+    let left = match came.left.len() {
+        0 => String::new(),
+        1 => " 1 needs you.".into(),
+        n => format!(" {n} need you."),
+    };
+    match (came.fixed, &left[..]) {
+        (0, "") if came.ended.is_some() => String::new(),
+        (0, "") => "Nothing to fix.".into(),
+        (0, _) => format!("Nothing could be fixed by itself.{left}"),
+        (n, _) => format!("Fixed {n}.{left}"),
+    }
+}
+
+/// Keeps the best fix of each place left in `doc`, each its own step of `undo`,
+/// telling `shown` of the set after each and `under` how far it is; ends when
+/// `under` says to stop, or the set was changed elsewhere.
+pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDoc, summary: Option<SetSummary>, mut shown: impl FnMut(&SetDoc, &PrepUndo), mut under: impl FnMut(usize, usize) -> bool) -> (SetDoc, Came) {
+    let mut came = Came { id: doc.id, ..Came::default() };
+    let mut tried: HashSet<FixAt> = HashSet::new();
+    let of = places(&doc, summary.as_ref()).len();
+    // What is mended is no longer listed, but for a track that can't play,
+    // which the summary of before still has.
+    while let Some(place) = places(&doc, summary.as_ref()).into_iter().find(|place| !tried.contains(place)) {
+        tried.insert(place);
+        if !under(tried.len().min(of), of) {
+            came.ended = Some("Stopped.".into());
+            break;
+        }
+        let fixes = match store.fixes(doc.id, doc.revision, place).await {
+            Ok(Answer::Found(fixes)) => fixes,
+            Ok(Answer::Stale(now)) => {
+                undo.forget();
+                doc = *now;
+                came.ended = Some(CHANGED_ELSEWHERE.into());
+                break;
+            }
+            Ok(Answer::Unknown) => {
+                came.ended = Some("The server is older than this app: update it to have places fixed.".into());
+                break;
+            }
+            Err(err) => {
+                came.ended = Some(crate::ui::generate::failure(&err));
+                break;
+            }
+        };
+        let Some(best) = fixes.fixes.into_iter().next() else {
+            came.left.push((place, why_words(fixes.unfixed.unwrap_or(Unfixed::Other))));
+            continue;
+        };
+        let (now, said) = edit_with_undo(store, undo, &doc, best.edits).await;
+        doc = now;
+        shown(&doc, undo);
+        if let Some(said) = said {
+            came.ended = Some(said);
+            break;
+        }
+        came.fixed += 1;
+    }
+    (doc, came)
+}
+
+/// The edits that move `track` of `doc` to where it plays nearest `minute`,
+/// the others as they are, asked for there as its own from now on: none when it
+/// is not in the set. At the row it is at already, how it is mixed stays.
+pub fn move_edits(doc: &SetDoc, track: i64, minute: u32) -> Vec<SetEdit> {
+    let Some(row) = doc.row_of(track) else { return Vec::new() };
+    let mut others = doc.clone();
+    if others.apply(SetEdit::Remove { track }).is_err() {
+        return Vec::new();
+    }
+    let wanted = f64::from(minute) * 60.0;
+    let mut gaps = starts(&others);
+    gaps.push(stelly_core::sets::played_seconds(&others));
+    let at = (0..gaps.len()).min_by(|&a, &b| (gaps[a] - wanted).abs().total_cmp(&(gaps[b] - wanted).abs())).unwrap_or(row);
+    let asked = SetEdit::Move { track, to_minute: minute };
+    if at != row {
+        return vec![asked, SetEdit::Place { track, at, stellys: false }];
+    }
+    // Asked for at another time, a track loses its ways: put back.
+    let way = |from: Option<usize>, to: Option<&stelly_core::sets::SetTrack>| {
+        let (from, to) = (doc.tracks.get(from?)?.id, to?.id);
+        let way = doc.plan.ways.iter().find(|way| way.to == to)?.clone();
+        Some(SetEdit::Way { from, to, way })
+    };
+    std::iter::once(asked).chain(way(row.checked_sub(1), doc.tracks.get(row))).chain(way(Some(row), doc.tracks.get(row + 1))).collect()
+}
+
+/// Moves `track` of `doc` to about `minute` as one step of `undo`: Stelly's
+/// picks stay, and only where it left and where it lands are planned again,
+/// mended by a fix where they would be risky and were not.
+pub async fn move_to<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, track: i64, minute: u32) -> (SetDoc, Option<String>) {
+    let was: HashSet<(i64, i64)> = risky_transitions(doc).into_iter().collect();
+    let mut each = PrepUndo::default();
+    let (mut now, mut said) = edit_with_undo(store, &mut each, doc, move_edits(doc, track, minute)).await;
+    let mut tried = HashSet::new();
+    while said.is_none() && !each.is_empty() {
+        let Some((from, to)) = risky_transitions(&now).into_iter().find(|pair| !was.contains(pair) && !tried.contains(pair)) else { break };
+        tried.insert((from, to));
+        // Whatever comes of it, the track is moved.
+        let Ok(Answer::Found(fixes)) = store.fixes(now.id, now.revision, FixAt::Transition { from, to }).await else { break };
+        // Nothing is taken out for a move.
+        let Some(fix) = fixes.fixes.into_iter().find(|fix| fix.kind != FixKind::Remove) else { continue };
+        (now, said) = edit_with_undo(store, &mut each, &now, fix.edits).await;
+    }
+    if said.as_deref() == Some(CHANGED_ELSEWHERE) {
+        undo.forget();
+    } else if !each.is_empty() {
+        undo.push(doc.clone());
+    }
+    (now, said)
+}
+
+impl Prepping {
+    #[allow(dead_code)]
+    /// See `move_to`; what it changed is said as a build's is.
+    pub fn move_to(self, track: i64, minute: u32) {
+        let mut this = self;
+        spawn_forever(async move {
+            let _saving = SAVING.lock().await;
+            let Some(doc) = this.doc.peek().clone() else { return };
+            let mut undo = undo_of(doc.id);
+            let mut moving = this.moving;
+            moving.set(true);
+            let (now, said) = move_to(backend(), &mut undo, &doc, track, minute).await;
+            keep_undo(doc.id, undo);
+            if said.is_none() {
+                let mut built = this.built;
+                built.set(Some(super::build::Built { id: now.id, revision: now.revision, changed: super::build::what_changed(&doc, &now) }));
+            }
+            this.settle(now, said);
+            moving.set(false);
+        });
+    }
+
+    /// See `fix_all`. Edits made meanwhile wait for it.
+    pub fn fix_all(self) {
+        let mut this = self;
+        spawn_forever(async move {
+            let _saving = SAVING.lock().await;
+            let Some(doc) = this.doc.peek().clone() else { return };
+            let id = doc.id;
+            let (mut fixing, mut came) = (this.fixing, this.came);
+            came.set(None);
+            fixing.set(Some(Under { at: 1, of: 1, stop: false }));
+            let summary = this.summary_for(&doc);
+            let mut undo = undo_of(id);
+            let shown = |doc: &SetDoc, undo: &PrepUndo| {
+                keep_undo(id, undo.clone());
+                this.settle(doc.clone(), None);
+            };
+            let under = |at: usize, of: usize| {
+                let stopped = fixing.peek().is_some_and(|under| under.stop) || *OPEN_SET.peek() != Some(id);
+                fixing.set(Some(Under { at, of, stop: stopped }));
+                !stopped
+            };
+            let (now, ended) = fix_all(backend(), &mut undo, doc, summary, shown, under).await;
+            keep_undo(id, undo);
+            fixing.set(None);
+            let said = ended.ended.clone().filter(|said| said == CHANGED_ELSEWHERE);
+            this.settle(now, said);
+            came.set(Some(ended));
+        });
+    }
+}
+
+/// *Fix all I can*, how far it is, and what it came to, over *To check*.
+#[component]
+pub(super) fn FixAll(doc: SetDoc, titles: HashMap<i64, TrackMeta>, building: bool) -> Element {
+    let prepping = use_context::<Prepping>();
+    let mut fixing = prepping.fixing;
+    let mut came = prepping.came;
+    let of = places(&doc, prepping.summary_for(&doc).as_ref()).len();
+    let named = |id: i64| titles.get(&id).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {id}"));
+    rsx! {
+        div { class: "fix-all",
+            if let Some(under) = fixing() {
+                p { role: "status", "Fixing {under.at} of {under.of}…" }
+                button {
+                    disabled: under.stop,
+                    onclick: move |_| fixing.set(Some(Under { stop: true, ..under })),
+                    if under.stop { "Stopping…" } else { "Stop" }
+                }
+            } else if of > 0 {
+                button { class: "primary", disabled: building, onclick: move |_| prepping.fix_all(), "Fix all I can" }
+            }
+            if let Some(ended) = came().filter(|came| came.id == doc.id) {
+                div { class: "fix-came", role: "status",
+                    div { class: "fix-came-head",
+                        p { "{came_words(&ended)}" if let Some(why) = &ended.ended { " {why}" } }
+                        button { class: "to-check-note", "aria-label": "Close", onclick: move |_| came.set(None), "×" }
+                    }
+                    if !ended.left.is_empty() {
+                        ul {
+                            for (place, why) in ended.left {
+                                li {
+                                    match place {
+                                        FixAt::Transition { from, to } => format!("{} → {}: {why}", named(from), named(to)),
+                                        FixAt::Track { track } => format!("{}: {why}", named(track)),
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// The best fix of `place` of `doc`, to hear and to keep, and the others; or
+/// why there is none. Nothing against a server that knows none.
+#[component]
+pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMeta>, building: bool) -> Element {
+    let prepping = use_context::<Prepping>();
+    let mut more = use_signal(|| false);
+    let (id, revision) = (doc.id, doc.revision);
+    let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
+    let fixing = (prepping.fixing)().is_some();
+    if !found.finished() {
+        return rsx! { p { class: "muted fix-said", role: "status", "Looking for a fix…" } };
+    }
+    let fixes = match &*found.read() {
+        Some(Ok(Answer::Found(fixes))) => fixes.clone(),
+        Some(Err(why)) => return rsx! { p { class: "muted fix-said", "{why}" } },
+        // Changed meanwhile, it is read again; an older server has none.
+        _ => return rsx! {},
+    };
+    let mut fixes_left = fixes.fixes.into_iter();
+    let Some(best) = fixes_left.next() else {
+        let why = why_words(fixes.unfixed.unwrap_or(Unfixed::Other));
+        return rsx! { p { class: "muted fix-said", "No fix: {why}." } };
+    };
+    let others: Vec<Fix> = fixes_left.collect();
+    rsx! {
+        div { class: "fixes",
+            Suggestion { fix: best, doc: doc.clone(), titles: titles.clone(), first: true, off: building || fixing }
+            if !others.is_empty() {
+                button { class: "fix-more", "aria-expanded": "{more()}", onclick: move |_| more.toggle(), if more() { "Fewer" } else { "Other fixes" } }
+                if more() {
+                    for fix in others {
+                        Suggestion { fix, doc: doc.clone(), titles: titles.clone(), first: false, off: building || fixing }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: bool, off: bool) -> Element {
+    let prepping = use_context::<Prepping>();
+    let player = use_context::<Player>();
+    let named = |id: i64| titles.get(&id).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {id}"));
+    let details = fix_details(&fix);
+    let edits = fix.edits.clone();
+    let shows = fix.joins.first().map(|join| join.to);
+    rsx! {
+        div { class: "fix",
+            p { class: "fix-words", "{fix_words(&fix, named)}" }
+            if !details.is_empty() { p { class: "muted fix-details", "{details}" } }
+            div { class: "fix-does",
+                button {
+                    class: if first { "primary" } else { "" },
+                    disabled: off,
+                    onclick: move |_| prepping.edits_then(edits.clone(), move |now| {
+                        // What it made, if it was made.
+                        if shows.is_some_and(|to| now.row_of(to).is_some()) {
+                            *CHOSEN.write() = shows;
+                        }
+                    }),
+                    "Keep it"
+                }
+                if !fix.joins.is_empty() && *player.rehearses.read() {
+                    rehearse::HearFix { fix: fix.clone(), doc: doc.clone() }
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{set, Fake};
+    use super::*;
+    use stelly_core::api::{FixTrack, MixWay};
+    use stelly_core::sets::{CrateEntry, SetTrack};
+
+    fn meta(id: i64, title: &str) -> TrackMeta {
+        TrackMeta { track_id: id, title: title.into(), artist: "Someone".into(), ..TrackMeta::default() }
+    }
+
+    /// A night of six tracks of four minutes, each mixed into the next.
+    fn night() -> SetDoc {
+        let mut doc = SetDoc { tracks: (1..=6).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect(), lengths: vec![Some(240.0); 6], ..set() };
+        for id in 2..=6 {
+            doc.set_way(way(id, 0.6));
+        }
+        doc
+    }
+
+    fn way(to: i64, score: f64) -> MixWay {
+        MixWay { to, score, ratio: 1.0, out_at: (200.0, 220.0), into_at: (0.0, 20.0), ..MixWay::default() }
+    }
+
+    /// `put` in the place of `out`, mixed in from `from` and out into `to`.
+    fn swap(out: i64, put: i64, from: i64, to: i64, at: usize) -> Fix {
+        let edits = vec![
+            SetEdit::Remove { track: out },
+            SetEdit::Place { track: put, at, stellys: true },
+            SetEdit::Way { from, to: put, way: way(put, 0.6) },
+            SetEdit::Way { from: put, to, way: way(to, 0.4) },
+        ];
+        let joins = vec![FixJoin { from, to: put, score: Some(0.6) }, FixJoin { from: put, to, score: Some(0.4) }];
+        Fix { kind: FixKind::Swap, out: vec![out], put: vec![FixTrack { track: meta(put, "New"), seconds: Some(252.0) }], joins, longer: 12.0, edits }
+    }
+
+    #[test]
+    fn a_fix_says_what_it_does_and_what_it_comes_to() {
+        let named = |id: i64| format!("«{id}»");
+        let fix = swap(3, 9, 2, 4, 2);
+        assert_eq!(fix_words(&fix, named), "Swap «3» for «New»: smooth in, ok out");
+        assert_eq!(fix_details(&fix), "Someone, 4:12");
+        let gone = Fix { kind: FixKind::Remove, out: vec![3, 4], put: vec![], joins: vec![FixJoin { from: 2, to: 5, score: Some(0.4) }], longer: -400.0, edits: vec![] };
+        assert_eq!((fix_words(&gone, named), fix_details(&gone)), ("Take «3» and «4» out: ok".into(), "7 min shorter".into()));
+        let two = Fix { kind: FixKind::Two, put: vec![fix.put[0].clone(), fix.put[0].clone()], out: vec![], joins: [Some(0.6), Some(0.4), None].map(|score| FixJoin { from: 1, to: 2, score }).to_vec(), ..gone };
+        assert_eq!(fix_words(&two, named), "Put «New» and «New» between: smooth, then ok, then a cut");
+        assert_eq!(why_words(Unfixed::Tempo { from: 124.4, to: 97.0, yours: true }), "the tempo goes from 124 to 97 BPM, which no track bridges, and a track here is yours");
+    }
+
+    #[tokio::test]
+    async fn fixing_all_keeps_the_best_of_each_and_says_who_the_rest_need() {
+        let mut doc = night();
+        doc.plan.ways.retain(|way| way.to != 3 && way.to != 6);
+        let store = Fake::new(doc.clone());
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 2, to: 3 }, Fixes { fixes: vec![swap(3, 9, 2, 4, 2)], unfixed: None });
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 5, to: 6 }, Fixes { fixes: vec![], unfixed: Some(Unfixed::Yours) });
+        let mut undo = PrepUndo::default();
+        let mut heard = Vec::new();
+        let (now, came) = fix_all(&store, &mut undo, doc.clone(), None, |_, _| {}, |at, of| { heard.push((at, of)); true }).await;
+        assert_eq!(heard, [(1, 2), (2, 2)]);
+        assert_eq!(now.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 9, 4, 5, 6]);
+        assert_eq!((came.fixed, came.left.len(), came_words(&came).as_str()), (1, 1, "Fixed 1. 1 needs you."));
+        assert_eq!(undo.len(), 1, "a step each");
+        // Stopped, it stays where it is.
+        let store = Fake::new(doc.clone());
+        let (now, came) = fix_all(&store, &mut PrepUndo::default(), doc.clone(), None, |_, _| {}, |_, _| false).await;
+        assert_eq!((now, came.fixed, came.ended.as_deref()), (doc, 0, Some("Stopped.")));
+    }
+
+    #[tokio::test]
+    async fn a_track_moved_leaves_every_other_where_it_is() {
+        let doc = night();
+        let store = Fake::new(doc.clone());
+        // Where it left mixes with nothing, and is mended.
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![swap(3, 9, 1, 4, 1)], unfixed: None });
+        let mut undo = PrepUndo::default();
+        let (now, said) = move_to(&store, &mut undo, &doc, 2, 15).await;
+        assert_eq!(said, None);
+        let order: Vec<i64> = now.tracks.iter().map(|row| row.id).collect();
+        assert_eq!(order, [1, 9, 4, 5, 2, 6]);
+        assert!(now.is_mine(2) && !now.is_mine(9));
+        assert_eq!(undo.len(), 1, "one step, mending and all");
+        assert!(!store.asked.borrow().iter().any(|asked| asked.starts_with("draft")), "and nothing is built again");
+        // At the row it is at, how it is mixed stays.
+        let store = Fake::new(doc.clone());
+        let (now, _) = move_to(&store, &mut PrepUndo::default(), &doc, 3, 7).await;
+        assert_eq!((now.plan.ways.len(), now.tracks[2].asked_at), (5, Some(7)));
+    }
+
+    #[test]
+    fn a_note_is_fixed_by_hand_and_a_time_outside_is_no_place() {
+        let mut doc = night();
+        doc.notes = vec![stelly_core::sets::Note { id: 1, minute: 5, ..Default::default() }];
+        doc.crate_tracks = vec![CrateEntry { track: 2, anchor: None }];
+        assert_eq!(places(&doc, None), []);
+        assert_eq!(place_of(&ToCheck::Note { id: 1, minute: 5, text: None }, &doc), Some(FixAt::Track { track: 2 }));
+        assert_eq!(place_of(&ToCheck::Outside { track: 2, minute: 900 }, &doc), None);
+    }
+}
