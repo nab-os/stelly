@@ -498,7 +498,7 @@ fn the_place_stands_still_and_no_sound_stays_said_whatever_the_server_pushes() {
     let at = scene.position();
     // A server that does not know of trouble, whose clock ran on.
     let session = Session { position: at + 60.0, trouble: None, version: 99, ..mirror().session().clone() };
-    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, session }));
+    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, session }));
     scene.waits(Duration::from_millis(300));
     assert!((scene.position() - at).abs() < 0.01, "at {} rather than {at}", scene.position());
     assert_eq!(scene.trouble(), Some(Trouble::Silent));
@@ -691,7 +691,7 @@ impl Scene {
     }
 
     fn pushes(&self, session: &Session) {
-        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, session: session.clone() };
+        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, session: session.clone() };
         self.with(|player| receive(player, update));
     }
 
@@ -1176,4 +1176,132 @@ fn what_played_with_the_connection_gone_is_told_once_it_is_back() {
     let Some(Op::Resume { played, .. }) = ops(&mut sent).pop() else { panic!("it says where it is") };
     assert!(played.is_empty(), "{played:?}");
     *OUTBOX.lock().unwrap() = None;
+}
+
+/// A set of tracks 1 to 3 in the mix `a`, 100 seconds of it each, then 4 by
+/// itself.
+fn rehearsing(only: bool, second: f64, into: Option<i64>) -> Op {
+    let rehearsal = Rehearsal { set: Some(5), from: None, starts: (0..4).map(|at| (at + 1, at as f64 * 100.0)).collect(), ends: 500.0, only };
+    let pieces = vec![piece(&mix("a", &[1, 2, 3])), SetPiece { tracks: vec![track(4)], kind: None }];
+    Op::Rehearse { rehearsal, name: "Saturday".into(), pieces, parts: vec![], second, into }
+}
+
+/// The first thing heard is what was asked for, however long its render took
+/// to be asked about.
+#[test]
+fn a_rehearsal_starts_where_it_was_asked_the_first_time_too() {
+    for (op, at) in [(rehearsing(false, 165.0, None), "165"), (rehearsing(true, 0.0, None), "92"), (rehearsing(false, 0.0, Some(3)), "192")] {
+        let mut scene = Scene::new();
+        let base = scene.base.clone();
+        scene.answers(move |path| {
+            std::thread::sleep(SECOND);
+            Scene::given(&base, path, &[])
+        });
+        scene.does(op);
+        assert!(scene.given_after(0, "/stream/a", 5 * SECOND));
+        let given = scene.urls().pop().unwrap();
+        assert!(given.contains(&format!("/stream/a\", {at}.00")) && given.contains(", true, ") && given.ends_with("undefined, undefined, true);"), "{given}");
+        assert!((mirror().session().position - at.parse::<f64>().unwrap() % 100.0).abs() < 0.01, "and the screen says so");
+    }
+}
+
+/// At the end of each transition the stream is sent to the next, across the
+/// cut too, and stops after the last.
+#[test]
+fn only_the_transitions_are_heard_one_after_the_other() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.does(rehearsing(true, 0.0, None));
+    assert!(scene.given_after(0, "/stream/a", 2 * SECOND));
+    scene.sounds(92.0);
+    let sent = |scene: &Scene| scene.told.0.borrow().iter().filter(|js| js.contains("stellySeekTo(")).count();
+    scene.moves(100.5);
+    scene.moves(107.0);
+    assert_eq!((scene.row(), sent(&scene)), (1, 0), "into the next track, the stream going on");
+    scene.moves(108.2);
+    assert_eq!((scene.row(), sent(&scene)), (1, 1));
+    assert!((scene.position() - 92.0).abs() < 0.5, "{}", scene.position());
+    scene.moves(192.1);
+    scene.moves(200.1);
+    scene.moves(208.1);
+    assert_eq!(scene.row(), 2);
+    // Next, pressed anywhere, goes to the next one: there is none after the
+    // cut into the last track.
+    let next = mirror().session().step_to(1, 92.0);
+    assert_eq!(next, None);
+    scene.does(Op::Ended { index: 2 });
+    assert!(scene.given_after(1, "/audio/4", 2 * SECOND));
+    scene.sounds(0.0);
+    scene.moves(8.1);
+    assert_eq!((scene.row(), mirror().session().playing), (3, false), "over");
+}
+
+/// Not rendered there yet, a transition is waited for and that is said, the
+/// clock standing still; all of the night plays its tracks as they are.
+#[test]
+fn a_transition_not_rendered_is_waited_for_out_loud() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    for only in [true, false] {
+        let mut scene = Scene::new();
+        let (base, done) = (scene.base.clone(), Arc::new(AtomicBool::new(false)));
+        let is_done = done.clone();
+        scene.answers(move |path| match path.starts_with("/api/mix/render/") {
+            true => json(200, Scene::render("a", is_done.load(Ordering::SeqCst))),
+            false => Scene::given(&base, path, &[]),
+        });
+        let mut op = rehearsing(only, 0.0, Some(2));
+        if let Op::Rehearse { pieces, .. } = &mut op {
+            if let Some(GroupKind::Mix(mix)) = &mut pieces[0].kind {
+                mix.cues.iter_mut().enumerate().for_each(|(k, cue)| cue.own = Some((k as f64 * 100.0, 1.0)));
+            }
+        }
+        scene.does(op);
+        if only {
+            scene.waits(3 * SECOND);
+            assert_eq!((scene.urls().len(), scene.trouble()), (0, Some(Trouble::Rendering)));
+            assert!((scene.position() - 92.0).abs() < 0.01);
+            done.store(true, Ordering::SeqCst);
+            assert!(scene.given_after(0, "/stream/a\", 92", 4 * SECOND));
+            scene.sounds(92.0);
+            assert_eq!(scene.trouble(), None);
+        } else {
+            assert!(scene.given_after(0, "/audio/1\", 92", 2 * SECOND), "{:?}", scene.urls());
+            scene.sounds(92.0);
+            assert_eq!(scene.trouble(), Some(Trouble::Unmixed { failed: false }));
+        }
+    }
+}
+
+/// Another place of the same stream, not rendered yet: waited for as at a
+/// start, rather than the element left there without a word.
+#[test]
+fn a_place_not_rendered_yet_is_not_gone_to_in_silence() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render/") {
+        true => json(200, MixRender { rendered: 120.0, ..Scene::render("a", false) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.does(rehearsing(true, 0.0, None));
+    assert!(scene.given_after(0, "/stream/a", 2 * SECOND));
+    scene.sounds(92.0);
+    scene.does(Op::Step { delta: 1 });
+    scene.waits(3 * SECOND);
+    assert_eq!(scene.trouble(), Some(Trouble::Rendering));
+    assert!(scene.told.0.borrow().iter().any(|js| js.contains("stellyHush")));
+    // Back to what is there.
+    scene.does(Op::Step { delta: -1 });
+    assert!(scene.given_after(1, "/stream/a\", 92", 3 * SECOND));
+}
+
+#[test]
+fn nothing_rehearsed_is_told_as_played() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.does(rehearsing(false, 0.0, None));
+    assert!(scene.given_after(0, "/stream/a", 2 * SECOND));
+    scene.sounds(20.0);
+    scene.moves(60.0);
+    scene.does(Op::Step { delta: 1 });
+    assert!(mirror().past.is_empty() && mirror().song.is_none());
 }

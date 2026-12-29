@@ -17,7 +17,7 @@ use dioxus::prelude::*;
 pub enum Over {
     /// It would end this set.
     Set(String),
-    /// It is a dig, and everyone in this room would hear it.
+    /// It is a dig or a rehearsal, and everyone in this room would hear it.
     Room(String),
 }
 
@@ -49,17 +49,23 @@ const SAID_FOR: std::time::Duration = std::time::Duration::from_secs(5);
 /// The set `op` would end, if there is one playing: it has not ended, paused
 /// or not. Only for the ops that replace the whole queue.
 pub fn would_end<'a>(set: Option<&'a Playing>, op: &Op) -> Option<&'a str> {
-    matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
+    matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::Rehearse { .. } | Op::Clear).then_some(set?).filter(|set| !set.ended).map(|set| set.name.as_str())
 }
 
 /// What `op`, on `session`, is to be asked about for: a set it would end, or
-/// a room where a dig starts. One dig after the other is asked about once.
+/// a room where a dig or a rehearsal starts. One after the other of either is
+/// asked about once.
 pub fn over(session: &Session, op: &Op) -> Option<Over> {
     if let Some(set) = would_end(session.set.as_ref(), op) {
         return Some(Over::Set(set.to_string()));
     }
-    let digging = session.what.as_ref().is_some_and(|what| what.kind == Kind::Dig);
-    let room = session.room.as_ref().filter(|_| matches!(op, Op::Dig { .. }) && !digging)?;
+    let kind = session.what.as_ref().map(|what| &what.kind);
+    let asks = match op {
+        Op::Dig { .. } => !matches!(kind, Some(Kind::Dig)),
+        Op::Rehearse { .. } => !matches!(kind, Some(Kind::Rehearsal { .. })),
+        _ => false,
+    };
+    let room = session.room.as_ref().filter(|_| asks)?;
     Some(Over::Room(room.name.clone()))
 }
 
@@ -67,7 +73,7 @@ pub fn over(session: &Session, op: &Op) -> Option<Over> {
 /// a mix.
 fn made(op: &Op) -> Option<&str> {
     match op {
-        Op::Dig { name, .. } => Some(name),
+        Op::Dig { name, .. } | Op::Rehearse { name, .. } => Some(name),
         Op::Load { group: Some(GroupKind::Generated { .. } | GroupKind::Mix(_)), what: Some(what), .. } => Some(&what.name),
         _ => None,
     }
@@ -103,6 +109,7 @@ pub fn SetGuard() -> Element {
     let track = pressed(&held.op).cloned();
     let room = matches!(held.over, Over::Room(_));
     let clearing = matches!(held.op, Op::Clear);
+    let rehearsing = matches!(held.op, Op::Rehearse { .. });
 
     rsx! {
         div {
@@ -129,7 +136,9 @@ pub fn SetGuard() -> Element {
                 }
                 p {
                     match track.as_ref().map(|track| track.title.as_str()).or(made(&held.op)) {
+                        _ if room && rehearsing => "A rehearsal is for whoever prepares a night.".to_string(),
                         _ if room => "A dig plays the best 30 seconds of one track after the other.".to_string(),
+                        Some(name) if rehearsing => format!("Rehearsing “{name}” now would end the set."),
                         Some(name) => format!("Playing “{name}” now would end the set."),
                         None if clearing => "Emptying the queue would end the set and stop the music.".to_string(),
                         None => "This would end the set.".to_string(),
@@ -175,7 +184,13 @@ pub fn SetGuard() -> Element {
                                 replace_queue(player, op);
                             }
                         },
-                        if room { "Dig there" } else if clearing { "End the set and clear" } else { "End the set and play" }
+                        match (room, rehearsing) {
+                            (true, true) => "Rehearse there",
+                            (true, false) => "Dig there",
+                            (false, true) => "End the set and rehearse",
+                            _ if clearing => "End the set and clear",
+                            _ => "End the set and play",
+                        }
                     }
                 }
             }
@@ -209,10 +224,14 @@ mod tests {
         assert_eq!(over(&room, &dig()), Some(Over::Room("Salon".into())));
         assert_eq!(over(&room, &load()), None);
         assert_eq!(over(&Session { what: Some(What::new(Kind::Dig, "Just out")), ..room.clone() }, &dig()), None);
-        let live = Session { set: Some(Playing { name: "Friday".into(), ..Playing::default() }), ..room };
+        let live = Session { set: Some(Playing { name: "Friday".into(), ..Playing::default() }), ..room.clone() };
         assert_eq!(over(&live, &dig()), Some(Over::Set("Friday".into())));
         assert_eq!((made(&dig()), pressed(&dig())), (Some("New to you"), None));
         assert_eq!(over(&Session::default(), &dig()), None);
+        let rehearse = || Op::Rehearse { rehearsal: Default::default(), name: "Saturday".into(), pieces: vec![], parts: vec![], second: 0.0, into: None };
+        assert_eq!((over(&live, &rehearse()), over(&room, &rehearse())), (Some(Over::Set("Friday".into())), Some(Over::Room("Salon".into()))));
+        let rehearsing = Session { what: Some(What::new(Kind::Rehearsal { set: None }, "One into Two")), ..room };
+        assert_eq!(over(&rehearsing, &rehearse()), None);
     }
 
     #[test]

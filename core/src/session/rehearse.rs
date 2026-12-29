@@ -100,7 +100,19 @@ impl Session {
         self.go_to(row, position, from);
     }
 
-    fn only(&self) -> bool {
+    /// What is rehearsed is played again: once it is over, from the top, or
+    /// the last transition when only those are heard.
+    pub(super) fn rehearse_again(&mut self) {
+        let last = self.index + 1 == self.queue.len();
+        let over = last && self.rehearsal.is_some() && self.ends_at(self.index).is_some_and(|ends| self.position >= ends - 0.5);
+        if over && !self.only() {
+            (self.index, self.position) = (0, self.starts_at(0));
+            self.cue += 1;
+        }
+        self.hear_only(self.only());
+    }
+
+    pub(super) fn only(&self) -> bool {
         self.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.only)
     }
 
@@ -140,7 +152,8 @@ impl Session {
         Some(Passage { from, until })
     }
 
-    fn passage_start(&self, row: usize) -> Option<(usize, f64)> {
+    /// Where the transition into the row at `row` is heard from.
+    pub fn passage_start(&self, row: usize) -> Option<(usize, f64)> {
         self.passage(row).map(|passage| (row - 1, passage.from))
     }
 
@@ -175,6 +188,13 @@ impl Session {
         }
         let next = (self.index + 1..self.queue.len()).find_map(|row| self.passage_start(row));
         Some(next.map_or(HeardOut::Over, |(row, position)| HeardOut::On(row, position)))
+    }
+
+    /// With only the transitions heard, the row and the second of it the one
+    /// it is in is over at.
+    pub fn passage_ends(&self, position: f64) -> Option<(usize, f64)> {
+        let row = self.passage_at(position);
+        self.passage(row).filter(|_| self.only()).map(|passage| (row, passage.until))
     }
 
     /// Where next or previous goes, by `delta`, from second `position` of the
@@ -319,6 +339,7 @@ mod tests {
     fn only_the_transitions_go_one_after_the_other() {
         let mut session = rehearsing(true, 0.0, None);
         assert_eq!(session.heard_out(181.6), None, "sent there, it may start a little before");
+        assert_eq!(session.passage_ends(181.6), Some((1, 18.0)));
         apply(&mut session, Op::Ended { index: 0 });
         assert_eq!((place(&session), session.heard_out(10.0)), ((1, 0.0), None), "into the next track");
         assert_eq!(session.heard_out(18.0), Some(HeardOut::On(1, 182.0)));
@@ -360,6 +381,16 @@ mod tests {
         apply(&mut session, Op::Only { on: false });
         assert_eq!((place(&session), session.cue), ((1, 182.0), cue + 1), "all of it, it plays on");
         assert_eq!(session.step_to(1, 182.0), Some((2, 0.0)), "next is the next track again");
+    }
+
+    #[test]
+    fn a_night_that_is_over_is_heard_again_from_the_top() {
+        let mut session = rehearsing(false, 900.0, None);
+        session.position = 300.0;
+        apply(&mut session, Op::Ended { index: 3 });
+        assert_eq!((session.playing, session.index), (false, 3));
+        apply(&mut session, Op::Play);
+        assert_eq!((session.playing, place(&session)), (true, (0, 0.0)));
     }
 
     #[test]

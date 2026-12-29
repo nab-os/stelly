@@ -32,6 +32,8 @@ pub(super) enum Fault {
     /// It answered with an error that may pass: a provider of music down,
     /// say. An older server says so of a track gone too.
     Unsure(String),
+    /// What is rehearsed is not rendered there yet, which is waited for.
+    Rendering,
     /// The element failed on it over and over: the track's audio, or where
     /// all of them come from.
     Broken,
@@ -58,6 +60,7 @@ impl Fault {
             Fault::Unreachable => "Couldn't reach the server, trying again…".into(),
             Fault::Unsure(why) => format!("{why}, trying again…"),
             Fault::Broken => format!("“{title}” does not play, trying again…"),
+            Fault::Rendering => "Rendering this transition…".into(),
         }
     }
 }
@@ -122,7 +125,10 @@ const NEAR_THE_END: f64 = 10.0;
 /// What the output says of the sound now, see `Session::trouble`.
 pub(super) fn said(mirror: &Mirror) -> Option<Trouble> {
     if mirror.silence.is_some() {
-        return Some(Trouble::Silent);
+        return Some(if mirror.rendering && mirror.rehearsing() { Trouble::Rendering } else { Trouble::Silent });
+    }
+    if let Some(stand_in) = mirror.standing_in.filter(|_| mirror.rehearsing()) {
+        return Some(Trouble::Unmixed { failed: stand_in.failed });
     }
     let (titles, _) = mirror.skipped.as_ref().filter(|(_, at)| at.elapsed() < SKIPPED_FOR)?;
     Some(Trouble::Skipped { titles: titles.clone() })
@@ -188,7 +194,10 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
         }
         let Err(fault) = given else { return };
         crate::timings::end("play-failed", "play", "");
-        eprintln!("“{}” does not load: {fault:?}", row.track.title);
+        if fault != Fault::Rendering {
+            eprintln!("“{}” does not load: {fault:?}", row.track.title);
+        }
+        mirror().rendering = fault == Fault::Rendering;
         player.status.set(Some(fault.words(&row.track.title)));
         transport("stellyHush");
         mirror().sounding = false;
@@ -242,7 +251,7 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
                     }
                 }
             }
-            Fault::Refused(_) => {}
+            Fault::Refused(_) | Fault::Rendering => {}
         }
         tokio::time::sleep(TRY_EVERY).await;
     }
@@ -269,7 +278,7 @@ async fn next_that_plays(player: Player, row: &Row, among: usize, afresh: bool) 
             Ok(()) => return Next::Row(next),
             Err(Fault::Refused(_)) => {}
             Err(Fault::Unreachable) => return Next::Unsure,
-            Err(Fault::Unsure(_) | Fault::Broken) => unsure = true,
+            Err(Fault::Unsure(_) | Fault::Broken | Fault::Rendering) => unsure = true,
         }
     }
     if unsure || session.queue.len() > (row.index + 1).saturating_add(among) { Next::Unsure } else { Next::None }

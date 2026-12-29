@@ -397,11 +397,12 @@ pub(super) fn copy_from(kept: &crate::offline::Kept, row: usize) -> (Vec<SetPiec
 /// plays alone as it is.
 pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>) -> Vec<SetPiece> {
     let ids: Vec<i64> = runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
-    let mut rows = with_lengths(mix_rows(&ids, &[]).await, doc).into_iter();
+    let renders = futures_util::future::join_all(runs.iter().map(|run| async move { if is_rendered(doc, run) { backend().mix_render(run).await.ok() } else { None } }));
+    let (rows, renders) = futures_util::future::join(mix_rows(&ids, &[]), renders).await;
+    let mut rows = with_lengths(rows, doc).into_iter();
     let mut pieces = Vec::with_capacity(runs.len());
-    for run in runs {
+    for (run, render) in runs.into_iter().zip(renders) {
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
-        let render = if is_rendered(doc, &run) { backend().mix_render(&run).await.ok() } else { None };
         let kind = render.map(|render| {
             GroupKind::Mix(MixSegment {
                 from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),

@@ -40,6 +40,7 @@ pub mod player;
 pub mod playing;
 pub mod prefs;
 pub mod queue;
+pub mod rehearse;
 pub mod release;
 pub mod screens;
 mod search_history;

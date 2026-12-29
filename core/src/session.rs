@@ -326,9 +326,9 @@ pub enum Trouble {
     Skipped { titles: Vec<String> },
     /// No track left in the queue can play, so it stopped.
     NothingPlays,
-    /// What is rehearsed is not rendered yet where it is, `percent` of what it
-    /// waits for being there: the position holds still until it is.
-    Rendering { percent: u8 },
+    /// What is rehearsed is not rendered yet where it is: the position holds
+    /// still until it is.
+    Rendering,
     /// A rehearsal's tracks play as they are, their mix not being rendered
     /// yet, or never to be when it `failed`.
     Unmixed {
@@ -342,7 +342,7 @@ pub enum Trouble {
 impl Trouble {
     /// Nothing comes out while it lasts, though it should.
     pub fn holds_still(&self) -> bool {
-        matches!(self, Trouble::Silent | Trouble::Rendering { .. })
+        matches!(self, Trouble::Silent | Trouble::Rendering)
     }
 }
 
@@ -1860,8 +1860,8 @@ impl Session {
                         self.position = from;
                         self.cue += 1;
                     }
-                    // Nor a transition heard by itself.
-                    self.hear_only(self.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.only));
+                    // Nor a transition heard by itself, nor a night rehearsed.
+                    self.rehearse_again();
                     if self.output.is_none() {
                         // Nothing was sounding anywhere, so this device starts
                         // where the session left off.
@@ -1875,7 +1875,7 @@ impl Session {
             Op::Seek { position } => {
                 self.position = position.max(0.0);
                 self.cue += 1;
-                self.hear_only(self.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.only));
+                self.hear_only(self.only());
             }
             Op::Report {
                 index,
@@ -4359,7 +4359,7 @@ mod tests {
         let mut clocked = Clocked::new(loaded(&[1, 2], 0));
         clocked.session.output = Some(PHONE);
         let report = |trouble| Op::Report { index: 0, playing: true, position: 40.0, trouble };
-        clocked.apply(report(Some(Trouble::Rendering { percent: 40 })), 0, PHONE).unwrap();
+        clocked.apply(report(Some(Trouble::Rendering)), 0, PHONE).unwrap();
         std::thread::sleep(std::time::Duration::from_millis(20));
         assert_eq!(clocked.position(), 40.0);
         // Back to a server whose clock ran on: from where the sound stopped.

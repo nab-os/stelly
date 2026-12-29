@@ -12,7 +12,7 @@ Spec: `../specs/2026-12-28-one-player-design.md`. Playing the set for good and t
 - While only transitions are heard, next and previous go from one to the next, whoever presses: the bar, the queue, a second device, the lock screen. A place between two of them is the next one.
 - `Update::rehearses`: the server knows of it. Without it the app says the server is to be updated where it offers to rehearse.
 - No listen, no skip and no "heard in a dig" is noted while rehearsing.
-- A transition not rendered yet is waited for, since a cut in its place would be a lie, and the wait is said on every device: `Trouble::Rendering { done }`. In the whole night the tracks play as they are meanwhile, and that is said: `Trouble::Unmixed`. Next goes on past either.
+- A transition not rendered yet is waited for, since a cut in its place would be a lie, and the wait is said on every device: `Trouble::Rendering`. In the whole night the tracks play as they are meanwhile, and that is said: `Trouble::Unmixed`. Next goes on past either.
 - A pair is a rehearsal of two tracks with `only`, set none, named "One into Two". A track offered for a gone one is a rehearsal of its part.
 - The night: `timeline.rs`'s drawing without Prep's own context, for the steps and the player, `press` given a second.
 - Notes go through `/api/sets/{id}` as today, from the player too, against the set as it is at that moment.

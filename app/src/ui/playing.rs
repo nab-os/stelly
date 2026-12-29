@@ -36,6 +36,8 @@ pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
         Kind::Radio => "Radio".into(),
         Kind::Dig => "Dig, 30 seconds each".into(),
         Kind::Mix => "Mix".into(),
+        Kind::Rehearsal { set: Some(_) } => "Rehearsing".into(),
+        Kind::Rehearsal { set: None } => "One transition".into(),
         Kind::List => "Playing from".into(),
         Kind::Night { .. } => match set {
             Some(set) if set.ended => "This set is over".into(),
@@ -72,6 +74,11 @@ pub fn FromLine(artist: String) -> Element {
             rsx! { span { class: "now-from on-air", "{words}" } }
         }
         Kind::Track => rsx! { span { class: "now-from", "{artist}" } },
+        Kind::Rehearsal { set: Some(_) } => {
+            let hour = session.rehearsal.as_ref().zip(session.night_second(player.position.read().0)).map(|(rehearsal, second)| format!(", {}", rehearsal.hour(second))).unwrap_or_default();
+            rsx! { span { class: "now-from", "Rehearsing {what.name}{hour}" } }
+        }
+        Kind::Rehearsal { set: None } => rsx! { span { class: "now-from", "One transition: {what.name}" } },
         Kind::Dig => rsx! {
             span { class: "now-artist", "{artist}" }
             span { class: "now-from", "Dig: {what.name}" }
