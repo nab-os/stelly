@@ -635,8 +635,13 @@ impl Mirror {
         self.reached.get(key).is_some_and(|&reached| at + RENDER_MARGIN < reached)
     }
 
-    /// Take in that `render` is there from its top on, as far as it says.
+    /// Take in that `render` is there from its top on, as far as it says. A
+    /// rehearsal's says it from where that listens, with maybe a part missing
+    /// before.
     fn reaches(&mut self, render: &MixRender) {
+        if self.rehearsing() {
+            return;
+        }
         self.reached.insert(render.key.clone(), if render.done { f64::INFINITY } else { render.rendered });
     }
 
