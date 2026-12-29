@@ -157,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets/{id}/edit", post(edit_set))
         .route("/api/sets/{id}/vibe", get(get_set_vibe))
         .route("/api/sets/{id}/styles", get(get_set_styles))
+        .route("/api/sets/{id}/fixes", post(set_fixes))
         .route("/api/sets/{id}/renders", get(get_set_renders))
         .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
@@ -1902,6 +1903,53 @@ async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Resu
     .await
     .map_err(|err| anyhow::anyhow!("{}", err.message()))?;
     Ok((mix, space, energies, closeness, sourced, styles, artists))
+}
+
+/// What would fix one place of a set, see `fixes`: 409 with the set as it is
+/// when the asker's is older. Said to be reading while the library is, rather
+/// than held until it is there.
+async fn set_fixes(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<stelly_core::api::FixRequest>,
+) -> Result<Response, Failure> {
+    use stelly_core::api::{Fix, FixTrack, Fixes, Unfixed};
+    let user = device.user_id;
+    let doc = state.hub.set(user, id).await?.ok_or_else(|| no_set(id))?;
+    if doc.revision != request.revision {
+        return Ok((StatusCode::CONFLICT, Json(doc)).into_response());
+    }
+    let service = state.hub.mix().clone();
+    if service.not_ready().is_some() {
+        // Asked once, so a read starts if none has.
+        drop(tokio::time::timeout(std::time::Duration::ZERO, service.mix()).await.ok());
+        return Ok(Json(Fixes { unfixed: Some(Unfixed::Reading), ..Fixes::default() }).into_response());
+    }
+    let (mix, space, energies, _, _, (kept_to, by_track), artists) = draft_inputs(&state, user, &doc).await?;
+    let of = mix.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let wanted = stelly_core::styles::mask(&kept_to.styles);
+        // From the person's tracks alone, Stelly has none to put in.
+        let pool: Vec<i64> = space.into_iter().filter(|id| !doc.crate_only && (wanted == 0 || by_track.get(id).is_some_and(|styles| styles & wanted != 0))).collect();
+        let energy = |track: i64| energies.get(&track).copied();
+        let library = crate::fixes::Library { mix: &of, scale: service.scale(&of), energy: &energy, pool: &pool, artists: &artists, welcome: artists_asked(&doc) };
+        crate::fixes::search(&doc, request.at, &library)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    let found = match found {
+        Ok(found) => found,
+        Err(why) => return Ok(Json(Fixes { unfixed: Some(why), ..Fixes::default() }).into_response()),
+    };
+    let ids: Vec<i64> = found.iter().flat_map(|fix| fix.put.iter().copied()).collect();
+    let known = on_space(&state, move |space| space.tracks(&ids)).await?;
+    let put = |id: i64| Some(FixTrack { track: known.iter().find(|track| track.track_id == id)?.clone(), seconds: mix.track(id).map(|track| track.analysis.seconds) });
+    let fixes = found.into_iter().filter_map(|fix| {
+        let tracks = fix.put.iter().map(|&id| put(id)).collect::<Option<Vec<_>>>()?;
+        Some(Fix { kind: fix.kind, out: fix.out, put: tracks, joins: fix.joins, longer: fix.longer, edits: fix.edits })
+    });
+    Ok(Json(Fixes { fixes: fixes.collect(), unfixed: None }).into_response())
 }
 
 /// The most tracks one ask of a set's vibe may name.
