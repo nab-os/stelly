@@ -27,12 +27,26 @@ pub const GUARDED: &str = "guarded";
 pub struct InRoom {
     /// The room asked for; none for the device's own place.
     pub room: Option<i64>,
+    /// The device's own session, beside its person's.
+    #[serde(default)]
+    pub alone: bool,
 }
 
 /// The session a request of `device` is about: the room it asks for, if it
 /// may, else its own place, which is the room it is a speaker of or its
-/// person's queue.
-pub fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Origin) -> Result<Arc<Playback>, Failure> {
+/// person's queue; or the one it has for itself, which a room's speaker has
+/// not.
+pub fn place_of(state: &AppState, device: &Device, asked: &InRoom, origin: Origin) -> Result<Arc<Playback>, Failure> {
+    if !asked.alone {
+        return place(state, device, asked.room, origin);
+    }
+    if state.auth.rooms()?.iter().any(|kept| kept.room.speakers.contains(&device.id)) {
+        return Err(Failure::forbidden("this device plays a room's queue, and has none of its own").with_code(NO_ROOM));
+    }
+    Ok(state.playback.alone(device))
+}
+
+fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Origin) -> Result<Arc<Playback>, Failure> {
     let rooms = state.auth.rooms()?;
     let own = rooms.iter().find(|kept| kept.room.speakers.contains(&device.id));
     if let Some(own) = own {
@@ -83,6 +97,17 @@ pub fn keep_going(state: &AppState, playback: &Arc<Playback>) {
     }
     if wants.steer {
         crate::steer::keep(state.clone(), playback.clone());
+    }
+}
+
+/// Keep what played of a set that is over as a set of its own.
+pub async fn keep_played(state: &AppState, playback: &Playback) {
+    let Some((name, plan)) = playback.take_played() else { return };
+    let tracks = plan.tracks.clone();
+    let planner = crate::routes::planning(state, false).await;
+    match state.hub.keep_played(playback.acts_for(), name, plan, planner).await {
+        Ok(kept) => playback.kept(kept.id, kept.name, &tracks),
+        Err(err) => eprintln!("keeping what played of a set failed: {err:#}"),
     }
 }
 
@@ -223,7 +248,7 @@ pub async fn request(
     Query(query): Query<InRoom>,
     Json(body): Json<RequestBody>,
 ) -> Reply<Requested> {
-    let playback = place(&state, &device, query.room, origin)?;
+    let playback = place_of(&state, &device, &query, origin)?;
     let track = body.track;
     let label = format!("request {}", track.title);
     for _ in 0..TRIES {

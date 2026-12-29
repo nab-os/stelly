@@ -417,6 +417,32 @@ pub struct Playing {
     /// Its last row ended, or it was stopped, see `Op::EndSet`.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub ended: bool,
+    /// The track it is to end after, see `Op::EndNight`. This and what follows
+    /// are absent from servers older than them.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub closing: Option<i64>,
+    /// What played of it, kept as a set by the server once it ended.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kept: Option<KeptAs>,
+}
+
+/// The set the server kept what played of another as.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeptAs {
+    pub id: i64,
+    pub name: String,
+}
+
+/// When a night ends, see `Op::EndNight`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Ends {
+    /// The music stops.
+    Now,
+    /// The music stops once the track playing has.
+    AfterThis,
+    /// Not yet after all: it goes on as planned.
+    AsPlanned,
 }
 
 impl Playing {
@@ -1260,6 +1286,9 @@ pub enum Op {
     },
     /// Stop the set playing, see `Playing::ended`: the queue plays on.
     EndSet,
+    /// End the set playing, and its music with it. Not read by servers older
+    /// than it, see `Update::nights`.
+    EndNight { when: Ends },
 }
 
 impl Op {
@@ -1326,6 +1355,7 @@ impl Op {
                 | Op::Undo
                 | Op::StartSet { .. }
                 | Op::EndSet
+                | Op::EndNight { .. }
         )
     }
 
@@ -1470,6 +1500,11 @@ pub struct Update {
     /// Absent from servers older than it.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub rehearses: bool,
+    /// The server knows of `Op::EndNight`, keeps what played of a set, says
+    /// where a request would go, and holds a session of a device's own. Absent
+    /// from servers older than it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub nights: bool,
     pub session: Session,
 }
 
@@ -1839,10 +1874,11 @@ impl Session {
                 // One that comes back after another took over says it too.
                 if index == self.index && (from == 0 || self.output == Some(from)) {
                     let ending = self.current().map(|track| track.id);
-                    if let Some(set) = self.set_on().filter(|set| set.last.is_some() && set.last == ending) {
+                    let closes = ending.is_some() && self.set_on().is_some_and(|set| set.closing == ending);
+                    if let Some(set) = self.set_on().filter(|set| closes || set.last.is_some() && set.last == ending) {
                         set.ended = true;
                     }
-                    if index + 1 < self.queue.len() {
+                    if index + 1 < self.queue.len() && !closes {
                         self.jump(index + 1, from);
                         // Paused elsewhere as it ended, which it has not heard.
                         let asked = self.unheard.iter().rev().find_map(|(_, asked)| if let Asked::Playing(playing) = asked { Some(*playing) } else { None });
@@ -2016,6 +2052,16 @@ impl Session {
                     set.ended = true;
                 }
             }
+            Op::EndNight { when } => {
+                // The one coming in is heard already: it is the one that ends.
+                let row = self.index + usize::from(self.mixing_out_at(self.position));
+                let after = self.queue.get(row).or(self.current()).map(|track| track.id);
+                if let Some(set) = self.set_on() {
+                    set.closing = after.filter(|_| when == Ends::AfterThis);
+                    set.ended = when == Ends::Now;
+                    self.playing &= when != Ends::Now;
+                }
+            }
         }
 
         if self.queue_version != queue_version {
@@ -2177,7 +2223,13 @@ impl Session {
     /// order they played, each with the way it was mixed into, where the
     /// queue still says, see `way_heard`.
     pub fn as_played(&self) -> Option<(String, crate::api::MixPlan)> {
-        let set = self.set.as_ref().filter(|set| set.ended)?;
+        self.set.as_ref().filter(|set| set.ended)?;
+        self.played_so_far()
+    }
+
+    /// `as_played`, of a set that may still be on.
+    pub fn played_so_far(&self) -> Option<(String, crate::api::MixPlan)> {
+        let set = self.set.as_ref()?;
         let ways = set.played.windows(2).filter_map(|pair| self.way_heard(pair[0], pair[1])).collect();
         let plan = crate::api::MixPlan { tracks: set.played.clone(), ways, ..crate::api::MixPlan::default() };
         Some((format!("{} as played", set.name), plan))
@@ -2386,6 +2438,8 @@ impl Session {
         playing.played.clear();
         playing.asked.clear();
         playing.ended = false;
+        playing.closing = None;
+        playing.kept = None;
         // Locked as what a device puts in by hand is: never by the server.
         self.locked = if from != 0 { locked.into_iter().filter(|&id| self.holds(id)).collect() } else { Vec::new() };
         self.set = Some(playing);
@@ -2428,7 +2482,13 @@ impl Session {
             session.queue.iter().position(|track| track.id == last).is_some_and(|row| row < session.index)
         };
         let ended = self.set.as_ref().and_then(|set| set.last).is_some_and(|last| past(self, last));
+        // Gone past it by hand, it is after the one now playing.
+        let closing = self.set.as_ref().and_then(|set| set.closing).map(|after| {
+            let row = self.queue.iter().position(|track| track.id == after);
+            current.filter(|_| row.is_none_or(|row| row < self.index)).unwrap_or(after)
+        });
         let Some(set) = self.set_on() else { return };
+        set.closing = closing;
         if ended {
             set.ended = true;
         } else if let Some(current) = current.filter(|id| !set.played.contains(id)) {
@@ -6863,6 +6923,58 @@ mod tests {
         apply(&mut session, Op::Ended { index: 4 });
         assert_eq!(session.current().map(|track| track.id), Some(20));
         assert_eq!(session.as_played().unwrap().1.tracks, vec![1, 5]);
+    }
+
+    #[test]
+    fn a_night_ends_now_or_after_the_track_playing() {
+        let doc = set_doc(&[1, 2, 3, 4, 5], &[]);
+        let end = |when| Op::EndNight { when };
+        let night = || {
+            let mut session = Session::default();
+            start(&mut session, &doc, clock(20, 0));
+            apply(&mut session, Op::Ended { index: 0 });
+            session
+        };
+        let set = |session: &Session| session.set.clone().unwrap();
+        let mut session = night();
+        apply(&mut session, end(Ends::Now));
+        assert_eq!((session.playing, set(&session).ended, session.index), (false, true, 1));
+        assert_eq!(session.as_played().unwrap().1.tracks, vec![1, 2]);
+
+        // It stops when that track has ended, the rest of it still there.
+        let mut session = night();
+        apply(&mut session, end(Ends::AfterThis));
+        assert_eq!((session.playing, set(&session).ended, set(&session).closing), (true, false, Some(2)));
+        apply(&mut session, Op::Ended { index: 1 });
+        assert_eq!((session.playing, set(&session).ended, session.index, session.queue.len()), (false, true, 1, 5));
+
+        // Thought better of, it goes on.
+        let mut session = night();
+        apply(&mut session, end(Ends::AfterThis));
+        apply(&mut session, end(Ends::AsPlanned));
+        apply(&mut session, Op::Ended { index: 1 });
+        assert_eq!((session.playing, set(&session).ended, session.index), (true, false, 2));
+
+        // Gone on by hand, it ends after the one gone on to.
+        apply(&mut session, end(Ends::AfterThis));
+        apply(&mut session, Op::Step { delta: 1 });
+        assert_eq!(set(&session).closing, Some(4));
+        apply(&mut session, Op::Ended { index: 3 });
+        assert!(set(&session).ended && !session.playing);
+
+        // Pressed while the next one comes in, that is the one.
+        let mut session = night();
+        session.position = 1805.0;
+        let mixes = session.mixing_out_at(1805.0);
+        apply(&mut session, end(Ends::AfterThis));
+        assert_eq!((mixes, set(&session).closing), (true, Some(3)));
+        apply(&mut session, Op::Ended { index: 1 });
+        assert_eq!((session.playing, session.index, set(&session).closing), (true, 2, Some(3)));
+
+        // With no set on, there is nothing to end.
+        let mut session = loaded(&[1, 2], 0);
+        apply(&mut session, end(Ends::Now));
+        assert!(session.playing);
     }
 
     #[test]

@@ -15,9 +15,9 @@ use stelly_core::session::Op;
 use tokio::sync::mpsc::UnboundedSender;
 use tokio::sync::watch;
 use crate::auth::KeptRoom;
-use stelly_core::api::{Device, Scope};
+use stelly_core::api::{Device, MixPlan, Scope};
 use stelly_core::catalogue::RemoteTrack;
-use stelly_core::session::{Clocked, Command, InRoom, May, Output, Session, Splice, Stale};
+use stelly_core::session::{Clocked, Command, InRoom, KeptAs, May, Output, Session, Splice, Stale};
 
 /// How long an output may be gone before the session stops waiting for it.
 /// Long enough to ride out a phone switching networks, short enough that
@@ -36,6 +36,9 @@ const GONE_KEPT: usize = 500;
 pub enum Place {
     Person(i64),
     Room(i64),
+    /// One device's own, beside its person's: what it plays by itself while
+    /// another plays theirs. The device, then its person.
+    Device(i64, i64),
 }
 
 /// Why a command was not taken.
@@ -76,6 +79,11 @@ impl Sessions {
 
     pub fn of(&self, user_id: i64) -> Arc<Playback> {
         self.at(Place::Person(user_id))
+    }
+
+    /// The session of `device` alone.
+    pub fn alone(&self, device: &Device) -> Arc<Playback> {
+        self.at(Place::Device(device.id, device.user_id))
     }
 
     fn at(&self, place: Place) -> Arc<Playback> {
@@ -150,6 +158,8 @@ struct Inner {
     auto: bool,
     /// Steer's keeper is running for this session, see `steer`.
     steered: bool,
+    /// What played of a set that is over, by its name, to be kept as one.
+    played: Option<(String, MixPlan)>,
 }
 
 /// The tracks a queue and its crate hold.
@@ -317,7 +327,7 @@ impl Published {
         };
         let splice = splice.map(|json| format!(r#""splice":{json},"#)).unwrap_or_default();
         let may = if may == May::Request { r#""may":"request","# } else { "" };
-        format!(r#"{{"you":{you},"same_queue":{same_queue},"digs":true,"rehearses":true,{may}{splice}"session":{head}{queue}{tail}}}"#)
+        format!(r#"{{"you":{you},"same_queue":{same_queue},"digs":true,"rehearses":true,"nights":true,{may}{splice}"session":{head}{queue}{tail}}}"#)
     }
 }
 
@@ -362,7 +372,7 @@ impl Playback {
     /// Stelly adds goes by: the person's, or a room's host's.
     pub fn acts_for(&self) -> i64 {
         match self.place {
-            Place::Person(user) => user,
+            Place::Person(user) | Place::Device(_, user) => user,
             Place::Room(_) => self.inner.lock().unwrap().clocked.session.room.as_ref().and_then(|room| room.host).unwrap_or(0),
         }
     }
@@ -534,7 +544,7 @@ impl Playback {
             for mut listen in inner.untold.settle(closed, played, from, seconds, now, unix) {
                 // In a room, whoever put the track in listened to it.
                 let whose = match (self.place, &inner.clocked.session.room) {
-                    (Place::Person(user), _) => Some(user),
+                    (Place::Person(user) | Place::Device(_, user), _) => Some(user),
                     (Place::Room(_), room) => room.as_ref().and_then(|room| room.added.iter().find(|(track, _)| *track == listen.track_id)).map(|(_, user)| *user),
                 };
                 if let Some(user) = whose {
@@ -783,9 +793,42 @@ impl Playback {
         inner.clocked.session.hears(device.id, &command.op, command.stamp.and_then(|stamp| stamp.seen));
 
         let who = Some((device.user_id, device.user.as_str()));
+        let restores = matches!(command.op, Op::Restore { .. });
+        let replaces = matches!(command.op, Op::StartSet { .. });
+        // The set on, which this may end or put something else in place of.
+        let session = &inner.clocked.session;
+        let on = session.set.as_ref().is_some_and(|set| !set.ended) && !matches!(command.op, Op::Report { .. });
+        let night = on.then(|| session.clone());
         self.apply(&mut inner, command.op, command.queue_version, device.id, who)?;
+        let session = &inner.clocked.session;
+        let played = match (&session.set, night) {
+            // Over while this server was away, on the device that played it.
+            (Some(set), None) if restores && set.kept.is_none() => session.as_played(),
+            (Some(set), Some(_)) if set.ended => session.as_played(),
+            (Some(_), Some(night)) if replaces => night.played_so_far(),
+            (None, Some(night)) => night.played_so_far(),
+            _ => None,
+        };
+        // One track is no set.
+        inner.played = played.filter(|(_, plan)| plan.tracks.len() > 1).or(inner.played.take());
         self.publish(&mut inner);
         Ok(())
+    }
+
+    /// What played of a set that is over and is not kept yet, given out once.
+    pub fn take_played(&self) -> Option<(String, MixPlan)> {
+        self.inner.lock().unwrap().played.take()
+    }
+
+    /// What played is kept as set `id`, called `name`: said of the set that is
+    /// over, if it is still there and played `tracks`.
+    pub fn kept(&self, id: i64, name: String, tracks: &[i64]) {
+        let mut inner = self.inner.lock().unwrap();
+        if let Some(set) = inner.clocked.session.set.as_mut().filter(|set| set.ended && set.played == tracks) {
+            set.kept = Some(KeptAs { id, name });
+            inner.clocked.session.version += 1;
+            self.publish(&mut inner);
+        }
     }
 
     /// Start listening for `device`. The returned guard stops it when dropped.
@@ -935,6 +978,68 @@ mod tests {
         let pieces = vec![stelly_core::session::SetPiece { tracks: tracks(0..4), kind: None }];
         let playing = stelly_core::session::Playing { name: "Friday".into(), ..Default::default() };
         Op::StartSet { playing, pieces, at: 0, locked: vec![] }
+    }
+
+    #[test]
+    fn what_played_of_a_set_is_given_out_once_however_it_ended() {
+        use stelly_core::session::Ends;
+        let played = |ops: Vec<Op>| {
+            let playback = Playback::new();
+            for op in std::iter::once(set()).chain(ops) {
+                command(&playback, op);
+            }
+            let given = playback.take_played().map(|(name, plan)| (name, plan.tracks));
+            assert_eq!(playback.take_played().map(|(name, _)| name), None);
+            (playback, given)
+        };
+        let two = |more: Op| vec![Op::Ended { index: 0 }, more];
+        let friday = |tracks: &[i64]| Some(("Friday as played".to_string(), tracks.to_vec()));
+        let load = Op::Load { tracks: tracks(8..9), index: 0, group: None, what: None, on: false };
+        for over in [Op::EndNight { when: Ends::Now }, Op::EndSet, load, Op::Clear, set()] {
+            assert_eq!(played(two(over.clone())).1, friday(&[0, 1]), "{over:?}");
+        }
+        assert_eq!(played((0..4).map(|index| Op::Ended { index }).collect()).1, friday(&[0, 1, 2, 3]), "played out");
+        assert_eq!(played(vec![Op::EndNight { when: Ends::Now }]).1, None, "one track is no set");
+        assert_eq!(played(two(Op::Pause)).1, None, "still on");
+
+        // It says what it is kept as, once, and only of that set.
+        let (playback, given) = played(two(Op::EndNight { when: Ends::Now }));
+        playback.kept(7, "Friday as played".into(), &given.unwrap().1);
+        let kept = playback.snapshot().set.unwrap().kept.unwrap();
+        assert_eq!((kept.id, kept.name.as_str()), (7, "Friday as played"));
+        command(&playback, Op::Play);
+        assert!(playback.take_played().is_none());
+        // Told by its device after the server was away, it is kept too, but
+        // not again.
+        let mut over = playback.snapshot();
+        let restored = |session: Session| {
+            let playback = Playback::new();
+            command(&playback, Op::Restore { session: Box::new(session), over: false, played: vec![] });
+            playback.take_played().map(|(_, plan)| plan.tracks)
+        };
+        assert_eq!(restored(over.clone()), None);
+        over.set.as_mut().unwrap().kept = None;
+        assert_eq!(restored(over), Some(vec![0, 1]));
+    }
+
+    #[tokio::test]
+    async fn a_device_has_a_session_of_its_own_beside_its_persons() {
+        let sessions = Sessions::default();
+        let (phone, laptop) = (person(1, 1, "Sam"), person(2, 1, "Sam"));
+        let ours = sessions.of(1);
+        let _laptop = ours.connect(&laptop).1;
+        send(&ours, &laptop, set()).unwrap();
+        let before = ours.snapshot();
+        let own = sessions.alone(&phone);
+        let _phone = own.connect(&phone).1;
+        send(&own, &phone, Op::Load { tracks: tracks(8..9), index: 0, group: None, what: None, on: false }).unwrap();
+        assert_eq!((own.snapshot().output, own.snapshot().playing, own.acts_for()), (Some(1), true, 1));
+        let after = ours.snapshot();
+        assert_eq!((after.version, after.playing, after.output, after.set), (before.version, true, Some(2), before.set));
+        // Nor can the night be sent to it, or its sound to another device.
+        assert_eq!(send(&ours, &laptop, Op::Output { device_id: Some(1) }), Err(Refused::Stale));
+        assert_eq!(send(&own, &phone, Op::Output { device_id: Some(2) }), Err(Refused::Stale));
+        assert!(!Arc::ptr_eq(&own, &sessions.alone(&laptop)));
     }
 
     #[tokio::test]
@@ -1187,7 +1292,7 @@ mod tests {
             if same_queue {
                 session.queue = Vec::new();
             }
-            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, digs: true, rehearses: true, session }).unwrap();
+            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session }).unwrap();
             assert_eq!(published.update(1, May::All, sent, false), old);
             sent = Some(published.queue_version());
         }

@@ -842,6 +842,11 @@ impl Hub {
         self.db.write(move |conn| crate::mixes::save_set(conn, user_id, &doc, revision, planner.as_ref())).await
     }
 
+    /// Keep what played of a set as one called `name`, with no slot.
+    pub async fn keep_played(&self, user_id: i64, name: String, plan: stelly_core::api::MixPlan, planner: Box<dyn crate::mixes::Planner + Send>) -> Result<stelly_core::sets::SetDoc> {
+        self.db.write(move |conn| crate::mixes::keep_played(conn, user_id, &name, plan, planner.as_ref(), likes::now())).await
+    }
+
     /// Copy a set under a new name, `None` when they have no such one.
     pub async fn duplicate_set(&self, user_id: i64, id: i64) -> Result<Option<stelly_core::sets::SetDoc>> {
         self.db.write(move |conn| crate::mixes::duplicate(conn, user_id, id, likes::now())).await

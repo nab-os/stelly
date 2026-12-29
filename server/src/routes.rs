@@ -432,7 +432,7 @@ async fn capabilities(State(state): State<AppState>, _: PlayAuth) -> Reply<Capab
 /// The session of the device's own place, or of the room it asks for, see
 /// `room_routes::place`.
 async fn session(State(state): State<AppState>, PlayAuth(device): PlayAuth, origin: Origin, Query(query): Query<InRoom>) -> Reply<Session> {
-    Ok(Json(room_routes::place(&state, &device, query.room, origin)?.snapshot()))
+    Ok(Json(room_routes::place_of(&state, &device, &query, origin)?.snapshot()))
 }
 
 /// What a device's command does: an edit sent with its undo is the edit,
@@ -463,7 +463,7 @@ async fn session_command(
     if matches!(op, Op::Mixing { .. }) {
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
-    let playback = room_routes::place(&state, &device, query.room, origin)?;
+    let playback = room_routes::place_of(&state, &device, &query, origin)?;
     playback.command(&device, command).map_err(room_routes::refusal)?;
     if turns_on {
         room_routes::keep_going(&state, &playback);
@@ -471,6 +471,8 @@ async fn session_command(
     if starts_set {
         room_routes::keep_host(&state, &playback).await;
     }
+    // Not waited for: what the device asked is done.
+    tokio::spawn(async move { room_routes::keep_played(&state, &playback).await });
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -499,7 +501,8 @@ async fn session_events(
     origin: Origin,
     Query(query): Query<EventsQuery>,
 ) -> Result<impl IntoResponse, Failure> {
-    let playback = room_routes::place(&state, &device, query.room, origin)?;
+    let place = InRoom { room: query.room, alone: query.alone };
+    let playback = room_routes::place_of(&state, &device, &place, origin)?;
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(16);
     let (mut published, listening) = playback.connect(&device);
     let mut rooms = state.playback.watch_rooms();
@@ -527,7 +530,7 @@ async fn session_events(
                         _ = check.tick() => false,
                     }
                 } => {
-                    let now = room_routes::place(&state, &device, query.room, origin);
+                    let now = room_routes::place_of(&state, &device, &place, origin);
                     if !now.is_ok_and(|now| std::sync::Arc::ptr_eq(&now, &playback)) {
                         return;
                     }
@@ -558,6 +561,9 @@ const ROOM_CHECK: Duration = Duration::from_secs(60);
 struct EventsQuery {
     /// The room to follow; none for the device's own place.
     room: Option<i64>,
+    /// The device's own session, see `InRoom::alone`.
+    #[serde(default)]
+    alone: bool,
     /// Whether the app applies `Update::splice`. Apps from before it do not
     /// ask, and get the whole queue on every change as they always did.
     #[serde(default)]
