@@ -962,6 +962,25 @@ fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
     });
 }
 
+/// The session's level is taken up before the first sound, with nothing known
+/// of this device's yet.
+#[test]
+fn the_output_takes_the_sessions_level_before_it_has_one_of_its_own() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=2).map(track).collect(), vec![], 0, 0.0);
+    scene.with(|player| {
+        mirror().local = None;
+        let mut session = mirror().session().clone();
+        session.volume = Some(0.3);
+        session.version += 1;
+        let clocked = Clocked::new(session);
+        mirror().clocked = clocked;
+        follow_volume(player);
+        assert_eq!((mirror().local, *player.volume.peek()), (Some(0.3), Some(0.3)));
+    });
+}
+
 /// The server brings more of what plays while something is on its way: what
 /// was put on is still that.
 #[test]
@@ -1958,4 +1977,46 @@ fn what_played_as_the_machine_slept_is_paused_when_it_wakes() {
     scene.does(Op::Play);
     assert_eq!(*scene.player.trouble.peek(), None);
     *OUTBOX.lock().unwrap() = None;
+}
+
+/// On a computer never played on, the slider has a level to show and to change
+/// before any sound, and it is that sound's.
+#[test]
+fn the_first_sound_ever_has_a_level_before_it_plays() {
+    assert!(transport_script(None).contains(&format!("window.stellyLevel = {FIRST_LEVEL};")));
+    assert!(transport_script(Some(0.0)).contains("window.stellyLevel = 0;"), "left muted");
+}
+
+/// Unmuting goes back to the level from before, however it was muted, and never
+/// to full: the level is kept in a file, for the app may be started again
+/// meanwhile.
+#[test]
+fn unmuting_goes_back_to_the_level_from_before() {
+    let scene = Scene::new();
+    let turned = || scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyVolume(")).cloned().unwrap_or_default();
+    let kept = || crate::ui::prefs::Prefs::load().unmuted;
+    scene.with(|player| mute(player, 0.0));
+    assert!(turned().contains(&format!("({FIRST_LEVEL})")), "none known: {}", turned());
+    scene.with(|player| heard_volume(player, 0.3));
+    scene.with(|player| mute(player, 0.3));
+    assert!(turned().contains("(0)") && kept() == Some(0.3));
+    scene.with(|player| mute(player, 0.0));
+    assert!(turned().contains("(0.3)"), "{}", turned());
+    // The slider drawn down to nothing.
+    scene.with(|player| {
+        heard_volume(player, 0.6);
+        turn_volume(0.0);
+        let_go_volume(player, 0.0);
+    });
+    assert_eq!(kept(), Some(0.6));
+    // The wheel turned down to nothing and on, from where it began.
+    scene.with(|player| {
+        heard_volume(player, 0.3);
+        let mut wheeled = None;
+        for _ in 0..8 {
+            wheel_volume(player, &mut wheeled, false);
+        }
+        assert_eq!(*player.volume.peek(), Some(0.0));
+    });
+    assert_eq!(kept(), Some(0.3));
 }

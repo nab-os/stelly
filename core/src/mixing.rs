@@ -42,6 +42,10 @@ use serde::{Deserialize, Serialize};
 /// render keeps ahead of them.
 pub const HORIZON: f64 = 10.0 * 60.0;
 
+/// The longest a track may be, seconds, for Stelly to pick or offer it: past
+/// that it is a mix of its own, not a track of a set.
+pub const LONGEST_PICK: f64 = 720.0;
+
 /// What a track of no known length is counted as, seconds.
 pub const UNKNOWN_LENGTH: f64 = 240.0;
 

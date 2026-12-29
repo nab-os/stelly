@@ -1263,7 +1263,7 @@ impl Hub {
                     }
                     Err(err) => {
                         queue.failed = Some(stage);
-                        log.push(format!("{} failed: {err:#}", stage.label()));
+                        stage_failed(&log, std::io::stderr(), stage, err);
                     }
                 }
 
@@ -1440,6 +1440,14 @@ async fn crawl_loop(job: &CrawlJob, env_dir: &Path, db_path: &Path, max_distance
     Ok(())
 }
 
+/// Notes that `stage` failed and why: in the log, which goes with the server,
+/// and in `errors`, which the service keeps.
+fn stage_failed(log: &LogBuffer, mut errors: impl std::io::Write, stage: Stage, err: &anyhow::Error) {
+    let words = format!("{} failed: {err:#}", stage.label());
+    let _ = writeln!(errors, "{words}");
+    log.push(words);
+}
+
 #[cfg(test)]
 mod corpus_tests {
     use super::*;
@@ -1461,5 +1469,18 @@ mod corpus_tests {
         }
         assert_eq!(counts.get(count()).await.unwrap().tracks, 5);
         assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_stage_that_fails_says_so_where_the_service_logs_too() {
+        let (log, mut errors) = (LogBuffer::default(), Vec::new());
+        stage_failed(&log, &mut errors, Stage::Layout, &anyhow::anyhow!("no room").context("writing the space"));
+        let said = String::from_utf8(errors).unwrap();
+        assert!(said.contains(Stage::Layout.label()) && said.contains("writing the space: no room"), "{said:?}");
     }
 }

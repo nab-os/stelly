@@ -9,9 +9,23 @@ const script = readFileSync(new URL("../assets/player.js", import.meta.url), "ut
 
 class Audio {
   constructor() {
-    Object.assign(this, { listeners: {}, src: "", time: 0, paused: true, ended: false, duration: NaN, volume: 1, muted: false, readyState: 0 });
+    Object.assign(this, { listeners: {}, src: "", time: 0, paused: true, ended: false, duration: NaN, level: 1, muted: false, readyState: 0 });
     this.seekable = { length: 0 };
     this.buffered = { length: 0 };
+  }
+  // Given what it has already, WebKitGTK takes it for not given, and the next
+  // sound for the system's to choose the level of.
+  get volume() { return this.level; }
+  set volume(level) {
+    if (level !== this.level) this.own = true;
+    this.level = level;
+    this.fire("volumechange");
+  }
+  // The level the system has for music programs, given to a sound with none.
+  sounds(remembered) {
+    if (!this.own) this.level = remembered;
+    this.fire("volumechange");
+    return this.level;
   }
   addEventListener(name, listener) { this.listeners[name] = listener; }
   removeEventListener(name) { delete this.listeners[name]; }
@@ -27,10 +41,10 @@ class Audio {
 }
 
 // The script started, its clock turned by hand.
-async function started(t) {
+async function started(t, left) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let now = 0, wall = 1_800_000_000_000;
-  const audio = new Audio(), others = [], sent = [], keys = {}, window = {};
+  const audio = new Audio(), others = [], sent = [], keys = {}, window = left === undefined ? {} : { stellyLevel: left };
   const globals = {
     window,
     document: { getElementById: () => audio, createElement: () => others[others.push(new Audio()) - 1] },
@@ -345,4 +359,77 @@ test("ten minutes asleep are said before anything else is, and not of a song tha
   audio.currentTime += 300;
   audio.fire("timeupdate");
   assert.equal(said("slept").length, 2);
+});
+
+test("each sound starts as loud as the last, whatever the system has for music programs", async (t) => {
+  for (const left of [0.25, 1]) {
+    t.mock.timers.reset();
+    const { audio, others, window, said, passes } = await started(t, left);
+    assert.equal(said("volume").at(-1).level, left, "said before any sound");
+    window.stellyPlayUrl("http://x/a", 0, true, 1);
+    assert.equal(audio.sounds(0.8), left, "the first one");
+    audio.ready(20);
+    window.stellyQueueNext("http://x/b", 0, 2);
+    await passes(0.2);
+    assert.equal(others[0].sounds(0.8), left, "fetched ahead of its time");
+    others[0].ready(200);
+    audio.fire("ended");
+    window.stellyHandOver("http://x/c", 100, 0, 1, 3);
+    assert.equal(others[1].sounds(0.8), left, "taking over a stream");
+  }
+});
+
+test("with no level left from before, it is the first sound's, and holds from there", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  assert.equal(said("volume").length, 0, "nothing is known yet");
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  assert.equal(audio.sounds(0.2), 0.2);
+  assert.equal(said("volume").at(-1).level, 0.2);
+  window.stellyPlayUrl("http://x/b", 0, true, 2);
+  assert.equal(audio.sounds(0.8), 0.2);
+  window.stellyVolume(0.6);
+  window.stellyVolume(0.6);
+  assert.deepEqual(said("volume").slice(-2).map(({ level }) => level), [0.6, 0.6], "said once more when let go");
+  await passes(1);
+});
+
+test("turned while paused, it is that loud at once and when it plays on, whatever the element says", async (t) => {
+  const { audio, window, said, passes } = await started(t, 0.5);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  audio.sounds(0.5);
+  audio.ready(100);
+  await passes(2);
+  // Paused, WebKitGTK takes a level and says the one before it.
+  let given = 0.5, says = 0.5;
+  Object.defineProperty(audio, "volume", {
+    get: () => says,
+    set: (level) => {
+      [says, given] = [given, level];
+      audio.fire("volumechange");
+    },
+  });
+  window.stellyPause();
+  for (const level of [0, 0.28, 0]) {
+    window.stellyVolume(level);
+    await passes(2);
+    audio.fire("volumechange");
+    assert.equal(said("volume").at(-1).level, level);
+  }
+  window.stellyResume();
+  audio.fire("volumechange");
+  assert.deepEqual([given, said("volume").at(-1).level], [0, 0]);
+  // Turned in the system's mixer once it sounds, that is what holds.
+  await passes(2);
+  says = 0.7;
+  audio.fire("volumechange");
+  assert.equal(said("volume").at(-1).level, 0.7);
+});
+
+test("a first sound the system has at full says so too", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  audio.ready(100);
+  await passes(1);
+  audio.fire("timeupdate");
+  assert.equal(said("volume").at(-1)?.level, 1);
 });

@@ -11,7 +11,7 @@ use super::prep::layout::NARROW;
 use super::prep::{check_transition, edit_apart, note_marks, use_night, NightScroll, Press, Timeline, BUILDING, RELOAD};
 use super::sets::pieces_of;
 use super::{icons, Library, View};
-use crate::api::{MixPlan, MixWay, Offer};
+use crate::api::{Fix, MixPlan, MixWay, Offer};
 use crate::backend::backend;
 use crate::session::{GroupKind, May, MixSegment, Op, Part, Rehearsal, Session, SetPiece, Trouble};
 use dioxus::core::spawn_forever;
@@ -36,6 +36,8 @@ pub enum At {
 pub enum Asked {
     Set(i64),
     Pair(i64, MixWay),
+    /// These tracks in a row, as a fix of a set would have them.
+    Fix(i64, Vec<i64>),
 }
 
 static ASKED: GlobalSignal<Option<Asked>> = Signal::global(|| None);
@@ -120,6 +122,62 @@ fn pair(player: Player, from: i64, way: MixWay) {
         let pieces = vec![SetPiece { tracks, kind: Some(GroupKind::Mix(mix)) }];
         Ok(Op::Rehearse { rehearsal: Rehearsal { only: true, ..Rehearsal::default() }, name, pieces, parts: vec![], second: 0.0, into: Some(way.to) })
     });
+}
+
+/// The part of `doc` that `fix` makes, from the track before what it changes to
+/// the one after, as a set of its own; none when it can't be made there.
+fn fixed_part(doc: &SetDoc, fix: &Fix) -> Option<SetDoc> {
+    let mut after = doc.clone();
+    for edit in &fix.edits {
+        after.apply(edit.clone()).ok()?;
+    }
+    if after.lengths.len() == after.tracks.len() {
+        for put in &fix.put {
+            let row = after.row_of(put.track.track_id)?;
+            after.lengths[row] = put.seconds;
+        }
+    }
+    let (first, last) = (after.row_of(fix.joins.first()?.from)?, after.row_of(fix.joins.last()?.to)?);
+    let ways = (first + 1..=last).filter_map(|row| after.plan.ways.iter().find(|way| way.to == after.tracks[row].id)).cloned().collect();
+    let tracks = after.tracks[first..=last].to_vec();
+    let lengths = after.lengths.get(first..=last).map(<[_]>::to_vec).unwrap_or_default();
+    Some(SetDoc { plan: MixPlan { tracks: tracks.iter().map(|row| row.id).collect(), ways, ..MixPlan::default() }, tracks, lengths, music: after.music, ..SetDoc::default() })
+}
+
+/// Rehearse the transitions `fix` makes in `doc`, one after the other, before
+/// it is kept; pause them while they play.
+#[component]
+pub fn HearFix(fix: Fix, doc: SetDoc) -> Element {
+    let player = use_context::<Player>();
+    let Some(part) = fixed_part(&doc, &fix) else { return rsx! {} };
+    let session = player.session();
+    let alone = session.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.set.is_none());
+    let here = alone && session.queue.iter().map(|track| track.id).eq(part.tracks.iter().map(|row| row.id));
+    let playing = here && *player.playing.read();
+    let it = Asked::Fix(fix.joins.first().map_or(0, |join| join.from), part.plan.tracks.clone());
+    let coming = on_its_way(&it);
+    rsx! {
+        button {
+            class: "hear-named",
+            "aria-busy": "{coming}",
+            disabled: coming,
+            onclick: move |_| {
+                if here {
+                    return toggle(player);
+                }
+                let (part, into) = (part.clone(), fix.joins.first().map(|join| join.to));
+                ask(player, it.clone(), async move {
+                    let pieces = pieces_of(&part, render_runs(&part), true).await.map_err(|err| failure(&err))?;
+                    let titles: Vec<String> = pieces.iter().flat_map(|piece| piece.tracks.iter().map(|track| track.title.clone())).collect();
+                    let name = titles.join(" into ");
+                    let rehearsal = Rehearsal { set: None, ..night_of(&part, true) };
+                    Ok(Op::Rehearse { rehearsal, name, pieces, parts: vec![], second: 0.0, into })
+                });
+            },
+            if playing { {icons::pause()} } else { {icons::play()} }
+            if coming { "Getting it ready…" } else if playing { "Pause" } else { "Hear it" }
+        }
+    }
 }
 
 /// Hear the part of `offer` that is to tell whether it takes a gone track's

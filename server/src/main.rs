@@ -31,6 +31,7 @@ mod draft;
 mod discover;
 mod discover_routes;
 mod fitting;
+mod fixes;
 mod gone;
 mod stations;
 mod drafts;

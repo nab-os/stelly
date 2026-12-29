@@ -33,7 +33,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use stelly_core::api::{Blend, MixBridge, MixFillRequest, MixOnward, MixOnwardRequest, MixPlan, MixSpot, MixWay, MIX_ONWARD_TRACKS, SET_STRETCH};
-use stelly_core::mixing::bridge_level;
+use stelly_core::mixing::{bridge_level, LONGEST_PICK, OK_FROM};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -432,7 +432,7 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
         !ask.except.contains(&id)
             && Some(id) != ask.from
             && Some(id) != ask.to
-            && mix.track(id).is_none_or(|track| !avoid.iter().any(|other| transitions::same_song(track, other)))
+            && mix.track(id).is_none_or(|track| track.analysis.seconds <= LONGEST_PICK && !avoid.iter().any(|other| transitions::same_song(track, other)))
     };
 
     if let Some(only) = &ask.only {
@@ -499,6 +499,117 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
         }
     }
     Ok(kept)
+}
+
+/// A track that goes between two others, with its ways in from the one before
+/// and out into the one after, each where there is one.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Through {
+    pub track: i64,
+    pub into: Option<MixWay>,
+    pub out: Option<MixWay>,
+}
+
+impl Through {
+    /// The score of its weaker transition.
+    pub fn weakest(&self) -> f64 {
+        self.into.iter().chain(&self.out).map(|way| way.score).fold(1.0, f64::min)
+    }
+}
+
+/// Those of `among` that go between `from` and `to` in a run at `tempo`, every
+/// transition at least ok, the best weaker transition first. A pass over
+/// `among` for the ways in, then only those that mix in are weighed out.
+pub fn through(mix: &Mix, scale: SoundScale, from: Option<i64>, to: Option<i64>, among: &[i64], tempo: f64) -> Vec<Through> {
+    let side = |id: Option<i64>| id.map(|id| (id, mix.track(id)));
+    let (from, to) = (side(from), side(to));
+    if [from, to].into_iter().flatten().any(|(_, track)| track.is_none()) {
+        return Vec::new();
+    }
+    let options = transitions::Options { max_stretch: SET_STRETCH / 100.0, tempo: Some(tempo), sound: scale, ..Default::default() };
+    let ok = |from: &Track, to: &Track, id: i64| way(from, to, id, &options).filter(|way| way.score >= OK_FROM);
+    let weigh = |part: &[i64]| -> Vec<Through> {
+        part.iter()
+            .filter(|&&id| Some(id) != from.map(|(id, _)| id) && Some(id) != to.map(|(id, _)| id))
+            .filter_map(|&id| {
+                let track = mix.track(id)?;
+                let into = match from {
+                    Some((_, before)) => Some(ok(before?, track, id)?),
+                    None => None,
+                };
+                let out = match to {
+                    Some((to, after)) => Some(ok(track, after?, to)?),
+                    None => None,
+                };
+                Some(Through { track: id, into, out })
+            })
+            .collect()
+    };
+    let threads = std::thread::available_parallelism().map_or(1, usize::from);
+    let mut found: Vec<Through> = if among.len() < 500 {
+        weigh(among)
+    } else {
+        std::thread::scope(|scope| {
+            let parts: Vec<_> = among.chunks(among.len().div_ceil(threads)).map(|part| scope.spawn(|| weigh(part))).collect();
+            parts.into_iter().flat_map(|part| part.join().expect("a bridge thread panicked")).collect()
+        })
+    };
+    found.sort_by(|a, b| b.weakest().total_cmp(&a.weakest()).then(a.track.cmp(&b.track)));
+    found
+}
+
+/// How many tracks out of one are gone on from in a `chain`.
+const CHAIN_WIDE: usize = 10;
+
+/// The run at `tempo` from `from` to `to` through `between` of `among`, none to
+/// three, whose weakest transition is the best there is, each at least ok and
+/// no song twice. Looked for from both ends, so that two between cost little
+/// more than one: what mixes out of `from`, what mixes into `to`, and which of
+/// the two mix.
+pub fn chain(mix: &Mix, scale: SoundScale, from: i64, to: i64, among: &[i64], between: usize, tempo: f64) -> Option<MixPlan> {
+    let same = |a: i64, b: i64| a == b || mix.track(a).zip(mix.track(b)).is_some_and(|(a, b)| transitions::same_song(a, b) || transitions::same_recording(a, b));
+    let plan = |tracks: Vec<i64>, ways: Vec<MixWay>| MixPlan { tracks, ways, ..MixPlan::default() };
+    if between == 0 {
+        let (before, after) = (mix.track(from)?, mix.track(to)?);
+        let options = transitions::Options { max_stretch: SET_STRETCH / 100.0, tempo: Some(tempo), sound: scale, ..Default::default() };
+        let joined = way(before, after, to, &options).filter(|way| way.score >= OK_FROM)?;
+        return Some(plan(vec![from, to], vec![joined]));
+    }
+    if between == 1 {
+        let one = through(mix, scale, Some(from), Some(to), among, tempo).into_iter().find(|one| !same(one.track, from) && !same(one.track, to))?;
+        return Some(plan(vec![from, one.track, to], [one.into, one.out].into_iter().flatten().collect()));
+    }
+    let options = transitions::Options { max_stretch: SET_STRETCH / 100.0, tempo: Some(tempo), sound: scale, ..Default::default() };
+    let weakest = |ways: &[MixWay]| ways.iter().map(|way| way.score).fold(1.0, f64::min);
+    let into: Vec<Through> = through(mix, scale, None, Some(to), among, tempo).into_iter().filter(|last| !same(last.track, from) && !same(last.track, to)).take(4 * CHAIN_WIDE).collect();
+    let mut runs: Vec<(Vec<i64>, Vec<MixWay>)> = vec![(vec![from], Vec::new())];
+    for _ in 1..between {
+        let mut further = Vec::new();
+        for (tracks, ways) in &runs {
+            let out = through(mix, scale, tracks.last().copied(), None, among, tempo);
+            for next in out.into_iter().filter(|next| !same(next.track, to) && !tracks.iter().any(|&held| same(held, next.track))).take(CHAIN_WIDE) {
+                let Some(way) = next.into else { continue };
+                further.push(([&tracks[..], &[next.track]].concat(), [&ways[..], &[way]].concat()));
+            }
+        }
+        further.sort_by(|a, b| weakest(&b.1).total_cmp(&weakest(&a.1)));
+        further.truncate(CHAIN_WIDE);
+        runs = further;
+    }
+    let mut best: Option<(f64, MixPlan)> = None;
+    for (tracks, ways) in runs {
+        let Some(before) = mix.track(*tracks.last()?) else { continue };
+        for last in into.iter().filter(|last| !tracks.iter().any(|&held| same(held, last.track))) {
+            let Some(track) = mix.track(last.track) else { continue };
+            let Some(joined) = way(before, track, last.track, &options).filter(|way| way.score >= OK_FROM) else { continue };
+            let ways: Vec<MixWay> = ways.iter().cloned().chain([joined]).chain(last.out.clone()).collect();
+            let weak = weakest(&ways);
+            if best.as_ref().is_none_or(|(held, _)| weak > *held) {
+                best = Some((weak, plan([&tracks[..], &[last.track, to]].concat(), ways)));
+            }
+        }
+    }
+    best.map(|(_, plan)| plan)
 }
 
 /// How `track` would go in at each of `spots`, in their order, as
@@ -881,6 +992,23 @@ pub(crate) mod tests {
         assert!(found[1].out.is_none(), "123 is not within 6% of 131");
         assert!(!found[1].fits(true, true));
         assert_eq!(found[1].score, 0.0);
+    }
+
+    #[test]
+    fn a_track_of_an_hour_is_not_offered_but_is_weighed_when_named() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let genre = near(&[0.0; DIMENSIONS], 2.0, &mut rng);
+        let entries: Vec<(i64, Track)> = [(1, 300.0), (2, 4080.0), (3, 300.0), (4, 720.0)]
+            .into_iter()
+            .map(|(id, seconds)| (id, track(id as usize, 124.0, seconds, &genre, &mut rng)))
+            .chain(synthetic(40, 5).into_iter().map(|(id, track)| (id + 100, track)))
+            .collect();
+        let mix = Mix::new(entries);
+        let scale = Scales::default().of(&mix);
+        let ids = |ask: &Ask| between(&mix, scale, ask).unwrap().iter().map(|bridge| bridge.track_id).collect::<Vec<_>>();
+        let offered = ids(&ask(Some(1), Some(3)));
+        assert!(offered.contains(&4) && !offered.contains(&2), "{offered:?}");
+        assert_eq!(ids(&Ask { only: Some(vec![2]), ..ask(Some(1), Some(3)) }), [2]);
     }
 
     #[test]

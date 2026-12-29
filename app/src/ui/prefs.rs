@@ -44,6 +44,11 @@ pub struct Prefs {
     pub working_set: Option<i64>,
     /// Discover plays the best 30 seconds of each track, not the whole.
     pub best_parts: bool,
+    /// How loud this device was left, 0.0 to 1.0. `None` until it was first
+    /// opened, and on a phone, whose own volume it is.
+    pub volume: Option<f64>,
+    /// What unmuting goes back to: the level it was last muted from here.
+    pub unmuted: Option<f64>,
 }
 
 impl Prefs {

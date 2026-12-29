@@ -9,6 +9,7 @@
 //! fine as is there, and one of Stelly's picks made the person's.
 
 use super::editor::{at_words, ChosenEditor};
+use super::fixing::{place_of, FixAll, Suggested};
 use super::layout::{focus_on, silence_words, Bar, Focus, Zoom};
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::timeline::{note_marks, Press, Timeline};
@@ -101,6 +102,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let off = off_vibe(&doc, &vibe.closeness);
     let vibe_note = vibe.said.clone().or_else(|| off_vibe_words(off.len()));
     let left = to_check(&doc, night.summary.as_ref());
+    let came = prepping.came_of(&doc);
     let done_notes: Vec<Note> = doc.notes.iter().filter(|note| note.done).cloned().collect();
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
@@ -108,7 +110,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
     // Any edit would cancel a build running: notes wait for it, as the
     // bar's note button does.
-    let building = (prepping.drafting)().is_some();
+    let building = prepping.building(doc.id).is_some();
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
@@ -157,6 +159,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                 }
                 aside { class: "to-check",
                     h4 { "To check" }
+                    FixAll { doc: doc.clone(), building }
                     if left.is_empty() {
                         p { class: "muted", "Nothing left to check." }
                     } else {
@@ -170,6 +173,10 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                             move |_| go_to_item(&item, &doc, zoom, &bars, &starts, player)
                                         },
                                         "{to_check_words(&item, &doc, &night.titles)}"
+                                        // Looked at, its fix says it.
+                                        if let Some(left) = came.as_ref().filter(|_| !is_looked_at(&item)).and_then(|came| came.left_at(place_of(&item, &doc)?)) {
+                                            span { class: "to-check-why", "{left.why}" }
+                                        }
                                     }
                                     if let ToCheck::Note { id, .. } = &item {
                                         {
@@ -191,8 +198,11 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                             }
                                         }
                                     }
-                                    // Where a suggested fix will go.
-                                    div { class: "to-check-fix" }
+                                    if let Some(place) = place_of(&item, &doc).filter(|_| is_looked_at(&item)) {
+                                        div { class: "to-check-fix",
+                                            Suggested { key: "{place:?}", place, doc: doc.clone(), titles: night.titles.clone(), building }
+                                        }
+                                    }
                                 }
                             }
                         }
@@ -237,6 +247,18 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     }
 }
 
+/// The item of *To check* last gone to that is no transition.
+static LOOKED: GlobalSignal<Option<ToCheck>> = Signal::global(|| None);
+
+/// Whether `item` is the one looked at, whose fix is shown: the transition
+/// chosen, here or on the night, or the item last pressed.
+fn is_looked_at(item: &ToCheck) -> bool {
+    match item {
+        ToCheck::Risky { to, .. } | ToCheck::Silence { to, .. } => CHOSEN() == Some(*to),
+        _ => LOOKED().as_ref() == Some(item),
+    }
+}
+
 /// Goes to what is left to check, `item` of `doc`: a risky transition,
 /// chosen; a track that can't play or can't render, chosen to swap it, see `focus_on`; a
 /// track outside the slot, to Brief; a render that failed naming no track,
@@ -244,6 +266,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 /// by the night's row `starts`, its card shown, and, while the set is
 /// rehearsed, heard from `NOTE_LEAD` before it.
 fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64], player: Player) {
+    *LOOKED.write() = Some(item.clone());
     let track = match item {
         ToCheck::Risky { to, .. } | ToCheck::Silence { to, .. } => return go_to(zoom, bars, *to),
         ToCheck::CantPlay(unplayable) => unplayable.track,

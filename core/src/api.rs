@@ -845,6 +845,117 @@ pub struct MixBrief {
     /// reads it; none when the space is not built or does not hold it.
     #[serde(default)]
     pub energy: Option<f32>,
+    /// How long it is. Absent from servers older than it.
+    #[serde(default)]
+    pub seconds: Option<f64>,
+}
+
+/// A place of a set to be fixed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(tag = "at", rename_all = "kebab-case")]
+pub enum FixAt {
+    /// Between two neighbours.
+    Transition { from: i64, to: i64 },
+    /// A track: one that can't play, or that a note was dropped on.
+    Track { track: i64 },
+}
+
+/// What `POST /api/sets/{id}/fixes` takes: the place, in the set as it was at
+/// `revision`.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixRequest {
+    pub revision: u64,
+    #[serde(flatten)]
+    pub at: FixAt,
+}
+
+/// How a fix goes about it, in the order they are tried.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FixKind {
+    /// Others in the place of some.
+    Swap,
+    /// One track in between.
+    One,
+    /// Two tracks in between.
+    Two,
+    /// Some taken out.
+    Remove,
+}
+
+/// A transition a fix makes; with no score, a cut.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixJoin {
+    pub from: i64,
+    pub to: i64,
+    pub score: Option<f64>,
+}
+
+/// What would fix a place: `edits`, made one after the other, take `out` some
+/// tracks and `put` others in, for the transitions `joins`.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Fix {
+    pub kind: FixKind,
+    pub out: Vec<i64>,
+    pub put: Vec<FixTrack>,
+    pub joins: Vec<FixJoin>,
+    /// How much longer the set plays, seconds; less than 0, shorter.
+    pub longer: f64,
+    pub edits: Vec<crate::sets::SetEdit>,
+    /// Those of `out` that a few were asked for of, and nothing of the same
+    /// comes in for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedOut>,
+}
+
+/// A track taken out though asked for, and the artist or album it was asked
+/// for from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AskedOut {
+    pub track: i64,
+    pub from: String,
+}
+
+/// A track a fix puts in.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct FixTrack {
+    pub track: TrackMeta,
+    pub seconds: Option<f64>,
+}
+
+/// Why nothing fixes a place by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "why", rename_all = "kebab-case")]
+pub enum Unfixed {
+    /// The tracks there are the person's own.
+    Yours,
+    /// The tempo changes there, by more than a track between can bridge, and
+    /// taking tracks out does not help; `yours` when one of them is theirs.
+    Tempo {
+        from: f64,
+        to: f64,
+        #[serde(default)]
+        yours: bool,
+    },
+    /// Nothing that suits the set mixes there.
+    Nothing,
+    /// The library is still being read.
+    Reading,
+    #[serde(other)]
+    Other,
+}
+
+/// The fixes of a place, the best first, or why there is none.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Fixes {
+    pub fixes: Vec<Fix>,
+    /// Those that take out a track asked for, after the others: the person's to
+    /// choose, and never made for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub costly: Vec<Fix>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub unfixed: Option<Unfixed>,
 }
 
 /// A run of tracks from one to another to plan, as `/api/mix/fill` takes it.

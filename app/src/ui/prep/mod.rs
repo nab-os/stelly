@@ -20,6 +20,7 @@ mod check;
 pub mod checks;
 mod crate_panel;
 mod editor;
+mod fixing;
 pub mod layout;
 mod ready;
 pub mod steps;
@@ -38,7 +39,7 @@ use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
 use layout::{first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
-use stelly_core::api::SetSummary;
+use stelly_core::api::{FixAt, FixRequest, SetSummary};
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
@@ -127,7 +128,7 @@ pub fn reload_if_open(id: i64) {
 /// after those on their way, and undone there.
 pub async fn edit_apart(id: i64, edit: SetEdit) -> Result<(), String> {
     let _saving = SAVING.lock().await;
-    let doc = backend().set(id).await.map_err(|err| super::generate::failure(&err))?;
+    let doc = backend().set(id).await.map_err(|err| failure(&err))?;
     let mut undo = undo_of(id);
     undo.read_at(doc.revision);
     let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
@@ -143,6 +144,31 @@ static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What Prep says when an edit was refused because the set had changed.
 pub const CHANGED_ELSEWHERE: &str = "changed elsewhere — reloaded";
+
+/// Said when what was chosen was worked out on the set before it changed.
+const CHANGED_SINCE: &str = "The set has changed since. Look again and choose.";
+
+/// `edits` when `now` is still the set, at the revision, they were worked out on.
+fn made_on(on: (i64, u64), edits: Vec<SetEdit>, now: &SetDoc) -> Option<Vec<SetEdit>> {
+    ((now.id, now.revision) == on).then_some(edits)
+}
+
+/// Why what was asked of a set failed, for a screen.
+fn failure(err: &anyhow::Error) -> String {
+    if crate::backend::is_not_found(err) {
+        return "The set is deleted.".into();
+    }
+    super::generate::failure(err)
+}
+
+/// Whether what `edits` put in and take out of a set is so in `now`.
+fn is_there(edits: &[SetEdit], now: &SetDoc) -> bool {
+    edits.iter().all(|edit| match edit {
+        SetEdit::Place { track, .. } => now.row_of(*track).is_some(),
+        SetEdit::Remove { track } => now.row_of(*track).is_none(),
+        _ => true,
+    })
+}
 
 /// How often a running draft is asked how far it has got.
 const DRAFT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
@@ -170,6 +196,8 @@ pub trait SetStore {
     /// Notes that the set was opened, which renders of sets nobody opens
     /// go before.
     async fn opened(&self, id: i64) -> Result<()>;
+    /// What would fix a place of the set as it is at `revision`.
+    async fn fixes(&self, id: i64, revision: u64, at: FixAt) -> Result<fixing::Answer>;
 }
 
 impl SetStore for Remote {
@@ -195,6 +223,14 @@ impl SetStore for Remote {
 
     async fn opened(&self, id: i64) -> Result<()> {
         self.set_opened(id).await
+    }
+
+    async fn fixes(&self, id: i64, revision: u64, at: FixAt) -> Result<fixing::Answer> {
+        Ok(match self.set_fixes(id, &FixRequest { revision, at }).await? {
+            None => fixing::Answer::Unknown,
+            Some(Err(now)) => fixing::Answer::Stale(Box::new(now)),
+            Some(Ok(found)) => fixing::Answer::Found(found),
+        })
     }
 }
 
@@ -227,19 +263,6 @@ pub async fn send<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result
 /// Whether the set has what a draft needs, a slot and a curve.
 pub fn draftable(doc: &SetDoc) -> bool {
     doc.slot.is_some() && doc.curve.is_some()
-}
-
-/// Makes `edit` and, once it is saved, drafts the set again around it, as
-/// a track moved to a time asks; a set changed
-/// meanwhile is reloaded and not drafted, nor one with no slot to draft.
-pub async fn edit_then_draft<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result<(SetDoc, Option<&'static str>)> {
-    let (doc, said) = send(store, doc, edit).await?;
-    if said.is_none() && draftable(&doc) {
-        if let Some(current) = store.draft(doc.id, doc.revision).await? {
-            return Ok((current, Some(CHANGED_ELSEWHERE)));
-        }
-    }
-    Ok((doc, said))
 }
 
 /// Follows the set's draft until it ends, telling `progress` how far it
@@ -311,8 +334,9 @@ pub fn risky_words(bars: &[Bar]) -> Option<String> {
 pub struct Prepping {
     pub doc: Signal<Option<SetDoc>>,
     pub said: Signal<Option<String>>,
-    /// 0..1 while a draft runs.
-    pub drafting: Signal<Option<f32>>,
+    /// The sets a draft runs of and how far each is, 0..1; read through
+    /// `building`.
+    drafting: Signal<HashMap<i64, f32>>,
     /// The open set's summary, as last asked of the server, with the
     /// revision of the set it was asked at; read through `summary_for`.
     pub summary: Signal<Option<(u64, SetSummary)>>,
@@ -321,6 +345,75 @@ pub struct Prepping {
     pub summary_asked: Signal<u32>,
     /// The last draft that ended with the set drafted, and what it changed.
     pub built: Signal<Option<build::Built>>,
+    /// How far *Fix all I can* is, while it runs, and what the last came to.
+    pub fixing: Signal<Option<fixing::Under>>,
+    pub came: Signal<Option<fixing::Came>>,
+    /// A track is on its way to another time.
+    pub moving: Signal<bool>,
+}
+
+/// The set a change was asked of: another may be open once it has its turn.
+#[derive(Clone, Debug)]
+struct OfSet {
+    id: i64,
+    name: String,
+}
+
+impl OfSet {
+    fn of(doc: &SetDoc) -> Self {
+        OfSet { id: doc.id, name: doc.name.clone() }
+    }
+}
+
+/// The app's one `Prepping`, by another name than the page's: a night's player
+/// has a timeline too, and tells by there being none that it edits no set.
+#[derive(Clone, Copy)]
+struct Kept(Prepping);
+
+impl Prepping {
+    /// The app's one: a build, a move or *Fix all I can* goes on after its page
+    /// is left, and what it writes to must still be there.
+    fn of_app() -> Self {
+        if let Some(Kept(prepping)) = try_consume_context() {
+            return prepping;
+        }
+        let prepping = Prepping {
+            doc: Signal::new_in_scope(None, ScopeId::ROOT),
+            said: Signal::new_in_scope(None, ScopeId::ROOT),
+            drafting: Signal::new_in_scope(HashMap::new(), ScopeId::ROOT),
+            summary: Signal::new_in_scope(None, ScopeId::ROOT),
+            summary_asked: Signal::new_in_scope(0, ScopeId::ROOT),
+            built: Signal::new_in_scope(None, ScopeId::ROOT),
+            fixing: Signal::new_in_scope(None, ScopeId::ROOT),
+            came: Signal::new_in_scope(None, ScopeId::ROOT),
+            moving: Signal::new_in_scope(false, ScopeId::ROOT),
+        };
+        dioxus::core::provide_root_context(Kept(prepping));
+        prepping
+    }
+
+    /// Its page opened again: read afresh, but for a set still worked on.
+    fn opened(mut self) {
+        let open = *OPEN_SET.peek();
+        let working = self.fixing.peek().is_some() || open.is_some_and(|id| self.drafting.peek().contains_key(&id)) || *self.moving.peek();
+        if working && self.doc.peek().as_ref().map(|doc| doc.id) == open {
+            return;
+        }
+        // What was worked on ended meanwhile: what it came to is still to be read.
+        if self.doc.peek().as_ref().map(|doc| doc.id) != open {
+            self.left();
+        }
+        self.doc.set(None);
+        self.summary.set(None);
+        self.summary_asked.set(0);
+    }
+
+    /// Its page left, or another set opened: what was said there was read.
+    fn left(mut self) {
+        self.said.set(None);
+        self.built.set(None);
+        self.came.set(None);
+    }
 }
 
 /// The summary `held` when it is of set `doc` as it is now, asked at its
@@ -392,6 +485,25 @@ impl Prepping {
         self.save(move |_| Some(edits), then);
     }
 
+    /// Makes `edits`, worked out on `doc`, as `edits_then` does; none of them on
+    /// that set changed since, nor on another, which they do not fit.
+    pub fn edits_on(self, doc: &SetDoc, edits: Vec<SetEdit>, then: impl FnOnce(&SetDoc) + 'static) {
+        let (of, on) = (OfSet::of(doc), (doc.id, doc.revision));
+        self.save_of(
+            of.clone(),
+            move |now| {
+                // Pressed twice, it is there already.
+                let there = is_there(&edits, now);
+                let made = made_on(on, edits, now);
+                if made.is_none() && !there {
+                    self.tell(&of, CHANGED_SINCE);
+                }
+                made
+            },
+            then,
+        );
+    }
+
     /// Makes the edit `make` gives of the open set as it is when the edit is
     /// sent, after the ones before it are saved, so edits made quickly one
     /// after the other each keep the last; none when `make` gives none.
@@ -403,44 +515,97 @@ impl Prepping {
     /// before them are saved, as one undo step, then `then` as `edits_then`;
     /// nothing when `make` gives none.
     fn save(self, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> + 'static, then: impl FnOnce(&SetDoc) + 'static) {
-        let mut this = self;
-        spawn_forever(async move {
-            let _saving = SAVING.lock().await;
-            let Some(doc) = this.doc.peek().clone() else { return };
-            let Some(edits) = make(&doc) else { return };
-            let mut undo = undo_of(doc.id);
-            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, edits).await;
-            keep_undo(doc.id, undo);
-            let open = *OPEN_SET.peek() == Some(now.id);
-            let shown = now.clone();
-            this.settle(now, said);
-            if open {
-                then(&shown);
-            }
-        });
+        let Some(of) = self.shown() else { return };
+        self.save_of(of, make, then);
+    }
+
+    fn save_of(self, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> + 'static, then: impl FnOnce(&SetDoc) + 'static) {
+        spawn_forever(self.saved(backend(), of, make, then));
+    }
+
+    async fn saved<S: SetStore>(mut self, store: &S, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>>, then: impl FnOnce(&SetDoc)) {
+        let _saving = SAVING.lock().await;
+        let Some(doc) = self.at_its_turn(store, &of).await else { return };
+        let Some(edits) = make(&doc) else { return };
+        let mut undo = undo_of(doc.id);
+        let (now, said) = edit_with_undo(store, &mut undo, &doc, edits).await;
+        keep_undo(doc.id, undo);
+        let open = *OPEN_SET.peek() == Some(now.id);
+        let shown = now.clone();
+        self.settle(now, said);
+        if open {
+            then(&shown);
+        }
     }
 
     /// Undoes the last edit to the open set.
     pub fn undo(self) {
-        let mut this = self;
-        spawn_forever(async move {
-            let _saving = SAVING.lock().await;
-            let Some(doc) = this.doc.peek().clone() else { return };
-            let mut undo = undo_of(doc.id);
-            let undone = undo_last(backend(), &mut undo, &doc).await;
-            keep_undo(doc.id, undo);
-            if let Some((now, said)) = undone {
-                this.settle(now, said);
-            }
-        });
+        let Some(of) = self.shown() else { return };
+        spawn_forever(self.undone(backend(), of));
     }
 
-    /// Shows the set as an edit left it, when it is still the one open.
+    async fn undone<S: SetStore>(mut self, store: &S, of: OfSet) {
+        let _saving = SAVING.lock().await;
+        let Some(doc) = self.at_its_turn(store, &of).await else { return };
+        let mut undo = undo_of(doc.id);
+        let undone = undo_last(store, &mut undo, &doc).await;
+        keep_undo(doc.id, undo);
+        if let Some((now, said)) = undone {
+            self.settle(now, said);
+        }
+    }
+
+    /// The set shown, which what is pressed now is about.
+    fn shown(self) -> Option<OfSet> {
+        self.doc.peek().as_ref().map(OfSet::of)
+    }
+
+    /// The set `of` as it is now that a change asked of it has its turn: the one
+    /// shown, or, another opened meanwhile, read again. None, said, when it
+    /// can't be.
+    async fn at_its_turn<S: SetStore>(self, store: &S, of: &OfSet) -> Option<SetDoc> {
+        if *OPEN_SET.peek() == Some(of.id) {
+            if let Some(doc) = self.doc.peek().clone().filter(|doc| doc.id == of.id) {
+                return Some(doc);
+            }
+        }
+        match store.load(of.id).await {
+            Ok(doc) => {
+                note_revision(&doc, false);
+                Some(doc)
+            }
+            Err(err) => {
+                self.tell(of, &format!("Your last change was not made. {}", failure(&err)));
+                None
+            }
+        }
+    }
+
+    /// Says `words` of the set `of`: under its head, or over the bar once
+    /// another is open.
+    fn tell(self, of: &OfSet, words: &str) {
+        let mut said = self.said;
+        if *OPEN_SET.peek() == Some(of.id) {
+            said.set(Some(words.into()));
+        } else {
+            super::place::say_failed(format!("«{}»: {words}", of.name));
+        }
+    }
+
+    /// Shows the set as an edit left it, when it is still the one open; else
+    /// only why the edit was not made is said.
     fn settle(&mut self, doc: SetDoc, said: Option<String>) {
         note_revision(&doc, true);
         if *OPEN_SET.peek() == Some(doc.id) {
             self.doc.set(Some(doc));
             self.said.set(said);
+        } else if let Some(said) = said {
+            let words = match said {
+                said if said == CHANGED_ELSEWHERE => "Your last change was not made: it had changed elsewhere.".into(),
+                said if said.contains(undo::HALFWAY) => said,
+                why => format!("Your last change was not made. {why}"),
+            };
+            self.tell(&OfSet::of(&doc), &words);
         }
     }
 
@@ -448,57 +613,45 @@ impl Prepping {
     /// set before it is one undo step. Followed outside the step that asked,
     /// which may be left while it runs.
     pub fn draft(self) {
+        let Some(doc) = self.doc.peek().clone() else { return };
         spawn_forever(async move {
-            let Some(doc) = self.doc.peek().clone() else { return };
             let started = backend().draft(doc.id, doc.revision).await;
             if matches!(started, Ok(None)) {
                 let mut undo = undo_of(doc.id);
                 undo.push(doc.clone());
                 keep_undo(doc.id, undo);
             }
-            self.follow(doc, started).await;
-        });
-    }
-
-    /// Makes `edit` to the open set, then drafts it again around it, the
-    /// two one undo step: see `edit_then_draft`.
-    pub fn edit_then_draft(self, edit: SetEdit) {
-        let mut this = self;
-        spawn_forever(async move {
-            let saving = SAVING.lock().await;
-            let Some(doc) = this.doc.peek().clone() else { return };
-            let mut undo = undo_of(doc.id);
-            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
-            keep_undo(doc.id, undo);
-            let redraft = said.is_none() && draftable(&now);
-            let (id, revision) = (now.id, now.revision);
-            this.settle(now, said);
-            drop(saving);
-            if redraft {
-                let started = backend().draft(id, revision).await;
-                this.follow(doc, started).await;
-            }
+            self.follow(backend(), doc, started).await;
         });
     }
 
     /// Stops the open set's draft, if one runs.
     pub fn stop_draft(self) {
-        let mut said = self.said;
+        let Some(of) = self.shown() else { return };
         spawn_forever(async move {
-            let Some(id) = self.doc.peek().as_ref().map(|doc| doc.id) else { return };
-            if let Err(err) = stop_draft(backend(), id).await {
-                said.set(Some(format!("{err:#}")));
+            if let Err(err) = stop_draft(backend(), of.id).await {
+                self.tell(&of, &failure(&err));
             }
         });
     }
 
+    /// How far the draft that runs of set `id` is, 0..1.
+    pub fn building(self, id: i64) -> Option<f32> {
+        self.drafting.read().get(&id).copied()
+    }
+
+    /// Whether one runs of the set shown.
+    pub fn is_building(self) -> bool {
+        self.doc.read().as_ref().is_some_and(|doc| self.building(doc.id).is_some())
+    }
+
     /// Follows the draft started of the set that was `before` it, or before
     /// the edit it drafts around; once drafted, notes what it changed.
-    async fn follow(mut self, before: SetDoc, started: Result<Option<SetDoc>>) {
+    async fn follow<S: SetStore>(mut self, store: &S, before: SetDoc, started: Result<Option<SetDoc>>) {
         let id = before.id;
         match started {
             Err(err) => {
-                self.said.set(Some(format!("{err:#}")));
+                self.said.set(Some(failure(&err)));
                 return;
             }
             // Changed elsewhere since: reloaded, as a stale edit is.
@@ -511,26 +664,32 @@ impl Prepping {
             }
             Ok(None) => {}
         }
-        self.drafting.set(Some(0.0));
+        // Another set may be opened while it is built.
+        let open = move || *OPEN_SET.peek() == Some(id);
+        self.drafting.write().insert(id, 0.0);
         let name = before.name.clone();
         *BUILDING.write() = Some((name.clone(), 0.0));
         let mut drafting = self.drafting;
         let mut said = self.said;
         let drafted = follow_draft(
-            backend(),
+            store,
             id,
             |done| {
-                drafting.set(Some(done));
+                drafting.write().insert(id, done);
                 *BUILDING.write() = Some((name.clone(), done));
             },
-            |words| said.set(Some(words)),
+            |words| {
+                if open() {
+                    said.set(Some(words));
+                }
+            },
         )
         .await;
         *BUILDING.write() = None;
-        self.drafting.set(None);
+        self.drafting.write().remove(&id);
         let built = matches!(drafted, Ok(Some(_)));
         let mut undo = undo_of(id);
-        let drafted = finish_draft(backend(), id, drafted, &mut undo).await;
+        let drafted = finish_draft(store, id, drafted, &mut undo).await;
         keep_undo(id, undo);
         match drafted {
             Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => {
@@ -540,7 +699,8 @@ impl Prepping {
                 self.doc.set(Some(doc));
             }
             Ok(_) => {}
-            Err(err) => self.said.set(Some(format!("{err:#}"))),
+            Err(err) if open() => self.said.set(Some(failure(&err))),
+            Err(_) => {}
         }
     }
 }
@@ -573,6 +733,18 @@ pub fn drop_edit(doc: &SetDoc, track: i64, at: usize) -> Option<SetEdit> {
     }
 }
 
+/// The gap of `now` that was the one before row `at` of `then`: after the track
+/// that was before it, or before the one that was after.
+fn gap_since(then: &SetDoc, now: &SetDoc, at: usize) -> usize {
+    let before = then.tracks[..at.min(then.tracks.len())].iter().rev().enumerate().find_map(|(off, row)| Some((off, now.row_of(row.id)? + 1)));
+    let after = then.tracks.iter().skip(at).enumerate().find_map(|(off, row)| Some((off, now.row_of(row.id)?)));
+    match (before, after) {
+        (Some((near, row)), Some((nearer, _))) if near <= nearer => row,
+        (_, Some((_, row))) | (Some((_, row)), None) => row,
+        (None, None) => now.tracks.len(),
+    }
+}
+
 /// Set `id`'s summary: asked for on its own, or, from a server that does
 /// not answer that, found among all the sets.
 pub async fn summary_of(id: i64) -> Option<SetSummary> {
@@ -589,17 +761,18 @@ pub async fn summary_of(id: i64) -> Option<SetSummary> {
 /// something to do, see `steps::lands_on`. Provided to the Set screen, so the steps bar, Prep and
 /// its parts share it.
 pub fn use_prepping() -> Prepping {
-    let doc = use_signal(|| None::<SetDoc>);
-    let said = use_signal(|| None::<String>);
-    let drafting = use_signal(|| None::<f32>);
-    let summary = use_signal(|| None::<(u64, SetSummary)>);
-    let summary_asked = use_signal(|| 0u32);
-    let built = use_signal(|| None::<build::Built>);
-    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_asked, built });
+    let prepping = use_context_provider(|| {
+        let prepping = Prepping::of_app();
+        prepping.opened();
+        prepping
+    });
+    use_drop(move || prepping.left());
+    let Prepping { doc, summary, summary_asked, .. } = prepping;
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
         let mut prepping = prepping;
+        let again = prepping.doc.peek().is_some();
         // Nothing chosen on a set just opened, but what was asked for from elsewhere.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
@@ -619,13 +792,17 @@ pub fn use_prepping() -> Prepping {
         }
         spawn(async move {
             match open_set(backend(), id).await {
+                // An edit made while it was read left it newer than this.
+                Ok(loaded) if prepping.doc.peek().as_ref().is_some_and(|held| held.id == id && held.revision > loaded.revision) => {}
                 Ok(loaded) if *OPEN_SET.peek() == Some(id) => {
                     note_revision(&loaded, false);
                     prepping.doc.set(Some(loaded));
-                    prepping.said.set(None);
+                    if again {
+                        prepping.said.set(None);
+                    }
                 }
                 Ok(_) => {}
-                Err(err) => prepping.said.set(Some(format!("{err:#}"))),
+                Err(err) => prepping.said.set(Some(failure(&err))),
             }
         });
     });
@@ -633,10 +810,8 @@ pub fn use_prepping() -> Prepping {
     use_effect(move || {
         if let Some((track, at)) = DROPPED() {
             *DROPPED.write() = None;
-            let edit = prepping.doc.peek().as_ref().and_then(|doc| drop_edit(doc, track, at));
-            if let Some(edit) = edit {
-                prepping.edit(edit);
-            }
+            let Some(then) = prepping.doc.peek().clone() else { return };
+            prepping.edit_with(move |now| drop_edit(now, track, gap_since(&then, now, at)));
         }
     });
     // The summary, asked again on every edit and every `SUMMARY_POLL`.
@@ -662,7 +837,7 @@ pub fn use_prepping() -> Prepping {
                 // Edited on another device: read again, unless an edit or a
                 // build of this one is under way, which reads it itself.
                 let moved = asked.as_ref().and_then(|asked| asked.revision).is_some_and(|now| now > revision);
-                if current && moved && prepping.drafting.peek().is_none() && SAVING.try_lock().is_ok() {
+                if current && moved && !prepping.drafting.peek().contains_key(&id) && SAVING.try_lock().is_ok() {
                     *RELOAD.write() += 1;
                     return;
                 }
@@ -945,7 +1120,7 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
 #[component]
 pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
     let prepping = use_context::<Prepping>();
-    let drafting = (prepping.drafting)().is_some();
+    let drafting = prepping.building(doc.id).is_some();
     let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
     let summary = prepping.summary_for(&doc);
     rsx! {
@@ -1042,6 +1217,172 @@ pub(super) mod tests {
         assert_eq!(now_x_of(&SetDoc { slot: None, ..doc }, &laid, Some(unix), true), None, "no slot to place it in");
     }
 
+    /// What was worked out on the set before a move or a fix changed it is not
+    /// made on it as it is now, and a track let go between two goes between them.
+    #[test]
+    fn an_edit_is_made_on_the_set_it_was_worked_out_on() {
+        let then = SetDoc { tracks: (1..=6).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect(), ..set() };
+        let mut now = then.clone();
+        let on = (then.id, then.revision);
+        assert!(made_on(on, vec![], &now).is_some());
+        assert!(made_on(on, vec![], &SetDoc { id: then.id + 1, ..now.clone() }).is_none(), "another set at the same revision");
+        assert_eq!(gap_since(&then, &now, 4), 4);
+        now.apply(SetEdit::Remove { track: 1 }).unwrap();
+        now.revision += 1;
+        assert!(made_on(on, vec![], &now).is_none());
+        assert!(is_there(&[SetEdit::Remove { track: 1 }], &now) && !is_there(&[SetEdit::Remove { track: 2 }], &now));
+        assert_eq!(gap_since(&then, &now, 4), 3, "between 4 and 5 still");
+        now.apply(SetEdit::Remove { track: 4 }).unwrap();
+        assert_eq!(gap_since(&then, &now, 4), 2, "before 5");
+        assert_eq!(gap_since(&then, &now, 0), 0);
+        assert_eq!(gap_since(&then, &now, 6), 4);
+    }
+
+    /// What works on the set goes on with its page gone, and is still shown when
+    /// it is back; nowhere else is there a set to edit.
+    #[test]
+    fn what_works_on_a_set_outlives_its_page() {
+        static OPEN: GlobalSignal<bool> = Signal::global(|| true);
+        thread_local!(static PAGE: std::cell::Cell<Option<Prepping>> = const { std::cell::Cell::new(None) });
+        #[component]
+        fn Page() -> Element {
+            let prepping = use_context_provider(|| {
+                let prepping = Prepping::of_app();
+                prepping.opened();
+                prepping
+            });
+            use_drop(move || prepping.left());
+            PAGE.set(Some(prepping));
+            rsx! {}
+        }
+        fn app() -> Element {
+            assert!(try_consume_context::<Prepping>().is_none());
+            rsx! { if OPEN() { Page {} } }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || *OPEN_SET.write() = Some(set().id));
+        let mut shows = |open: bool| {
+            dom.in_scope(ScopeId::ROOT, || *OPEN.write() = open);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        };
+        let mut first = PAGE.take().unwrap();
+        shows(false);
+        first.fixing.set(Some(fixing::Under { id: 3, at: 2, of: 5, stop: false }));
+        first.doc.set(Some(set()));
+        shows(true);
+        let again = PAGE.take().unwrap();
+        assert!(again == first && again.doc.peek().is_some());
+        // Ended with the page gone, it is said once, on that set alone.
+        shows(false);
+        first.fixing.set(None);
+        first.came.set(Some(fixing::Came::default()));
+        shows(true);
+        assert!(first.came.peek().is_some());
+        shows(false);
+        shows(true);
+        assert!(first.came.peek().is_none());
+    }
+
+    /// Runs `work` to its end in an app of its own.
+    pub(in crate::ui::prep) async fn in_app(work: impl std::future::Future<Output = ()> + 'static) {
+        let done = std::rc::Rc::new(std::cell::Cell::new(false));
+        let mut dom = VirtualDom::new(|| rsx! {});
+        dom.rebuild_in_place();
+        let ended = done.clone();
+        dom.in_scope(ScopeId::ROOT, || {
+            spawn_forever(async move {
+                work.await;
+                ended.set(true);
+            })
+        });
+        while !done.get() {
+            tokio::select! {
+                _ = dom.wait_for_work() => dom.render_immediate(&mut dioxus::core::NoOpMutations),
+                _ = tokio::time::sleep(std::time::Duration::from_millis(5)) => {}
+            }
+        }
+    }
+
+    /// Set 3 shown, `change` asked of it while another works, then set 4 opened
+    /// before its turn.
+    async fn opened_meanwhile<F: std::future::Future<Output = ()>>(change: impl FnOnce(Prepping, OfSet) -> F) -> Prepping {
+        let mut prepping = Prepping::of_app();
+        *OPEN_SET.write() = Some(3);
+        prepping.doc.set(Some(set()));
+        let working = SAVING.lock().await;
+        let change = change(prepping, prepping.shown().unwrap());
+        *OPEN_SET.write() = Some(4);
+        prepping.doc.set(Some(SetDoc { id: 4, name: "Sunday".into(), ..set() }));
+        drop(working);
+        change.await;
+        prepping
+    }
+
+    /// Another set opened before a change has its turn, the change is still made
+    /// to the one it was asked of, and undone there.
+    #[tokio::test]
+    async fn a_change_that_waits_is_made_to_its_own_set() {
+        in_app(async {
+            let store = Fake::new(set());
+            let rename = |name: &str| SetEdit::Rename { name: name.into() };
+            let prepping = opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(vec![rename("Late")]), |_| panic!("not shown"))).await;
+            assert_eq!(*store.edits.borrow(), [rename("Late")]);
+            assert_eq!(prepping.doc.peek().as_ref().unwrap().name, "Sunday", "the one open stays");
+            assert!(UNDO.peek().get(&4).is_none());
+            opened_meanwhile(|prepping, of| {
+                // As the change left it.
+                let mut doc = prepping.doc;
+                doc.set(Some(store.doc.borrow().clone()));
+                prepping.undone(&store, of)
+            })
+            .await;
+            assert_eq!(store.doc.borrow().name, "Saturday");
+        })
+        .await;
+    }
+
+    /// One that can't be made to its set once another is open says so.
+    #[tokio::test]
+    async fn a_change_that_waits_is_never_lost_in_silence() {
+        in_app(async {
+            let store = Fake::new(SetDoc { id: 9, ..set() });
+            opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(vec![]), |_| {})).await;
+            let said = crate::ui::place::last_said().expect("said");
+            assert_eq!(said, "«Saturday»: Your last change was not made. The set is deleted.");
+            // Nor is one that was half made called not made.
+            let edits = vec![SetEdit::CrateOnly { on: true }, SetEdit::NoLyrics { on: true }];
+            let store = Fake::new(set());
+            *store.elsewhere.borrow_mut() = Some((1, SetEdit::Rename { name: "Late".into() }));
+            opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(edits), |_| {})).await;
+            let said = crate::ui::place::last_said().expect("said");
+            assert_eq!(said, "«Late»: Your last change stopped halfway, and Undo takes it back. The set was changed elsewhere.");
+        })
+        .await;
+    }
+
+    /// A move asked for behind another change goes on in its own set; *Fix all I
+    /// can*, which stops once its set is left, says that it did not start.
+    #[tokio::test]
+    async fn a_move_and_a_fix_of_all_that_wait_stay_with_their_set() {
+        in_app(async {
+            let mut night = set();
+            night.tracks = (1..=4).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect();
+            night.lengths = vec![Some(240.0); 4];
+            let store = Fake::new(night);
+            let prepping = opened_meanwhile(|prepping, of| prepping.moved(&store, of, 1, 60)).await;
+            assert_eq!(store.doc.borrow().row_of(1), Some(3));
+            assert_eq!((prepping.doc.peek().as_ref().unwrap().id, *prepping.moving.peek()), (4, false));
+            let made = store.edits.borrow().len();
+            let prepping = opened_meanwhile(|prepping, of| prepping.fixed_all(&store, of)).await;
+            assert!(prepping.fixing.peek().is_none() && prepping.came.peek().is_none());
+            assert_eq!(store.edits.borrow().len(), made);
+            let said = crate::ui::place::last_said().expect("said");
+            assert!(said.contains("«Saturday»"), "{said}");
+        })
+        .await;
+    }
+
     /// A store holding one set, refusing edits made against an older
     /// revision as the server does, and noting what it was asked.
     pub(in crate::ui::prep) struct Fake {
@@ -1050,22 +1391,35 @@ pub(super) mod tests {
         /// The edits made, in order.
         pub edits: RefCell<Vec<SetEdit>>,
         pub drafts: RefCell<Vec<DraftStatus>>,
+        /// An edit from elsewhere, made once this many are in.
+        pub elsewhere: RefCell<Option<(usize, SetEdit)>>,
+        /// What it finds for each place, nothing for the others.
+        pub fixes: RefCell<HashMap<FixAt, stelly_core::api::Fixes>>,
     }
 
     impl Fake {
         pub fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default() }
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default() }
         }
     }
 
     impl SetStore for Fake {
-        async fn load(&self, _: i64) -> Result<SetDoc> {
+        async fn load(&self, id: i64) -> Result<SetDoc> {
+            if id != self.doc.borrow().id {
+                return Err(crate::backend::not_found(format!("you have no set {id}")));
+            }
             Ok(self.doc.borrow().clone())
         }
 
-        async fn edit(&self, _: i64, revision: u64, edit: &SetEdit) -> Result<Edited> {
+        async fn edit(&self, id: i64, revision: u64, edit: &SetEdit) -> Result<Edited> {
+            if id != self.doc.borrow().id {
+                return Err(crate::backend::not_found(format!("you have no set {id}")));
+            }
             self.asked.borrow_mut().push(format!("edit at {revision}"));
             let mut doc = self.doc.borrow_mut();
+            if let Some((_, other)) = self.elsewhere.borrow_mut().take_if(|(after, _)| *after == self.edits.borrow().len()) {
+                doc.apply(other).map_err(anyhow::Error::msg)?;
+            }
             if revision != doc.revision {
                 return Ok(Edited::Stale(doc.clone()));
             }
@@ -1093,6 +1447,13 @@ pub(super) mod tests {
             self.asked.borrow_mut().push(format!("opened {id}"));
             Ok(())
         }
+
+        async fn fixes(&self, _: i64, revision: u64, at: FixAt) -> Result<fixing::Answer> {
+            if revision != self.doc.borrow().revision {
+                return Ok(fixing::Answer::Stale(Box::new(self.doc.borrow().clone())));
+            }
+            Ok(fixing::Answer::Found(self.fixes.borrow().get(&at).cloned().unwrap_or_default()))
+        }
     }
 
     pub(in crate::ui::prep) fn set() -> SetDoc {
@@ -1104,24 +1465,6 @@ pub(super) mod tests {
             curve: Some(Curve::preset(Shape::WarmUpPeakClose)),
             ..SetDoc::default()
         }
-    }
-
-    /// A block dragged to a new time is an anchor there, and the night is
-    /// drafted again around it, so it moves rather than snapping back
-    /// with a cut either side.
-    #[tokio::test]
-    async fn moving_a_track_drafts_the_set_around_it() {
-        let tracks = (1..=3).map(|id| stelly_core::sets::SetTrack { id, open: true, ..Default::default() }).collect();
-        let doc = SetDoc { tracks, ..set() };
-        let store = Fake::new(doc.clone());
-        let (moved, said) = edit_then_draft(&store, &doc, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
-        assert_eq!((moved.revision, said), (6, None));
-        assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
-        // Without a slot there is nothing to draft towards.
-        let unslotted = SetDoc { slot: None, ..doc };
-        let store = Fake::new(unslotted.clone());
-        edit_then_draft(&store, &unslotted, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
-        assert_eq!(*store.asked.borrow(), ["edit at 5"]);
     }
 
     #[tokio::test]
@@ -1147,15 +1490,6 @@ pub(super) mod tests {
     }
 
     #[tokio::test]
-    async fn a_move_on_a_set_changed_elsewhere_reloads_and_does_not_draft() {
-        let tracks = (1..=3).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect::<Vec<_>>();
-        let store = Fake::new(SetDoc { revision: 8, name: "Saturday, moved".into(), tracks: tracks.clone(), ..set() });
-        let (doc, said) = edit_then_draft(&store, &SetDoc { tracks, ..set() }, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
-        assert_eq!((doc.name.as_str(), doc.revision, said), ("Saturday, moved", 8, Some(CHANGED_ELSEWHERE)));
-        assert_eq!(*store.asked.borrow(), ["edit at 5"]);
-    }
-
-    #[tokio::test]
     async fn a_draft_is_followed_until_it_is_done() {
         let store = Fake::new(set());
         let drafted = SetDoc { revision: 6, ..set() };
@@ -1168,6 +1502,34 @@ pub(super) mod tests {
         assert_eq!((got, seen), (Some(drafted), vec![0.4]));
         *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Cancelled, ..DraftStatus::default() }];
         assert_eq!(follow_draft(&store, 3, |_| {}, |_| {}).await.unwrap(), None);
+    }
+
+    /// A set closed while it is built is no longer shown as building once that
+    /// ends, however it ends, and another set opened meanwhile never was.
+    #[tokio::test]
+    async fn a_build_is_marked_on_its_own_set_until_it_ends() {
+        in_app(async {
+            let running = DraftStatus { state: DraftState::Running, progress: 0.4, doc: None, said: None };
+            for ends in [DraftState::Done, DraftState::Failed, DraftState::Cancelled] {
+                let store = Fake::new(set());
+                *store.drafts.borrow_mut() = vec![running.clone(), DraftStatus { state: ends, doc: Some(set()), ..DraftStatus::default() }];
+                let mut prepping = Prepping::of_app();
+                *OPEN_SET.write() = Some(3);
+                prepping.doc.set(Some(set()));
+                let meanwhile = async {
+                    tokio::time::sleep(DRAFT_POLL / 4).await;
+                    assert_eq!(prepping.building(3), Some(0.4));
+                    assert_eq!(prepping.building(4), None);
+                    *OPEN_SET.write() = None;
+                    prepping.left();
+                };
+                futures_util::future::join(prepping.follow(&store, set(), Ok(None)), meanwhile).await;
+                *OPEN_SET.write() = Some(3);
+                prepping.opened();
+                assert_eq!(prepping.building(3), None, "{ends:?}");
+            }
+        })
+        .await;
     }
 
     #[tokio::test]

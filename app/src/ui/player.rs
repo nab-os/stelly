@@ -2461,12 +2461,10 @@ fn follow_volume(player: Player) {
         if !mirror.is_output() || mirror.volume_refused || mirror.turning {
             return;
         }
-        let Some(local) = mirror.local else {
-            return;
-        };
+        let local = mirror.local;
         match mirror.session().volume {
-            None if mirror.shared => Some(Op::Volume { level: local }),
-            Some(wanted) if !same_level(wanted, local) => {
+            None if mirror.shared => local.map(|level| Op::Volume { level }),
+            Some(wanted) if !local.is_some_and(|local| same_level(wanted, local)) => {
                 // Taken as done, so the next push does not set it again
                 // before the system has answered.
                 mirror.local = Some(wanted);
@@ -2482,6 +2480,10 @@ fn follow_volume(player: Player) {
         commit(player, op);
     }
 }
+
+/// How loud a computer nothing was played on yet starts, and what unmuting goes
+/// to when no level is known: half, as full can be far too loud.
+const FIRST_LEVEL: f64 = 0.5;
 
 /// Turn the output's volume, from the slider, the wheel or the keys.
 pub fn set_volume(player: Player, level: f64) {
@@ -2525,7 +2527,46 @@ fn turn_volume(level: f64) {
 /// The volume slider let go at `level`: the one change the others hear of.
 fn let_go_volume(player: Player, level: f64) {
     mirror().turning = false;
+    let before = *player.volume.peek();
+    if let Some(before) = before.filter(|&before| level <= 0.0 && before > 0.0) {
+        muted_from(before);
+    }
     set_volume(player, level);
+}
+
+/// Turns the output's volume off from `level`, or back to what it was.
+fn mute(player: Player, level: f64) {
+    if level > 0.0 {
+        muted_from(level);
+        set_volume(player, 0.0);
+    } else {
+        set_volume(player, super::prefs::Prefs::load().unmuted.unwrap_or(FIRST_LEVEL));
+    }
+}
+
+/// The wheel over the slider: the level it was turned from, and its last notch.
+type Wheeled = Option<(f64, Instant)>;
+
+/// Notches closer together than this are one turn.
+const ONE_TURN: Duration = Duration::from_secs(2);
+
+/// Turns the volume by a notch of the wheel.
+fn wheel_volume(player: Player, wheeled: &mut Wheeled, up: bool) {
+    let Some(level) = *player.volume.peek() else { return };
+    let now = Instant::now();
+    let from = wheeled.filter(|(_, last)| now - *last < ONE_TURN).map_or(level, |(from, _)| from);
+    *wheeled = Some((from, now));
+    // In whole hundredths, or the last notch down stops a hair over nothing.
+    let to = ((level + if up { 0.05 } else { -0.05 }) * 100.0).round() / 100.0;
+    if to <= 0.0 && level > 0.0 {
+        muted_from(from);
+    }
+    set_volume(player, to);
+}
+
+/// Kept past a restart, or unmuting then would go to a level nobody chose.
+fn muted_from(level: f64) {
+    super::prefs::update(|prefs| prefs.unmuted = Some(level));
 }
 
 pub fn quality_label(quality: Quality) -> &'static str {
@@ -3284,14 +3325,13 @@ pub fn PlayerBar() -> Element {
     let playing = *player.playing.read() && player.away.read().is_none();
     let volume = *player.volume.read();
     let level = volume.unwrap_or(0.0);
-    // What unmuting goes back to.
-    let mut unmuted = use_signal(|| 1.0);
     // Where the seek line and the volume are held, while they are: drawn
     // from here rather than from the player, so the position updates do not
     // pull the thumb back under the finger, and nothing is sent until it is
     // let go. See `SeekLine`.
     let seeking = use_signal(|| None::<f64>);
     let mut turning = use_signal(|| None::<f64>);
+    let mut wheeled = use_signal(|| None);
     let mut queue_open = player.queue_open;
     let mut full_open = player.full_open;
 
@@ -3378,29 +3418,19 @@ pub fn PlayerBar() -> Element {
                     onwheel: move |event: WheelEvent| {
                         event.prevent_default();
                         let dy = event.delta().strip_units().y;
-                        // Read into a local first: a guard held as a call
-                        // argument lives through the call, and `set_volume`
-                        // writes the same signal.
-                        let Some(level) = *player.volume.peek() else {
-                            return;
-                        };
                         if dy != 0.0 {
-                            set_volume(player, level + if dy < 0.0 { 0.05 } else { -0.05 });
+                            wheel_volume(player, &mut wheeled.write(), dy < 0.0);
                         }
                     },
                     button {
                         class: "icon-btn",
-                        title: if level <= 0.0 { "unmute" } else { "mute" },
+                        title: if volume.is_some() && level <= 0.0 { "unmute" } else { "mute" },
                         disabled: volume.is_none(),
                         onclick: move |_| {
-                            if level > 0.0 {
-                                unmuted.set(level);
-                                set_volume(player, 0.0);
-                            } else {
-                                set_volume(player, unmuted());
-                            }
+                            mute(player, level);
                         },
-                        {icons::volume(level <= 0.0)}
+                        // Not known is not muted.
+                        {icons::volume(volume.is_some() && level <= 0.0)}
                     }
                     input {
                         r#type: "range",
@@ -3506,16 +3536,35 @@ pub fn OutputPicker(#[props(default)] words: bool) -> Element {
     }
 }
 
+/// player.js, told how loud this device was `left`, or, never played on, the
+/// level to start from: the system's own is not known until there is sound, and
+/// a phone's is told by Android.
+fn transport_script(left: Option<f64>) -> String {
+    let level = if cfg!(target_os = "android") { String::new() } else { format!("window.stellyLevel = {};", left.unwrap_or(FIRST_LEVEL)) };
+    format!("{}{level}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"))
+}
+
 /// Long-lived transport channel: installs player.js and folds its events back
 /// into the session. Only the output's element ever holds a track, so on any
 /// other device these events are the element being told to stop.
 pub fn use_transport(player: Player) {
     use_future(move || async move {
-        let script = format!("{}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"));
-        let mut handle = document::eval(&script);
+        #[cfg(not(target_os = "android"))]
+        let mut left = super::prefs::Prefs::load().volume;
+        #[cfg(target_os = "android")]
+        let left = None;
+        let mut handle = document::eval(&transport_script(left));
 
         while let Ok(message) = handle.recv::<serde_json::Value>().await {
             element_says(player, &message);
+            #[cfg(not(target_os = "android"))]
+            if message["type"] == "volume" && !mirror().turning {
+                let level = message["level"].as_f64();
+                if level != left {
+                    left = level;
+                    super::prefs::update(|prefs| prefs.volume = level);
+                }
+            }
         }
     });
 

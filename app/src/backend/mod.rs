@@ -5,7 +5,9 @@ pub mod remote;
 pub mod sets_client;
 
 pub use crate::logbuffer::LogBuffer;
-pub use remote::{is_bad_address, is_no_route, is_refused, is_unauthorised, is_unplayable, is_unreachable, Remote, Sent, SessionFeed, Whose};
+#[cfg(test)]
+pub use remote::not_found;
+pub use remote::{is_bad_address, is_no_route, is_not_found, is_refused, is_unauthorised, is_unplayable, is_unreachable, Remote, Sent, SessionFeed, Whose};
 use std::sync::RwLock;
 
 /// The one backend there is. Named for what callers use it as.

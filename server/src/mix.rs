@@ -1176,7 +1176,7 @@ impl MixService {
             .filter_map(|&id| {
                 let track = mix.track(id)?;
                 let camelot = track.analysis.key.as_ref().map(|k| k.camelot.clone());
-                Some(MixBrief { track_id: id, bpm: track.bpm(), camelot, energy: energies.get(&id).copied() })
+                Some(MixBrief { track_id: id, bpm: track.bpm(), camelot, energy: energies.get(&id).copied(), seconds: Some(track.analysis.seconds) })
             })
             .collect())
     }
@@ -1898,7 +1898,11 @@ mod tests {
         let (mix, stamps) = load(&db_path).unwrap();
         assert_eq!(mix.len(), 2);
         let stamps = stamps.expect("no snapshot yet: one to write");
-        write_snapshot(&db_path, &mix, &stamps);
+        // Another test may be writing one, and then this one writes nothing.
+        while !crate::mix_snapshot::path_for(&db_path).exists() {
+            write_snapshot(&db_path, &mix, &stamps);
+            std::thread::yield_now();
+        }
 
         // One the database says was analysed again, one new, and one the
         // snapshot holds at the same time: garbled in the database, so read

@@ -7,7 +7,7 @@
 //! is. A set changed elsewhere forgets what it could undo: the documents
 //! kept are from before that change, and restoring one would throw it away.
 
-use super::{send, SetStore, CHANGED_ELSEWHERE};
+use super::{failure, gap_since, send, SetStore, CHANGED_ELSEWHERE};
 use crate::backend::sets_client::Edited;
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -78,25 +78,120 @@ pub type Outcome = (SetDoc, Option<String>);
 /// now, saying so; any other failure stops there too, with the set as far
 /// as the edits got.
 pub async fn edit_with_undo<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, edits: Vec<SetEdit>) -> Outcome {
-    let mut now = doc.clone();
-    let mut made = false;
-    for edit in edits {
-        match send(store, &now, edit).await {
-            Ok((edited, None)) => {
-                if !made {
-                    undo.push(doc.clone());
-                    made = true;
+    let moved: Vec<i64> = edits.iter().filter_map(|edit| match edit {
+        SetEdit::Place { track, .. } | SetEdit::Move { track, .. } => Some(*track),
+        _ => None,
+    }).collect();
+    let mut made = Made::from(doc);
+    made.makes(store, edits).await;
+    made.kept(undo, doc, &moved, "Your last change")
+}
+
+/// Edits of one step as they are made: the set they were asked of as they alone
+/// left it, the set as it is, which differs once it was changed elsewhere, and
+/// why they stopped.
+pub struct Made {
+    own: SetDoc,
+    pub now: SetDoc,
+    pub said: Option<String>,
+}
+
+impl Made {
+    pub fn from(doc: &SetDoc) -> Self {
+        Made { own: doc.clone(), now: doc.clone(), said: None }
+    }
+
+    pub async fn makes<S: SetStore>(&mut self, store: &S, edits: Vec<SetEdit>) {
+        for edit in edits {
+            match send(store, &self.now, edit).await {
+                Ok((edited, None)) => {
+                    self.own = edited.clone();
+                    self.now = edited;
                 }
-                now = edited;
+                Ok((current, Some(_))) => return self.changed_elsewhere(current),
+                Err(err) => {
+                    self.said = Some(failure(&err));
+                    return;
+                }
             }
-            Ok((current, Some(said))) => {
-                undo.forget();
-                return (current, Some(said.to_string()));
-            }
-            Err(err) => return (now, Some(format!("{err:#}"))),
         }
     }
-    (now, None)
+
+    pub fn changed_elsewhere(&mut self, current: SetDoc) {
+        self.now = current;
+        self.said = Some(CHANGED_ELSEWHERE.into());
+    }
+
+    /// Whether any was made to `doc`.
+    pub fn any(&self, doc: &SetDoc) -> bool {
+        self.own.revision != doc.revision
+    }
+
+    /// Keeps what was made to `doc`, by `what`, as one step of `undo`; `moved`
+    /// are the tracks it put elsewhere.
+    pub fn kept(self, undo: &mut PrepUndo, doc: &SetDoc, moved: &[i64], what: &str) -> Outcome {
+        let any = self.any(doc);
+        let elsewhere = self.said.as_deref() == Some(CHANGED_ELSEWHERE);
+        if elsewhere {
+            undo.forget();
+        }
+        if any {
+            undo.push(if elsewhere { put_back(doc, &self.own, &self.now, moved) } else { doc.clone() });
+        }
+        let said = match self.said {
+            Some(why) if any => {
+                let why = if elsewhere { "The set was changed elsewhere." } else { &why };
+                Some(format!("{what}{HALFWAY}, and Undo takes it back. {why}"))
+            }
+            said => said,
+        };
+        (self.now, said)
+    }
+}
+
+/// In what is said of a step of which only some edits were made.
+pub const HALFWAY: &str = " stopped halfway";
+
+/// `now` without what made `own` out of `before`, the rest of it kept: what a
+/// step cut short by an edit from elsewhere is undone to. `moved` are the
+/// tracks the step put elsewhere.
+fn put_back(before: &SetDoc, own: &SetDoc, now: &SetDoc, moved: &[i64]) -> SetDoc {
+    let mut back = now.clone();
+    let asked = |doc: &SetDoc, id: i64| doc.crate_tracks.iter().find(|entry| entry.track == id).cloned();
+    for &id in moved.iter().filter(|&&id| asked(now, id) == asked(own, id)) {
+        match (asked(before, id), back.crate_tracks.iter().position(|entry| entry.track == id)) {
+            (Some(entry), Some(at)) => back.crate_tracks[at] = entry,
+            (None, Some(at)) => drop(back.crate_tracks.remove(at)),
+            _ => {}
+        }
+    }
+    for id in own.tracks.iter().map(|row| row.id).filter(|id| before.row_of(*id).is_none() || moved.contains(id)) {
+        // Refused for one taken out elsewhere already.
+        let _ = back.apply(SetEdit::Remove { track: id });
+    }
+    for (at, row) in before.tracks.iter().enumerate() {
+        // One of these gone from `now` was taken out elsewhere, and stays out.
+        let ours = own.row_of(row.id).is_none() || (moved.contains(&row.id) && now.row_of(row.id).is_some());
+        if ours && back.row_of(row.id).is_none() {
+            let to = gap_since(before, &back, at);
+            let _ = back.apply(SetEdit::Place { track: row.id, at: to, stellys: true });
+            back.tracks[to] = row.clone();
+            if let (Some(length), Some(was)) = (back.lengths.get_mut(to), before.lengths.get(at)) {
+                *length = *was;
+            }
+        }
+    }
+    let ways = before.tracks.windows(2).filter_map(|pair| {
+        let way = before.plan.ways.iter().find(|way| way.to == pair[1].id)?;
+        Some((pair[0].id, way.clone()))
+    });
+    for (from, way) in ways {
+        let beside = back.tracks.windows(2).any(|pair| (pair[0].id, pair[1].id) == (from, way.to));
+        if beside && !back.plan.ways.iter().any(|held| held.to == way.to) {
+            back.set_way(way);
+        }
+    }
+    back
 }
 
 /// Undoes the last edit to `doc`: the document before it, sent whole at
@@ -111,7 +206,7 @@ pub async fn undo_last<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc
         }
         Err(err) => {
             undo.push(before);
-            (doc.clone(), Some(format!("{err:#}")))
+            (doc.clone(), Some(failure(&err)))
         }
     })
 }

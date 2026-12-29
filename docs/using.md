@@ -75,6 +75,17 @@ something from it:
 | **More like this** | a radio: a walk to the nearest track not played yet |
 | **Take me somewhere** | away from it, towards words you give or somewhere new |
 
+## Fixing a set
+
+*Check* lists what is left to look at. Press a risky transition and Stelly says what
+would fix it: another track in the place of one of the two, one or two in between, or
+one taken out. *Hear it* before you *Keep it*. *Fix all I can* does all of them, each
+one step to undo, and says which need you. Your own tracks are never touched.
+
+A track dragged to another time moves alone: the others stay, and only the two places
+around it are planned again. *Rebuild* is for a whole new night. Stelly picks at most
+three tracks an hour of one artist, unless you ask for that artist.
+
 ## While a set plays
 
 While a set plays, anything that would replace it asks first, and offers to take
@@ -96,7 +107,7 @@ and *Back to* its name brings it back.
 When the device that plays the night is closed, asleep or off the network, the others
 say so and offer *Play on this phone*: the night goes on from there, and the first one
 stops as soon as it is back. Nobody pressing it, that device plays on when it is back
-within ten minutes, and stays paused after.
+within ten minutes, and stays paused after. The same goes for a computer that slept.
 
 ## When a track disappears
 

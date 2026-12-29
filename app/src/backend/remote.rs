@@ -107,6 +107,16 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
+#[cfg(test)]
+pub fn not_found(words: String) -> anyhow::Error {
+    NotFound(words).into()
+}
+
+/// Whether what the server was asked about is not there, or no longer.
+pub fn is_not_found(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<NotFound>().is_some()
+}
+
 /// An empty 404: no route at all, a server older than this app. Kept apart
 /// from `NotFound` (a handler's own 404, with a body) so that a caller can
 /// tell an old server from a missing thing.
@@ -212,6 +222,8 @@ impl Remote {
         // The server's own words come in its own shape.
         let ours = said.is_ok();
         let (message, code) = said.map(|e| (e.message, e.code)).unwrap_or((body, None));
+        // For a screen, without the number; what is not its own has only that.
+        let told = if ours { message.clone() } else { format!("server returned {status}: {message}") };
 
         if status == reqwest::StatusCode::UNAUTHORIZED {
             return Err(Unauthorised(format!(
@@ -226,7 +238,7 @@ impl Remote {
             return Err(Refused("That is too much for the server at once: try a shorter list".into()).into());
         }
         if status == reqwest::StatusCode::BAD_REQUEST {
-            return Err(Refused(format!("server returned {status}: {message}")).into());
+            return Err(Refused(told).into());
         }
         // A handler's own "not found" carries an `ApiError` body; an empty
         // 404 is axum finding no route at all, a server built before the
@@ -241,16 +253,18 @@ impl Remote {
             .into());
         }
         if status == reqwest::StatusCode::NOT_FOUND {
-            return Err(NotFound(format!("server returned {status}: {message}")).into());
+            return Err(NotFound(told).into());
         }
         if status == reqwest::StatusCode::UNPROCESSABLE_ENTITY {
-            return Err(Unprocessable { message: format!("server returned {status}: {message}"), code }.into());
+            // Not its own words: a request it can't read, from a newer app.
+            let message = if ours { told } else { "The server does not know how to do that: it may be older than this app. Update it to use this.".into() };
+            return Err(Unprocessable { message, code }.into());
         }
         let gone = [reqwest::StatusCode::BAD_GATEWAY, reqwest::StatusCode::SERVICE_UNAVAILABLE, reqwest::StatusCode::GATEWAY_TIMEOUT];
         if gone.contains(&status) && !ours {
-            return Err(NoServer(format!("server returned {status}: {message}")).into());
+            return Err(NoServer(told).into());
         }
-        anyhow::bail!("server returned {status}: {message}")
+        anyhow::bail!(told)
     }
 
     pub(super) async fn get<T: DeserializeOwned>(&self, path: &str) -> Result<T> {

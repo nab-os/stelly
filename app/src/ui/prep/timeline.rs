@@ -62,12 +62,6 @@ pub fn landing_shift(landing: Option<Landing>, track: i64, x: f32) -> Option<f32
     (landing.track == track).then_some(landing.from_x + landing.dx - x)
 }
 
-/// The edit a block of `track` dragged to `x` makes: an anchor where it was
-/// let go, which the set is drafted again around.
-pub fn moved(laid: &Layout, track: i64, x: f32) -> SetEdit {
-    SetEdit::Move { track, to_minute: laid.minute_at(x) }
-}
-
 /// What letting go of a block does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum LetGo {
@@ -298,7 +292,7 @@ pub(crate) fn Timeline(
     // back to the set's own drawing once it is over, whatever it decided.
     let mut landing = use_signal(|| None::<Landing>);
     let mut landing_seen = use_signal(|| false);
-    let drafting_now = prepping.is_some_and(|prepping| prepping.drafting.read().is_some());
+    let drafting_now = prepping.is_some_and(|prepping| prepping.is_building() || (prepping.moving)());
     use_effect(use_reactive!(|drafting_now| {
         if drafting_now {
             if landing.peek().is_some() {
@@ -351,7 +345,7 @@ pub(crate) fn Timeline(
                 landing_seen.set(false);
             }
             if let Some(prepping) = prepping {
-                prepping.edit_then_draft(moved(&dropping, track, block.x + dx));
+                prepping.move_to(track, dropping.minute_at(block.x + dx));
             }
         }
     };
@@ -605,7 +599,7 @@ pub(crate) fn Timeline(
                         onpointerdown: move |event| {
                             event.stop_propagation();
                             // A draft under way is left to finish first.
-                            if prepping.is_some_and(|prepping| prepping.drafting.peek().is_some()) {
+                            if prepping.is_some_and(|prepping| prepping.is_building()) {
                                 return;
                             }
                             let Some(curve) = start.clone() else { return };
@@ -745,7 +739,8 @@ mod tests {
 
     use super::super::layout::{layout, Zoom};
     use super::super::tests::{set, Fake};
-    use super::super::undo::{edit_with_undo, PrepUndo};
+    use super::super::fixing::move_to;
+    use super::super::undo::PrepUndo;
     use super::*;
     use crate::api::MixWay;
     use stelly_core::sets::{starts, CrateEntry, SetDoc, SetTrack};
@@ -788,20 +783,22 @@ mod tests {
         // minute 8; dragged 300 px on, it is asked for minute 38.
         let block = &laid.blocks[2];
         assert!((block.x - 80.0).abs() < 0.01);
-        let edit = moved(&laid, 3, block.x + 300.0);
-        assert_eq!(edit, SetEdit::Move { track: 3, to_minute: 38 });
+        let minute = laid.minute_at(block.x + 300.0);
+        assert_eq!(minute, 38);
         // Dragged before the start, it is asked for the start.
-        assert_eq!(moved(&laid, 3, -50.0), SetEdit::Move { track: 3, to_minute: 0 });
+        assert_eq!(laid.minute_at(-50.0), 0);
 
         let store = Fake::new(doc.clone());
-        let (edited, said) = edit_with_undo(&store, &mut PrepUndo::default(), &doc, vec![edit]).await;
+        let (edited, said) = move_to(&store, &mut PrepUndo::default(), &doc, 3, minute).await;
         assert_eq!(said, None);
-        let row = &edited.tracks[2];
+        // The night ends before then: last.
+        let row = &edited.tracks[3];
+        assert_eq!(row.id, 3);
         assert_eq!((row.asked_at, row.mine), (Some(38), true));
         assert_eq!(edited.crate_tracks, vec![CrateEntry { track: 3, anchor: Some(38) }]);
         // The block shows where it was asked to play, beside where it starts.
         let again = layout(&edited, &starts(&edited), &|_| Some(0.5), Zoom::Night, 1800.0);
-        assert_eq!(again.blocks[2].asked_x, Some(again.x_at(38.0 * 60.0)));
+        assert_eq!(again.blocks[3].asked_x, Some(again.x_at(38.0 * 60.0)));
     }
 
     #[test]

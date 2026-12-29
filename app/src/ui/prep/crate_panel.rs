@@ -109,8 +109,9 @@ pub fn best_spot(fits: &[MixBridge], spots: &[MixSpot]) -> Option<(usize, f64)> 
 /// Where a crate track is in the night.
 #[derive(Clone, Debug, PartialEq)]
 pub enum Where {
-    /// Pinned to a minute into the set, and whether the draft used it.
-    Pinned { minute: u32, used: bool },
+    /// Pinned to a minute into the set, and the one it plays from when it is
+    /// in the set.
+    Pinned { minute: u32, plays: Option<u32> },
     /// Put in loose by the draft, playing from this minute.
     Plays(u32),
     /// Loose, best at the gap that comes at this minute.
@@ -126,11 +127,11 @@ pub enum Where {
 /// Where `entry` is in `doc`, whose tracks start at `starts` (seconds),
 /// weighed against the set's `gaps` as `fits` when it was.
 pub fn where_of(entry: &CrateEntry, doc: &SetDoc, starts: &[f64], fits: Option<&Fits>) -> Where {
-    let minute = |seconds: f64| (seconds / 60.0).round().max(0.0) as u32;
+    let minute_of = |seconds: f64| (seconds / 60.0).round().max(0.0) as u32;
     let row = doc.tracks.iter().position(|row| row.id == entry.track);
     match (entry.anchor, row) {
-        (Some(minute), row) => return Where::Pinned { minute, used: row.is_some() },
-        (None, Some(row)) => return Where::Plays(minute(starts.get(row).copied().unwrap_or(0.0))),
+        (Some(minute), row) => return Where::Pinned { minute, plays: row.map(|row| minute_of(starts.get(row).copied().unwrap_or(0.0))) },
+        (None, Some(row)) => return Where::Plays(minute_of(starts.get(row).copied().unwrap_or(0.0))),
         (None, None) => {}
     }
     if doc.doesnt_fit.contains(&entry.track) {
@@ -144,7 +145,7 @@ pub fn where_of(entry: &CrateEntry, doc: &SetDoc, starts: &[f64], fits: Option<&
             // Into the gap after row `at`: where the next track starts now.
             Some((at, _)) => {
                 let end = starts.get(at).copied().unwrap_or(0.0) + doc.lengths.get(at).copied().flatten().unwrap_or(UNKNOWN_LENGTH);
-                Where::Fits(minute(starts.get(at + 1).copied().unwrap_or(end)))
+                Where::Fits(minute_of(starts.get(at + 1).copied().unwrap_or(end)))
             }
             None => Where::DoesntFit,
         },
@@ -209,8 +210,8 @@ pub fn anywhere_click(doc: &SetDoc, track: i64, at: bool) -> Vec<SetEdit> {
 }
 
 /// The edit that asks a track of mine to play about `minute` into the set:
-/// a crate entry is pinned there; a row not in the crate is moved, which
-/// the caller sends through `edit_then_draft`.
+/// a crate entry is pinned there; a row not in the crate is moved. In the set
+/// already, either is moved there at once, see `Prepping::move_to`.
 pub fn at_edit(doc: &SetDoc, track: i64, minute: u32) -> SetEdit {
     if in_crate(doc, track) {
         SetEdit::CratePin { track, anchor: Some(minute) }
@@ -237,11 +238,15 @@ pub fn row_words(doc: &SetDoc, minute: u32) -> String {
     format!("at ~{}", at_words(doc, minute))
 }
 
+/// How many minutes from the time it is asked for a track plays to have it said.
+const OFF: u32 = 3;
+
 /// What a crate track says of where it is.
 pub fn where_words(place: &Where, doc: &SetDoc) -> String {
     match place {
-        Where::Pinned { minute, used: true } => format!("at {}", at_words(doc, *minute)),
-        Where::Pinned { minute, used: false } => format!("at {} · not in the set", at_words(doc, *minute)),
+        Where::Pinned { minute, plays: Some(plays) } if plays.abs_diff(*minute) >= OFF => format!("plays {}, asked {}", at_words(doc, *plays), at_words(doc, *minute)),
+        Where::Pinned { minute, plays: Some(_) } => format!("at {}", at_words(doc, *minute)),
+        Where::Pinned { minute, plays: None } => format!("at {} · not in the set", at_words(doc, *minute)),
         Where::Plays(minute) => format!("anywhere · plays {}", at_words(doc, *minute)),
         Where::Fits(minute) => format!("anywhere · fits ~{}", at_words(doc, *minute)),
         Where::DoesntFit => "doesn't fit".into(),
@@ -562,7 +567,7 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
                                 Ok(minute) => {
                                     said.set(None);
                                     match at_edit(&doc, track, minute) {
-                                        edit @ SetEdit::Move { .. } => prepping.edit_then_draft(edit),
+                                        _ if doc.row_of(track).is_some() => prepping.move_to(track, minute),
                                         edit => prepping.edit(edit),
                                     }
                                 }
@@ -694,6 +699,8 @@ mod tests {
         let starts = starts(&doc);
         let said = |entry: usize, fits: Option<&Fits>| where_words(&where_of(&doc.crate_tracks[entry], &doc, &starts, fits), &doc);
         assert_eq!(said(0, None), "at 23:04");
+        let off = CrateEntry { anchor: Some(12), ..doc.crate_tracks[0].clone() };
+        assert_eq!(where_words(&where_of(&off, &doc, &starts, None), &doc), "plays 23:04, asked 23:12");
         assert_eq!(said(1, None), "anywhere · plays 23:08");
         assert_eq!(said(2, None), "doesn't fit", "the draft found no place for it");
         assert_eq!(said(4, None), "at 00:30 · not in the set");
@@ -760,7 +767,7 @@ mod tests {
         let meta = |id: i64, title: &str| TrackMeta { track_id: id, title: title.into(), artist: "A".into(), artist_id: 1, ..TrackMeta::default() };
         let found = vec![meta(1, "Song"), meta(2, "Song (Remastered 2011)"), meta(3, "Other"), meta(4, "Song - Single Version")];
         assert_eq!(found_once(found).iter().map(|t| t.track_id).collect::<Vec<_>>(), vec![1, 3]);
-        let brief = |bpm: Option<f64>, camelot: Option<&str>| MixBrief { track_id: 1, bpm, camelot: camelot.map(String::from), energy: None };
+        let brief = |bpm: Option<f64>, camelot: Option<&str>| MixBrief { track_id: 1, bpm, camelot: camelot.map(String::from), energy: None, seconds: None };
         assert_eq!(found_facts(Some(&brief(Some(123.6), Some("8A")))), "124 BPM · 8A");
         assert_eq!(found_facts(Some(&brief(None, Some("8A")))), "8A");
         assert_eq!(found_facts(None), "");

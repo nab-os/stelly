@@ -559,6 +559,13 @@ impl SpaceService {
         Some(loaded.engine.navigator(&HashMap::new()).closeness(ids, direction))
     }
 
+    /// Whose every track is, by the provider's id; those it gives none are
+    /// left out.
+    pub fn artists(&self) -> Option<HashMap<i64, i64>> {
+        let loaded = self.loaded()?;
+        Some(loaded.engine.catalog().tracks.iter().filter(|track| track.artist_id >= 0).map(|track| (track.track_id, track.artist_id)).collect())
+    }
+
     /// The styles of every track with a CLAP vector, hidden ones too; none
     /// while no space is built, empty when it has none to hear them by.
     pub fn styles(&self) -> Option<Arc<HashMap<i64, stelly_core::styles::Mask>>> {

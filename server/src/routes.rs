@@ -157,6 +157,7 @@ pub fn router(state: AppState) -> Router {
         .route("/api/sets/{id}/edit", post(edit_set))
         .route("/api/sets/{id}/vibe", get(get_set_vibe))
         .route("/api/sets/{id}/styles", get(get_set_styles))
+        .route("/api/sets/{id}/fixes", post(set_fixes))
         .route("/api/sets/{id}/renders", get(get_set_renders))
         .route("/api/sets/{id}/draft", get(draft_status).post(start_draft).delete(stop_draft))
         .route("/api/sets/{id}/duplicate", post(duplicate_set))
@@ -1811,16 +1812,25 @@ async fn start_draft(
         id,
         None,
         move |cancel, progress| {
-            let (mix, space, energies, closeness, sourced, styles) = handle
+            let (mix, space, energies, closeness, sourced, styles, artists) = handle
                 .block_on(draft_inputs(&job_state, user, &doc))
                 .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
-            if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
-                job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), said.to_string());
+            let say = |words: String| job_state.drafts.say(user, id, this_job.load(std::sync::atomic::Ordering::Relaxed), words);
+            let unheard = crate::draft::vibe_said(&doc, closeness.as_ref()).map(String::from);
+            if let Some(words) = unheard.clone() {
+                say(words);
             }
             let energy = |track: i64| energies.get(&track).copied();
             let (kept_to, by_track) = &styles;
             let styled = crate::draft::Styled { styles: &kept_to.styles, tracks: by_track };
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &sourced, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
+            let asked = crate::draft::Asked { sources: &sourced, artists: Some(&artists), welcome: artists_asked(&doc), ..Default::default() };
+            let drafted = crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &asked, &job_state.drafts.kept.for_mix(&mix), cancel, progress)?;
+            let words = [unheard, crate::draft::missed_words(&asked.missed.borrow()), crate::draft::over_words(&drafted)];
+            let words = words.into_iter().flatten().collect::<Vec<_>>().join(". ");
+            if !words.is_empty() {
+                say(words);
+            }
+            Ok(drafted)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;
@@ -1831,10 +1841,15 @@ async fn start_draft(
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
 }
 
+/// The artists `doc` asks for a few tracks of, by their ids.
+fn artists_asked(doc: &SetDoc) -> HashSet<i64> {
+    doc.sources.iter().filter(|source| source.kind == stelly_core::sets::SourceKind::Artist).filter_map(|source| source.id.parse().ok()).collect()
+}
+
 /// What a draft works from: the mix library, the space's tracks it may pick
 /// from, their energies, their closeness to the vibe when it counts and the
 /// server can hear it, the tracks of the set's artists and albums, and the
-/// styles it keeps to with those of every track.
+/// styles it keeps to with those of every track, and whose each is.
 type DraftInputs = (
     std::sync::Arc<stelly_mix::mix::Mix>,
     Vec<i64>,
@@ -1842,6 +1857,7 @@ type DraftInputs = (
     Option<HashMap<i64, f32>>,
     Vec<(u8, Vec<i64>)>,
     (SetStyles, std::sync::Arc<HashMap<i64, stelly_core::styles::Mask>>),
+    HashMap<i64, i64>,
 );
 
 async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Result<DraftInputs> {
@@ -1866,7 +1882,7 @@ async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Resu
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
     let doc = doc.clone();
-    let (space, energies, closeness, sourced, styles) = on_space(state, move |space| {
+    let (space, energies, closeness, sourced, styles, artists) = on_space(state, move |space| {
         let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id) && !refused.contains(id)).collect();
         // An album asked for is taken as it is, sung or not; an artist's
         // tracks keep to the set's filter, as there are many to choose from.
@@ -1884,11 +1900,59 @@ async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Resu
         asked.extend(sourced.iter().flat_map(|(_, ids)| ids.iter().copied()));
         let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
         let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
-        Some((space_ids, energies, closeness, sourced, (styles, by_track)))
+        Some((space_ids, energies, closeness, sourced, (styles, by_track), space.artists()?))
     })
     .await
     .map_err(|err| anyhow::anyhow!("{}", err.message()))?;
-    Ok((mix, space, energies, closeness, sourced, styles))
+    Ok((mix, space, energies, closeness, sourced, styles, artists))
+}
+
+/// What would fix one place of a set, see `fixes`: 409 with the set as it is
+/// when the asker's is older. Said to be reading while the library is, rather
+/// than held until it is there.
+async fn set_fixes(
+    State(state): State<AppState>,
+    PlayAuth(device): PlayAuth,
+    Path(id): Path<i64>,
+    Json(request): Json<stelly_core::api::FixRequest>,
+) -> Result<Response, Failure> {
+    use stelly_core::api::{Fix, FixTrack, Fixes, Unfixed};
+    use crate::fixes::Found;
+    let user = device.user_id;
+    let doc = state.hub.set(user, id).await?.ok_or_else(|| no_set(id))?;
+    if doc.revision != request.revision {
+        return Ok((StatusCode::CONFLICT, Json(doc)).into_response());
+    }
+    let service = state.hub.mix().clone();
+    if service.not_ready().is_some() {
+        // Asked once, so a read starts if none has.
+        drop(tokio::time::timeout(std::time::Duration::ZERO, service.mix()).await.ok());
+        return Ok(Json(Fixes { unfixed: Some(Unfixed::Reading), ..Fixes::default() }).into_response());
+    }
+    let (mix, space, energies, _, sourced, (kept_to, by_track), artists) = draft_inputs(&state, user, &doc).await?;
+    let of = mix.clone();
+    let found = tokio::task::spawn_blocking(move || {
+        let wanted = stelly_core::styles::mask(&kept_to.styles);
+        // The rest of theirs stays out, as in a build.
+        let asked: HashSet<i64> = sourced.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+        let sources = sourced.into_iter().zip(&doc.sources).map(|((_, ids), source)| (source.name.clone(), ids.into_iter().collect())).collect();
+        // From the person's tracks alone, Stelly has none to put in.
+        let pool: Vec<i64> = space.into_iter().filter(|id| !doc.crate_only && !asked.contains(id) && (wanted == 0 || by_track.get(id).is_some_and(|styles| styles & wanted != 0))).collect();
+        let energy = |track: i64| energies.get(&track).copied();
+        let library = crate::fixes::Library { mix: &of, scale: service.scale(&of), energy: &energy, pool: &pool, artists: &artists, welcome: artists_asked(&doc), sources };
+        crate::fixes::search(&doc, request.at, &library)
+    })
+    .await
+    .map_err(anyhow::Error::from)?;
+    let ids: Vec<i64> = found.fixes.iter().chain(&found.costly).flat_map(|fix| fix.put.iter().copied()).collect();
+    let known = on_space(&state, move |space| space.tracks(&ids)).await?;
+    let put = |id: i64| Some(FixTrack { track: known.iter().find(|track| track.track_id == id)?.clone(), seconds: mix.track(id).map(|track| track.analysis.seconds) });
+    let told = |fix: Found| {
+        let tracks = fix.put.iter().map(|&id| put(id)).collect::<Option<Vec<_>>>()?;
+        Some(Fix { kind: fix.kind, out: fix.out, put: tracks, joins: fix.joins, longer: fix.longer, edits: fix.edits, asked: fix.asked })
+    };
+    let all = |fixes: Vec<Found>| fixes.into_iter().filter_map(told).collect();
+    Ok(Json(Fixes { fixes: all(found.fixes), costly: all(found.costly), unfixed: found.unfixed }).into_response())
 }
 
 /// The most tracks one ask of a set's vibe may name.

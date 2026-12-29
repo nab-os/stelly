@@ -330,7 +330,7 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                     // shown on the timeline, with a note of what came of
                     // it; refused, the one chosen stays.
                     let track = picked.id;
-                    prepping.edits_then(swap_edits(from, to, at, after, picked), move |now| {
+                    prepping.edits_on(&doc, swap_edits(from, to, at, after, picked), move |now| {
                         if let Some(chosen) = swapped_in(now, track) {
                             *super::CHOSEN.write() = Some(chosen);
                             *super::SWAPPED.write() = Some(chosen);

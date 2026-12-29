@@ -2494,7 +2494,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .prep-card-cover { flex: none; width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
 .prep-card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; }
-.prep-card-actions { display: flex; gap: 6px; flex: none; }
+.prep-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .prep-energy { display: inline-flex; align-items: center; gap: 6px; }
 .prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
 .prep-energy-bar span { display: block; height: 100%; background: var(--amber); }
@@ -2672,6 +2672,30 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .to-check-item.mark-risky::before { border-color: var(--danger); }
 .to-check-item.mark-gone::before { border-color: var(--danger); background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; }
 .to-check-item.mark-note::before { border-color: var(--amber); background: var(--amber); }
+/* What would fix the place chosen, and all of them: see fixing.rs. */
+.fix-all { display: grid; gap: 8px; margin-bottom: 8px; }
+.fix-all:empty { display: none; }
+.fix-all > button { justify-self: start; min-height: 36px; }
+.fix-came { padding: 8px 10px; border-radius: 8px; background: var(--row); font-size: 13px; }
+.fix-came-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.fix-came > p { line-height: 1.4; }
+.fix-came > button { margin-top: 6px; min-height: 32px; background: var(--row-hover); }
+.to-check-item:has(.to-check-fix) { flex-wrap: wrap; }
+.to-check-fix { flex: 1 0 100%; padding: 0 6px 8px 22px; }
+.to-check-why { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
+.fix-said { font-size: 13px; line-height: 1.4; }
+.fixes { display: grid; gap: 10px; }
+.fix { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--row); }
+.fix-words { font-size: 13px; line-height: 1.4; overflow-wrap: anywhere; }
+.fix-details { font-size: 12px; }
+.fix-does { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
+.fix-does button { min-height: 32px; }
+.fix-does button:not(.primary) { background: var(--row-hover); }
+.fix-does .hear-named { min-width: 112px; }
+.fix-more { justify-self: start; }
+@media (max-width: 900px) {
+  .fix-all > button, .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
+}
 .to-check-item .to-check-go { flex: 1; }
 .prep-head .prep-name, .prep-name { font-size: 20px; letter-spacing: 0.005em; }
 @media (max-width: 900px) {
