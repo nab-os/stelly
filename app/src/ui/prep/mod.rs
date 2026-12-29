@@ -326,6 +326,49 @@ pub struct Prepping {
     pub moving: Signal<bool>,
 }
 
+/// The app's one `Prepping`, by another name than the page's: a night's player
+/// has a timeline too, and tells by there being none that it edits no set.
+#[derive(Clone, Copy)]
+struct Kept(Prepping);
+
+impl Prepping {
+    /// The app's one: a build, a move or *Fix all I can* goes on after its page
+    /// is left, and what it writes to must still be there.
+    fn of_app() -> Self {
+        if let Some(Kept(prepping)) = try_consume_context() {
+            return prepping;
+        }
+        let prepping = Prepping {
+            doc: Signal::new_in_scope(None, ScopeId::ROOT),
+            said: Signal::new_in_scope(None, ScopeId::ROOT),
+            drafting: Signal::new_in_scope(None, ScopeId::ROOT),
+            summary: Signal::new_in_scope(None, ScopeId::ROOT),
+            summary_asked: Signal::new_in_scope(0, ScopeId::ROOT),
+            built: Signal::new_in_scope(None, ScopeId::ROOT),
+            fixing: Signal::new_in_scope(None, ScopeId::ROOT),
+            came: Signal::new_in_scope(None, ScopeId::ROOT),
+            moving: Signal::new_in_scope(false, ScopeId::ROOT),
+        };
+        dioxus::core::provide_root_context(Kept(prepping));
+        prepping
+    }
+
+    /// Its page opened again: read afresh, but for a set still worked on.
+    fn opened(mut self) {
+        let working = self.fixing.peek().is_some() || self.drafting.peek().is_some() || *self.moving.peek();
+        if working && self.doc.peek().as_ref().map(|doc| doc.id) == *OPEN_SET.peek() {
+            return;
+        }
+        self.doc.set(None);
+        self.said.set(None);
+        self.drafting.set(None);
+        self.summary.set(None);
+        self.summary_asked.set(0);
+        self.built.set(None);
+        self.came.set(None);
+    }
+}
+
 /// The summary `held` when it is of set `doc` as it is now, asked at its
 /// revision: one asked before an edit, or of another set, is none, and the
 /// set reads as being checked until its own is in. Readiness never lies.
@@ -469,7 +512,7 @@ impl Prepping {
         spawn_forever(async move {
             let Some(id) = self.doc.peek().as_ref().map(|doc| doc.id) else { return };
             if let Err(err) = stop_draft(backend(), id).await {
-                said.set(Some(format!("{err:#}")));
+                said.set(Some(super::generate::failure(&err)));
             }
         });
     }
@@ -480,7 +523,7 @@ impl Prepping {
         let id = before.id;
         match started {
             Err(err) => {
-                self.said.set(Some(format!("{err:#}")));
+                self.said.set(Some(super::generate::failure(&err)));
                 return;
             }
             // Changed elsewhere since: reloaded, as a stale edit is.
@@ -493,6 +536,8 @@ impl Prepping {
             }
             Ok(None) => {}
         }
+        // Another set may be opened while it is built.
+        let open = move || *OPEN_SET.peek() == Some(id);
         self.drafting.set(Some(0.0));
         let name = before.name.clone();
         *BUILDING.write() = Some((name.clone(), 0.0));
@@ -502,14 +547,22 @@ impl Prepping {
             backend(),
             id,
             |done| {
-                drafting.set(Some(done));
+                if open() {
+                    drafting.set(Some(done));
+                }
                 *BUILDING.write() = Some((name.clone(), done));
             },
-            |words| said.set(Some(words)),
+            |words| {
+                if open() {
+                    said.set(Some(words));
+                }
+            },
         )
         .await;
         *BUILDING.write() = None;
-        self.drafting.set(None);
+        if open() {
+            self.drafting.set(None);
+        }
         let built = matches!(drafted, Ok(Some(_)));
         let mut undo = undo_of(id);
         let drafted = finish_draft(backend(), id, drafted, &mut undo).await;
@@ -522,7 +575,8 @@ impl Prepping {
                 self.doc.set(Some(doc));
             }
             Ok(_) => {}
-            Err(err) => self.said.set(Some(format!("{err:#}"))),
+            Err(err) if open() => self.said.set(Some(super::generate::failure(&err))),
+            Err(_) => {}
         }
     }
 }
@@ -571,16 +625,12 @@ pub async fn summary_of(id: i64) -> Option<SetSummary> {
 /// something to do, see `steps::lands_on`. Provided to the Set screen, so the steps bar, Prep and
 /// its parts share it.
 pub fn use_prepping() -> Prepping {
-    let doc = use_signal(|| None::<SetDoc>);
-    let said = use_signal(|| None::<String>);
-    let drafting = use_signal(|| None::<f32>);
-    let summary = use_signal(|| None::<(u64, SetSummary)>);
-    let summary_asked = use_signal(|| 0u32);
-    let built = use_signal(|| None::<build::Built>);
-    let fixing = use_signal(|| None::<fixing::Under>);
-    let came = use_signal(|| None::<fixing::Came>);
-    let moving = use_signal(|| false);
-    let prepping = use_context_provider(|| Prepping { doc, said, drafting, summary, summary_asked, built, fixing, came, moving });
+    let prepping = use_context_provider(|| {
+        let prepping = Prepping::of_app();
+        prepping.opened();
+        prepping
+    });
+    let Prepping { doc, summary, summary_asked, .. } = prepping;
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
@@ -610,7 +660,7 @@ pub fn use_prepping() -> Prepping {
                     prepping.said.set(None);
                 }
                 Ok(_) => {}
-                Err(err) => prepping.said.set(Some(format!("{err:#}"))),
+                Err(err) => prepping.said.set(Some(super::generate::failure(&err))),
             }
         });
     });
@@ -1025,6 +1075,42 @@ pub(super) mod tests {
         assert_eq!(now_x_of(&doc, &laid, Some(unix), false), None, "not the set playing");
         assert_eq!(now_x_of(&doc, &laid, None, true), None, "the clock not read yet");
         assert_eq!(now_x_of(&SetDoc { slot: None, ..doc }, &laid, Some(unix), true), None, "no slot to place it in");
+    }
+
+    /// What works on the set goes on with its page gone, and is still shown when
+    /// it is back; nowhere else is there a set to edit.
+    #[test]
+    fn what_works_on_a_set_outlives_its_page() {
+        static OPEN: GlobalSignal<bool> = Signal::global(|| true);
+        thread_local!(static PAGE: std::cell::Cell<Option<Prepping>> = const { std::cell::Cell::new(None) });
+        #[component]
+        fn Page() -> Element {
+            let prepping = use_context_provider(|| {
+                let prepping = Prepping::of_app();
+                prepping.opened();
+                prepping
+            });
+            PAGE.set(Some(prepping));
+            rsx! {}
+        }
+        fn app() -> Element {
+            assert!(try_consume_context::<Prepping>().is_none());
+            rsx! { if OPEN() { Page {} } }
+        }
+        let mut dom = VirtualDom::new(app);
+        dom.rebuild_in_place();
+        dom.in_scope(ScopeId::ROOT, || *OPEN_SET.write() = Some(set().id));
+        let mut shows = |open: bool| {
+            dom.in_scope(ScopeId::ROOT, || *OPEN.write() = open);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+        };
+        let mut first = PAGE.take().unwrap();
+        shows(false);
+        first.fixing.set(Some(fixing::Under { at: 2, of: 5, stop: false }));
+        first.doc.set(Some(set()));
+        shows(true);
+        let again = PAGE.take().unwrap();
+        assert!(again == first && again.doc.peek().is_some());
     }
 
     /// A store holding one set, refusing edits made against an older

@@ -93,7 +93,7 @@ pub async fn edit_with_undo<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &S
                 undo.forget();
                 return (current, Some(said.to_string()));
             }
-            Err(err) => return (now, Some(format!("{err:#}"))),
+            Err(err) => return (now, Some(crate::ui::generate::failure(&err))),
         }
     }
     (now, None)
@@ -111,7 +111,7 @@ pub async fn undo_last<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc
         }
         Err(err) => {
             undo.push(before);
-            (doc.clone(), Some(format!("{err:#}")))
+            (doc.clone(), Some(crate::ui::generate::failure(&err)))
         }
     })
 }
