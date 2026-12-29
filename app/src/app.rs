@@ -464,7 +464,16 @@ fn Shell() -> Element {
             let want = (*pipeline.generation.peek(), *nudge.peek());
             if done != Some(want) {
                 match refresh_space(space, selected).await {
-                    Ok(()) => {
+                    // Just started, the server is still reading its space:
+                    // what was known of it stands until it says.
+                    Ok(false) => {
+                        if space.offline.peek().is_some() {
+                            space.offline.set(None);
+                        }
+                        tokio::time::sleep(SPACE_AGAIN).await;
+                        continue;
+                    }
+                    Ok(true) => {
                         done = Some(want);
                         wait = std::time::Duration::from_secs(2);
                         if space.offline.peek().is_some() {
@@ -1310,26 +1319,29 @@ fn held_points() -> Option<(String, bool)> {
         .map(|points| (points.stamp.clone(), points.binary_meta))
 }
 
+/// How soon a server with no space yet is asked again.
+const SPACE_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Ask what the space looks like now, and bring the index down if it moved.
+/// Whether the server has one.
 /// A rebuild keeps the selection where it can: it is a track id, so only a
 /// track the rebuild dropped has to go.
 async fn refresh_space(
     space: Space,
     mut selected: Signal<Option<i64>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let mut space = space;
     let info = backend().space_info().await?;
+    if info.stamp.is_empty() {
+        return Ok(false);
+    }
     let previous = space.info.peek().stamp.clone();
 
     let held = space.index.peek().stamp.clone();
     if info.stamp != held {
         // `None` is the held index still being current, the stamp having
         // moved back to it since `info` was asked.
-        let index = if info.stamp.is_empty() {
-            Some(SpaceIndex::default())
-        } else {
-            backend().space_index(&held).await?
-        };
+        let index = backend().space_index(&held).await?;
         if let Some(index) = index {
             if selected.peek().is_some_and(|id| !index.ids.contains(&id)) {
                 selected.set(None);
@@ -1342,7 +1354,7 @@ async fn refresh_space(
         crate::ui::forget_known();
     }
     if *space.info.peek() == info {
-        return Ok(());
+        return Ok(true);
     }
     space.info.set(info.clone());
 
@@ -1351,7 +1363,7 @@ async fn refresh_space(
     // written off the UI thread, and waited on so two never cross.
     let cached = CachedSpace { info, index: (**space.index.peek()).clone() };
     let _ = tokio::task::spawn_blocking(move || crate::cache::write(SPACE_CACHE, &cached)).await;
-    Ok(())
+    Ok(true)
 }
 
 /// The library's sort, as the space search on the server understands it.
