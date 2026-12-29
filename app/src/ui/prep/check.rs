@@ -110,7 +110,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
     // Any edit would cancel a build running: notes wait for it, as the
     // bar's note button does.
-    let building = (prepping.drafting)().is_some();
+    let building = prepping.building(doc.id).is_some();
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",

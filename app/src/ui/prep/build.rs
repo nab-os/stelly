@@ -105,7 +105,7 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let night = use_night(&doc, false);
     let zoom = night.zoom;
-    let drafting = (prepping.drafting)();
+    let drafting = prepping.building(doc.id);
     let can_build = draftable(&doc);
     // What the last build changed, while the set is as it left it.
     let built = (prepping.built)().filter(|built| built.id == doc.id && built.revision == doc.revision);

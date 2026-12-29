@@ -292,7 +292,7 @@ pub(crate) fn Timeline(
     // back to the set's own drawing once it is over, whatever it decided.
     let mut landing = use_signal(|| None::<Landing>);
     let mut landing_seen = use_signal(|| false);
-    let drafting_now = prepping.is_some_and(|prepping| prepping.drafting.read().is_some() || (prepping.moving)());
+    let drafting_now = prepping.is_some_and(|prepping| prepping.is_building() || (prepping.moving)());
     use_effect(use_reactive!(|drafting_now| {
         if drafting_now {
             if landing.peek().is_some() {
@@ -599,7 +599,7 @@ pub(crate) fn Timeline(
                         onpointerdown: move |event| {
                             event.stop_propagation();
                             // A draft under way is left to finish first.
-                            if prepping.is_some_and(|prepping| prepping.drafting.peek().is_some()) {
+                            if prepping.is_some_and(|prepping| prepping.is_building()) {
                                 return;
                             }
                             let Some(curve) = start.clone() else { return };

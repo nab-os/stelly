@@ -326,8 +326,9 @@ pub fn risky_words(bars: &[Bar]) -> Option<String> {
 pub struct Prepping {
     pub doc: Signal<Option<SetDoc>>,
     pub said: Signal<Option<String>>,
-    /// 0..1 while a draft runs.
-    pub drafting: Signal<Option<f32>>,
+    /// The sets a draft runs of and how far each is, 0..1; read through
+    /// `building`.
+    drafting: Signal<HashMap<i64, f32>>,
     /// The open set's summary, as last asked of the server, with the
     /// revision of the set it was asked at; read through `summary_for`.
     pub summary: Signal<Option<(u64, SetSummary)>>,
@@ -371,7 +372,7 @@ impl Prepping {
         let prepping = Prepping {
             doc: Signal::new_in_scope(None, ScopeId::ROOT),
             said: Signal::new_in_scope(None, ScopeId::ROOT),
-            drafting: Signal::new_in_scope(None, ScopeId::ROOT),
+            drafting: Signal::new_in_scope(HashMap::new(), ScopeId::ROOT),
             summary: Signal::new_in_scope(None, ScopeId::ROOT),
             summary_asked: Signal::new_in_scope(0, ScopeId::ROOT),
             built: Signal::new_in_scope(None, ScopeId::ROOT),
@@ -385,16 +386,16 @@ impl Prepping {
 
     /// Its page opened again: read afresh, but for a set still worked on.
     fn opened(mut self) {
-        let working = self.fixing.peek().is_some() || self.drafting.peek().is_some() || *self.moving.peek();
-        if working && self.doc.peek().as_ref().map(|doc| doc.id) == *OPEN_SET.peek() {
+        let open = *OPEN_SET.peek();
+        let working = self.fixing.peek().is_some() || open.is_some_and(|id| self.drafting.peek().contains_key(&id)) || *self.moving.peek();
+        if working && self.doc.peek().as_ref().map(|doc| doc.id) == open {
             return;
         }
         // What was worked on ended meanwhile: what it came to is still to be read.
-        if self.doc.peek().as_ref().map(|doc| doc.id) != *OPEN_SET.peek() {
+        if self.doc.peek().as_ref().map(|doc| doc.id) != open {
             self.left();
         }
         self.doc.set(None);
-        self.drafting.set(None);
         self.summary.set(None);
         self.summary_asked.set(0);
     }
@@ -608,7 +609,7 @@ impl Prepping {
                 undo.push(doc.clone());
                 keep_undo(doc.id, undo);
             }
-            self.follow(doc, started).await;
+            self.follow(backend(), doc, started).await;
         });
     }
 
@@ -622,9 +623,19 @@ impl Prepping {
         });
     }
 
+    /// How far the draft that runs of set `id` is, 0..1.
+    pub fn building(self, id: i64) -> Option<f32> {
+        self.drafting.read().get(&id).copied()
+    }
+
+    /// Whether one runs of the set shown.
+    pub fn is_building(self) -> bool {
+        self.doc.read().as_ref().is_some_and(|doc| self.building(doc.id).is_some())
+    }
+
     /// Follows the draft started of the set that was `before` it, or before
     /// the edit it drafts around; once drafted, notes what it changed.
-    async fn follow(mut self, before: SetDoc, started: Result<Option<SetDoc>>) {
+    async fn follow<S: SetStore>(mut self, store: &S, before: SetDoc, started: Result<Option<SetDoc>>) {
         let id = before.id;
         match started {
             Err(err) => {
@@ -643,18 +654,16 @@ impl Prepping {
         }
         // Another set may be opened while it is built.
         let open = move || *OPEN_SET.peek() == Some(id);
-        self.drafting.set(Some(0.0));
+        self.drafting.write().insert(id, 0.0);
         let name = before.name.clone();
         *BUILDING.write() = Some((name.clone(), 0.0));
         let mut drafting = self.drafting;
         let mut said = self.said;
         let drafted = follow_draft(
-            backend(),
+            store,
             id,
             |done| {
-                if open() {
-                    drafting.set(Some(done));
-                }
+                drafting.write().insert(id, done);
                 *BUILDING.write() = Some((name.clone(), done));
             },
             |words| {
@@ -665,12 +674,10 @@ impl Prepping {
         )
         .await;
         *BUILDING.write() = None;
-        if open() {
-            self.drafting.set(None);
-        }
+        self.drafting.write().remove(&id);
         let built = matches!(drafted, Ok(Some(_)));
         let mut undo = undo_of(id);
-        let drafted = finish_draft(backend(), id, drafted, &mut undo).await;
+        let drafted = finish_draft(store, id, drafted, &mut undo).await;
         keep_undo(id, undo);
         match drafted {
             Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => {
@@ -818,7 +825,7 @@ pub fn use_prepping() -> Prepping {
                 // Edited on another device: read again, unless an edit or a
                 // build of this one is under way, which reads it itself.
                 let moved = asked.as_ref().and_then(|asked| asked.revision).is_some_and(|now| now > revision);
-                if current && moved && prepping.drafting.peek().is_none() && SAVING.try_lock().is_ok() {
+                if current && moved && !prepping.drafting.peek().contains_key(&id) && SAVING.try_lock().is_ok() {
                     *RELOAD.write() += 1;
                     return;
                 }
@@ -1101,7 +1108,7 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
 #[component]
 pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
     let prepping = use_context::<Prepping>();
-    let drafting = (prepping.drafting)().is_some();
+    let drafting = prepping.building(doc.id).is_some();
     let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
     let summary = prepping.summary_for(&doc);
     rsx! {
@@ -1467,6 +1474,34 @@ pub(super) mod tests {
         assert_eq!((got, seen), (Some(drafted), vec![0.4]));
         *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Cancelled, ..DraftStatus::default() }];
         assert_eq!(follow_draft(&store, 3, |_| {}, |_| {}).await.unwrap(), None);
+    }
+
+    /// A set closed while it is built is no longer shown as building once that
+    /// ends, however it ends, and another set opened meanwhile never was.
+    #[tokio::test]
+    async fn a_build_is_marked_on_its_own_set_until_it_ends() {
+        in_app(async {
+            let running = DraftStatus { state: DraftState::Running, progress: 0.4, doc: None, said: None };
+            for ends in [DraftState::Done, DraftState::Failed, DraftState::Cancelled] {
+                let store = Fake::new(set());
+                *store.drafts.borrow_mut() = vec![running.clone(), DraftStatus { state: ends, doc: Some(set()), ..DraftStatus::default() }];
+                let mut prepping = Prepping::of_app();
+                *OPEN_SET.write() = Some(3);
+                prepping.doc.set(Some(set()));
+                let meanwhile = async {
+                    tokio::time::sleep(DRAFT_POLL / 4).await;
+                    assert_eq!(prepping.building(3), Some(0.4));
+                    assert_eq!(prepping.building(4), None);
+                    *OPEN_SET.write() = None;
+                    prepping.left();
+                };
+                futures_util::future::join(prepping.follow(&store, set(), Ok(None)), meanwhile).await;
+                *OPEN_SET.write() = Some(3);
+                prepping.opened();
+                assert_eq!(prepping.building(3), None, "{ends:?}");
+            }
+        })
+        .await;
     }
 
     #[tokio::test]
