@@ -81,6 +81,8 @@ struct Candidate {
     refused: Option<String>,
     /// Where its energy sits among the space's, 0..1, when known.
     energy: Option<f32>,
+    /// How long it is, seconds, when known.
+    seconds: Option<f64>,
 }
 
 /// The keys of the spot's neighbours, for the key moves, and whether
@@ -314,7 +316,7 @@ const IN_THE_SET: &str = "in the set already";
 fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, busy: bool, onward: Option<u32>, curve: Option<f32>) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
-    let Candidate { id, track, camelot, bridge, refused, energy } = candidate;
+    let Candidate { id, track, camelot, bridge, refused, energy, seconds } = candidate;
     let against = curve.and_then(|curve| against_curve(energy, curve));
     let (title, artist, image) = match &track {
         Some(track) => (track.title.clone(), track.artist.clone(), track.image.clone()),
@@ -347,6 +349,9 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                     if !artist.is_empty() {
                         span { class: "muted", " — {artist}" }
                     }
+                }
+                if let Some(seconds) = seconds {
+                    span { class: "mix-pick-detail muted", "{super::player::clock(seconds)}" }
                 }
                 if let Some(refused) = &refused {
                     span { class: "mix-pick-detail muted", "{refused}" }
@@ -533,6 +538,7 @@ async fn searched(opened: &Opening, text: &str, anchor: Option<i64>) -> Result<(
                 bridge: None,
                 refused: opened.except.contains(&id).then(|| "in the queue already".to_string()),
                 energy: None,
+                seconds: None,
             })
             .collect();
         return Ok((unweighed, Ends { unweighed: true, ..Ends::default() }));
@@ -588,7 +594,7 @@ fn candidates(
             let refused = refusal(id, bridge.as_ref(), opened);
             let brief = keys.get(&id);
             let (camelot, energy) = (brief.and_then(|brief| brief.camelot.clone()), brief.and_then(|brief| brief.energy));
-            Candidate { id, track: rows.remove(&id), camelot, bridge, refused, energy }
+            Candidate { id, track: rows.remove(&id), camelot, bridge, refused, energy, seconds: brief.and_then(|brief| brief.seconds) }
         })
         .collect()
 }
@@ -701,7 +707,7 @@ mod tests {
         assert_eq!(rated(Some(&no_in), &opened(Some(1), Some(2))), Level::Risky);
         assert_eq!(rated(Some(&no_in), &opened(None, Some(2))), Level::Smooth, "at the start there is no way in to want");
         let fits = MixBridge { track_id: 8, into: Some(MixWay { score: 0.4, ..way(8) }), out: Some(smooth), score: 0.5 };
-        let candidate = |bridge: MixBridge| Candidate { id: bridge.track_id, track: None, camelot: None, bridge: Some(bridge), refused: None, energy: Some(0.5) };
+        let candidate = |bridge: MixBridge| Candidate { id: bridge.track_id, track: None, camelot: None, bridge: Some(bridge), refused: None, energy: Some(0.5), seconds: None };
         let mut list = vec![candidate(no_in), candidate(fits)];
         by_curve(&mut list, 0.5, &opened(Some(1), Some(2)), &HashMap::new());
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![8, 7]);
@@ -727,14 +733,14 @@ mod tests {
         let row = |id: i64| TrackMeta { track_id: id, title: format!("t{id}"), ..TrackMeta::default() };
         let bridges: HashMap<i64, MixBridge> =
             [(9, MixBridge { track_id: 9, into: Some(way(9)), out: Some(way(2)), score: 0.6 })].into();
-        let brief = |id: i64, camelot: &str, energy: Option<f32>| MixBrief { track_id: id, bpm: None, camelot: Some(camelot.into()), energy };
+        let brief = |id: i64, camelot: &str, energy: Option<f32>| MixBrief { track_id: id, bpm: None, camelot: Some(camelot.into()), energy, seconds: Some(252.0) };
         let keys = keyed(Ok(vec![brief(9, "6A", Some(0.7)), brief(1, "5A", None)]));
         let asked = opened(Some(1), Some(2));
         let got = candidates(&[8, 9], vec![row(9)], &keys, bridges, &asked);
         assert_eq!(got.iter().map(|c| c.id).collect::<Vec<_>>(), vec![8, 9]);
         assert_eq!(got[0].refused.as_deref(), Some("not analysed for mixing"));
         assert!(got[0].track.is_none());
-        assert_eq!((got[1].refused.clone(), got[1].camelot.as_deref(), got[1].energy), (None, Some("6A"), Some(0.7)));
+        assert_eq!((got[1].refused.clone(), got[1].camelot.as_deref(), got[1].energy, got[1].seconds), (None, Some("6A"), Some(0.7), Some(252.0)));
         assert_eq!(ends(&asked, &keys), Ends { from: Some("5A".into()), to: None, unweighed: false });
     }
 
@@ -748,7 +754,7 @@ mod tests {
         assert_eq!(against_curve(Some(0.3), 0.55), Some("below the curve"));
         assert_eq!(against_curve(None, 0.55), None);
         let bridge = |id: i64, score: f64| MixBridge { track_id: id, into: Some(MixWay { score, ..way(id) }), out: Some(MixWay { score, ..way(2) }), score };
-        let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, 0.6)), refused: None, energy };
+        let candidate = |id: i64, energy: Option<f32>| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, 0.6)), refused: None, energy, seconds: None };
         let mut list = vec![candidate(1, Some(0.9)), candidate(2, Some(0.55)), candidate(3, None), candidate(4, Some(0.45))];
         by_curve(&mut list, 0.5, &opened(Some(1), Some(2)), &HashMap::new());
         assert_eq!(list.iter().map(|c| c.id).collect::<Vec<_>>(), vec![2, 4, 1, 3]);
@@ -766,7 +772,7 @@ mod tests {
     #[test]
     fn a_sets_candidates_lean_to_the_vibe_after_the_rating_and_the_curve() {
         let bridge = |id: i64, score: f64| MixBridge { track_id: id, into: Some(MixWay { score, ..way(id) }), out: Some(MixWay { score, ..way(2) }), score };
-        let candidate = |id: i64, energy: Option<f32>, score: f64| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, score)), refused: None, energy };
+        let candidate = |id: i64, energy: Option<f32>, score: f64| Candidate { id, track: None, camelot: None, bridge: Some(bridge(id, score)), refused: None, energy, seconds: None };
         let ids = |list: &[Candidate]| list.iter().map(|c| c.id).collect::<Vec<_>>();
         let both = opened(Some(1), Some(2));
         let mut list = vec![candidate(1, Some(0.5), 0.6), candidate(2, Some(0.5), 0.6), candidate(3, Some(0.9), 0.6), candidate(4, Some(0.5), 0.6)];

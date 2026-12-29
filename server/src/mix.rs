@@ -1176,7 +1176,7 @@ impl MixService {
             .filter_map(|&id| {
                 let track = mix.track(id)?;
                 let camelot = track.analysis.key.as_ref().map(|k| k.camelot.clone());
-                Some(MixBrief { track_id: id, bpm: track.bpm(), camelot, energy: energies.get(&id).copied() })
+                Some(MixBrief { track_id: id, bpm: track.bpm(), camelot, energy: energies.get(&id).copied(), seconds: Some(track.analysis.seconds) })
             })
             .collect())
     }

@@ -845,6 +845,9 @@ pub struct MixBrief {
     /// reads it; none when the space is not built or does not hold it.
     #[serde(default)]
     pub energy: Option<f32>,
+    /// How long it is. Absent from servers older than it.
+    #[serde(default)]
+    pub seconds: Option<f64>,
 }
 
 /// A run of tracks from one to another to plan, as `/api/mix/fill` takes it.

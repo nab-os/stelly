@@ -58,6 +58,6 @@ mod tests {
     }
 
     fn brief(track_id: i64, bpm: f64, camelot: &str, energy: f32) -> MixBrief {
-        MixBrief { track_id, bpm: Some(bpm), camelot: Some(camelot.into()), energy: Some(energy) }
+        MixBrief { track_id, bpm: Some(bpm), camelot: Some(camelot.into()), energy: Some(energy), seconds: None }
     }
 }

@@ -33,7 +33,7 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use stelly_core::api::{Blend, MixBridge, MixFillRequest, MixOnward, MixOnwardRequest, MixPlan, MixSpot, MixWay, MIX_ONWARD_TRACKS, SET_STRETCH};
-use stelly_core::mixing::bridge_level;
+use stelly_core::mixing::{bridge_level, LONGEST_PICK};
 use stelly_mix::api::Way;
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -432,7 +432,7 @@ pub fn between(mix: &Mix, scale: SoundScale, ask: &Ask) -> Result<Vec<MixBridge>
         !ask.except.contains(&id)
             && Some(id) != ask.from
             && Some(id) != ask.to
-            && mix.track(id).is_none_or(|track| !avoid.iter().any(|other| transitions::same_song(track, other)))
+            && mix.track(id).is_none_or(|track| track.analysis.seconds <= LONGEST_PICK && !avoid.iter().any(|other| transitions::same_song(track, other)))
     };
 
     if let Some(only) = &ask.only {
@@ -881,6 +881,23 @@ pub(crate) mod tests {
         assert!(found[1].out.is_none(), "123 is not within 6% of 131");
         assert!(!found[1].fits(true, true));
         assert_eq!(found[1].score, 0.0);
+    }
+
+    #[test]
+    fn a_track_of_an_hour_is_not_offered_but_is_weighed_when_named() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let genre = near(&[0.0; DIMENSIONS], 2.0, &mut rng);
+        let entries: Vec<(i64, Track)> = [(1, 300.0), (2, 4080.0), (3, 300.0), (4, 720.0)]
+            .into_iter()
+            .map(|(id, seconds)| (id, track(id as usize, 124.0, seconds, &genre, &mut rng)))
+            .chain(synthetic(40, 5).into_iter().map(|(id, track)| (id + 100, track)))
+            .collect();
+        let mix = Mix::new(entries);
+        let scale = Scales::default().of(&mix);
+        let ids = |ask: &Ask| between(&mix, scale, ask).unwrap().iter().map(|bridge| bridge.track_id).collect::<Vec<_>>();
+        let offered = ids(&ask(Some(1), Some(3)));
+        assert!(offered.contains(&4) && !offered.contains(&2), "{offered:?}");
+        assert_eq!(ids(&Ask { only: Some(vec![2]), ..ask(Some(1), Some(3)) }), [2]);
     }
 
     #[test]
