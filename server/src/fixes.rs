@@ -148,15 +148,14 @@ impl Place<'_> {
             if theirs.is_empty() != (asked == Asked::Stay) {
                 continue;
             }
-            let pools = match asked {
-                Asked::Stay | Asked::Go => vec![self.library.pool.to_vec()],
-                Asked::ForTheSame => {
-                    let same: Vec<i64> = self.library.sources.iter().filter(|(_, ids)| theirs.iter().any(|id| ids.contains(id))).flat_map(|(_, ids)| ids.iter().copied()).collect();
-                    let with_others = same.iter().chain(self.library.pool).copied().collect();
-                    if wanted.between > 1 { vec![same, with_others] } else { vec![same] }
-                }
+            let same: Vec<i64> = match asked {
+                Asked::ForTheSame => self.library.sources.iter().filter(|(_, ids)| theirs.iter().any(|id| ids.contains(id))).flat_map(|(_, ids)| ids.iter().copied()).collect(),
+                Asked::Stay | Asked::Go => Vec::new(),
             };
-            for fix in pools.iter().flat_map(|pool| self.made(wanted, pool)) {
+            if asked == Asked::ForTheSame && (same.is_empty() || wanted.between == 0) {
+                continue;
+            }
+            for fix in self.made(wanted, &same) {
                 let costs = !fix.asked.is_empty();
                 if costs == (asked == Asked::Go) && !found.iter().any(|held| (&held.out, &held.put) == (&fix.out, &fix.put)) {
                     found.push(fix);
@@ -246,9 +245,10 @@ impl Place<'_> {
         tries
     }
 
-    /// The fixes `wanted` comes to, none when a row of the DJ's is in the way,
+    /// The fixes `wanted` comes to, with one of `same` among them when there are
+    /// any; none when a row of the DJ's is in the way,
     /// when nothing mixes there, or when what follows can't play at the tempo.
-    fn made(&self, wanted: Try, pool: &[i64]) -> Vec<Found> {
+    fn made(&self, wanted: Try, same: &[i64]) -> Vec<Found> {
         let Try { after, before, between, cut, .. } = wanted;
         let rows = wanted.rows(self.doc.tracks.len());
         if (after.is_none() && before.is_none()) || !rows.clone().all(|row| self.may_go(row)) {
@@ -269,7 +269,7 @@ impl Place<'_> {
             (0, _) if rows.len() == 1 => vec![(Vec::new(), Vec::new())],
             (0, _) => Vec::new(),
             (1, (from, to)) => {
-                let pool = self.suiting(pool, rows.start, tempo, &rows);
+                let pool = self.suiting(if same.is_empty() { library.pool } else { same }, rows.start, tempo, &rows);
                 let found = bridges::through(library.mix, library.scale, from, to, &pool, tempo);
                 let mut kept: Vec<bridges::Through> = Vec::new();
                 for one in found {
@@ -283,26 +283,46 @@ impl Place<'_> {
                 kept.into_iter().map(|one| (vec![one.track], [one.into, one.out].into_iter().flatten().collect())).collect()
             }
             (_, (Some(from), to)) => {
-                let pool = self.suiting(pool, rows.start, tempo, &rows);
-                // On from it one at a time, and the last two looked for from
-                // both ends.
-                let steps = if to.is_some() { between.saturating_sub(2) } else { between };
-                let on = self.onward(from, &pool, steps, tempo);
-                on.and_then(|(mut tracks, mut ways)| {
-                    if let Some(to) = to {
-                        let left: Vec<i64> = pool.iter().copied().filter(|&id| !tracks.iter().any(|&held| self.same(held, id))).collect();
-                        let (last, joined) = self.chained(tracks.last().copied().unwrap_or(from), to, &left, between - steps, tempo)?;
-                        tracks.extend(last);
-                        ways.extend(joined);
-                    }
-                    Some((tracks, ways))
-                })
-                .into_iter()
-                .collect()
+                let pool = self.suiting(library.pool, rows.start, tempo, &rows);
+                if same.is_empty() {
+                    self.filled(from, to, &pool, between, tempo).into_iter().collect()
+                } else {
+                    // One of them first or last, and the others from anywhere.
+                    let same = self.suiting(same, rows.start, tempo, &rows);
+                    let both: Vec<i64> = same.iter().chain(&pool).copied().collect();
+                    let with = |one: i64| {
+                        let joined = |(mut tracks, mut ways): (Vec<i64>, Vec<MixWay>), one: Option<i64>, (more, on): (Vec<i64>, Vec<MixWay>)| {
+                            tracks.extend(one.into_iter().chain(more));
+                            ways.extend(on);
+                            (tracks, ways)
+                        };
+                        let left: Vec<i64> = both.iter().copied().filter(|&id| !self.same(one, id)).collect();
+                        let first = self.chained(from, one, &[], 0, tempo).and_then(|into| Some(joined(into, Some(one), self.filled(one, to, &left, between - 1, tempo)?)));
+                        first.or_else(|| {
+                            let out = to.map_or(Some((Vec::new(), Vec::new())), |to| self.chained(one, to, &[], 0, tempo))?;
+                            Some(joined(self.filled(from, Some(one), &left, between - 1, tempo)?, Some(one), out))
+                        })
+                    };
+                    same.iter().filter_map(|&one| with(one)).take(OF_A_KIND).collect()
+                }
             }
             _ => Vec::new(),
         };
         plans.into_iter().filter_map(|(put, ways)| self.fix(wanted, rows.clone(), put, ways)).collect()
+    }
+
+    /// `between` tracks of `pool` on from `from`, and into `to` when there is one.
+    fn filled(&self, from: i64, to: Option<i64>, pool: &[i64], between: usize, tempo: f64) -> Option<(Vec<i64>, Vec<MixWay>)> {
+        // On from it one at a time, and the last two looked for from both ends.
+        let steps = if to.is_some() { between.saturating_sub(2) } else { between };
+        let (mut tracks, mut ways) = self.onward(from, pool, steps, tempo)?;
+        if let Some(to) = to {
+            let left: Vec<i64> = pool.iter().copied().filter(|&id| !tracks.iter().any(|&held| self.same(held, id))).collect();
+            let (last, joined) = self.chained(tracks.last().copied().unwrap_or(from), to, &left, between - steps, tempo)?;
+            tracks.extend(last);
+            ways.extend(joined);
+        }
+        Some((tracks, ways))
     }
 
     fn chained(&self, from: i64, to: i64, pool: &[i64], between: usize, tempo: f64) -> Option<(Vec<i64>, Vec<MixWay>)> {
@@ -582,6 +602,18 @@ mod tests {
         let best = &found(&mix, &pool, &doc, FixAt::Transition { from: 2, to: 3 }).unwrap()[0];
         assert_eq!((&best.out[..], best.joins.last().unwrap().score), (&[3, 4][..], None));
         assert_eq!((risky_transitions(&doc).len(), risky_transitions(&made(&doc, best)).len()), (2, 1));
+    }
+
+    #[test]
+    fn a_few_swapped_together_keep_one_of_what_was_asked_for() {
+        let (mix, pool) = library(&[(1, 124.0), (2, 124.0), (3, 97.0), (4, 97.0), (5, 97.0), (6, 125.0), (30, 124.0), (31, 97.0)]);
+        let scale = bridges::Scales::default().of(&mix);
+        let doc = set(&mix, scale, &[1, 2, 3, 4, 5, 6]);
+        let sources = vec![("Mirage".to_string(), HashSet::from([4, 30, 31]))];
+        let library = Library { mix: &mix, scale, energy: &|_| Some(0.5), pool: &pool, artists: &HashMap::new(), welcome: HashSet::new(), sources };
+        let best = &search(&doc, FixAt::Transition { from: 2, to: 3 }, &library).fixes[0];
+        assert_eq!((&best.out[..], best.put.len(), best.put.contains(&30)), (&[3, 4, 5][..], 3, true));
+        assert!(risky_transitions(&made(&doc, best)).is_empty());
     }
 
     #[test]
