@@ -432,7 +432,7 @@ async fn capabilities(State(state): State<AppState>, _: PlayAuth) -> Reply<Capab
 /// The session of the device's own place, or of the room it asks for, see
 /// `room_routes::place`.
 async fn session(State(state): State<AppState>, PlayAuth(device): PlayAuth, origin: Origin, Query(query): Query<InRoom>) -> Reply<Session> {
-    Ok(Json(room_routes::place(&state, &device, query.room, origin)?.snapshot()))
+    Ok(Json(room_routes::place_of(&state, &device, &query, origin)?.snapshot()))
 }
 
 /// What a device's command does: an edit sent with its undo is the edit,
@@ -449,7 +449,7 @@ async fn session_command(
     PlayAuth(device): PlayAuth,
     origin: Origin,
     Query(query): Query<InRoom>,
-    Json(command): Json<Command>,
+    Json(mut command): Json<Command>,
 ) -> Reply<serde_json::Value> {
     use stelly_core::session::Op;
     let op = sent(&command.op);
@@ -463,7 +463,14 @@ async fn session_command(
     if matches!(op, Op::Mixing { .. }) {
         return Err(Failure::unprocessable("the runs of a mixed queue are the server's to lay"));
     }
-    let playback = room_routes::place(&state, &device, query.room, origin)?;
+    let playback = room_routes::place_of(&state, &device, &query, origin)?;
+    let op = match &mut command.op {
+        Op::Edit { edit, .. } => edit,
+        op => op,
+    };
+    if let Op::Place { track, .. } = op {
+        *track = with_lengths(&state, &playback, vec![track.clone()]).await.remove(0);
+    }
     playback.command(&device, command).map_err(room_routes::refusal)?;
     if turns_on {
         room_routes::keep_going(&state, &playback);
@@ -471,6 +478,8 @@ async fn session_command(
     if starts_set {
         room_routes::keep_host(&state, &playback).await;
     }
+    // Not waited for: what the device asked is done.
+    tokio::spawn(async move { room_routes::keep_played(&state, &playback).await });
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 
@@ -499,7 +508,8 @@ async fn session_events(
     origin: Origin,
     Query(query): Query<EventsQuery>,
 ) -> Result<impl IntoResponse, Failure> {
-    let playback = room_routes::place(&state, &device, query.room, origin)?;
+    let place = InRoom { room: query.room, alone: query.alone };
+    let playback = room_routes::place_of(&state, &device, &place, origin)?;
     let (sender, receiver) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(16);
     let (mut published, listening) = playback.connect(&device);
     let mut rooms = state.playback.watch_rooms();
@@ -509,6 +519,7 @@ async fn session_events(
         let mut sent_queue: Option<u64> = None;
         let mut sent_may = None;
         let mut check = tokio::time::interval(ROOM_CHECK);
+        let mut look = tokio::time::interval(LOOK);
         loop {
             tokio::select! {
                 changed = published.changed() => {
@@ -519,6 +530,10 @@ async fn session_events(
                 // Without this a closed stream would only be noticed on the
                 // next change, and the device would stay listed until then.
                 _ = sender.closed() => return,
+                _ = look.tick() => {
+                    playback.look();
+                    continue;
+                }
                 // Still its place, and what it may do there. The stream is
                 // ended when it is not: the device asks again, and is told.
                 moved = async {
@@ -527,7 +542,7 @@ async fn session_events(
                         _ = check.tick() => false,
                     }
                 } => {
-                    let now = room_routes::place(&state, &device, query.room, origin);
+                    let now = room_routes::place_of(&state, &device, &place, origin);
                     if !now.is_ok_and(|now| std::sync::Arc::ptr_eq(&now, &playback)) {
                         return;
                     }
@@ -554,10 +569,16 @@ async fn session_events(
 /// How often a stream looks again at whether its device may still follow.
 const ROOM_CHECK: Duration = Duration::from_secs(60);
 
+/// How often the output is looked at, see `Playback::look`.
+const LOOK: Duration = Duration::from_secs(5);
+
 #[derive(Deserialize)]
 struct EventsQuery {
     /// The room to follow; none for the device's own place.
     room: Option<i64>,
+    /// The device's own session, see `InRoom::alone`.
+    #[serde(default)]
+    alone: bool,
     /// Whether the app applies `Update::splice`. Apps from before it do not
     /// ask, and get the whole queue on every change as they always did.
     #[serde(default)]
@@ -811,6 +832,21 @@ fn not_built() -> Failure {
     Failure::unavailable("no space has been built yet, run build-space and layout")
 }
 
+/// `rows` for `playback`'s queue, when it is mixed: each with its length as
+/// measured to mix it, where it has none. A track from the space comes
+/// without one, and when a night ends could not be said. Not waited for while
+/// the measures are being read: a request goes in without.
+pub(crate) async fn with_lengths(state: &AppState, playback: &crate::playback::Playback, mut rows: Vec<RemoteTrack>) -> Vec<RemoteTrack> {
+    if !playback.snapshot().mixed || state.hub.mix().not_ready().is_some() || rows.iter().all(|row| row.duration.is_some()) {
+        return rows;
+    }
+    let Ok(mix) = state.hub.mix().mix().await else { return rows };
+    for row in rows.iter_mut().filter(|row| row.duration.is_none()) {
+        row.duration = mix.track(row.id).map(|track| track.analysis.seconds.round() as i64);
+    }
+    rows
+}
+
 /// Run something against the loaded space off the async threads: a radio
 /// walk scans the corpus once per step.
 pub(crate) async fn on_space<T: Send + 'static>(
@@ -969,6 +1005,9 @@ struct SpaceSearchQuery {
     desc: bool,
     #[serde(default = "default_space_limit")]
     limit: usize,
+    /// By their artists' names too, not only their titles.
+    #[serde(default)]
+    artists: bool,
 }
 
 fn default_space_limit() -> usize {
@@ -981,7 +1020,7 @@ async fn space_search(
     Query(query): Query<SpaceSearchQuery>,
 ) -> Reply<SpaceSearch> {
     Ok(Json(
-        on_space(&state, move |space| space.search(&query.q, query.sort, query.desc, query.limit)).await?,
+        on_space(&state, move |space| space.search(&query.q, query.sort, query.desc, query.limit, query.artists)).await?,
     ))
 }
 

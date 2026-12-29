@@ -24,7 +24,7 @@ pub mod layout;
 mod ready;
 pub mod steps;
 mod timeline;
-pub(crate) use timeline::{note_marks, NightStrip, Press, Timeline};
+pub(crate) use timeline::{note_marks, Press, Timeline};
 pub mod undo;
 
 use crate::ui::icons;
@@ -89,13 +89,12 @@ fn choose(to: i64) {
 }
 
 /// A transition to choose once a set is open, by the set and the track it
-/// goes into: Live's *Coming up* asks it of the set playing.
+/// goes into.
 static CHOOSE_ON_OPEN: GlobalSignal<Option<(i64, i64)>> = Signal::global(|| None);
 
 /// Opens set `set` in Check with the transition into `to` chosen on its
-/// night, as Live's *Coming up* does for the set playing.
+/// night.
 pub fn check_transition(set: i64, to: i64) {
-    *crate::ui::dj::TAB.write() = crate::ui::dj::Tab::Prep;
     *STEP.write() = Some(Step::Check);
     if *OPEN_SET.peek() == Some(set) {
         choose(to);
@@ -152,7 +151,7 @@ const DRAFT_POLL: std::time::Duration = std::time::Duration::from_secs(1);
 const ZOOMS: [(Zoom, &str); 3] = [(Zoom::Night, "night"), (Zoom::Minutes(60), "1 h"), (Zoom::Minutes(20), "20 min")];
 
 /// How often the open set's summary is asked again, besides on every edit.
-const SUMMARY_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+const SUMMARY_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 /// The width the timeline lays out to until it has been measured.
 const FIRST_WIDTH: f32 = 1000.0;
@@ -601,7 +600,7 @@ pub fn use_prepping() -> Prepping {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
         let mut prepping = prepping;
-        // Nothing chosen on a set just opened, but what Live asked for.
+        // Nothing chosen on a set just opened, but what was asked for from elsewhere.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
         // Read again, it keeps what is chosen on it.
@@ -660,6 +659,13 @@ pub fn use_prepping() -> Prepping {
                 // An answer about a revision since edited is dropped: the
                 // edit asks again.
                 let current = prepping.doc.peek().as_ref().map(|doc| (doc.id, doc.revision)) == Some((id, revision));
+                // Edited on another device: read again, unless an edit or a
+                // build of this one is under way, which reads it itself.
+                let moved = asked.as_ref().and_then(|asked| asked.revision).is_some_and(|now| now > revision);
+                if current && moved && prepping.drafting.peek().is_none() && SAVING.try_lock().is_ok() {
+                    *RELOAD.write() += 1;
+                    return;
+                }
                 if let Some(asked) = asked.filter(|_| current) {
                     // The side bar's card says the same.
                     let mut card = working.summary;

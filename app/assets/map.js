@@ -480,9 +480,25 @@
     const spanX = Math.max(meta.bounds.max_x - meta.bounds.min_x, 1e-6);
     const spanY = Math.max(meta.bounds.max_y - meta.bounds.min_y, 1e-6);
     const pad = 30;
-    view.scale = Math.min((rect.width - pad * 2) / spanX, (rect.height - pad * 2) / spanY);
-    view.offsetX = pad - meta.bounds.min_x * view.scale;
-    view.offsetY = pad - meta.bounds.min_y * view.scale;
+    const whole = Math.min((rect.width - pad * 2) / spanX, (rect.height - pad * 2) / spanY);
+    let [cx, cy] = [(meta.bounds.min_x + meta.bounds.max_x) / 2, (meta.bounds.min_y + meta.bounds.max_y) / 2];
+    view.scale = whole;
+    // A phone held up: the sky is as wide as it is high, and all of it would
+    // leave half the screen empty. It opens on where most of it is, as high as
+    // the screen, what is at the sides a slide away.
+    if (rect.height > rect.width * 1.2) {
+      const middle = (axis) => {
+        const at = [];
+        for (let i = axis; i < xy.length; i += 2 * Math.max(1, Math.floor(xy.length / 8000))) at.push(xy[i]);
+        at.sort((a, b) => a - b);
+        return [at[Math.floor(at.length * 0.02)], at[Math.floor(at.length * 0.98)]];
+      };
+      const [x, y] = [middle(0), middle(1)];
+      [cx, cy] = [(x[0] + x[1]) / 2, (y[0] + y[1]) / 2];
+      view.scale = Math.min(whole * 2.2, Math.max(whole, (rect.height - pad * 4) / Math.max(y[1] - y[0], 1e-6)));
+    }
+    view.offsetX = rect.width / 2 - cx * view.scale;
+    view.offsetY = rect.height / 2 - cy * view.scale;
     cloud.valid = false;
     return true;
   }

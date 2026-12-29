@@ -7,8 +7,7 @@ bottom on a phone:
 |---|---|
 | Library | what you have liked: tracks with their tempo and key, albums, artists, playlists |
 | Discover | something to put on, tracks you have not heard, and what mixes with your set |
-| Sets | the sets you prepare; **Work on this** makes one the set every **+** in the app adds to |
-| Live | what plays now and next, the set's steering, requests |
+| Sets | the sets you prepare, rehearse and start; the one open is where every **+** in the app adds to |
 | Map | the whole space; **Liked** and **Played** light up yours |
 
 ![The map: every analysed track, coloured by genre](map.png)
@@ -59,8 +58,9 @@ Pick the room from the speaker button in the player bar:
 
 Your own queue stays as it was, and is there when you pick *Back to my own queue*.
 
-While someone's set plays in a room, the others can only request tracks. In a set
-that is not a mixed queue, the requests wait in Live for whoever runs it.
+While someone's set plays in a room, the others can only request tracks. One that
+mixes goes in by itself; one that mixes with nothing waits under *Request*, in the
+night, for whoever runs the set.
 
 "Anyone at home" is whoever is on the same network as the speaker. A phone on
 mobile data is not: choose the person by name instead.
@@ -74,12 +74,29 @@ something from it:
 |---|---|
 | **More like this** | a radio: a walk to the nearest track not played yet |
 | **Take me somewhere** | away from it, towards words you give or somewhere new |
-| **Make a mix** | tracks mixed into each other as one continuous stream |
 
 ## While a set plays
 
 While a set plays, anything that would replace it asks first, and offers to take
 the track as a request instead. Space plays and pauses; Escape shuts what is open.
+
+The player shows the night: what plays, how long until it mixes out, what comes
+next, and how late the end is. *Calmer*, *As now* and *More energy* change what
+comes in ten minutes or more; with none lit, the night follows the set's own
+curve. *Request* finds a track, and says when it would play and how it mixes
+before you put it in. Behind ⋯ are the skip to the next track and the step back,
+which cut at once instead of mixing, and *End the night*, which stops the music
+now or after the track playing. What played is kept as a set, which you can
+throw away.
+
+While another device plays the night, a phone can play something of its own: press a
+track and choose *Play it on this phone only*. Nothing done there reaches the night,
+and *Back to* its name brings it back.
+
+When the device that plays the night is closed, asleep or off the network, the others
+say so and offer *Play on this phone*: the night goes on from there, and the first one
+stops as soon as it is back. Nobody pressing it, that device plays on when it is back
+within ten minutes, and stays paused after.
 
 ## When a track disappears
 
@@ -99,10 +116,10 @@ and is brought up to date by itself when the set changes. With or without a copy
 a connection lost while a set plays does not stop it: the device that plays holds
 about the next hour, whatever you steered or put in, and once back, the server is
 told where the set has got to, not the other way round. Lost for longer, the set
-goes on from its copy at the next track not played yet; without one, Live says
+goes on from its copy at the next track not played yet; without one, the player says
 *No sound*, and it starts again by itself when the server is back.
 
-A track that can't play is skipped, and Live says which.
+A track that can't play is skipped, and the player says which.
 
 ## Settings
 

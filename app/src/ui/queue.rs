@@ -14,7 +14,7 @@
 //! it, see `mix_pick`.
 
 use super::generate::Generator;
-use super::live::gap_level;
+use super::night::gap_level;
 use super::menu::{menu_button, open_menu, ContextMenu, MenuTarget};
 use super::mix_drag::{use_mix_drag, DropGap};
 use super::mix_edit::remove_row;
@@ -44,8 +44,14 @@ pub fn use_clock() -> Signal<Option<f64>> {
     let mut now = use_signal(|| None);
     use_future(move || async move {
         loop {
-            now.set(super::dj::local_seconds().await);
-            tokio::time::sleep(CLOCK_EVERY).await;
+            // Not answered as a screen opens, it is asked again at once.
+            match super::dj::local_seconds().await {
+                Some(read) => {
+                    now.set(Some(read));
+                    tokio::time::sleep(CLOCK_EVERY).await;
+                }
+                None => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
+            }
         }
     });
     now
@@ -345,7 +351,7 @@ pub struct NightRow {
 /// before too: they can be gone back to.
 pub fn night_rows(session: &Session, position: f64, now: Option<f64>) -> Vec<NightRow> {
     let asked = session.set.as_ref().map(|set| set.asked.as_slice()).unwrap_or_default();
-    let starts = session.row_starts(position);
+    let (starts, _) = session.night_starts(position);
     let rows = session.queue.iter().enumerate();
     rows.map(|(row, track)| {
         let start = row.checked_sub(session.index).and_then(|ahead| starts.get(ahead));

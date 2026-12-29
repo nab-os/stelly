@@ -27,12 +27,26 @@ pub const GUARDED: &str = "guarded";
 pub struct InRoom {
     /// The room asked for; none for the device's own place.
     pub room: Option<i64>,
+    /// The device's own session, beside its person's.
+    #[serde(default)]
+    pub alone: bool,
 }
 
 /// The session a request of `device` is about: the room it asks for, if it
 /// may, else its own place, which is the room it is a speaker of or its
-/// person's queue.
-pub fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Origin) -> Result<Arc<Playback>, Failure> {
+/// person's queue; or the one it has for itself, which a room's speaker has
+/// not.
+pub fn place_of(state: &AppState, device: &Device, asked: &InRoom, origin: Origin) -> Result<Arc<Playback>, Failure> {
+    if !asked.alone {
+        return place(state, device, asked.room, origin);
+    }
+    if state.auth.rooms()?.iter().any(|kept| kept.room.speakers.contains(&device.id)) {
+        return Err(Failure::forbidden("this device plays a room's queue, and has none of its own").with_code(NO_ROOM));
+    }
+    Ok(state.playback.alone(device))
+}
+
+fn place(state: &AppState, device: &Device, asked: Option<i64>, origin: Origin) -> Result<Arc<Playback>, Failure> {
     let rooms = state.auth.rooms()?;
     let own = rooms.iter().find(|kept| kept.room.speakers.contains(&device.id));
     if let Some(own) = own {
@@ -83,6 +97,17 @@ pub fn keep_going(state: &AppState, playback: &Arc<Playback>) {
     }
     if wants.steer {
         crate::steer::keep(state.clone(), playback.clone());
+    }
+}
+
+/// Keep what played of a set that is over as a set of its own.
+pub async fn keep_played(state: &AppState, playback: &Playback) {
+    let Some((name, plan)) = playback.take_played() else { return };
+    let tracks = plan.tracks.clone();
+    let planner = crate::routes::planning(state, false).await;
+    match state.hub.keep_played(playback.acts_for(), name, plan, planner).await {
+        Ok(kept) => playback.kept(kept.id, kept.name, &tracks),
+        Err(err) => eprintln!("keeping what played of a set failed: {err:#}"),
     }
 }
 
@@ -214,8 +239,9 @@ pub struct RequestBody {
 const TRIES: usize = 3;
 
 /// Put a track in where it mixes best, for someone who may not edit the
-/// queue themselves; set aside when the queue is not mixed, so asking never
-/// changes how the rest plays.
+/// queue themselves. A set not mixed yet is from then on, as when its host
+/// puts one in. One that mixes with nothing there would be a cut in someone
+/// else's night: it is set aside for them, as it is where nothing is mixed.
 pub async fn request(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
@@ -223,7 +249,7 @@ pub async fn request(
     Query(query): Query<InRoom>,
     Json(body): Json<RequestBody>,
 ) -> Reply<Requested> {
-    let playback = place(&state, &device, query.room, origin)?;
+    let playback = place_of(&state, &device, &query, origin)?;
     let track = body.track;
     let label = format!("request {}", track.title);
     for _ in 0..TRIES {
@@ -235,15 +261,23 @@ pub async fn request(
         if session.crate_tracks.iter().any(|kept| kept.id == track.id) {
             return Err(Failure::unprocessable("it is already requested"));
         }
-        if !session.mixed {
+        let night = session.set.as_ref().is_some_and(|set| !set.ended);
+        let spot = match session.mixed || night {
+            true => Some(request_spot(&session, session.position, &weigh(&state, &session, track.id).await?)),
+            false => None,
+        };
+        let Some((at, mixes)) = spot.filter(|(_, mixes)| *mixes) else {
             let aside = Op::Crate { track: track.clone() };
             if playback.request(&device, aside, label.clone(), session.queue_version).is_ok() {
                 return Ok(Json(Requested::default()));
             }
             continue;
-        }
-        let (at, mixes) = request_spot(&session, session.position, &weigh(&state, &session, track.id).await?);
-        let put = Op::Place { track: track.clone(), at, replace: false };
+        };
+        let track = crate::routes::with_lengths(&state, &playback, vec![track.clone()]).await.remove(0);
+        let put = Op::Place { track, at, replace: false };
+        // It leaves the queue version as it was.
+        playback.turn_mixed();
+        keep_going(&state, &playback);
         if playback.request(&device, put, label.clone(), session.queue_version).is_ok() {
             return Ok(Json(Requested { at: Some(at), mixes }));
         }
@@ -401,6 +435,21 @@ mod tests {
             let (status, why) = server.ask("POST", &format!("/api/session/request?room={id}"), p, HOME, serde_json::json!({ "track": tracks(&[again])[0] })).await;
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
         }
+
+        // In a set, one that mixes with nothing waits for whoever runs it,
+        // and the night is left as it was.
+        let tracks = tracks(&[1, 2, 3, 4]).into_iter().map(|track| RemoteTrack { duration: Some(3000), ..track }).collect::<Vec<_>>();
+        let pieces = vec![stelly_core::session::SetPiece { tracks: tracks[..3].to_vec(), kind: None }];
+        let playing = stelly_core::session::Playing { name: "Friday".into(), ..Default::default() };
+        let start = serde_json::to_value(Command { queue_version: 0, op: Op::StartSet { playing, pieces, at: 0, locked: vec![] }, stamp: None }).unwrap();
+        assert_eq!(server.ask("POST", "/api/session", s, HOME, start).await.0, StatusCode::OK);
+        let (status, asked) = server.ask("POST", &format!("/api/session/request?room={id}"), p, HOME, serde_json::json!({ "track": tracks[3] })).await;
+        assert_eq!((status, &asked["at"]), (StatusCode::OK, &none), "{asked}");
+        let (_, room) = server.ask("GET", &format!("/api/session?room={id}"), p, HOME, none.clone()).await;
+        let waiting = room["crate"].as_array().unwrap().iter().any(|track| track["id"] == 4);
+        assert_eq!((room["queue"].as_array().unwrap().len(), &room["mixed"], waiting), (3, &false.into(), true));
+        let end = serde_json::to_value(Command { queue_version: 0, op: Op::EndSet, stamp: None }).unwrap();
+        assert_eq!(server.ask("POST", "/api/session", s, HOME, end).await.0, StatusCode::OK);
 
         // Taken along, the room is left with nothing.
         assert_eq!(server.ask("POST", &format!("/api/rooms/{id}/take"), p, HOME, none.clone()).await.0, StatusCode::OK);

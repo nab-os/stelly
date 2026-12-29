@@ -12,7 +12,7 @@ use super::generate::Generator;
 use super::mix_edit::put_next;
 use super::player::{go, request, send_output, Player};
 use crate::api::{Room, RoomEdit, RoomNow, Scope};
-use crate::backend::backend;
+use crate::backend::{backend, Whose};
 use crate::catalogue::RemoteTrack;
 use crate::session::{InRoom, May, What};
 use dioxus::core::spawn_forever;
@@ -26,7 +26,12 @@ const LOOKS_EVERY: Duration = Duration::from_secs(4);
 
 /// How long a word said stays.
 const SAID_FOR: Duration = Duration::from_secs(6);
-const UNDO_FOR: Duration = Duration::from_secs(10);
+pub const UNDO_FOR: Duration = Duration::from_secs(10);
+/// A choice takes longer to read than an Undo.
+const OFFER_FOR: Duration = Duration::from_secs(20);
+
+/// Where what plays is this device's alone, see `player::go_alone`.
+pub const ONLY_HERE: &str = if cfg!(target_os = "android") { "On this phone only" } else { "On this computer only" };
 
 pub const ONLY_REQUESTS: &str = "someone else's set is playing: you can request tracks";
 
@@ -39,7 +44,8 @@ type TakeBack = Rc<dyn Fn()>;
 struct Said {
     turn: u64,
     words: String,
-    undo: Option<TakeBack>,
+    /// What its button is called, and does.
+    offer: Option<(String, TakeBack)>,
 }
 
 static SAID: GlobalSignal<Option<Said>> = Signal::global(|| None);
@@ -56,12 +62,33 @@ pub fn say_failed(words: String) {
 
 /// `say`, with an Undo that does `undo`.
 pub fn say_undo(words: String, undo: TakeBack) {
-    said_for(words, Some(undo), UNDO_FOR);
+    said_for(words, Some(("Undo".into(), undo)), UNDO_FOR);
 }
 
-fn said_for(words: String, undo: Option<TakeBack>, time: Duration) {
+/// `say`, with a button called `name` that does `act`.
+pub fn say_offer(words: String, name: String, act: TakeBack) {
+    said_for(words, Some((name, act)), OFFER_FOR);
+}
+
+/// `say` why `track` can't go where it was wanted, then offer the place it
+/// would go in at, once that is found.
+pub fn say_where(player: Player, why: String, track: RemoteTrack) {
+    say(player, why.clone());
+    let turn = SAID.peek().as_ref().map(|said| said.turn);
+    spawn_forever(async move {
+        let (session, position) = (player.peek_session(), player.position.peek().0);
+        let Ok(fits) = super::player::weigh(&session, position, track.id).await else { return };
+        let spot = super::night::spot(&session, position, local_seconds().await, &fits);
+        // Something else was said meanwhile, or this was read long ago.
+        if SAID.peek().as_ref().map(|said| said.turn) == turn {
+            say_offer(why, super::night::offer_words(&spot), Rc::new(move || ask(player, track.clone())));
+        }
+    });
+}
+
+fn said_for(words: String, offer: Option<(String, TakeBack)>, time: Duration) {
     let turn = SAID.peek().as_ref().map_or(0, |said| said.turn) + 1;
-    *SAID.write() = Some(Said { turn, words, undo });
+    *SAID.write() = Some(Said { turn, words, offer });
     spawn_forever(async move {
         tokio::time::sleep(time).await;
         if SAID.peek().as_ref().is_some_and(|said| said.turn == turn) {
@@ -293,7 +320,7 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
     use_effect(use_reactive!(|here| {
         if here.is_some() {
             spawn(async move {
-                if let Ok(session) = backend().session(None).await {
+                if let Ok(session) = backend().session(Whose::Ours).await {
                     own.set(Some(session.queue.len()));
                 }
             });
@@ -330,6 +357,21 @@ pub fn PlaceMenu(close: EventHandler<()>) -> Element {
                         "{yes}"
                     }
                 }
+            }
+        };
+    }
+
+    // The rooms and the other devices are the night's.
+    if let Some(alone) = player.alone.read().clone() {
+        return rsx! {
+            div { class: "menu-head", span { class: "title", "{ONLY_HERE}" } }
+            button {
+                class: "menu-item",
+                onclick: move |_| {
+                    super::player::rejoin(player);
+                    close.call(());
+                },
+                span { class: "output-device ellipsis", "Back to {alone.night}" }
             }
         };
     }
@@ -497,13 +539,42 @@ fn my_request(undo: Option<&str>, me: &str) -> bool {
     undo.is_some_and(|label| label.starts_with("request ") && label.ends_with(&format!(" ({me})")))
 }
 
+/// That what plays is this device's alone, and the way back to the night.
+#[component]
+pub fn AloneLine() -> Element {
+    let player = use_context::<Player>();
+    let Some(alone) = player.alone.read().clone() else { return rsx! {} };
+    rsx! {
+        div { class: "room-line alone", role: "status",
+            span { "{ONLY_HERE}" }
+            button { onclick: move |_| super::player::rejoin(player), {super::icons::back()} span { class: "ellipsis", "Back to {alone.night}" } }
+        }
+    }
+}
+
 /// The line over the player bar, and the last word said.
 #[component]
 pub fn RoomLine() -> Element {
     let player = use_context::<Player>();
-    let library = use_context::<super::Library>();
+    let mut full_open = player.full_open;
+    let alone = player.alone.read().is_some();
     let me = use_context::<super::Me>().0;
-    let line = player.room.read().as_ref().and_then(|room| {
+    // What an undo came to, once it is known, whoever pressed it.
+    let mut seen = use_signal(|| player.undone.peek().clone());
+    use_effect(move || {
+        let now = player.undone.read().clone();
+        if now != *seen.peek() {
+            seen.set(now.clone());
+            if let Some((_, words)) = now {
+                let mut letters = words.chars();
+                let first = letters.next().map(|first| first.to_uppercase().to_string()).unwrap_or_default();
+                say(player, format!("{first}{}", letters.as_str()));
+            }
+        }
+    });
+    // It is the night's own that is gone, which the bar and the night say.
+    let away = player.away.read().is_some();
+    let line = player.room.read().as_ref().filter(|_| !away).and_then(|room| {
         let connected: Vec<i64> = player.devices.read().iter().map(|device| device.device_id).collect();
         let set = player.set.read().as_ref().map(|set| set.name.clone());
         line_words(room, &connected, *player.may.read(), set.as_deref())
@@ -511,9 +582,13 @@ pub fn RoomLine() -> Element {
     // What a guest cannot use is taken off the screen by it, see `.guest` in
     // the stylesheet.
     let guest = *player.may.read() == May::Request;
-    let waiting = player.room.read().as_ref().map(|room| (room.name.clone(), player.crate_tracks.read().len())).filter(|(_, waiting)| *waiting > 0);
+    // They are for a set, whose night has them.
+    let night = player.set.read().as_ref().is_some_and(|set| !set.ended);
+    let waiting = player.room.read().as_ref().map(|room| (room.name.clone(), player.crate_tracks.read().len())).filter(|(_, waiting)| night && *waiting > 0);
     rsx! {
-        if let Some(line) = line {
+        if alone {
+            AloneLine {}
+        } else if let Some(line) = line {
             div { class: if guest { "room-line guest" } else { "room-line" }, role: "status",
                 "{line}"
                 if guest && my_request(player.undo.read().as_deref(), me.read().as_ref().map_or("", |device| device.user.as_str())) {
@@ -523,24 +598,31 @@ pub fn RoomLine() -> Element {
         } else if let Some((name, waiting)) = waiting {
             div { class: "room-line", role: "status",
                 if waiting == 1 { "{name} · 1 request to look at" } else { "{name} · {waiting} requests to look at" }
-                button { class: "link", onclick: move |_| super::dj::open_dj(library, player), "Open Live" }
+                button {
+                    class: "link",
+                    onclick: move |_| {
+                        *super::night::SHEET.write() = Some(super::night::Sheet::Request);
+                        full_open.set(true);
+                    },
+                    "Look at them"
+                }
             }
         } else if let Some(room) = player.room.read().as_ref() {
             // On a phone alone: the speaker button has room for the name on
             // a wide screen.
             div { class: "room-line here", "{room.name}" }
         }
-        if let Some(Said { words, undo, .. }) = SAID() {
+        if let Some(Said { words, offer, .. }) = SAID() {
             div { class: "added-line", role: "status",
                 span { "{words}" }
-                if let Some(undo) = undo {
+                if let Some((name, act)) = offer {
                     button {
                         class: "link",
                         onclick: move |_| {
                             *SAID.write() = None;
-                            undo();
+                            act();
                         },
-                        "Undo"
+                        "{name}"
                     }
                 }
             }

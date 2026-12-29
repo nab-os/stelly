@@ -4,13 +4,12 @@
 //! On a computer it leaves the bar and the open queue in view; on a phone it
 //! covers everything, and the queue opens over it.
 //!
-//! It takes the shape of what plays: a station has its two faders, a set says
-//! what comes next.
+//! It takes the shape of what plays: a station has its two faders, a night is
+//! one of its own, see `night`.
 
-use super::live::{gap_level, trouble_words};
+use super::night::{said_trouble, AfterIt, Night};
 use super::menu::{menu_button, ContextMenu, MenuTarget};
 use super::player::{clock, go_back, play_whole, step, toggle, turn_down, use_steps, OutputPicker, Player, SeekLine, Times};
-use super::queue::use_clock;
 use super::screens::toggle_like;
 use super::station::{dig_near, Tuner};
 use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, MapView, Selection};
@@ -20,11 +19,10 @@ use crate::catalogue::RemoteTrack;
 use crate::session::{length_at, GroupKind, Kind, May, Playing, Trouble, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use stelly_core::mixing::Level;
 
-/// What `what` is, over its name. `set`, the one playing, says when its slot
-/// ends, and `endless` whether the queue goes on by itself, which on an older
-/// server a radio may not.
+/// What `what` is, over its name. `set` is the one playing or over, and
+/// `endless` whether the queue goes on by itself, which on an older server a
+/// radio may not.
 pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
     match &what.kind {
         Kind::Album { .. } => "Album".into(),
@@ -40,7 +38,6 @@ pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
         Kind::List => "Playing from".into(),
         Kind::Night { .. } => match set {
             Some(set) if set.ended => "This set is over".into(),
-            Some(Playing { slot: Some(slot), .. }) => format!("Live, ends {:02}:{:02}", slot.end / 60, slot.end % 60),
             _ => "Live".into(),
         },
     }
@@ -66,8 +63,12 @@ pub fn FromLine(artist: String) -> Element {
     let set = session.set.as_ref();
     match what.kind {
         Kind::Night { .. } if set.is_some_and(|set| set.ended) => rsx! { span { class: "now-from", "{what.name}, over" } },
+        Kind::Night { .. } if player.away.read().is_some() => {
+            let words = player.away.read().as_ref().map(super::away::short_words).unwrap_or_default();
+            rsx! { span { class: "now-from on-air", "{words}" } }
+        }
         Kind::Night { .. } => {
-            let length = session.length(session.index);
+            let length = session.ends_at(session.index);
             let left = length.map(|length| format!(", {} left", clock((length - player.position.read().0).max(0.0))));
             let words = format!("Live, {}{}", what.name, left.unwrap_or_default());
             rsx! { span { class: "now-from on-air", "{words}" } }
@@ -114,7 +115,7 @@ fn use_escape(player: Player) {
                 if (event.key !== 'Escape' || event.defaultPrevented) return;
                 const at = event.target;
                 if (at && (at.isContentEditable || ['TEXTAREA', 'SELECT'].includes(at.tagName) || (at.tagName === 'INPUT' && at.type !== 'range'))) return;
-                const asks = document.querySelector('.guard');
+                const asks = document.querySelector('.guard, .sheet-over');
                 if (asks) return asks.click();
                 if (document.querySelector('.context-menu, .tour, .mix-drag-ghost')) return;
                 dioxus.send(window.matchMedia('(max-width: 900px)').matches);
@@ -157,6 +158,13 @@ pub fn PlayingNow() -> Element {
             open.set(false);
         }
     });
+    let night = use_memo(move || player.set.read().as_ref().is_some_and(|set| !set.ended));
+    // Over, or another thing put on: the next one does not open on its sheet.
+    use_effect(move || {
+        if !night() {
+            *super::night::SHEET.write() = None;
+        }
+    });
     if !open() || !playing() {
         return rsx! {};
     }
@@ -169,7 +177,7 @@ pub fn PlayingNow() -> Element {
             onmounted: move |panel| async move {
                 let _ = panel.set_focus(true).await;
             },
-            Shape {}
+            if night() { Night {} } else { Shape {} }
         }
     }
 }
@@ -204,16 +212,10 @@ fn Shape() -> Element {
         GroupKind::Generated { recipe: recipe @ Recipe::Station { .. } } if !digging => Some((group.id, recipe.clone())),
         _ => None,
     });
-    let live = session.set.as_ref().is_some_and(|set| !set.ended);
-    let here = player.output.read().zip(*player.me.read()).is_none_or(|(output, me)| output == me);
-    let cut_off = use_context::<super::Space>().offline.read().is_some();
     // Said over its night, when it has one.
-    let said = player.trouble.read().clone().filter(|trouble| rehearsed.is_none() || !super::rehearse::waits(trouble));
-    let trouble = match said.as_ref().and_then(|trouble| trouble_words(trouble, here)) {
-        _ if cut_off && !here => Some((false, "The server doesn't answer".to_string(), "This device can't tell if it still plays.")),
-        None if cut_off => Some((false, "The server doesn't answer".to_string(), "The music goes on for as long as this device holds it.")),
-        said => said,
-    };
+    let waits = rehearsed.is_some() && player.trouble.read().as_ref().is_some_and(super::rehearse::waits);
+    let cut_off = use_context::<super::Space>().offline.read().is_some();
+    let trouble = said_trouble(player, cut_off).filter(|_| cut_off || !waits);
     let words = match &part {
         None if digging => "Dig, this one whole".to_string(),
         _ => kind_words(&what, session.set.as_ref(), *player.endless.read()),
@@ -224,7 +226,7 @@ fn Shape() -> Element {
         header { class: "playing-head",
             button { class: "icon-btn", "aria-label": "Close", onclick: move |_| open.set(false), {icons::chevron()} }
             div { class: "playing-from",
-                span { class: if live { "muted on-air" } else { "muted" }, "{words}" }
+                span { class: "muted", "{words}" }
                 b { class: "ellipsis", "{what.name}" }
             }
             button {
@@ -235,6 +237,8 @@ fn Shape() -> Element {
                 {icons::queue()}
             }
         }
+        // The bar, which says it, is out of sight on a phone.
+        div { class: "phone-only alone-line", super::place::AloneLine {} }
         div { class: "playing-body",
             // In a list of one, so that another track's is another element.
             for url in std::iter::once(track.image.clone()) {
@@ -244,6 +248,7 @@ fn Shape() -> Element {
                 if let Some((silent, words, more)) = trouble {
                     p { class: if silent { "playing-trouble silent" } else { "playing-trouble" }, role: "alert", "{words}. {more}" }
                 }
+                AfterIt {}
                 div { class: "playing-names",
                     div { class: "playing-title",
                         button {
@@ -289,9 +294,6 @@ fn Shape() -> Element {
                 if let Some((group, recipe)) = station {
                     Tuner { group, recipe }
                 }
-                if live {
-                    NextIn {}
-                }
                 if let Some(set) = rehearsed {
                     super::rehearse::Does { set }
                 }
@@ -314,9 +316,6 @@ fn Shape() -> Element {
                     // Of a set, it is kept already.
                     if rehearsed.is_none() {
                         super::kept::KeepButton { track: track.clone(), key_shown: digging }
-                    }
-                    if live {
-                        button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
                     }
                     if !fast {
                         OutputPicker { words: true }
@@ -397,45 +396,16 @@ fn DigDoes(track: RemoteTrack, whole: bool) -> Element {
     }
 }
 
-/// What the night goes on to: the next track, when it comes in, and whether
-/// that is risky.
-#[component]
-fn NextIn() -> Element {
-    let player = use_context::<Player>();
-    let now = use_clock();
-    let session = player.session();
-    let Some(next) = session.queue.get(session.index + 1).cloned() else {
-        return rsx! { p { class: "muted playing-last", "This is the last track." } };
-    };
-    let at = super::queue::night_rows(&session, player.position.peek().0, now()).into_iter().nth(session.index + 1).and_then(|row| row.at);
-    let risky = gap_level(session.gap(session.index)).0 == Some(Level::Risky);
-    rsx! {
-        div { class: "playing-next",
-            Cover { url: next.image.clone(), class: "thumb" }
-            div { class: "queue-text",
-                span { class: "muted", "Then" }
-                span { class: "title ellipsis", "{next.title}" }
-                span { class: "muted ellipsis", "{next.artist}" }
-            }
-            if risky { span { class: "mark-risky-word", "risky" } }
-            if let Some(at) = at { span { class: "muted duration", "{at}" } }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use stelly_core::sets::Slot;
 
     #[test]
     fn what_plays_is_said_by_what_it_is() {
         let words = |kind, set: Option<&Playing>| kind_words(&What::new(kind, "it"), set, true);
         assert_eq!(words(Kind::Radio, None), "Radio, goes on by itself");
         assert_eq!(kind_words(&What::new(Kind::Radio, "it"), None, false), "Radio");
-        let set = Playing { slot: Some(Slot { start: 22 * 60, end: 2 * 60, ..Slot::default() }), ..Playing::default() };
-        assert_eq!(words(Kind::Night { set: 1 }, Some(&set)), "Live, ends 02:00");
-        assert_eq!(words(Kind::Night { set: 1 }, Some(&Playing { ended: true, ..set })), "This set is over");
+        assert_eq!(words(Kind::Night { set: 1 }, Some(&Playing { ended: true, ..Playing::default() })), "This set is over");
         assert_eq!(words(Kind::Night { set: 1 }, Some(&Playing::default())), "Live");
     }
 }

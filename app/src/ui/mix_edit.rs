@@ -384,7 +384,7 @@ fn edit(
     group: u64,
     doing: String,
     plan: impl Future<Output = Result<MixPlan, String>> + 'static,
-    otherwise: Option<Box<dyn FnOnce(Player)>>,
+    otherwise: Option<Box<dyn FnOnce(Player, String)>>,
     label: Option<String>,
     put: Option<i64>,
 ) {
@@ -399,10 +399,10 @@ fn edit(
             land(player, group, &old, plan, label, put).await
         };
         if let Err(message) = done.await {
-            if let Some(otherwise) = otherwise {
-                otherwise(player);
+            match otherwise {
+                Some(otherwise) => otherwise(player, message),
+                None => super::place::say(player, message),
             }
-            super::place::say(player, message);
         }
         generator.busy.set(false);
         generator.pending.set(None);
@@ -537,12 +537,21 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
     });
     let doing = format!("mixing {title} in after {from_title}…");
     let label = format!("mix in {title}");
+    // The rest of a night is as it was prepared: what does not mix both ways
+    // there is offered a place where it does.
+    let night = session.set.as_ref().is_some_and(|set| !set.ended);
+    let offered = track.clone();
+    let otherwise: Option<Box<dyn FnOnce(Player, String)>> = night.then(|| {
+        Box::new(move |player: Player, why: String| {
+            super::place::say_where(player, why, offered);
+        }) as Box<dyn FnOnce(Player, String)>
+    });
     let id = track.id;
     let plan = async move {
         let into = ways_out(from)
             .await?
             .and_then(|ways| way_to(&ways, id))
-            .ok_or_else(|| format!("{title} does not mix in from {from_title}: too far in tempo, or not analysed for mixing yet"))?;
+            .ok_or_else(|| format!("{title} does not mix with {from_title}: too far in tempo, or not analysed for mixing"))?;
         let kept = mix.plan().first(anchor + 1);
         let Some(next) = next else {
             return inserted(kept, anchor, into, None).ok_or_else(|| format!("{title} could not be put in"));
@@ -554,6 +563,7 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
             Some(out) => inserted(mix.plan(), anchor, into, Some(out)).ok_or_else(|| format!("{title} could not be put in")),
             // It goes nowhere the mix went: the rest goes on from it, up to
             // a pin when there is one.
+            None if night => Err(format!("{title} does not mix into {}, which comes after", name(&session, next))),
             None => {
                 let with = inserted(kept, anchor, into, None).ok_or_else(|| format!("{title} could not be put in"))?;
                 if let Some(ask) = to_pin {
@@ -567,7 +577,7 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
             }
         }
     };
-    edit(player, generator, group, doing, plan, None, Some(label), Some(id));
+    edit(player, generator, group, doing, plan, otherwise, Some(label), Some(id));
 }
 
 /// Whether the row at `row` is one a drop mixes across: a track of a mix of
@@ -603,7 +613,8 @@ pub fn remove_row(player: Player, generator: Generator, row: usize) {
     let plain = label.clone();
     // Taken out plainly when the edit fails, by track, since the rows may
     // have moved by then.
-    let otherwise: Box<dyn FnOnce(Player)> = Box::new(move |player: Player| {
+    let otherwise: Box<dyn FnOnce(Player, String)> = Box::new(move |player: Player, why: String| {
+        super::place::say(player, why);
         let at = player.queue.peek().iter().position(|track| track.id == dropping);
         if let Some(at) = at.filter(|at| *at > *player.index.peek()) {
             remove_at(player, at, plain);

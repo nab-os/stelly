@@ -498,7 +498,7 @@ fn the_place_stands_still_and_no_sound_stays_said_whatever_the_server_pushes() {
     let at = scene.position();
     // A server that does not know of trouble, whose clock ran on.
     let session = Session { position: at + 60.0, trouble: None, version: 99, ..mirror().session().clone() };
-    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, session }));
+    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session }));
     scene.waits(Duration::from_millis(300));
     assert!((scene.position() - at).abs() < 0.01, "at {} rather than {at}", scene.position());
     assert_eq!(scene.trouble(), Some(Trouble::Silent));
@@ -691,7 +691,7 @@ impl Scene {
     }
 
     fn pushes(&self, session: &Session) {
-        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, session: session.clone() };
+        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session: session.clone() };
         self.with(|player| receive(player, update));
     }
 
@@ -1132,7 +1132,7 @@ fn a_push_from_before_an_answered_command_is_left_out() {
     scene.pushes(&Session { version: 52, index: 3, reached: scene.reached(said), ..server.clone() });
     assert_eq!(scene.row(), 3);
     // Another place counts for itself.
-    enter(&mut mirror(), None);
+    enter(&mut mirror(), Whose::Ours, String::new());
     assert_eq!(mirror().answered, 0);
     *OUTBOX.lock().unwrap() = None;
 }
@@ -1570,4 +1570,352 @@ fn next_with_the_connection_lost_keeps_the_stream() {
     scene.does(Op::Jump { index: 1 });
     scene.waits(SECOND);
     assert_eq!((scene.urls().len(), sent_about(&scene)), (1, 1));
+}
+
+/// Three tracks an hour apart in the mix `key`, as the one a night starts.
+fn hours(key: &str, ids: &[i64]) -> MixSegment {
+    let mut mix = mix(key, ids);
+    for (k, cue) in mix.cues.iter_mut().enumerate() {
+        (cue.enters, cue.leaves) = (k as f64 * 3600.0, (k + 1) as f64 * 3600.0);
+        cue.swap = cue.swap.map(|_| cue.leaves);
+    }
+    mix.seconds = ids.len() as f64 * 3600.0;
+    mix
+}
+
+fn hours_live(scene: &Scene, done: bool) {
+    mirror().rehearses = true;
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, done, ..Scene::render("a", done) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.does(Op::StartSet { playing: Playing::default(), pieces: vec![piece(&hours("a", &[1, 2, 3]))], at: 0, locked: vec![] });
+}
+
+/// Far into a render that is there whole, the element is given the stream from
+/// there: it would read all before it first. Near, and back to where that
+/// begins, it is sought in; before it, it is given again.
+#[test]
+fn a_far_jump_in_a_render_there_whole_begins_there() {
+    let mut scene = Scene::new();
+    hours_live(&scene, true);
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    assert!(scene.given_after(1, "/stream/a?at=3600.", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(5.0);
+    assert!((mirror().streamed - 3605.0).abs() < 0.1, "{}", mirror().streamed);
+    scene.does(Op::Seek { position: 60.0 });
+    scene.waits(SECOND / 2);
+    assert_eq!((scene.urls().len(), sent_about(&scene)), (2, 1));
+    assert!(scene.told.0.borrow().iter().any(|js| js.contains("stellySeekTo(60") || js.contains("stellySeekTo(59.9")), "in its own time");
+    scene.moves(60.0);
+    scene.does(Op::Jump { index: 0 });
+    assert!(scene.given_after(2, "/stream/a\"", 3 * SECOND), "{:?}", scene.urls());
+}
+
+/// One still under way is sought in as far as it is there.
+#[test]
+fn a_far_jump_in_a_render_under_way_stays_in_the_stream() {
+    let mut scene = Scene::new();
+    hours_live(&scene, false);
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    scene.waits(SECOND);
+    assert_eq!((scene.urls().len(), sent_about(&scene)), (1, 1));
+}
+
+/// The night changed after a far jump: the new render takes over from where
+/// the element is, its own stream begun there too, and what it says from then
+/// on is read from there.
+#[test]
+fn a_hand_over_after_a_far_jump_keeps_the_place() {
+    let mut scene = Scene::new();
+    mirror().rehearses = true;
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("a", true) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.plays((1..=3).map(track).collect(), vec![hours("a", &[1, 2, 3])], 1, 100.0);
+    assert!(scene.given_after(0, "/stream/a?at=3700.", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(2.0);
+    mirror().clocked.session.mixing[0].key = "b".into();
+    let new = |done| MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("b", done) };
+    scene.with(|player| hand_over(player, &new(true)));
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+    assert!(told.contains(", 3700") && told.ends_with("1, undefined, true);"), "{told}");
+    scene.moves(6.0);
+    let streamed = || mirror().streamed;
+    assert!((streamed() - 3706.0).abs() < 0.1, "still the old one's: {}", streamed());
+    scene.element(serde_json::json!({ "type": "handed", "begins": 3706.0 }));
+    scene.moves(2.0);
+    assert!((streamed() - 3708.0).abs() < 0.1, "{}", streamed());
+    assert_eq!(scene.urls().len(), 1);
+}
+
+/// A night to end after the track playing: that is heard to its own end, out of
+/// the stream that would mix the next one in, and then nothing.
+#[test]
+fn the_track_the_night_ends_after_plays_out_by_itself() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, Scene::render("a", true), Scene::render("a", true));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(20.0);
+    scene.with(|player| spawn_forever(watch_render(player)));
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    scene.waits(SECOND);
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over to the track");
+    assert!(told.contains("/audio/1") && told.contains(", 0, 1, "), "{told}");
+    let mark = mirror().playing_out.unwrap().mark;
+    scene.element(serde_json::json!({ "type": "handed", "mark": mark, "begins": 0.0 }));
+    // Past where the next one comes in, it is still the one.
+    scene.moves(130.0);
+    assert_eq!((scene.row(), mirror().heard), (0, 130.0));
+    scene.waits(4 * SECOND);
+    assert_eq!((handed(&scene), scene.urls().len()), (1, 1), "nor is it given back to the stream");
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    let session = mirror().session().clone();
+    assert_eq!((session.index, session.playing, session.set.unwrap().ended), (0, false, true));
+}
+
+/// Thought better of, the stream takes over again.
+#[test]
+fn a_night_that_goes_on_after_all_is_mixed_again() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, Scene::render("a", true), Scene::render("a", true));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(20.0);
+    scene.with(|player| spawn_forever(watch_render(player)));
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    scene.waits(SECOND);
+    // It did not come in time: the stream plays on, and it is tried again.
+    scene.element(serde_json::json!({ "type": "handover-failed" }));
+    assert_eq!((scene.urls().len(), mirror().loading), (1, None));
+    scene.waits(4 * SECOND);
+    let mark = mirror().playing_out.expect("tried again").mark;
+    scene.element(serde_json::json!({ "type": "handed", "mark": mark, "begins": 0.0 }));
+    scene.moves(30.0);
+    scene.does(Op::EndNight { when: crate::session::Ends::AsPlanned });
+    scene.waits(4 * SECOND);
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().unwrap();
+    assert!(told.contains("/stream/a"), "{told}");
+}
+
+/// Playing alone, nothing done reaches the night, and none of its sound comes.
+#[test]
+fn what_is_played_on_this_device_alone_is_in_a_session_of_its_own() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let night = Session { queue: vec![track(1), track(2)], output: Some(9), playing: true, set: Some(Playing { name: "Friday".into(), ..Playing::default() }), ..Session::default() };
+    mirror().clocked = Clocked::new(night.clone());
+    mirror().nights = true;
+    mirror().shared = true;
+    scene.with(show);
+    assert!(scene.with(may_go_alone));
+    let load = Op::Load { tracks: vec![track(5)], index: 0, group: None, what: None, on: false };
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    scene.with(|player| go_alone(player, vec![load]));
+    let sending = sent.try_recv().unwrap();
+    assert_eq!((sending.whose, sending.command.op.clone()), (Whose::Alone, Op::Load { tracks: vec![track(5)], index: 0, group: None, what: None, on: false }));
+    assert!(scene.given_after(0, "/audio/5", 3 * SECOND), "it sounds here");
+    // A server that would take it for everyone's: back at once.
+    let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: false, session: night };
+    scene.with(|player| receive(player, update));
+    assert_eq!(mirror().whose, Whose::Ours);
+    while let Ok(sending) = sent.try_recv() {
+        assert!(sending.whose == Whose::Alone, "only its own sound was stopped: {:?}", sending.command.op);
+    }
+    *OUTBOX.lock().unwrap() = None;
+}
+
+/// Far into the night with the connection lost, the file held here takes over
+/// where the night is, not as far into it as the stream it was given.
+#[test]
+fn a_night_begun_far_in_goes_on_there_from_the_file_held_here() {
+    let mut scene = Scene::new();
+    let mix = hours("far", &[1, 2, 3]);
+    scene.keeps(7, std::slice::from_ref(&mix));
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("far", true) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.plays((1..=3).map(track).collect(), vec![mix], 1, 100.0);
+    assert!(scene.given_after(0, "/mix-far?at=3700.", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(2.0);
+    scene.no_answer();
+    mirror().outage = true;
+    scene.with(trouble::move_here);
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+    assert!(told.contains("mix-far") && told.contains(", 3700") && told.ends_with(", 1, undefined, true);"), "{told}");
+}
+
+/// A server from before `?at=` sends its stream from the top whatever it is
+/// asked: far into it the element is sought, and is never told that what it
+/// was given begins there.
+#[test]
+fn a_far_jump_on_an_older_server_is_sought_in_the_whole_stream() {
+    let mut scene = Scene::new();
+    hours_live(&scene, true);
+    mirror().rehearses = false;
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    scene.waits(SECOND);
+    assert_eq!((scene.urls().len(), sent_about(&scene), mirror().begins), (1, 1, 0.0), "{:?}", scene.urls());
+    // Nor begun far in, as a night late is.
+    drop(scene);
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("a", true) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.plays((1..=3).map(track).collect(), vec![hours("a", &[1, 2, 3])], 1, 100.0);
+    assert!(scene.given_after(0, "/stream/a\", 3700", 3 * SECOND), "{:?}", scene.urls());
+    assert_eq!(mirror().begins, 0.0);
+    scene.sounds(3701.0);
+    mirror().clocked.session.mixing[0].key = "b".into();
+    let new = MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("b", true) };
+    scene.with(|player| hand_over(player, &new));
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+    assert!(told.ends_with(", 0, 1, undefined, false);"), "{told}");
+}
+
+/// The next song, where it comes from elsewhere than what plays, is set up
+/// ahead in a second element, which goes on to it by itself: not when the
+/// night ends after this one.
+#[test]
+fn nothing_is_set_up_after_the_track_the_night_ends_after() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let pieces = vec![SetPiece { tracks: vec![track(1)], kind: None }, SetPiece { tracks: vec![track(2)], kind: None }];
+    scene.does(Op::StartSet { playing: Playing::default(), pieces, at: 0, locked: vec![] });
+    mirror().clocked.session.mixed = true;
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(20.0);
+    scene.with(follow);
+    let set_up = |scene: &Scene| scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyQueueNext(")).cloned().unwrap_or_default();
+    scene.waits(SECOND);
+    assert!(set_up(&scene).contains("/audio/2"), "{}", set_up(&scene));
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    scene.waits(SECOND);
+    assert!(!set_up(&scene).contains("/audio/"), "{}", set_up(&scene));
+    // Thought better of, it is again.
+    scene.does(Op::EndNight { when: crate::session::Ends::AsPlanned });
+    scene.waits(SECOND);
+    assert!(set_up(&scene).contains("/audio/2"), "{}", set_up(&scene));
+}
+
+/// Mixing left on, by an older app or a night that was steered, does not go on
+/// to what is put on after: everyday music plays as it is.
+#[test]
+fn what_is_put_on_after_a_mixed_queue_plays_as_it_is() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    let what = || crate::session::What::new(crate::session::Kind::Likes, "Liked tracks");
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    for mixed in [true, false] {
+        scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+        mirror().shared = true;
+        mirror().clocked.session.mixed = mixed;
+        *OUTBOX.lock().unwrap() = Some(outbox.clone());
+        scene.with(|player| play_list(player, vec![track(5), track(6)], 0, what()));
+        let now = mirror().session().clone();
+        assert_eq!((now.mixed, now.queue[0].id), (false, 5));
+        let off = ops(&mut sent).contains(&Op::Mixed { on: false });
+        assert_eq!(off, mixed, "said only when it is on");
+        *OUTBOX.lock().unwrap() = None;
+    }
+}
+
+/// Gone alone, what is put on there is on its way when the session is first
+/// heard of: as it was left the last time, which is not what plays.
+#[test]
+fn what_was_left_alone_last_time_does_not_come_over_what_is_put_on() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    mirror().shared = true;
+    let load = Op::Load { tracks: vec![track(5)], index: 0, group: None, what: None, on: false };
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    scene.with(|player| go_alone(player, vec![load]));
+    let left = Session { queue: vec![track(1), track(2)], version: 9, queue_version: 3, ..Session::default() };
+    let word = |session: Session| Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session };
+    scene.with(|player| receive(player, word(left.clone())));
+    let queue = || mirror().session().queue.iter().map(|track| track.id).collect::<Vec<_>>();
+    assert_eq!(queue(), vec![5]);
+    // The server's word once it has it.
+    let sending = sent.try_recv().unwrap();
+    let mut done = Clocked::new(left);
+    let stamp = sending.command.stamp.expect("numbered");
+    assert!(done.session.reaches(ME, &stamp));
+    done.apply(sending.command.op, 3, ME).unwrap();
+    mirror().pending = 0;
+    let after = done.snapshot();
+    assert_eq!(after.queue.len(), 1);
+    scene.with(|player| receive(player, word(after)));
+    assert_eq!(queue(), vec![5]);
+    *OUTBOX.lock().unwrap() = None;
+}
+
+/// The device a night plays on is out of reach: play and next are asked about
+/// here rather than sent to nobody, and *Play on this phone* goes on from where
+/// the clock is.
+#[test]
+fn a_night_out_of_reach_is_asked_about_and_goes_on_here() {
+    const OTHER: i64 = ME + 1;
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    let mut night = Session { version: 9, output: Some(OTHER), ..mirror().session().clone() };
+    night.set = Some(Playing { name: "Friday".into(), ..Playing::default() });
+    (night.position, night.playing) = (30.0, true);
+    night.away = Some(crate::session::Away { name: "computer".into(), ..Default::default() });
+    mirror().shared = true;
+    mirror().outage = false;
+    let word = |session: Session| Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session };
+    scene.with(|player| receive(player, word(night.clone())));
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    let said = |scene: &Scene| scene.with(|player| player.away.peek().as_ref().map(super::super::away::words));
+    assert_eq!(said(&scene).as_deref(), Some("“computer” is not connected"));
+    for press in [toggle as fn(Player), |player| step(player, 1)] {
+        scene.with(press);
+        assert!(scene.with(|_| std::mem::take(&mut *super::super::away::ASKED.write())), "asked");
+        assert!(ops(&mut sent).is_empty(), "nothing is done yet");
+    }
+    scene.with(|player| resume_on(player, ME));
+    assert_eq!(ops(&mut sent), [Op::Output { device_id: Some(ME) }]);
+    assert_eq!(said(&scene), None);
+    let now = mirror().session().clone();
+    assert_eq!((now.output, now.playing, now.position.round()), (Some(ME), true, 30.0));
+    *OUTBOX.lock().unwrap() = None;
+}
+
+/// Over, the night is back at the start of its last track, here too: the
+/// element's last word was of its end.
+#[test]
+fn a_night_that_is_over_shows_the_start_of_its_last_track() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let pieces = vec![SetPiece { tracks: vec![track(1)], kind: None }, SetPiece { tracks: vec![track(2)], kind: None }];
+    scene.does(Op::StartSet { playing: Playing::default(), pieces, at: 0, locked: vec![] });
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(99.0);
+    scene.does(Op::EndNight { when: crate::session::Ends::AfterThis });
+    let shown = |scene: &Scene| scene.with(|player| player.position.peek().0);
+    assert_eq!(shown(&scene), 99.0);
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    let now = mirror().session().clone();
+    assert_eq!((now.playing, now.position), (false, 0.0));
+    assert_eq!(shown(&scene), 0.0);
+    scene.moves(100.0);
+    assert_eq!(shown(&scene), 0.0);
 }

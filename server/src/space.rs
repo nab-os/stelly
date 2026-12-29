@@ -381,18 +381,18 @@ impl SpaceService {
         })
     }
 
-    pub fn search(&self, query: &str, sort: SpaceSort, descending: bool, limit: usize) -> Option<SpaceSearch> {
+    pub fn search(&self, query: &str, sort: SpaceSort, descending: bool, limit: usize, by_artist: bool) -> Option<SpaceSearch> {
         let loaded = self.loaded()?;
         let catalog = loaded.engine.catalog();
         let terms: Vec<String> = query.to_lowercase().split_whitespace().map(str::to_string).collect();
 
-        // Tracks, on their titles. Something starting with what was typed is
+        // Tracks, on their titles, or their artists' names. Something starting with what was typed is
         // far likelier to be the thing meant than something merely containing
         // it, so those go first.
         let mut found: Vec<(u8, usize)> = Vec::new();
         for i in catalog.visible() {
             let Some(haystack) = loaded.haystacks.get(i) else { continue };
-            if !terms.iter().all(|term| haystack.title.contains(term)) {
+            if !terms.iter().all(|term| haystack.title.contains(term) || by_artist && haystack.artist.contains(term)) {
                 continue;
             }
             let rank = match terms.first() {

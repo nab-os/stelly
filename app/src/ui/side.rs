@@ -3,9 +3,8 @@
 //! kept in settings.
 
 use super::generate::{failure, Generator};
-use super::player::{set_cut, Player};
+use super::player::Player;
 use super::{space_row_or_glimpse, Space, Weights};
-use crate::session::Cut;
 use crate::backend::backend;
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -74,8 +73,6 @@ pub fn GenerateRow() -> Element {
                 .is_some_and(|value| (value - default).abs() > 1e-6)
         })
     };
-    let player = use_context::<Player>();
-    let cut = *player.cut.read();
 
     rsx! {
         section { class: "panel setting generate-setting",
@@ -116,26 +113,6 @@ pub fn GenerateRow() -> Element {
                 }
                 span { class: "muted", {format!("{:.2}", generator.artist_penalty)} }
             }
-            // The session's, so every device hears the same mix: the server
-            // renders it.
-            div { class: "field",
-                span { class: "muted", title: "how the queue's tracks go into each other while it is mixed", "mixed queue" }
-                for (option, word) in [(Cut::Dj, "like a DJ"), (Cut::Whole, "mostly whole")] {
-                    button {
-                        key: "{word}",
-                        class: if cut == option { "chip active" } else { "chip" },
-                        onclick: move |_| set_cut(player, option),
-                        "{word}"
-                    }
-                }
-            }
-            p { class: "muted",
-                match cut {
-                    Cut::Dj => "From the best way out of a track to the best way into the next: tracks play in part.",
-                    Cut::Whole => "From a track's last phrases into the next one's first: each plays nearly all through.",
-                }
-            }
-
             div { class: "weights-disclosure",
                 button {
                     class: "weights-toggle",

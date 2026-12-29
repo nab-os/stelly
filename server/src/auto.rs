@@ -141,10 +141,8 @@ impl Server {
         }
         let ids: Vec<i64> = scored.iter().map(|(id, _)| *id).collect();
         let rows = crate::routes::on_space(&self.state, move |space| space.tracks(&ids)).await.ok()?;
-        scored.into_iter().find_map(|(id, score)| {
-            let row = rows.iter().find(|track| track.track_id == id)?;
-            Some((row.as_remote(), score))
-        })
+        let (row, score) = scored.into_iter().find_map(|(id, score)| Some((rows.iter().find(|track| track.track_id == id)?.as_remote(), score)))?;
+        Some((crate::routes::with_lengths(&self.state, &self.playback, vec![row]).await.remove(0), score))
     }
 }
 

@@ -725,7 +725,10 @@ fn Shell() -> Element {
     // the effect below would notice.
     let can_back = move || {
         crate::ui::set_guard::HELD.read().is_some()
+            || crate::ui::sets::STARTING.read().is_some()
+            || crate::ui::away::ASKED()
             || menu.read().is_some()
+            || crate::ui::night::SHEET().is_some()
             || crate::ui::gone::OPEN()
             || *player.queue_open.read()
             || *player.full_open.read()
@@ -753,8 +756,14 @@ fn Shell() -> Element {
                     // opened from, and is quicker opened again than found.
                     if crate::ui::set_guard::HELD.peek().is_some() {
                         crate::ui::set_guard::keep();
+                    } else if crate::ui::sets::STARTING.peek().is_some() {
+                        *crate::ui::sets::STARTING.write() = None;
+                    } else if *crate::ui::away::ASKED.peek() {
+                        *crate::ui::away::ASKED.write() = false;
                     } else if menu.peek().is_some() {
                         menu.set(None);
+                    } else if crate::ui::night::SHEET.peek().is_some() {
+                        *crate::ui::night::SHEET.write() = None;
                     } else if *crate::ui::gone::OPEN.peek() {
                         *crate::ui::gone::OPEN.write() = false;
                     } else if *queue_open.peek() && narrow {
@@ -1206,6 +1215,8 @@ fn Shell() -> Element {
 
             // Before a running set is ended by whatever was pressed.
             crate::ui::set_guard::SetGuard {}
+            crate::ui::sets::StartAsk {}
+            crate::ui::away::AwayAsk {}
 
             // Over even that: while it shows, the app is only something to
             // point at.

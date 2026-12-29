@@ -896,6 +896,10 @@ impl MixSetRequest {
 pub struct SetSummary {
     pub id: i64,
     pub name: String,
+    /// The document's, to tell a set edited elsewhere. Absent from servers
+    /// older than it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub revision: Option<u64>,
     pub slot: Option<crate::sets::Slot>,
     pub tracks: usize,
     /// The set's length in seconds, as far as the server knows it.
@@ -1103,6 +1107,16 @@ impl MixPlan {
         self.ways.truncate(self.tracks.len().saturating_sub(1));
         self
     }
+}
+
+/// What a mix's stream is: MPEG-1 Layer III, every frame as long.
+pub const STREAM_RATE: u32 = 48_000;
+pub const STREAM_FRAME_SAMPLES: u64 = 1152;
+pub const STREAM_FRAME_BYTES: u64 = 576;
+
+/// Where the frame holding second `at` of a mix's stream starts in it.
+pub fn stream_byte_at(at: f64) -> u64 {
+    (at * f64::from(STREAM_RATE)).round().max(0.0) as u64 / STREAM_FRAME_SAMPLES * STREAM_FRAME_BYTES
 }
 
 /// One track of a rendered mix, in the stream's seconds: what the player
@@ -1403,7 +1417,7 @@ pub struct RoomNow {
 
 /// What asking for a track came to, see `POST /api/session/request`: the
 /// row it went in at, and whether it mixes there; no row when it was set
-/// aside for whoever runs the set, as the queue is not mixed.
+/// aside for whoever runs the set, as it would not mix.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Requested {

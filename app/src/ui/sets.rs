@@ -13,7 +13,7 @@ use super::mixes::length;
 use super::player::Player;
 use super::prep::{shape_words, SHAPES};
 use crate::backend::backend;
-use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
+use crate::session::{GroupKind, MixSegment, Playing, Session, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::checklist::{cant_play, live_warnings, ready_to_start};
@@ -282,22 +282,21 @@ pub fn now_unix() -> i64 {
 pub fn open_set(library: Library, id: i64) {
     *super::prep::OPEN_SET.write() = Some(id);
     *super::prep::STEP.write() = None;
-    *super::dj::TAB.write() = super::dj::Tab::Prep;
     library.go(View::Dj);
 }
 
-/// Start a set in Live: the set as saved now becomes the queue, one mix
+/// Start a set: the set as saved now becomes the queue, one mix
 /// segment for each of its pieces, back to back, see `sets::starting`,
 /// played from where the clock says inside its slot, its tracks not marked
-/// open locked; then Live is shown. `then` hears why not, when it can't.
-/// `player` and `library` are taken by the component that asks.
-pub fn start_set(player: Player, library: Library, id: i64, then: impl FnOnce(Option<String>) + 'static) {
+/// open locked; then its night is shown. `then` hears why not, when it can't.
+pub fn start_set(player: Player, id: i64, then: impl FnOnce(Option<String>) + 'static) {
     spawn_forever(async move {
         match loaded(id).await {
             Ok((playing, pieces, at, locked)) => {
                 super::player::start_set(player, playing, pieces, at, locked);
-                *super::dj::TAB.write() = super::dj::Tab::Live;
-                library.go(View::Dj);
+                let (mut full_open, mut queue_open) = (player.full_open, player.queue_open);
+                queue_open.set(false);
+                full_open.set(true);
                 then(None);
             }
             Err(err) => then(Some(failure(&err))),
@@ -472,72 +471,186 @@ fn asks_before_starting(queued: usize) -> bool {
     queued > 0
 }
 
-/// What *Start set* asks when it would replace the queue.
-fn replace_words(name: &str) -> String {
-    format!("Replace what's playing with “{name}”?")
+/// What starting a set takes the place of in `session`, where it is started.
+fn replace_words(session: &Session) -> String {
+    match (session.set.as_ref().filter(|set| !set.ended), session.what_plays()) {
+        (Some(set), _) if set.is_kept() => format!("“{}” is on: it would end, and what played of it is kept.", set.name),
+        (Some(set), _) => format!("“{}” is on: it would end.", set.name),
+        (None, Some(what)) => format!("It takes the place of “{}”.", what.name),
+        (None, None) => "Nothing else plays.".into(),
+    }
 }
 
-/// Whether starting a set now asks first, see `asks_before_starting`.
-pub fn asks_first(player: Player) -> bool {
-    asks_before_starting(player.queue.peek().len())
+/// A set asked to be started, until it is answered.
+#[derive(Clone, PartialEq)]
+pub struct Starting {
+    id: i64,
+    name: String,
+    /// What plays is this device's alone, see `player::go_alone`: the set is
+    /// started where the others hear it.
+    alone: bool,
+    note: Signal<Option<(i64, Note)>>,
+}
+
+/// The one asked about.
+pub static STARTING: GlobalSignal<Option<Starting>> = Signal::global(|| None);
+
+/// What a set asked about would take the place of, as far as is known.
+#[derive(Clone, PartialEq)]
+enum Over {
+    Finding,
+    /// The server does not say.
+    Unknown,
+    Nobody(String),
+    /// This set is on, which it would end.
+    Night(i64, String),
+}
+
+/// The set that is on in `session`.
+fn night_on(session: &Session) -> Option<i64> {
+    session.set.as_ref().filter(|set| !set.ended).map(|set| set.id)
+}
+
+/// Whether what was `asked` said nothing of the set that is on by now: the
+/// question may have been left open for long.
+fn asks_again(session: &Session, asked: Option<i64>) -> bool {
+    night_on(session).is_some_and(|night| Some(night) != asked)
 }
 
 /// Starts set `id` as *Start set* does, see `start_set`, saying on `note`
 /// "starting…", then why not when it can't.
-pub fn start_noted(player: Player, library: Library, id: i64, mut note: Signal<Option<(i64, Note)>>) {
+pub fn start_noted(player: Player, id: i64, mut note: Signal<Option<(i64, Note)>>) {
     note.set(Some((id, ("starting…".into(), false))));
-    start_set(player, library, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
+    start_set(player, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
 }
 
-/// What *Start set* asks before it replaces the queue: replace and start,
-/// or never mind.
+/// What is asked before a set replaces what plays, over the page. Where the
+/// others hear it is not known to a device playing alone: found out first, and
+/// nothing is started until it is.
 #[component]
-pub fn ReplaceAsk(name: String, start: EventHandler<()>, cancel: EventHandler<()>) -> Element {
-    let words = replace_words(&name);
+pub fn StartAsk() -> Element {
+    let player = use_context::<Player>();
+    let there = use_resource(move || async move {
+        if !STARTING.read().as_ref().is_some_and(|asked| asked.alone) {
+            return None;
+        }
+        Some(super::player::left_to_others(player).await)
+    });
+    let Some(asked) = STARTING() else { return rsx! {} };
+    let known = |session: &Session| match night_on(session) {
+        Some(night) => Over::Night(night, replace_words(session)),
+        None => Over::Nobody(replace_words(session)),
+    };
+    let over = if !asked.alone {
+        known(&player.session())
+    } else {
+        match there.read().as_ref().filter(|_| there.finished()) {
+            Some(Some(Ok(session))) => known(session),
+            Some(Some(Err(()))) => Over::Unknown,
+            _ => Over::Finding,
+        }
+    };
+    let shut = move |_| *STARTING.write() = None;
     rsx! {
-        div { class: "actions",
-            span { class: "muted", "{words}" }
-            button { class: "chip", onclick: move |_| start.call(()), "replace and start" }
-            button { class: "chip", onclick: move |_| cancel.call(()), "never mind" }
+        div { class: "guard", onclick: shut,
+            div {
+                class: "guard-card",
+                role: "alertdialog",
+                "aria-modal": "true",
+                "aria-label": "Start {asked.name}",
+                onclick: move |event| event.stop_propagation(),
+                h2 { "Start “{asked.name}”?" }
+                match &over {
+                    Over::Finding => rsx! { p { "Finding out what plays…" } },
+                    Over::Unknown => rsx! { p { "The server does not say what plays for everyone: nothing can be started now." } },
+                    Over::Nobody(words) | Over::Night(_, words) => rsx! { p { "{words}" } },
+                }
+                if asked.alone {
+                    p { "A night is everyone's: starting it brings you back from playing {super::place::ONLY_HERE.to_lowercase()}." }
+                }
+                // Another for each, so that the focus goes where it is to be.
+                for over in std::iter::once(over) {
+                    StartAnswers { key: "{matches!(over, Over::Nobody(_))}", asked: asked.clone(), over }
+                }
+            }
         }
     }
 }
 
-/// *Start this set*, for set `id` named `name`, as Live and Prep's Ready
-/// offer it, see `start_noted`: asking first when it would replace a queue,
-/// then saying how starting went. Drawn as the one thing to do when
-/// `primary`.
+/// The answers to `StartAsk`. Enter starts it only where that ends no night.
+#[component]
+fn StartAnswers(asked: Starting, over: Over) -> Element {
+    let player = use_context::<Player>();
+    let free = matches!(over, Over::Nobody(_));
+    let named = if let Over::Night(night, _) = over { Some(night) } else { None };
+    let focus = move |button: Event<MountedData>, first: bool| async move {
+        if first {
+            let _ = button.set_focus(true).await;
+        }
+    };
+    rsx! {
+        div { class: "guard-actions",
+            button {
+                class: "primary",
+                disabled: matches!(over, Over::Finding | Over::Unknown),
+                onmounted: move |button| focus(button, free),
+                onclick: move |_| {
+                    *STARTING.write() = None;
+                    let Starting { id, name, alone, mut note } = asked.clone();
+                    if !alone {
+                        return start_noted(player, id, note);
+                    }
+                    super::player::rejoin(player);
+                    note.set(Some((id, ("starting…".into(), false))));
+                    spawn_forever(async move {
+                        if !super::player::joined().await {
+                            note.set(Some((id, ("the server does not answer: nothing was started".into(), true))));
+                        } else if asks_again(&player.peek_session(), named) {
+                            note.set(None);
+                            *STARTING.write() = Some(Starting { id, name, alone: false, note });
+                        } else {
+                            start_noted(player, id, note);
+                        }
+                    });
+                },
+                "Start it"
+            }
+            button { onmounted: move |button| focus(button, !free), onclick: move |_| *STARTING.write() = None, "Not yet" }
+        }
+    }
+}
+
+/// *Start this set*, for set `id` named `name`, as Ready offers it, see
+/// `start_noted`: asking first when it would replace a queue, see `StartAsk`,
+/// then saying how starting went. Drawn as the one thing to do when `primary`.
 #[component]
 pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
     let player = use_context::<Player>();
-    let library = use_context::<Library>();
-    let mut asking = use_signal(|| false);
     let note = use_signal(|| None::<(i64, Note)>);
     let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
     let starting = said.as_ref().is_some_and(|(_, failed)| !failed);
-    let start = move || start_noted(player, library, id, note);
+    let start = move || start_noted(player, id, note);
+    let mut full_open = player.full_open;
+    // It is on: there is nothing to start.
+    if player.set.read().as_ref().is_some_and(|set| set.id == id && !set.ended) {
+        return rsx! {
+            button { class: if primary { "live-btn primary" } else { "live-btn" }, onclick: move |_| full_open.set(true), "Open the night" }
+        };
+    }
     rsx! {
         button {
             class: if primary { "live-btn primary" } else { "live-btn" },
-            disabled: asking() || starting,
+            disabled: starting,
             onclick: move |_| {
-                if asks_first(player) {
-                    asking.set(true);
+                // It is started where the others hear it, over what plays there.
+                let alone = player.alone.peek().is_some();
+                if alone || asks_before_starting(player.queue.peek().len()) {
+                    *STARTING.write() = Some(Starting { id, name: name.clone(), alone, note });
                 } else {
                     start();
                 }
             },
             "Start this set"
-        }
-        if asking() {
-            ReplaceAsk {
-                name,
-                start: move |_| {
-                    asking.set(false);
-                    start();
-                },
-                cancel: move |_| asking.set(false),
-            }
         }
         match said {
             Some((words, true)) => rsx! { p { class: "live-said error", "{words}" } },
@@ -1157,7 +1270,10 @@ mod tests {
     fn starting_over_a_queue_asks_first() {
         assert!(!asks_before_starting(0));
         assert!(asks_before_starting(3));
-        assert_eq!(replace_words("Friday"), "Replace what's playing with “Friday”?");
+        // And again over a night the question did not name.
+        let on = |id, ended| Session { set: Some(Playing { id, ended, ..Playing::default() }), ..Session::default() };
+        assert!(asks_again(&on(5, false), None) && asks_again(&on(5, false), Some(4)));
+        assert!(!asks_again(&on(5, false), Some(5)) && !asks_again(&on(5, true), None) && !asks_again(&Session::default(), Some(5)));
     }
 
     #[cfg(unix)]

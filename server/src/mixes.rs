@@ -333,6 +333,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
     SetSummary {
         id: doc.id,
         name: doc.name.clone(),
+        revision: Some(doc.revision),
         slot: doc.slot.clone(),
         tracks: doc.tracks.len(),
         seconds: played_seconds(doc),
@@ -491,6 +492,19 @@ pub fn new_set(conn: &mut SqliteConnection, user_id: i64, name: &str, slot: Opti
     saved.created_at = now;
     saved.opened_at = now;
     Ok(saved)
+}
+
+/// Keep what played of a set, `plan`'s tracks in order and the ways they were
+/// mixed by, as a new set of `user_id`'s called `name`, with no slot and no
+/// curve.
+pub fn keep_played(conn: &mut SqliteConnection, user_id: i64, name: &str, plan: MixPlan, planner: &dyn Planner, now: i64) -> Result<SetDoc> {
+    conn.immediate_transaction(|conn| {
+        let made = new_set(conn, user_id, name, None, Shape::default(), now)?;
+        let tracks = plan.tracks.iter().map(|&id| SetTrack { id, ..SetTrack::default() }).collect();
+        let mut kept = write(conn, made.id, &SetDoc { curve: None, tracks, plan, ..made }, 1, planner)?;
+        (kept.created_at, kept.opened_at) = (now, now);
+        Ok(kept)
+    })
 }
 
 /// Keep `doc` as `user_id`'s set `doc.id` if it is still at

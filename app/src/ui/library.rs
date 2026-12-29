@@ -180,10 +180,6 @@ pub enum View {
     Favourites { scope: Scope },
     Playlists,
     Playlist { id: i64, name: String },
-    /// The mixes this account kept, see `super::mixes`.
-    Mixes,
-    /// One of them, by its id, with its name for the bar until it loads.
-    SavedMix { id: i64, name: String },
     /// The sets kept, former saved mixes among them, see `super::sets`;
     /// one opens in Prep, not as a page here.
     Sets,
@@ -196,7 +192,7 @@ pub enum View {
     /// One track, everything known about it, laid out to be screenshotted.
     Track(RemoteTrack),
     Settings,
-    /// What is playing as a DJ sees it, see `super::dj`.
+    /// The open set, see `super::dj`.
     Dj,
     /// What the liked artists have released lately, newest first.
     Releases,
@@ -219,8 +215,6 @@ impl View {
             View::Favourites { .. } => "favourites".into(),
             View::Playlists => "your playlists".into(),
             View::Playlist { name, .. } => name.clone(),
-            View::Mixes => "your mixes".into(),
-            View::SavedMix { name, .. } => name.clone(),
             View::Sets => "your sets".into(),
             // The page's own header names it; the bar says what kind of
             // page it is.
@@ -228,7 +222,7 @@ impl View {
             View::Artist(_) => "artist".into(),
             View::Track(_) => "track".into(),
             View::Settings => "settings".into(),
-            View::Dj => "Live".into(),
+            View::Dj => "set".into(),
             View::Releases => "new releases".into(),
             View::Discover => "discover".into(),
         }
@@ -240,11 +234,6 @@ impl View {
     /// separate "library" tab.
     fn is_playlists(&self) -> bool {
         matches!(self, View::Playlists | View::Playlist { .. })
-    }
-
-    /// As `is_playlists`, for the saved mixes.
-    pub(crate) fn is_mixes(&self) -> bool {
-        matches!(self, View::Mixes | View::SavedMix { .. })
     }
 
     /// As `is_playlists`, for the sets.
@@ -275,7 +264,7 @@ impl View {
             View::Playlist { .. } => ViewKind::Playlist,
             View::Releases => ViewKind::Albums,
             View::Artist(_) => ViewKind::Artist,
-            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover => return None,
+            View::Album(_) | View::Track(_) | View::Settings | View::Dj | View::Sets | View::Discover => return None,
         })
     }
 }
@@ -1292,8 +1281,6 @@ fn timing_name(view: &View) -> &'static str {
         View::Favourites { .. } => "favourites",
         View::Playlists => "playlists",
         View::Playlist { .. } => "playlist",
-        View::Mixes => "mixes",
-        View::SavedMix { .. } => "mix",
         View::Sets => "sets",
         View::Album(_) => "album",
         View::Artist(_) => "artist",
@@ -1563,7 +1550,7 @@ async fn load(view: View, space_only: bool, only: Option<String>) -> anyhow::Res
         View::Album(album) => shelf.tracks = backend().album_tracks(&album.id).await?,
         View::Artist(artist) => shelf = artist_page(artist.id, LIST_CAP).await?,
         // Pages that carry what they show, or fetch it themselves.
-        View::Track(_) | View::Settings | View::Dj | View::Mixes | View::SavedMix { .. } | View::Sets | View::Discover => {}
+        View::Track(_) | View::Settings | View::Dj | View::Sets | View::Discover => {}
     }
 
     Ok(shelf)
@@ -1685,7 +1672,7 @@ pub fn MainScreen() -> Element {
     let searching = matches!(view, View::Search { .. });
     let settings = matches!(view, View::Settings);
     let releases = matches!(view, View::Releases);
-    let sets = view.is_sets() || view.is_mixes();
+    let sets = view.is_sets();
 
     rsx! {
         section { class: "screen",
@@ -1701,10 +1688,7 @@ pub fn MainScreen() -> Element {
                         {icons::back()}
                     }
                 }
-                // The Set screen is Live, or a set's steps while one is open in it.
-                h2 { class: "ellipsis",
-                    if view == View::Dj && !super::dj::showing_live() { "Set" } else { "{view.label()}" }
-                }
+                h2 { class: "ellipsis", "{view.label()}" }
                 span { class: "spacer" }
                 // The places are the sidebar's and, on a phone, the tab
                 // bar's; a phone keeps these three here, and what is going.
@@ -1759,8 +1743,6 @@ pub fn MainScreen() -> Element {
                     View::Track(track) => rsx! { TrackScreen { key: "{track.id}", track } },
                     View::Settings => rsx! { SettingsScreen {} },
                     View::Dj => rsx! { super::dj::DjScreen {} },
-                    View::Mixes => rsx! { super::mixes::MixesScreen {} },
-                    View::SavedMix { id, .. } => rsx! { super::mixes::SavedMixScreen { key: "{id}", id } },
                     View::Sets => rsx! { super::sets::SetsScreen {} },
                     View::Discover => rsx! { super::discover::DiscoverScreen {} },
                     _ => rsx! { BrowseScreen {} },
@@ -3074,11 +3056,6 @@ mod tests {
 
     fn search(query: &str) -> View {
         View::Search { query: query.into(), scope: Scope::Everything }
-    }
-
-    #[test]
-    fn the_set_screen_is_headed_live() {
-        assert_eq!(View::Dj.label(), "Live");
     }
 
     #[test]

@@ -4,6 +4,7 @@
 //! Panels go through `crate::backend`, the space included: it lives on the
 //! server, and what the client knows of it is what it has been told.
 
+pub mod away;
 pub mod crawler;
 mod dj_export;
 pub mod family;
@@ -11,7 +12,7 @@ pub mod generate;
 pub mod icons;
 pub mod kept;
 pub mod library;
-mod live;
+pub(crate) mod night;
 pub mod nav;
 pub mod menu;
 pub mod mix_edit;
