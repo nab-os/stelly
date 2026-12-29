@@ -308,6 +308,13 @@ button:focus-visible, a:focus-visible, [tabindex]:focus-visible, input[type="ran
 
 /* ----------------------------------------------------------------- buttons */
 
+/* A long press opens a menu, and Android goes on to select the nearest text. */
+button, .tab-bar, .side-nav, .player {
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
 button {
   display: inline-flex;
   align-items: center;
