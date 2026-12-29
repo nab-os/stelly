@@ -144,19 +144,22 @@ fn is_gone(first: i64, starts_at: Option<i64>, now: i64) -> bool {
     now - first >= if soon { MISSING_SOON } else { MISSING }
 }
 
-/// `track` plays: forgotten, unless it was swapped, which stays said.
-fn plays(conn: &mut SqliteConnection, set: i64, track: i64) -> Result<()> {
-    diesel::delete(set_gone::table.find((set, track)).filter(set_gone::swapped_to.is_null())).execute(conn)?;
+/// `track` plays: forgotten in every set, unless it was swapped, which stays
+/// said.
+fn plays(conn: &mut SqliteConnection, track: i64) -> Result<()> {
+    diesel::delete(set_gone::table.filter(set_gone::track_id.eq(track)).filter(set_gone::swapped_to.is_null())).execute(conn)?;
     Ok(())
 }
 
-/// Forget what is missing of sets deleted, and of tracks no longer in one.
+/// Forget what is missing of sets deleted, and of tracks no longer in one. One
+/// that is gone is kept: an Undo can bring it back.
 fn tidy(conn: &mut SqliteConnection, sets: &[SetDoc]) -> Result<()> {
     let known: Vec<Row> = set_gone::table.select(Row::as_select()).load(conn)?;
     for row in known {
         let doc = sets.iter().find(|doc| doc.id == row.set_id);
         let held = |id: i64| doc.is_some_and(|doc| doc.tracks.iter().any(|track| track.id == id));
-        if !held(row.swapped_to.unwrap_or(row.track_id)) {
+        let may_return = doc.is_some() && row.gone && row.swapped_to.is_none();
+        if !may_return && !held(row.swapped_to.unwrap_or(row.track_id)) {
             diesel::delete(set_gone::table.find((row.set_id, row.track_id))).execute(conn)?;
         }
     }
@@ -325,7 +328,7 @@ impl Looker {
             match plays {
                 Plays::Yes => {
                     any = true;
-                    state.hub.gone(move |conn| self::plays(conn, set, track)).await?;
+                    state.hub.gone(move |conn| self::plays(conn, track)).await?;
                 }
                 Plays::No => missed.push(track),
                 Plays::Unsure => {}
@@ -351,8 +354,8 @@ impl Looker {
     /// Do for each track gone of set `set` what needs nobody: the same song
     /// from another release put in, and the offers found.
     async fn settle(&mut self, state: &AppState, user: i64, set: i64, now: i64) -> Result<(), Failure> {
-        let open = |row: &Row| row.gone && row.swapped_to.is_none();
-        for row in state.hub.gone(move |conn| rows(conn, set)).await?.into_iter().filter(open) {
+        let Some(doc) = state.hub.set(user, set).await? else { return Ok(()) };
+        for row in state.hub.gone(move |conn| rows(conn, set)).await?.into_iter().filter(|row| doc.gone.contains(&row.track_id)) {
             let track = row.track_id;
             let tried = self.tried.get(&(set, track)).is_some_and(|&at| now - at < GONE_FOR);
             if !row.undone && !tried && state.hub.mix().not_ready().is_none() {
@@ -518,7 +521,7 @@ async fn swap(state: &AppState, user: i64, set: i64, track: i64, with: i64, by: 
             }
             match by {
                 By::Stelly => diesel::update(set_gone::table.find((set, track))).set((set_gone::swapped_to.eq(with), set_gone::answered.eq(false))).execute(conn)?,
-                By::Them => diesel::delete(set_gone::table.find((set, track))).execute(conn)?,
+                By::Them => 0,
                 // The other way round: `with` is the one that was gone.
                 By::Undo => diesel::update(set_gone::table.find((set, with))).set((set_gone::swapped_to.eq(None::<i64>), set_gone::undone.eq(true), set_gone::answered.eq(false))).execute(conn)?,
             };
@@ -685,7 +688,7 @@ mod tests {
         assert_eq!(of(&mut conn, &doc()), [3]);
         // With the set close, sooner; and playing again, forgotten.
         assert!(is_gone(NOW, Some(NOW + 3_600), NOW + MISSING_SOON) && !is_gone(NOW, Some(NOW + 3_600), NOW + 60));
-        plays(&mut conn, 9, 3).unwrap();
+        plays(&mut conn, 3).unwrap();
         assert!(rows(&mut conn, 9).unwrap().is_empty());
     }
 
@@ -700,7 +703,7 @@ mod tests {
         assert!(rows(&mut conn, 10).unwrap().is_empty());
         // Swapped, it is there by what took its place.
         diesel::update(set_gone::table.find((9, 3))).set((set_gone::gone.eq(true), set_gone::swapped_to.eq(5))).execute(&mut conn).unwrap();
-        plays(&mut conn, 9, 3).unwrap();
+        plays(&mut conn, 3).unwrap();
         tidy(&mut conn, &[doc()]).unwrap();
         assert_eq!(rows(&mut conn, 9).unwrap().len(), 1);
         assert!(of(&mut conn, &doc()).is_empty());
@@ -816,6 +819,17 @@ mod tests {
         assert!(row.undone && row.gone && row.swapped_to.is_none());
         assert_eq!(answer(&tokens[0], serde_json::json!({ "do": "leave" })).await, 200);
         assert!(alerts(&tokens[0]).await.is_empty());
+        // Another put in by them, and undone on the set's page: still gone.
+        assert!(swap(&state, sam.id, set, 2, 20, By::Them).await.is_ok_and(|done| done));
+        let gone = async || {
+            let doc = hub.set(sam.id, set).await.unwrap().unwrap();
+            hub.gone(move |conn| tidy(conn, std::slice::from_ref(&doc)).map(|()| of(conn, &doc))).await.unwrap()
+        };
+        assert!(gone().await.is_empty());
+        let doc = hub.set(sam.id, set).await.unwrap().unwrap();
+        let old = doc.replaced(20, 2, false, (None, None), None).unwrap();
+        hub.edit_set(sam.id, set, doc.revision, SetEdit::Replace { doc: Box::new(old), whole: true }, Box::new(crate::mixes::NoPlanning)).await.unwrap();
+        assert_eq!(gone().await, [2]);
         // Edited since it was read, it goes in not at all.
         assert!(swap(&state, sam.id, set, 99, 20, By::Stelly).await.is_ok_and(|done| !done));
         let _ = std::fs::remove_dir_all(&root);
