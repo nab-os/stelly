@@ -335,7 +335,8 @@ struct Mirror {
     /// The second of the stream the element's own begins at, 0 for all of it:
     /// a rehearsal is given the stream from where it is asked for, as
     /// WebKitGTK gets to a place by reading all there is before it, which in
-    /// a render begun elsewhere is not there.
+    /// a render begun elsewhere is not there. So is a night far into its
+    /// stream, see `FAR`.
     begins: f64,
     /// How far each render can be sought in, by key: to the second it was last
     /// said to be there with nothing missing before, or all of it.
@@ -611,22 +612,35 @@ impl Mirror {
 
     /// Whether the element goes on in what it holds, or is sent elsewhere in it
     /// as it is. A rehearsal's is given the stream again from there, see
-    /// `begins`, unless it is there already or that is a file of this device.
-    /// The night after it is given it anew, all of it, even there. On a computer
+    /// `begins`, unless it is there already or, on Android, that is a file of
+    /// this device: WebKitGTK reads its way through one too.
+    /// The night after it is given it anew, even there. On a computer
     /// a stream is not sought in past what is known to be there either, but
-    /// looked at again: see `as_read`.
+    /// looked at again: see `as_read`. Nor far in one that is there whole, which
+    /// is given again from there, but with the connection lost.
     fn goes_on(&self) -> bool {
         if self.standing_in.is_some() || self.loaded.is_none_or(|loaded| loaded.mix.is_none()) {
             return true;
         }
-        if !self.rehearsing() && self.begins != 0.0 {
+        let Some((at, held)) = held_place(self, self.clocked.position()).zip(self.held.as_ref()) else { return !self.rehearsing() && self.begins == 0.0 };
+        let whole = self.reached.get(&held.key) == Some(&f64::INFINITY);
+        if !self.rehearsing() && self.begins != 0.0 && !(whole && at >= self.begins) {
             return false;
         }
-        let Some((at, held)) = held_place(self, self.clocked.position()).zip(self.held.as_ref()) else { return !self.rehearsing() };
         // Until a hand-over is done, it is the old stream that is sought in.
         let there = || [Some(held), self.handed_from.as_ref()].into_iter().flatten().all(|held| self.is_there(&held.key, at));
-        let sought = !self.rehearsing() && (cfg!(target_os = "android") || there());
-        sought || (at - self.streamed).abs() <= NEAR || is_here(&held.key)
+        let far = whole && !self.outage && (at - self.streamed).abs() > FAR;
+        let sought = !self.rehearsing() && (cfg!(target_os = "android") || !far && there());
+        sought || (at - self.streamed).abs() <= NEAR || cfg!(target_os = "android") && is_here(&held.key)
+    }
+
+    /// Whether the stream of `render` is given to the element from second `at`
+    /// on, see `begins`.
+    fn cuts(&self, render: &MixRender, at: f64) -> bool {
+        match cfg!(target_os = "android") {
+            true => self.rehearsing() && !is_here(&render.key),
+            false => self.rehearsing() || render.done && at > FAR,
+        }
     }
 
     /// Whether the render `key` is known to be there up to second `at`, and a
@@ -754,6 +768,11 @@ struct Queued {
 /// without a seek, seconds: a hand-over reported a moment late, or a jump to
 /// the next track just as the stream gets there, is not worth a skip back.
 const NEAR: f64 = 1.5;
+
+/// How far into a stream, or on from where it is, WebKitGTK is not sent by
+/// itself, seconds: it reads all there is up to there first, silent for as
+/// long as that takes. Short of it, that is not heard.
+const FAR: f64 = 600.0;
 
 /// This run of the app, see `Stamp`: the standard hasher is keyed from the
 /// system's randomness.
@@ -1672,7 +1691,6 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
     };
     seen_render(player, &render, None);
     let url = source(&render);
-    let from_there = rehearsed.is_some() && !is_here(&render.key);
     // The track by itself in its place would cut where the mix does not: a
     // transition is waited for instead.
     let needs = place.map(|at| mirror().needs(at)).filter(|_| rehearsed.as_ref().is_some_and(|rehearsal| rehearsal.only));
@@ -1702,10 +1720,13 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         };
         let mark = mirror.remark();
         mirror.streamed = start;
-        mirror.begins = if from_there { start } else { 0.0 };
+        mirror.begins = if mirror.cuts(&render, start) { start } else { 0.0 };
         (start - mirror.begins, mirror.session().playing, mark)
     };
-    let url = if from_there { format!("{url}?at={start:.3}", start = mirror().begins) } else { url };
+    let url = match mirror().begins {
+        0.0 => url,
+        begins => format!("{url}?at={begins:.3}"),
+    };
     if !autoplay {
         crate::timings::end("play-cued", "play", "");
     }
@@ -1849,14 +1870,14 @@ fn stand_down(player: Player, render: &MixRender) {
         };
         let mark = mirror.fresh_mark();
         mirror.standing_in = Some(StandIn { mark: Some(mark), ..stand_in });
-        (mirror.session().playing && mirror.sounding).then_some((end - HANDOVER_DEADLINE, stand_in.own, mark))
+        let cut = mirror.cuts(render, mirror.streamed);
+        (mirror.session().playing && mirror.sounding).then_some((end - HANDOVER_DEADLINE, stand_in.own, mark, cut))
     };
     match handing {
-        Some((until, (offset, rate), mark)) => {
+        Some((until, (offset, rate), mark, cut)) => {
             document::eval(&format!(
-                "window.stellyHandOver && window.stellyHandOver({}, {until}, {offset}, {rate}, {mark}, {});",
+                "window.stellyHandOver && window.stellyHandOver({}, {until}, {offset}, {rate}, {mark}, {cut});",
                 serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
-                player.rehearsal.peek().is_some() && !is_here(&render.key),
             ));
         }
         // Paused: sent to the stream itself, which nobody hears.
@@ -3302,7 +3323,9 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             if let Some(mark) = message.get("mark").and_then(|v| v.as_u64()) {
                 stood_down(player, mark, number("begins"));
             } else {
-                mirror().handed_from = None;
+                let mut mirror = mirror();
+                mirror.handed_from = None;
+                mirror.begins = number("begins");
             }
         }
         Some("loaded") => {
@@ -3760,12 +3783,12 @@ fn hand_over(player: Player, render: &MixRender) {
             // does only when nothing is missing before.
             mirror.reaches(render);
         }
-        seamless.then_some(until - HANDOVER_DEADLINE)
+        seamless.then_some((until - HANDOVER_DEADLINE, mirror.begins, mirror.cuts(render, mirror.streamed)))
     };
     match seamless {
-        Some(until) => {
+        Some((until, begins, cut)) => {
             document::eval(&format!(
-                "window.stellyHandOver && window.stellyHandOver({}, {until});",
+                "window.stellyHandOver && window.stellyHandOver({}, {until}, {begins}, 1, undefined, {cut});",
                 serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
             ));
         }

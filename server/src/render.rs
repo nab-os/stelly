@@ -101,12 +101,12 @@ use tokio::sync::watch;
 //   either way, and a seventh of what raw audio would be.
 
 /// The stream's sample rate, at which every track is rendered.
-pub const RATE: u32 = 48_000;
+pub const RATE: u32 = stelly_core::api::STREAM_RATE;
 /// Samples in an MPEG-1 Layer III frame.
-const FRAME_SAMPLES: u64 = 1152;
+const FRAME_SAMPLES: u64 = stelly_core::api::STREAM_FRAME_SAMPLES;
 /// 144 × 192 kbps / 48 kHz, a whole number, so LAME never pads a frame and
 /// every one is this long.
-const FRAME_BYTES: u64 = 576;
+const FRAME_BYTES: u64 = stelly_core::api::STREAM_FRAME_BYTES;
 /// Samples of silence ahead of the render in what a decoder plays: LAME's
 /// 576 and the decoder's 529, which nothing trims without a LAME tag, and
 /// that tag could only be written at the start once the end is known.
@@ -191,10 +191,7 @@ fn seconds_of(bytes: u64) -> f64 {
     (bytes / FRAME_BYTES * FRAME_SAMPLES) as f64 / RATE as f64
 }
 
-/// Where the frame holding second `at` of a stream starts in it.
-fn byte_at(at: f64) -> u64 {
-    samples(at) / FRAME_SAMPLES * FRAME_BYTES
-}
+use stelly_core::api::stream_byte_at as byte_at;
 
 /// The audio's bytes for a render of `samples`: every frame that holds any
 /// of it after LAME's delay, and one more for the decoder's.

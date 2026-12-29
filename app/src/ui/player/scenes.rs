@@ -1571,3 +1571,85 @@ fn next_with_the_connection_lost_keeps_the_stream() {
     scene.waits(SECOND);
     assert_eq!((scene.urls().len(), sent_about(&scene)), (1, 1));
 }
+
+/// Three tracks an hour apart in the mix `key`, as the one a night starts.
+fn hours(key: &str, ids: &[i64]) -> MixSegment {
+    let mut mix = mix(key, ids);
+    for (k, cue) in mix.cues.iter_mut().enumerate() {
+        (cue.enters, cue.leaves) = (k as f64 * 3600.0, (k + 1) as f64 * 3600.0);
+        cue.swap = cue.swap.map(|_| cue.leaves);
+    }
+    mix.seconds = ids.len() as f64 * 3600.0;
+    mix
+}
+
+fn hours_live(scene: &Scene, done: bool) {
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, done, ..Scene::render("a", done) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.does(Op::StartSet { playing: Playing::default(), pieces: vec![piece(&hours("a", &[1, 2, 3]))], at: 0, locked: vec![] });
+}
+
+/// Far into a render that is there whole, the element is given the stream from
+/// there: it would read all before it first. Near, and back to where that
+/// begins, it is sought in; before it, it is given again.
+#[test]
+fn a_far_jump_in_a_render_there_whole_begins_there() {
+    let mut scene = Scene::new();
+    hours_live(&scene, true);
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    assert!(scene.given_after(1, "/stream/a?at=3600.", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(5.0);
+    assert!((mirror().streamed - 3605.0).abs() < 0.1, "{}", mirror().streamed);
+    scene.does(Op::Seek { position: 60.0 });
+    scene.waits(SECOND / 2);
+    assert_eq!((scene.urls().len(), sent_about(&scene)), (2, 1));
+    assert!(scene.told.0.borrow().iter().any(|js| js.contains("stellySeekTo(60") || js.contains("stellySeekTo(59.9")), "in its own time");
+    scene.moves(60.0);
+    scene.does(Op::Jump { index: 0 });
+    assert!(scene.given_after(2, "/stream/a\"", 3 * SECOND), "{:?}", scene.urls());
+}
+
+/// One still under way is sought in as far as it is there.
+#[test]
+fn a_far_jump_in_a_render_under_way_stays_in_the_stream() {
+    let mut scene = Scene::new();
+    hours_live(&scene, false);
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    scene.waits(SECOND);
+    assert_eq!((scene.urls().len(), sent_about(&scene)), (1, 1));
+}
+
+/// The night changed after a far jump: the new render takes over from where
+/// the element is, its own stream begun there too, and what it says from then
+/// on is read from there.
+#[test]
+fn a_hand_over_after_a_far_jump_keeps_the_place() {
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("a", true) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.plays((1..=3).map(track).collect(), vec![hours("a", &[1, 2, 3])], 1, 100.0);
+    assert!(scene.given_after(0, "/stream/a?at=3700.", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(2.0);
+    mirror().clocked.session.mixing[0].key = "b".into();
+    let new = |done| MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("b", done) };
+    scene.with(|player| hand_over(player, &new(true)));
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+    assert!(told.contains(", 3700") && told.ends_with("1, undefined, true);"), "{told}");
+    scene.moves(6.0);
+    let streamed = || mirror().streamed;
+    assert!((streamed() - 3706.0).abs() < 0.1, "still the old one's: {}", streamed());
+    scene.element(serde_json::json!({ "type": "handed", "begins": 3706.0 }));
+    scene.moves(2.0);
+    assert!((streamed() - 3708.0).abs() < 0.1, "{}", streamed());
+    assert_eq!(scene.urls().len(), 1);
+}

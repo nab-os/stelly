@@ -200,7 +200,7 @@
   // `offset + t * rate`, which `until` and the takeover go by, and once the
   // stream has taken over Rust is told, with the `mark` its reports carry.
   //
-  // With `cut`, a rehearsal's, the server is asked for the stream from there
+  // With `cut`, a rehearsal's or a night's far into it, the server is asked for the stream from there
   // on, whose own time begins there, see `Mirror::begins`.
   window.stellyHandOver = (url, until, offset, rate, mark, cut) => {
     // The same file already.

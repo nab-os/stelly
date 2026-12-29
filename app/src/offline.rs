@@ -357,7 +357,8 @@ fn secret() -> String {
     (0..2).map(|_| format!("{:016x}", std::collections::hash_map::RandomState::new().build_hasher().finish())).collect()
 }
 
-/// Answer one request for `/<secret>/<file>`, whole or the range asked for.
+/// Answer one request for `/<secret>/<file>`, whole or the range asked for. A
+/// mix with `?at=` is as if it began at that second, as the server's is.
 fn answer(mut stream: TcpStream, secret: &str, place: &dyn Fn(&str) -> Option<PathBuf>) -> std::io::Result<()> {
     let mut reader = BufReader::new(stream.try_clone()?.take(16 * 1024));
     let mut first = String::new();
@@ -376,6 +377,10 @@ fn answer(mut stream: TcpStream, secret: &str, place: &dyn Fn(&str) -> Option<Pa
     }
     let mut words = first.split_whitespace();
     let (method, path) = (words.next().unwrap_or_default(), words.next().unwrap_or_default());
+    let (path, at) = match path.split_once("?at=") {
+        Some((path, at)) => (path, at.parse::<f64>().ok()),
+        None => (path, None),
+    };
     let name = path.strip_prefix('/').and_then(|path| path.strip_prefix(secret)).and_then(|path| path.strip_prefix('/')).unwrap_or_default();
     // Only what `What::file` writes: nothing that leads out of the folder.
     let ours = !name.is_empty() && name.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
@@ -383,7 +388,8 @@ fn answer(mut stream: TcpStream, secret: &str, place: &dyn Fn(&str) -> Option<Pa
     let Some(mut file) = file.filter(|_| matches!(method, "GET" | "HEAD")) else {
         return stream.write_all(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
     };
-    let total = file.metadata()?.len();
+    let before = at.map_or(0, stelly_core::api::stream_byte_at).min(file.metadata()?.len());
+    let total = file.metadata()?.len() - before;
     let mut head = [0u8; 4];
     let kind = match file.read(&mut head)? {
         4 if &head == b"fLaC" => "audio/flac",
@@ -398,7 +404,7 @@ fn answer(mut stream: TcpStream, secret: &str, place: &dyn Fn(&str) -> Option<Pa
     };
     write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {kind}\r\nAccept-Ranges: bytes\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", to - from)?;
     if method == "GET" {
-        file.seek(SeekFrom::Start(from))?;
+        file.seek(SeekFrom::Start(before + from))?;
         std::io::copy(&mut file.take(to - from), &mut stream)?;
     }
     Ok(())
@@ -459,6 +465,9 @@ mod tests {
         assert!(whole.starts_with("HTTP/1.1 200 OK") && whole.ends_with("\r\n\r\n0123456789"), "{whole}");
         let part = ask("GET /s3cret/mix-abc HTTP/1.1\r\nrange: bytes=2-4\r\n\r\n");
         assert!(part.contains("206 Partial Content\r\nContent-Range: bytes 2-4/10") && part.ends_with("\r\n\r\n234"), "{part}");
+        std::fs::write(dir.join("mix-long"), [vec![b'a'; 576], vec![b'b'; 576]].concat()).unwrap();
+        let later = ask("GET /s3cret/mix-long?at=0.03 HTTP/1.1\r\nrange: bytes=0-1\r\n\r\n");
+        assert!(later.contains("Content-Range: bytes 0-1/576") && later.ends_with("\r\n\r\nbb"), "{later}");
         assert!(ask("HEAD /s3cret/mix-abc HTTP/1.1\r\n\r\n").ends_with("\r\n\r\n"));
         for path in ["/wrong/mix-abc", "/s3cret/../index.json", "/s3cret/", "/mix-abc", "/s3cret/none"] {
             assert!(ask(&format!("GET {path} HTTP/1.1\r\n\r\n")).starts_with("HTTP/1.1 404"), "{path}");
