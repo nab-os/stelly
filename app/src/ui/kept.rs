@@ -251,7 +251,14 @@ pub fn KeptList() -> Element {
                         let ids = tracks.iter().map(|track| track.id).collect();
                         spawn_forever(async move {
                             match make_set(ids).await {
-                                Ok(id) => super::sets::open_in_prep(library, id),
+                                Ok((id, stay)) => {
+                                    if let Some(id) = id {
+                                        super::sets::open_in_prep(library, id);
+                                    }
+                                    if let Some(words) = stay_words(stay, id.is_some()) {
+                                        say(player, words);
+                                    }
+                                }
                                 Err(err) => say(player, failure(&err)),
                             }
                             let _ = making.try_write().map(|mut making| *making = false);
@@ -341,19 +348,38 @@ fn KeptRow(one: Kept, now: i64, hear: EventHandler<()>) -> Element {
     }
 }
 
-/// A new set of the tracks `ids`, which leave Kept.
-async fn make_set(ids: Vec<i64>) -> anyhow::Result<i64> {
+/// A new set of those of `ids` the map holds, which leave Kept, and how many
+/// stay in it: what the map does not hold can't be mixed. No set when it holds
+/// none.
+async fn make_set(ids: Vec<i64>) -> anyhow::Result<(Option<i64>, usize)> {
+    let held: HashSet<i64> = backend().space_tracks(ids.clone()).await?.iter().map(|track| track.track_id).collect();
+    if held.is_empty() {
+        return Ok((None, ids.len()));
+    }
     let made = backend().new_set(&NewSet { name: "From Kept".into(), slot: None, ..NewSet::default() }).await?;
     let mut revision = made.revision;
+    let mut stay = 0;
     for &track in &ids {
-        // One the map does not hold can't be mixed: it stays kept.
-        let edit = SetEditRequest { revision, edit: SetEdit::CrateAdd { track, anchor: None } };
-        if let Ok(doc) = backend().edit_set(made.id, &edit).await.and_then(|edited| edited.done()) {
-            revision = doc.revision;
-            take(track);
+        if !held.contains(&track) {
+            stay += 1;
+            continue;
         }
+        let edit = SetEditRequest { revision, edit: SetEdit::CrateAdd { track, anchor: None } };
+        revision = backend().edit_set(made.id, &edit).await?.done()?.revision;
+        take(track);
     }
-    Ok(made.id)
+    Ok((Some(made.id), stay))
+}
+
+/// What is said of the tracks that `stay` in Kept as a set is made of the
+/// others; `made`, whether one was.
+fn stay_words(stay: usize, made: bool) -> Option<String> {
+    match (stay, made) {
+        (0, _) => None,
+        (_, false) => Some("None of them is on the map yet, so there is nothing to make a set of".into()),
+        (1, _) => Some("1 is not on the map yet, and stays in Kept".into()),
+        (stay, _) => Some(format!("{stay} are not on the map yet, and stay in Kept")),
+    }
 }
 
 #[cfg(test)]
@@ -373,6 +399,13 @@ mod tests {
         // A server older than Kept.
         assert_eq!(placed(8, None, true, None), Place::Nowhere);
         assert_eq!(placed(8, set(false), true, None), Place::ToSet("Friday".into()));
+    }
+
+    #[test]
+    fn what_stays_in_kept_is_said() {
+        assert_eq!(stay_words(0, true), None);
+        assert_eq!(stay_words(2, true).unwrap(), "2 are not on the map yet, and stay in Kept");
+        assert!(stay_words(2, false).unwrap().starts_with("None of them"));
     }
 
     #[test]
