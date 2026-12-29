@@ -596,11 +596,15 @@ impl Mirror {
     /// Whether the element goes on in what it holds, or is sent elsewhere in it
     /// as it is. A rehearsal's is given the stream again from there, see
     /// `begins`, unless it is there already or that is a file of this device.
-    /// On a computer a stream not known to be there whole is not sought in
-    /// either, but looked at again: see `as_read`.
+    /// The night after it is given it anew, all of it, even there. On a computer
+    /// a stream not known to be there whole is not sought in either, but
+    /// looked at again: see `as_read`.
     fn goes_on(&self) -> bool {
         if self.standing_in.is_some() || self.loaded.is_none_or(|loaded| loaded.mix.is_none()) {
             return true;
+        }
+        if !self.rehearsing() && self.begins != 0.0 {
+            return false;
         }
         let Some((at, held)) = held_place(self, self.clocked.position()).zip(self.held.as_ref()) else { return !self.rehearsing() };
         let sought = !self.rehearsing() && (cfg!(target_os = "android") || self.whole.contains(&held.key));

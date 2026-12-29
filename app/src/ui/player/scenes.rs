@@ -1445,3 +1445,26 @@ fn a_set_rendered_whole_is_sent_about_in_its_own_stream() {
     let sought = scene.told.0.borrow().iter().filter(|js| js.contains("stellySeekTo(200")).count();
     assert_eq!((scene.urls().len(), sought), (1, 1));
 }
+
+/// A set of tracks 1 to 3 in the mix `a`, started for good.
+fn started() -> Op {
+    Op::StartSet { playing: Playing { id: 5, name: "Saturday".into(), ..Playing::default() }, pieces: vec![piece(&mix("a", &[1, 2, 3]))], at: 0, locked: vec![] }
+}
+
+/// Rehearsed first, the night is given its stream from its top, not the part
+/// of it the rehearsal had, wherever that was.
+#[test]
+fn the_night_does_not_play_on_in_what_its_rehearsal_was_given() {
+    for from in [165.0, 1.0] {
+        let mut scene = Scene::new();
+        scene.serves(&[]);
+        scene.does(rehearsing(false, from, None));
+        assert!(scene.given_after(0, "/stream/a?at=", 3 * SECOND));
+        scene.sounds(0.0);
+        scene.does(started());
+        assert!(scene.given_after(1, "/stream/a\"", 3 * SECOND), "{from}: {:?}", scene.urls());
+        scene.sounds(20.0);
+        let (streamed, played) = { let mirror = mirror(); (mirror.streamed, mirror.session().set.as_ref().unwrap().played.clone()) };
+        assert_eq!((streamed, played), (20.0, vec![1]), "{from}");
+    }
+}
