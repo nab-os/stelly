@@ -364,20 +364,23 @@ pub fn run(paths: &Paths, options: &Options, job: &Job) -> Result<Stats> {
     let found = pairs(&tracks, options);
     let best: HashMap<(usize, usize), f32> = found.iter().map(|&(a, b, s)| ((a, b), s)).collect();
     let mut stats = Stats { compared: new, merged: 0 };
-    let all = groups(tracks.len(), &found, |i| (tracks[i].seed_distance, tracks[i].id));
+    // A track in a set stays: the set names it, and would play a hole.
+    let named = crate::mixes::named(conn)?;
+    let all = groups(tracks.len(), &found, |i| (if named.contains(&tracks[i].id) { i64::MIN } else { tracks[i].seed_distance }, tracks[i].id));
     // Committed a few groups at a time, so requests' writes go in between;
     // each group whole in one. Stopped halfway, the groups merged stay
     // merged, nothing is marked compared yet, and the next run finds the
     // rest again: the groups left are the ones this run had left.
     let mut chunks = (!options.dry_run).then(|| crate::db::Chunked::new(conn));
     for group in &all {
-        // The first is the one kept: closest to a like, the oldest if they tie.
+        // The first is the one kept: one in a set, then the closest to a
+        // like, the oldest if they tie.
         let keep = group[0];
         let mut conn = match &mut chunks {
             Some(chunks) => Some(chunks.conn()?),
             None => None,
         };
-        for &i in group.iter().filter(|&&i| i != keep) {
+        for &i in group.iter().filter(|&&i| i != keep && !named.contains(&tracks[i].id)) {
             let similarity = best
                 .get(&(keep.min(i), keep.max(i)))
                 .copied()
@@ -450,6 +453,39 @@ mod tests {
         all.sort();
         // Kept, 1; 2 is alike to it. 3 is alike only to 2, so stays its own.
         assert_eq!(all, [vec![1, 2]]);
+    }
+
+    /// Two pairs of one recording, the later of each in a set: nothing in a
+    /// set says it is another's now, and it would play a hole.
+    #[test]
+    fn a_track_in_a_set_is_the_one_kept() {
+        let dir = std::env::temp_dir().join(format!("stelly-dedupe-sets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let paths = Paths::under(&dir);
+        std::fs::create_dir_all(&paths.data_dir).unwrap();
+        let conn = &mut crate::db::open_for_write(&paths.db_path).unwrap();
+        for (id, unit) in [(1001, [1f32, 0.0]), (1002, [1.0, 0.0]), (1003, [0.0, 1.0]), (1004, [0.0, 1.0]), (1005, [0.0, 1.0])] {
+            diesel::sql_query("INSERT INTO tracks (id, title, duration, seed_distance) VALUES (?, 'One', 200, 0)").bind::<BigInt, _>(id).execute(conn).unwrap();
+            diesel::sql_query("INSERT INTO features (track_id, extractor_version, clap_f32) VALUES (?, 'v', ?)")
+                .bind::<BigInt, _>(id)
+                .bind::<diesel::sql_types::Binary, _>(bytemuck::cast_slice::<f32, u8>(&unit).to_vec())
+                .execute(conn)
+                .unwrap();
+        }
+        conn.batch_execute(
+            "INSERT INTO mixes (user_id, name, plan_json, first_track, track_count, seconds, created_at, set_json)
+             VALUES (1, 'Night', '{\"tracks\":[1002]}', 1002, 1, 200, 0, '{\"tracks\":[{\"id\":1002}],\"crate_tracks\":[{\"track\":1004},{\"track\":1005}]}')",
+        )
+        .unwrap();
+        run(&paths, &Options::default(), &Job::new(|_| {}, Default::default())).unwrap();
+        #[derive(QueryableByName)]
+        struct Id {
+            #[diesel(sql_type = BigInt)]
+            id: i64,
+        }
+        let left: Vec<i64> = diesel::sql_query("SELECT id FROM tracks ORDER BY id").load::<Id>(conn).unwrap().into_iter().map(|t| t.id).collect();
+        assert_eq!(left, [1002, 1004, 1005]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

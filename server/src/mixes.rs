@@ -44,6 +44,22 @@ diesel::table! {
     }
 }
 
+/// Every track a set or a saved mix names, anyone's: all the whole numbers
+/// in them, a few of which are not tracks.
+pub fn named(conn: &mut SqliteConnection) -> Result<std::collections::HashSet<i64>> {
+    #[derive(QueryableByName)]
+    struct Id {
+        #[diesel(sql_type = diesel::sql_types::BigInt)]
+        id: i64,
+    }
+    let ids = diesel::sql_query(
+        "SELECT j.atom AS id FROM mixes m, json_tree(m.plan_json) j WHERE j.type = 'integer'
+         UNION SELECT j.atom FROM mixes m, json_tree(m.set_json) j WHERE j.type = 'integer'",
+    )
+    .load::<Id>(conn)?;
+    Ok(ids.into_iter().map(|row| row.id).collect())
+}
+
 /// The longest name kept, in characters: a name is a line in a list.
 const NAME_CHARS: usize = 200;
 
