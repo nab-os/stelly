@@ -60,6 +60,11 @@ pub fn say_failed(words: String) {
     said_for(words, None, SAID_FOR);
 }
 
+#[cfg(test)]
+pub fn last_said() -> Option<String> {
+    SAID.peek().as_ref().map(|said| said.words.clone())
+}
+
 /// `say`, with an Undo that does `undo`.
 pub fn say_undo(words: String, undo: TakeBack) {
     said_for(words, Some(("Undo".into(), undo)), UNDO_FOR);

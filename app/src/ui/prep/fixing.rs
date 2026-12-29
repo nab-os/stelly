@@ -7,7 +7,7 @@
 
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::undo::{edit_with_undo, PrepUndo};
-use super::{keep_undo, undo_of, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
+use super::{keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::mix_next::level_words;
@@ -123,9 +123,10 @@ pub fn why_words(why: Unfixed) -> String {
     }
 }
 
-/// How far *Fix all I can* has got: which of how many it is at.
+/// How far *Fix all I can* has got in set `id`: which of how many it is at.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Under {
+    pub id: i64,
     pub at: usize,
     pub of: usize,
     pub stop: bool,
@@ -345,52 +346,58 @@ pub async fn move_to<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, 
 impl Prepping {
     /// See `move_to`; what it changed is said as a build's is.
     pub fn move_to(self, track: i64, minute: u32) {
-        let mut this = self;
-        spawn_forever(async move {
-            let _saving = SAVING.lock().await;
-            let Some(doc) = this.doc.peek().clone() else { return };
-            let mut undo = undo_of(doc.id);
-            let mut moving = this.moving;
-            moving.set(true);
-            let (now, said) = move_to(backend(), &mut undo, &doc, track, minute).await;
-            keep_undo(doc.id, undo);
-            if said.is_none() {
-                let mut built = this.built;
-                built.set(Some(super::build::Built { id: now.id, revision: now.revision, changed: super::build::what_changed(&doc, &now) }));
-            }
-            this.settle(now, said);
-            moving.set(false);
-        });
+        let Some(of) = self.shown() else { return };
+        spawn_forever(self.moved(backend(), of, track, minute));
+    }
+
+    pub(super) async fn moved<S: SetStore>(mut self, store: &S, of: OfSet, track: i64, minute: u32) {
+        let _saving = SAVING.lock().await;
+        let Some(doc) = self.at_its_turn(store, &of).await else { return };
+        let mut undo = undo_of(doc.id);
+        self.moving.set(true);
+        let (now, said) = move_to(store, &mut undo, &doc, track, minute).await;
+        keep_undo(doc.id, undo);
+        if said.is_none() {
+            self.built.set(Some(super::build::Built { id: now.id, revision: now.revision, changed: super::build::what_changed(&doc, &now) }));
+        }
+        self.settle(now, said);
+        self.moving.set(false);
     }
 
     /// See `fix_all`. Edits made meanwhile wait for it.
     pub fn fix_all(self) {
-        let mut this = self;
-        spawn_forever(async move {
-            let _saving = SAVING.lock().await;
-            let Some(doc) = this.doc.peek().clone() else { return };
-            let id = doc.id;
-            let (mut fixing, mut came) = (this.fixing, this.came);
-            came.set(None);
-            fixing.set(Some(Under { at: 1, of: 1, stop: false }));
-            let summary = this.summary_for(&doc);
-            let mut undo = undo_of(id);
-            let shown = |doc: &SetDoc, undo: &PrepUndo| {
-                keep_undo(id, undo.clone());
-                this.settle(doc.clone(), None);
-            };
-            let under = |at: usize, of: usize| {
-                let stopped = fixing.peek().is_some_and(|under| under.stop) || *OPEN_SET.peek() != Some(id);
-                fixing.set(Some(Under { at, of, stop: stopped }));
-                !stopped
-            };
-            let (now, ended) = fix_all(backend(), &mut undo, doc, summary, shown, under).await;
-            keep_undo(id, undo);
-            fixing.set(None);
-            let said = ended.ended.clone().filter(|said| said == CHANGED_ELSEWHERE);
-            this.settle(now, said);
-            came.set(Some(ended));
-        });
+        let Some(of) = self.shown() else { return };
+        spawn_forever(self.fixed_all(backend(), of));
+    }
+
+    pub(super) async fn fixed_all<S: SetStore>(mut self, store: &S, of: OfSet) {
+        let _saving = SAVING.lock().await;
+        let id = of.id;
+        // It stops once its set is left, so it does not start there either.
+        if *OPEN_SET.peek() != Some(id) {
+            return self.tell(&of, "Fix all was not started, as the set was closed.");
+        }
+        let Some(doc) = self.at_its_turn(store, &of).await else { return };
+        let (mut fixing, mut came) = (self.fixing, self.came);
+        came.set(None);
+        fixing.set(Some(Under { id, at: 1, of: 1, stop: false }));
+        let summary = self.summary_for(&doc);
+        let mut undo = undo_of(id);
+        let shown = |doc: &SetDoc, undo: &PrepUndo| {
+            keep_undo(id, undo.clone());
+            self.settle(doc.clone(), None);
+        };
+        let under = |at: usize, of: usize| {
+            let stopped = fixing.peek().is_some_and(|under| under.stop) || *OPEN_SET.peek() != Some(id);
+            fixing.set(Some(Under { id, at, of, stop: stopped }));
+            !stopped
+        };
+        let (now, ended) = fix_all(store, &mut undo, doc, summary, shown, under).await;
+        keep_undo(id, undo);
+        fixing.set(None);
+        let said = ended.ended.clone().filter(|said| said == CHANGED_ELSEWHERE);
+        self.settle(now, said);
+        came.set(Some(ended));
     }
 }
 
@@ -411,7 +418,7 @@ pub(super) fn FixAll(doc: SetDoc, building: bool) -> Element {
     let of = places(&doc, prepping.summary_for(&doc).as_ref()).len();
     rsx! {
         div { class: "fix-all",
-            if let Some(under) = fixing() {
+            if let Some(under) = fixing().filter(|under| under.id == doc.id) {
                 p { role: "status", "Fixing {under.at} of {under.of}…" }
                 button {
                     disabled: under.stop,
@@ -453,7 +460,7 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let mut more = use_signal(|| false);
     let (id, revision) = (doc.id, doc.revision);
     let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
-    let fixing = (prepping.fixing)().is_some() || (prepping.moving)();
+    let fixing = (prepping.fixing)().is_some_and(|under| under.id == id) || (prepping.moving)();
     // Read first, or it is not drawn again once it is in.
     let answer = found.read().clone().filter(|_| found.finished());
     let fixes = match answer {
@@ -492,7 +499,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
     let details = fix_details(&fix);
     let edits = fix.edits.clone();
     let shows = fix.joins.first().map(|join| join.to);
-    let revision = doc.revision;
+    let on = doc.clone();
     rsx! {
         div { class: "fix",
             p { class: "fix-words", "{fix_words(&fix, named)}" }
@@ -501,7 +508,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
                 button {
                     class: if first { "primary" } else { "" },
                     disabled: off,
-                    onclick: move |_| prepping.edits_on(revision, edits.clone(), move |now| {
+                    onclick: move |_| prepping.edits_on(&on, edits.clone(), move |now| {
                         // What it made, if it was made.
                         if shows.is_some_and(|to| now.row_of(to).is_some()) {
                             *CHOSEN.write() = shows;
