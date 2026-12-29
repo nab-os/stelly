@@ -864,12 +864,16 @@ fn Shell() -> Element {
         }
     };
 
-    // Gone on to the next, what a dig plays is what the map shows.
-    use_effect(move || {
-        let index = *player.index.read();
-        let playing = player.queue.read().get(index).map(|track| track.id);
+    // Gone on to the next, what a dig plays is what the map shows: only as it
+    // goes on, or it would take the place of a track asked for since.
+    let dug = use_memo(move || {
         let digs = player.what.read().as_ref().is_some_and(|what| what.kind == crate::session::Kind::Dig);
-        if digs && map_open() && *selected.peek() != playing {
+        let index = *player.index.read();
+        player.queue.read().get(index).filter(|_| digs).map(|track| track.id)
+    });
+    use_effect(move || {
+        let playing = dug();
+        if playing.is_some() && *map_open.peek() && *selected.peek() != playing {
             selected.set(playing);
         }
     });
