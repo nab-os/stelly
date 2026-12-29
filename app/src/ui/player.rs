@@ -2481,6 +2481,10 @@ fn follow_volume(player: Player) {
     }
 }
 
+/// How loud a computer nothing was played on yet starts, and what unmuting goes
+/// to when no level is known: half, as full can be far too loud.
+const FIRST_LEVEL: f64 = 0.5;
+
 /// Turn the output's volume, from the slider, the wheel or the keys.
 pub fn set_volume(player: Player, level: f64) {
     let level = level.clamp(0.0, 1.0);
@@ -2523,7 +2527,26 @@ fn turn_volume(level: f64) {
 /// The volume slider let go at `level`: the one change the others hear of.
 fn let_go_volume(player: Player, level: f64) {
     mirror().turning = false;
+    let before = *player.volume.peek();
+    if let Some(before) = before.filter(|&before| level <= 0.0 && before > 0.0) {
+        muted_from(before);
+    }
     set_volume(player, level);
+}
+
+/// Turns the output's volume off from `level`, or back to what it was.
+fn mute(player: Player, level: f64) {
+    if level > 0.0 {
+        muted_from(level);
+        set_volume(player, 0.0);
+    } else {
+        set_volume(player, super::prefs::Prefs::load().unmuted.unwrap_or(FIRST_LEVEL));
+    }
+}
+
+/// Kept past a restart, or unmuting then would go to a level nobody chose.
+fn muted_from(level: f64) {
+    super::prefs::update(|prefs| prefs.unmuted = Some(level));
 }
 
 pub fn quality_label(quality: Quality) -> &'static str {
@@ -3282,8 +3305,6 @@ pub fn PlayerBar() -> Element {
     let playing = *player.playing.read() && player.away.read().is_none();
     let volume = *player.volume.read();
     let level = volume.unwrap_or(0.0);
-    // What unmuting goes back to.
-    let mut unmuted = use_signal(|| 1.0);
     // Where the seek line and the volume are held, while they are: drawn
     // from here rather than from the player, so the position updates do not
     // pull the thumb back under the finger, and nothing is sent until it is
@@ -3388,17 +3409,13 @@ pub fn PlayerBar() -> Element {
                     },
                     button {
                         class: "icon-btn",
-                        title: if level <= 0.0 { "unmute" } else { "mute" },
+                        title: if volume.is_some() && level <= 0.0 { "unmute" } else { "mute" },
                         disabled: volume.is_none(),
                         onclick: move |_| {
-                            if level > 0.0 {
-                                unmuted.set(level);
-                                set_volume(player, 0.0);
-                            } else {
-                                set_volume(player, unmuted());
-                            }
+                            mute(player, level);
                         },
-                        {icons::volume(level <= 0.0)}
+                        // Not known is not muted.
+                        {icons::volume(volume.is_some() && level <= 0.0)}
                     }
                     input {
                         r#type: "range",
@@ -3504,19 +3521,24 @@ pub fn OutputPicker(#[props(default)] words: bool) -> Element {
     }
 }
 
+/// player.js, told how loud this device was `left`, or, never played on, the
+/// level to start from: the system's own is not known until there is sound, and
+/// a phone's is told by Android.
+fn transport_script(left: Option<f64>) -> String {
+    let level = if cfg!(target_os = "android") { String::new() } else { format!("window.stellyLevel = {};", left.unwrap_or(FIRST_LEVEL)) };
+    format!("{}{level}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"))
+}
+
 /// Long-lived transport channel: installs player.js and folds its events back
 /// into the session. Only the output's element ever holds a track, so on any
 /// other device these events are the element being told to stop.
 pub fn use_transport(player: Player) {
     use_future(move || async move {
-        #[cfg(target_os = "android")]
-        let level = String::new();
         #[cfg(not(target_os = "android"))]
         let mut left = super::prefs::Prefs::load().volume;
-        #[cfg(not(target_os = "android"))]
-        let level = left.map(|level| format!("window.stellyLevel = {level};")).unwrap_or_default();
-        let script = format!("{}{level}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"));
-        let mut handle = document::eval(&script);
+        #[cfg(target_os = "android")]
+        let left = None;
+        let mut handle = document::eval(&transport_script(left));
 
         while let Ok(message) = handle.recv::<serde_json::Value>().await {
             element_says(player, &message);

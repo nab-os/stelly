@@ -1978,3 +1978,35 @@ fn what_played_as_the_machine_slept_is_paused_when_it_wakes() {
     assert_eq!(*scene.player.trouble.peek(), None);
     *OUTBOX.lock().unwrap() = None;
 }
+
+/// On a computer never played on, the slider has a level to show and to change
+/// before any sound, and it is that sound's.
+#[test]
+fn the_first_sound_ever_has_a_level_before_it_plays() {
+    assert!(transport_script(None).contains(&format!("window.stellyLevel = {FIRST_LEVEL};")));
+    assert!(transport_script(Some(0.0)).contains("window.stellyLevel = 0;"), "left muted");
+}
+
+/// Unmuting goes back to the level from before, however it was muted, and never
+/// to full: the level is kept in a file, for the app may be started again
+/// meanwhile.
+#[test]
+fn unmuting_goes_back_to_the_level_from_before() {
+    let scene = Scene::new();
+    let turned = || scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyVolume(")).cloned().unwrap_or_default();
+    let kept = || crate::ui::prefs::Prefs::load().unmuted;
+    scene.with(|player| mute(player, 0.0));
+    assert!(turned().contains(&format!("({FIRST_LEVEL})")), "none known: {}", turned());
+    scene.with(|player| heard_volume(player, 0.3));
+    scene.with(|player| mute(player, 0.3));
+    assert!(turned().contains("(0)") && kept() == Some(0.3));
+    scene.with(|player| mute(player, 0.0));
+    assert!(turned().contains("(0.3)"), "{}", turned());
+    // The slider drawn down to nothing.
+    scene.with(|player| {
+        heard_volume(player, 0.6);
+        turn_volume(0.0);
+        let_go_volume(player, 0.0);
+    });
+    assert_eq!(kept(), Some(0.6));
+}
