@@ -7,7 +7,7 @@
 //! is. A set changed elsewhere forgets what it could undo: the documents
 //! kept are from before that change, and restoring one would throw it away.
 
-use super::{send, SetStore, CHANGED_ELSEWHERE};
+use super::{failure, send, SetStore, CHANGED_ELSEWHERE};
 use crate::backend::sets_client::Edited;
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -93,7 +93,7 @@ pub async fn edit_with_undo<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &S
                 undo.forget();
                 return (current, Some(said.to_string()));
             }
-            Err(err) => return (now, Some(crate::ui::generate::failure(&err))),
+            Err(err) => return (now, Some(failure(&err))),
         }
     }
     (now, None)
@@ -111,7 +111,7 @@ pub async fn undo_last<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc
         }
         Err(err) => {
             undo.push(before);
-            (doc.clone(), Some(crate::ui::generate::failure(&err)))
+            (doc.clone(), Some(failure(&err)))
         }
     })
 }

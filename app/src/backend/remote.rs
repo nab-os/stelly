@@ -107,6 +107,16 @@ impl std::fmt::Display for NotFound {
 
 impl std::error::Error for NotFound {}
 
+#[cfg(test)]
+pub fn not_found(words: String) -> anyhow::Error {
+    NotFound(words).into()
+}
+
+/// Whether what the server was asked about is not there, or no longer.
+pub fn is_not_found(err: &anyhow::Error) -> bool {
+    err.downcast_ref::<NotFound>().is_some()
+}
+
 /// An empty 404: no route at all, a server older than this app. Kept apart
 /// from `NotFound` (a handler's own 404, with a body) so that a caller can
 /// tell an old server from a missing thing.

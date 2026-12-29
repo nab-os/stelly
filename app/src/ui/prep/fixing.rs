@@ -7,7 +7,7 @@
 
 use super::steps::{to_check, Step, ToCheck, STEP};
 use super::undo::{edit_with_undo, PrepUndo};
-use super::{keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
+use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::mix_next::level_words;
@@ -222,7 +222,7 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
                 break;
             }
             Err(err) => {
-                came.ended = Some(crate::ui::generate::failure(&err));
+                came.ended = Some(failure(&err));
                 break;
             }
         };
@@ -459,7 +459,7 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let prepping = use_context::<Prepping>();
     let mut more = use_signal(|| false);
     let (id, revision) = (doc.id, doc.revision);
-    let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
+    let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| failure(&err)) }));
     let fixing = (prepping.fixing)().is_some_and(|under| under.id == id) || (prepping.moving)();
     // Read first, or it is not drawn again once it is in.
     let answer = found.read().clone().filter(|_| found.finished());

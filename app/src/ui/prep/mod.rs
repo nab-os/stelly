@@ -128,7 +128,7 @@ pub fn reload_if_open(id: i64) {
 /// after those on their way, and undone there.
 pub async fn edit_apart(id: i64, edit: SetEdit) -> Result<(), String> {
     let _saving = SAVING.lock().await;
-    let doc = backend().set(id).await.map_err(|err| super::generate::failure(&err))?;
+    let doc = backend().set(id).await.map_err(|err| failure(&err))?;
     let mut undo = undo_of(id);
     undo.read_at(doc.revision);
     let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
@@ -151,6 +151,14 @@ const CHANGED_SINCE: &str = "The set has changed since. Look again and choose.";
 /// `edits` when `now` is still the set, at the revision, they were worked out on.
 fn made_on(on: (i64, u64), edits: Vec<SetEdit>, now: &SetDoc) -> Option<Vec<SetEdit>> {
     ((now.id, now.revision) == on).then_some(edits)
+}
+
+/// Why what was asked of a set failed, for a screen.
+fn failure(err: &anyhow::Error) -> String {
+    if crate::backend::is_not_found(err) {
+        return "The set is deleted.".into();
+    }
+    super::generate::failure(err)
 }
 
 /// Whether what `edits` put in and take out of a set is so in `now`.
@@ -567,7 +575,7 @@ impl Prepping {
                 Some(doc)
             }
             Err(err) => {
-                self.tell(of, &format!("Your last change was not made. {}", super::generate::failure(&err)));
+                self.tell(of, &format!("Your last change was not made. {}", failure(&err)));
                 None
             }
         }
@@ -618,7 +626,7 @@ impl Prepping {
         let Some(of) = self.shown() else { return };
         spawn_forever(async move {
             if let Err(err) = stop_draft(backend(), of.id).await {
-                self.tell(&of, &super::generate::failure(&err));
+                self.tell(&of, &failure(&err));
             }
         });
     }
@@ -639,7 +647,7 @@ impl Prepping {
         let id = before.id;
         match started {
             Err(err) => {
-                self.said.set(Some(super::generate::failure(&err)));
+                self.said.set(Some(failure(&err)));
                 return;
             }
             // Changed elsewhere since: reloaded, as a stale edit is.
@@ -687,7 +695,7 @@ impl Prepping {
                 self.doc.set(Some(doc));
             }
             Ok(_) => {}
-            Err(err) if open() => self.said.set(Some(super::generate::failure(&err))),
+            Err(err) if open() => self.said.set(Some(failure(&err))),
             Err(_) => {}
         }
     }
@@ -790,7 +798,7 @@ pub fn use_prepping() -> Prepping {
                     }
                 }
                 Ok(_) => {}
-                Err(err) => prepping.said.set(Some(super::generate::failure(&err))),
+                Err(err) => prepping.said.set(Some(failure(&err))),
             }
         });
     });
@@ -1337,7 +1345,7 @@ pub(super) mod tests {
             let store = Fake::new(SetDoc { id: 9, ..set() });
             opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(vec![]), |_| {})).await;
             let said = crate::ui::place::last_said().expect("said");
-            assert!(said.contains("«Saturday»"), "{said}");
+            assert_eq!(said, "«Saturday»: Your last change was not made. The set is deleted.");
         })
         .await;
     }
@@ -1384,12 +1392,16 @@ pub(super) mod tests {
 
     impl SetStore for Fake {
         async fn load(&self, id: i64) -> Result<SetDoc> {
-            anyhow::ensure!(id == self.doc.borrow().id, "no set {id}");
+            if id != self.doc.borrow().id {
+                return Err(crate::backend::not_found(format!("you have no set {id}")));
+            }
             Ok(self.doc.borrow().clone())
         }
 
         async fn edit(&self, id: i64, revision: u64, edit: &SetEdit) -> Result<Edited> {
-            anyhow::ensure!(id == self.doc.borrow().id, "no set {id}");
+            if id != self.doc.borrow().id {
+                return Err(crate::backend::not_found(format!("you have no set {id}")));
+            }
             self.asked.borrow_mut().push(format!("edit at {revision}"));
             let mut doc = self.doc.borrow_mut();
             if revision != doc.revision {
