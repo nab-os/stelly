@@ -919,6 +919,16 @@ pub fn spot_words(spot: &Spot) -> (String, bool) {
     }
 }
 
+/// What a button that puts a track in at `spot` is called.
+pub fn offer_words(spot: &Spot) -> String {
+    let at = |when: &Option<String>| when.as_ref().map(|at| format!(" at {at}")).unwrap_or_default();
+    match spot {
+        Spot::Mixes(level, when) => format!("Put it in{}, {}", at(when), level_words(*level)),
+        Spot::Cuts(when) => format!("Cut it in{}", at(when)),
+        _ => "Put it in".into(),
+    }
+}
+
 /// How many releases of one recording are weighed against each other.
 const RELEASES: usize = 4;
 
@@ -1399,6 +1409,10 @@ mod tests {
         let words = |fits: &[(usize, f64)]| spot_words(&spot(&session, 0.0, Some(22.0 * 3600.0), fits));
         assert_eq!(words(&[(3, 0.5), (4, 0.8)]), ("smooth, would play at 22:20".into(), false));
         assert_eq!(words(&[(3, 0.1)]), ("would cut in at 22:15: mixes with nothing".into(), true));
+        let offer = |fits: &[(usize, f64)], now| offer_words(&spot(&session, 0.0, now, fits));
+        assert_eq!(offer(&[(4, 0.8)], Some(22.0 * 3600.0)), "Put it in at 22:20, smooth");
+        assert_eq!(offer(&[(3, 0.1)], Some(22.0 * 3600.0)), "Cut it in at 22:15");
+        assert_eq!(offer(&[(3, 0.1)], None), "Cut it in");
         let there = |track| already(&session, 0.0, Some(0.0), track).map(|spot| spot_words(&spot).0);
         assert_eq!((there(3).unwrap().as_str(), there(1).unwrap().as_str(), there(9)), ("coming up already at 00:10", "playing now", None));
     }

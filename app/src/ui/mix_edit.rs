@@ -543,8 +543,7 @@ pub fn mix_in(player: Player, generator: Generator, group: u64, track: RemoteTra
     let offered = track.clone();
     let otherwise: Option<Box<dyn FnOnce(Player, String)>> = night.then(|| {
         Box::new(move |player: Player, why: String| {
-            let ask = move || super::place::ask(player, offered.clone());
-            super::place::say_offer(why, "Put it where it fits", std::rc::Rc::new(ask));
+            super::place::say_where(player, why, offered);
         }) as Box<dyn FnOnce(Player, String)>
     });
     let id = track.id;

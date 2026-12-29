@@ -45,7 +45,7 @@ struct Said {
     turn: u64,
     words: String,
     /// What its button is called, and does.
-    offer: Option<(&'static str, TakeBack)>,
+    offer: Option<(String, TakeBack)>,
 }
 
 static SAID: GlobalSignal<Option<Said>> = Signal::global(|| None);
@@ -62,15 +62,31 @@ pub fn say_failed(words: String) {
 
 /// `say`, with an Undo that does `undo`.
 pub fn say_undo(words: String, undo: TakeBack) {
-    said_for(words, Some(("Undo", undo)), UNDO_FOR);
+    said_for(words, Some(("Undo".into(), undo)), UNDO_FOR);
 }
 
 /// `say`, with a button called `name` that does `act`.
-pub fn say_offer(words: String, name: &'static str, act: TakeBack) {
+pub fn say_offer(words: String, name: String, act: TakeBack) {
     said_for(words, Some((name, act)), OFFER_FOR);
 }
 
-fn said_for(words: String, offer: Option<(&'static str, TakeBack)>, time: Duration) {
+/// `say` why `track` can't go where it was wanted, then offer the place it
+/// would go in at, once that is found.
+pub fn say_where(player: Player, why: String, track: RemoteTrack) {
+    say(player, why.clone());
+    let turn = SAID.peek().as_ref().map(|said| said.turn);
+    spawn_forever(async move {
+        let (session, position) = (player.peek_session(), player.position.peek().0);
+        let Ok(fits) = super::player::weigh(&session, position, track.id).await else { return };
+        let spot = super::night::spot(&session, position, local_seconds().await, &fits);
+        // Something else was said meanwhile, or this was read long ago.
+        if SAID.peek().as_ref().map(|said| said.turn) == turn {
+            say_offer(why, super::night::offer_words(&spot), Rc::new(move || ask(player, track.clone())));
+        }
+    });
+}
+
+fn said_for(words: String, offer: Option<(String, TakeBack)>, time: Duration) {
     let turn = SAID.peek().as_ref().map_or(0, |said| said.turn) + 1;
     *SAID.write() = Some(Said { turn, words, offer });
     spawn_forever(async move {
