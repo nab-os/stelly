@@ -47,7 +47,8 @@ test("a field the keyboard covers is brought back in sight, once", () => {
   on.resize();
   assert.equal(typing, false);
   window.innerWidth = 412;
-  // And gone.
+  // And gone, with what was found scrolled to since.
+  at = { top: -1300, bottom: -1256 };
   window.innerHeight = view.height = 889;
   on.resize();
   assert.deepEqual([brought, told["--keyboard"], typing], [2, "0px", false]);
