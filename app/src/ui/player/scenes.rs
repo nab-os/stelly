@@ -938,6 +938,11 @@ fn what_is_slow_to_make_leaves_a_queue_changed_since() {
     let since = scene.with(crate::ui::place::Since::now);
     scene.does(Op::Step { delta: 1 });
     assert!(scene.with(|player| since.holds(player)), "it only played on");
+    scene.does(Op::PlayNext { tracks: vec![track(8)], group: None });
+    assert!(!scene.with(|player| since.holds(player)), "it would be lost");
+    let since = scene.with(crate::ui::place::Since::now);
+    scene.does(Op::Step { delta: 2 });
+    assert!(scene.with(|player| since.holds(player)), "it has played");
     scene.does(Op::Load { tracks: vec![track(9)], index: 0, group: None, what: None, on: false });
     assert!(!scene.with(|player| since.holds(player)));
     assert!(scene.with(|_| crate::ui::place::said()).is_some());

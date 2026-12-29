@@ -80,6 +80,8 @@ static WISHES: AtomicU64 = AtomicU64::new(0);
 pub struct Since {
     wish: u64,
     on: PutOn,
+    /// The tracks put next by hand.
+    next: Vec<i64>,
 }
 
 /// What was put on, and in which room. Not the queue as it is: the server adds
@@ -111,7 +113,7 @@ impl PutOn {
 
 impl Since {
     pub fn now(player: Player) -> Self {
-        Since { wish: wish(), on: PutOn::now(player) }
+        Since { wish: wish(), on: PutOn::now(player), next: player.next.peek().clone() }
     }
 
     /// Whether it is the last thing asked for.
@@ -125,7 +127,8 @@ impl Since {
         if !self.wanted() {
             return false;
         }
-        let holds = self.on == PutOn::now(player);
+        // One put next since would be lost; one played since is only gone by.
+        let holds = self.on == PutOn::now(player) && player.next.peek().iter().all(|id| self.next.contains(id));
         if !holds {
             say(player, "The queue changed meanwhile, so it was left as it is");
         }
