@@ -1154,6 +1154,11 @@ pub fn outside_the_slot(doc: &SetDoc) -> Vec<(i64, u32)> {
     outside
 }
 
+/// The person's tracks the last build found no place for.
+pub fn without_a_place(doc: &SetDoc) -> Vec<i64> {
+    doc.doesnt_fit.iter().copied().filter(|&track| doc.row_of(track).is_none()).collect()
+}
+
 #[cfg(test)]
 mod tests {
 
@@ -1675,10 +1680,13 @@ mod tests {
         let mut set = doc(&[1, 2]);
         set.crate_tracks = [7, 8, 9].map(|track| CrateEntry { track, anchor: None }).to_vec();
         set.doesnt_fit = vec![7, 8, 9];
+        assert_eq!(without_a_place(&set), [7, 8, 9]);
         set.apply(SetEdit::CrateRemove { track: 7 }).unwrap();
         set.apply(SetEdit::Place { track: 8, at: 0, stellys: false }).unwrap();
         set.apply(SetEdit::CratePin { track: 9, anchor: Some(30) }).unwrap();
         assert!(set.doesnt_fit.is_empty());
+        set.doesnt_fit = vec![2];
+        assert!(without_a_place(&set).is_empty(), "in the set all the same");
     }
 
     /// Five tracks in one run, each mixed out at 180 to 190 s of itself into

@@ -23,7 +23,7 @@
 use anyhow::{Context, Result};
 use diesel::prelude::*;
 use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
-use stelly_core::sets::{fit, open_notes, outside_the_slot, played_seconds, risky_transitions, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{fit, open_notes, outside_the_slot, played_seconds, risky_transitions, without_a_place, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -362,6 +362,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         short_by,
         over_by,
         outside: outside_the_slot(doc).len(),
+        no_place: without_a_place(doc).len(),
         yours: doc.crate_tracks.len(),
         open_notes: open_notes(doc).len(),
         created_at: doc.created_at,
@@ -676,6 +677,16 @@ mod tests {
         edit_set(conn, 1, made.id, doc.revision, SetEdit::Slot { slot: Some(slot) }, &NoPlanning).unwrap();
         assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().outside, 1);
         assert_eq!(sets(conn, 1, NOW).unwrap()[0].outside, 1, "the list says the same");
+    }
+
+    #[test]
+    fn a_sets_summary_counts_tracks_with_no_place() {
+        let conn = &mut conn();
+        let made = new_set(conn, 1, "Friday", dated("2026-12-18"), Shape::default(), 50).unwrap();
+        let doc = set_tracks(conn, made.id, &[4, 5, 6]);
+        assert_eq!(summary(&doc).no_place, 0);
+        let doc = SetDoc { crate_tracks: vec![stelly_core::sets::CrateEntry { track: 9, anchor: None }], doesnt_fit: vec![9], ..doc };
+        assert_eq!(summary(&doc).no_place, 1);
     }
 
     /// The set's open notes are counted in the summary, a note done no more.

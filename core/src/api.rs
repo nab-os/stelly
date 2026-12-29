@@ -1050,6 +1050,11 @@ pub struct SetSummary {
     /// holds, as `sets::outside_the_slot` finds them.
     #[serde(skip_serializing_if = "is_zero")]
     pub outside: usize,
+    /// How many of the person's tracks the last build found no place for, as
+    /// `sets::without_a_place` finds them. Missing from servers older than it,
+    /// as none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub no_place: usize,
     /// How many tracks the person put in it to be placed. Missing from
     /// servers older than it, as none.
     #[serde(skip_serializing_if = "is_zero")]

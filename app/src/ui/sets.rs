@@ -81,6 +81,11 @@ pub fn line_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
         1 => return "1 track outside the slot".into(),
         n => return format!("{n} tracks outside the slot"),
     }
+    match s.no_place {
+        0 => {}
+        1 => return "1 track has no place".into(),
+        n => return format!("{n} tracks have no place"),
+    }
     let warnings = live_warnings(s);
     if !warnings.is_empty() {
         return warnings.join(" · ");

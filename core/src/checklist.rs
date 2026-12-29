@@ -88,6 +88,11 @@ fn fits(s: &SetSummary) -> Item {
         1 => return Item::new(Check::Fits, Mark::Todo, "1 track set outside the slot"),
         n => return Item::new(Check::Fits, Mark::Todo, format!("{n} tracks set outside the slot")),
     }
+    match s.no_place {
+        0 => {}
+        1 => return Item::new(Check::Fits, Mark::Todo, "1 track has no place"),
+        n => return Item::new(Check::Fits, Mark::Todo, format!("{n} tracks have no place")),
+    }
     match short_or_over(s) {
         Some(words) => Item::new(Check::Fits, Mark::Todo, words),
         None => Item::new(Check::Fits, Mark::Done, "fits the slot"),
@@ -260,6 +265,19 @@ mod tests {
         assert!(!all_done(&checklist(&one)));
         assert_eq!(checklist(&SetSummary { outside: 2, short_by: Some(5), ..summary() })[0].words, "2 tracks set outside the slot");
         assert_eq!(checklist(&SetSummary { outside: 1, slot: None, ..summary() })[0].words, "no slot");
+    }
+
+    /// A track with no place keeps a set from being ready; an old server, which
+    /// says nothing of it, says none.
+    #[test]
+    fn a_track_with_no_place_keeps_a_set_from_being_ready() {
+        let one = SetSummary { no_place: 1, ..summary() };
+        assert_eq!(checklist(&one)[0].words, "1 track has no place");
+        assert!(!all_done(&checklist(&one)));
+        assert_eq!(checklist(&SetSummary { no_place: 2, ..summary() })[0].words, "2 tracks have no place");
+        let old = serde_json::to_value(summary()).unwrap();
+        assert!(old.get("no_place").is_none());
+        assert_eq!(serde_json::from_value::<SetSummary>(old).unwrap().no_place, 0);
     }
 
     /// `outside` is new: an old server's summary has none, and a summary

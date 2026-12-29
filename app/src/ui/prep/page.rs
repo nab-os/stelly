@@ -324,7 +324,7 @@ mod tests {
     use super::super::tests::set;
     use super::*;
     use stelly_core::api::{MixPlan, MixWay, Unavailable, Unplayable};
-    use stelly_core::sets::{fit, open_notes, outside_the_slot, risky_transitions, CrateEntry, Note, SetTrack, Slot};
+    use stelly_core::sets::{fit, open_notes, outside_the_slot, risky_transitions, without_a_place, CrateEntry, Note, SetTrack, Slot};
 
     /// A night of one hour that fits its slot, each track of twenty minutes
     /// mixed into the next as `scores` say.
@@ -354,6 +354,7 @@ mod tests {
             short_by: fit(doc).short_by,
             over_by: fit(doc).over_by,
             outside: outside_the_slot(doc).len(),
+            no_place: without_a_place(doc).len(),
             open_notes: open_notes(doc).len(),
             ..SetSummary::default()
         }
@@ -401,6 +402,7 @@ mod tests {
             SetDoc { fine: vec![(1, 2)], ..night([0.1, 0.8]) },
             SetDoc { notes: vec![Note { id: 1, minute: 5, ..Note::default() }], ..good.clone() },
             SetDoc { crate_tracks: vec![CrateEntry { track: 2, anchor: Some(900) }], ..good.clone() },
+            SetDoc { crate_tracks: vec![CrateEntry { track: 9, anchor: None }], doesnt_fit: vec![9], ..good.clone() },
             SetDoc { slot: None, ..good.clone() },
             SetDoc { slot: set().slot, ..good.clone() },
             SetDoc { slot: Some(Slot { end: 23 * 60 + 15, ..set().slot.unwrap() }), ..good },

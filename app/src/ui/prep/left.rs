@@ -4,7 +4,7 @@
 use stelly_core::api::{SetSummary, Unavailable, Unplayable};
 use stelly_core::checklist::{all_done, checklist};
 use stelly_core::listen::track_named;
-use stelly_core::sets::{open_notes, outside_the_slot, risky_transitions, silences, starts, SetDoc};
+use stelly_core::sets::{open_notes, outside_the_slot, risky_transitions, silences, starts, without_a_place, SetDoc};
 
 /// Something left to look at in a set before it is ready.
 #[derive(Clone, Debug, PartialEq)]
@@ -93,7 +93,7 @@ pub fn to_check(doc: &SetDoc, summary: Option<&SetSummary>) -> Vec<ToCheck> {
     let outside = outside_the_slot(doc).into_iter().map(|(track, minute)| ToCheck::Outside { track, minute });
     let notes = open_notes(doc).into_iter().map(|note| ToCheck::Note { id: note.id, minute: note.minute, text: note.text.clone() });
     let silences = silent.into_iter().map(|(from, to, seconds)| ToCheck::Silence { from, to, seconds });
-    let no_place = doc.doesnt_fit.iter().filter(|&&track| doc.row_of(track).is_none()).map(|&track| ToCheck::NoPlace { track });
+    let no_place = without_a_place(doc).into_iter().map(|track| ToCheck::NoPlace { track });
     let length = summary.and_then(|s| match (s.short_by, s.over_by) {
         (Some(minutes), _) => Some(ToCheck::Length { short: true, minutes }),
         (None, Some(minutes)) => Some(ToCheck::Length { short: false, minutes }),
