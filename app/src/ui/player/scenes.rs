@@ -1584,6 +1584,7 @@ fn hours(key: &str, ids: &[i64]) -> MixSegment {
 }
 
 fn hours_live(scene: &Scene, done: bool) {
+    mirror().rehearses = true;
     let base = scene.base.clone();
     scene.answers(move |path| match path.starts_with("/api/mix/render") {
         true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, done, ..Scene::render("a", done) }),
@@ -1632,6 +1633,7 @@ fn a_far_jump_in_a_render_under_way_stays_in_the_stream() {
 #[test]
 fn a_hand_over_after_a_far_jump_keeps_the_place() {
     let mut scene = Scene::new();
+    mirror().rehearses = true;
     let base = scene.base.clone();
     scene.answers(move |path| match path.starts_with("/api/mix/render") {
         true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("a", true) }),
@@ -1751,4 +1753,36 @@ fn a_night_begun_far_in_goes_on_there_from_the_file_held_here() {
     scene.with(trouble::move_here);
     let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
     assert!(told.contains("mix-far") && told.contains(", 3700") && told.ends_with(", 1, undefined, true);"), "{told}");
+}
+
+/// A server from before `?at=` sends its stream from the top whatever it is
+/// asked: far into it the element is sought, and is never told that what it
+/// was given begins there.
+#[test]
+fn a_far_jump_on_an_older_server_is_sought_in_the_whole_stream() {
+    let mut scene = Scene::new();
+    hours_live(&scene, true);
+    mirror().rehearses = false;
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    scene.waits(SECOND);
+    assert_eq!((scene.urls().len(), sent_about(&scene), mirror().begins), (1, 1, 0.0), "{:?}", scene.urls());
+    // Nor begun far in, as a night late is.
+    drop(scene);
+    let mut scene = Scene::new();
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("a", true) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.plays((1..=3).map(track).collect(), vec![hours("a", &[1, 2, 3])], 1, 100.0);
+    assert!(scene.given_after(0, "/stream/a\", 3700", 3 * SECOND), "{:?}", scene.urls());
+    assert_eq!(mirror().begins, 0.0);
+    scene.sounds(3701.0);
+    mirror().clocked.session.mixing[0].key = "b".into();
+    let new = MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("b", true) };
+    scene.with(|player| hand_over(player, &new));
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+    assert!(told.ends_with(", 0, 1, undefined, false);"), "{told}");
 }

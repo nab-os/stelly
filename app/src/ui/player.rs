@@ -650,17 +650,21 @@ impl Mirror {
         }
         // Until a hand-over is done, it is the old stream that is sought in.
         let there = || [Some(held), self.handed_from.as_ref()].into_iter().flatten().all(|held| self.is_there(&held.key, at));
-        let far = whole && !self.outage && (at - self.streamed).abs() > FAR;
+        let far = whole && !self.outage && (self.rehearses || is_here(&held.key)) && (at - self.streamed).abs() > FAR;
         let sought = !self.rehearsing() && (cfg!(target_os = "android") || !far && there());
         sought || (at - self.streamed).abs() <= NEAR || cfg!(target_os = "android") && is_here(&held.key)
     }
 
-    /// Whether the stream of `render` is given to the element from second `at`
-    /// on, see `begins`.
-    fn cuts(&self, render: &MixRender, at: f64) -> bool {
+    /// Whether the stream of `render` at `url`, see `source`, is given to the
+    /// element from second `at` on, see `begins`. A server that does not
+    /// rehearse is from before `?at=`: it would send its stream from the top,
+    /// taken for the place asked for. A file of this device is always cut.
+    fn cuts(&self, url: &str, render: &MixRender, at: f64) -> bool {
+        let here = crate::offline::is_here(url);
         match cfg!(target_os = "android") {
-            true => self.rehearsing() && !is_here(&render.key),
-            false => self.rehearsing() || render.done && self.reads_through(at),
+            true => self.rehearsing() && !here,
+            // One is only rehearsed on a server that does.
+            false => self.rehearsing() || render.done && self.reads_through(at) && (here || self.rehearses),
         }
     }
 
@@ -1812,7 +1816,7 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         };
         let mark = mirror.remark();
         mirror.streamed = start;
-        mirror.begins = if mirror.cuts(&render, start) { start } else { 0.0 };
+        mirror.begins = if mirror.cuts(&url, &render, start) { start } else { 0.0 };
         (start - mirror.begins, mirror.session().playing, mark)
     };
     let url = match mirror().begins {
@@ -1995,7 +1999,7 @@ fn stand_down(player: Player, render: &MixRender) {
         };
         let mark = mirror.fresh_mark();
         mirror.standing_in = Some(StandIn { mark: Some(mark), ..stand_in });
-        let cut = mirror.cuts(render, mirror.streamed);
+        let cut = mirror.cuts(&url, render, mirror.streamed);
         (mirror.session().playing && mirror.sounding).then_some((end - HANDOVER_DEADLINE, stand_in.own, mark, cut))
     };
     match handing {
@@ -3915,7 +3919,7 @@ fn hand_over(player: Player, render: &MixRender) {
             // does only when nothing is missing before.
             mirror.reaches(render);
         }
-        seamless.then_some((until - HANDOVER_DEADLINE, mirror.begins, mirror.cuts(render, mirror.streamed)))
+        seamless.then_some((until - HANDOVER_DEADLINE, mirror.begins, mirror.cuts(&url, render, mirror.streamed)))
     };
     match seamless {
         Some((until, begins, cut)) => {
