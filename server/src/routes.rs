@@ -834,9 +834,10 @@ fn not_built() -> Failure {
 
 /// `rows` for `playback`'s queue, when it is mixed: each with its length as
 /// measured to mix it, where it has none. A track from the space comes
-/// without one, and when a night ends could not be said.
+/// without one, and when a night ends could not be said. Not waited for while
+/// the measures are being read: a request goes in without.
 pub(crate) async fn with_lengths(state: &AppState, playback: &crate::playback::Playback, mut rows: Vec<RemoteTrack>) -> Vec<RemoteTrack> {
-    if !playback.snapshot().mixed || rows.iter().all(|row| row.duration.is_some()) {
+    if !playback.snapshot().mixed || state.hub.mix().not_ready().is_some() || rows.iter().all(|row| row.duration.is_some()) {
         return rows;
     }
     let Ok(mix) = state.hub.mix().mix().await else { return rows };
