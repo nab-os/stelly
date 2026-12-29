@@ -1232,9 +1232,7 @@ button.adding:disabled {
 /* The player open, it has what the bar has, but for the volume, the speaker
    and the queue, which stay where they are. */
 @media (min-width: 901px) {
-  /* The night has no transport of its own there: the bar's stays. */
-  .app:has(.playing-now) .player > :is(.seek-line, .now),
-  .app:has(.playing-now):not(:has(.night)) .player > .transport,
+  .app:has(.playing-now) .player > :is(.seek-line, .now, .transport),
   .playing-head .icon-btn[aria-label="Queue"], .playing-does .output-picker { visibility: hidden; }
 }
 @media (max-width: 900px) {
@@ -2820,6 +2818,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-btn.danger { color: var(--danger); }
 .night-btn.primary:disabled { opacity: .5; }
 .night-btn.quiet { background: transparent; color: var(--muted); }
+.night-pause { flex: 0 0 72px; padding: 0; }
+.night-pause .icon { width: 24px; height: 24px; }
 .night-mix { flex-direction: column; gap: 2px; }
 .night-mix:disabled { opacity: 1; }
 .night-mix:disabled > span:first-child { opacity: .5; }
@@ -2866,8 +2866,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .night-steer button { padding: 0 4px; }
   .night-acts { gap: 10px; }
   .night-btn { padding: 0 10px; }
-  .night-pause { flex: 0 0 56px; padding: 0; }
-  .night-pause .icon { width: 24px; height: 24px; }
+  .night-pause { flex-basis: 56px; }
   .night-mix { flex: 1 1 0; white-space: nowrap; }
   .night-acts .primary { flex: 1.2 1 0; white-space: nowrap; }
 }

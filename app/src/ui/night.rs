@@ -633,7 +633,7 @@ fn Controls() -> Element {
                 }
                 div { class: "night-acts",
                     button {
-                        class: "night-btn night-pause phone-only",
+                        class: "night-btn night-pause",
                         "aria-label": if playing { "Pause" } else { "Play" },
                         onclick: move |_| toggle(player),
                         if playing { {icons::pause()} } else { {icons::play()} }
