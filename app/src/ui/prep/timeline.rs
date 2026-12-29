@@ -634,6 +634,9 @@ pub(crate) fn Timeline(
 }
 
 
+/// Half as wide as the playhead's top, which tells it from the plate's edge.
+const PLAYHEAD_W: f32 = 7.0;
+
 /// Where the night is heard now, on set `set`'s `laid` out, while it is
 /// rehearsed: on the track playing, as far along as it is. Its own component,
 /// so that only it is drawn again as it moves.
@@ -641,9 +644,12 @@ pub(crate) fn Timeline(
 fn Playhead(set: i64, laid: Layout) -> Element {
     let player = use_context::<crate::ui::player::Player>();
     let x = heard_x(&player.session(), player.position.read().0, set, &laid);
+    // Whole at the night's two ends too, where half of it would be cut off.
+    let x = x.map(|x| x.clamp(PLAYHEAD_W, (laid.width - PLAYHEAD_W).max(PLAYHEAD_W)));
     rsx! {
         if let Some(x) = x {
-            line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "0", y2: "{HEIGHT}" }
+            line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "4", y2: "{HEIGHT}" }
+            path { class: "prep-playhead-top", d: "M {x - PLAYHEAD_W} 3 h {PLAYHEAD_W * 2.0} l {-PLAYHEAD_W} 10 z" }
         }
     }
 }

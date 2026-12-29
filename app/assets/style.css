@@ -2667,6 +2667,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-press { position: absolute; left: 0; cursor: pointer; }
 @media (hover: hover) { .night-press.strip:hover { background: var(--row-hover); opacity: .3; } }
 .prep-playhead { stroke: var(--text); stroke-width: 2; pointer-events: none; }
+.prep-playhead-top { fill: var(--text); pointer-events: none; }
 .playing-night { min-height: 238px; }
 .playing-body:has(.rehearse-does) { grid-template-columns: minmax(0, 300px) minmax(0, 620px); max-width: 1020px; }
 .playing-now .rehearse-does button { min-height: 44px; padding: 0 14px; font-weight: 600; }
