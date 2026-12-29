@@ -660,8 +660,14 @@ impl Mirror {
     fn cuts(&self, render: &MixRender, at: f64) -> bool {
         match cfg!(target_os = "android") {
             true => self.rehearsing() && !is_here(&render.key),
-            false => self.rehearsing() || render.done && at > FAR,
+            false => self.rehearsing() || render.done && self.reads_through(at),
         }
+    }
+
+    /// Whether the element gets to second `at` of a stream only by reading all
+    /// there is before it, for longer than is not heard.
+    fn reads_through(&self, at: f64) -> bool {
+        cfg!(not(target_os = "android")) && at > FAR
     }
 
     /// The track playing when it is to end the night: it is heard to its own

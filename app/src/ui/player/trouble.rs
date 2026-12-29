@@ -666,7 +666,7 @@ pub(super) async fn stay_here(player: Player) {
 /// The connection lost, hand the element over to this device's own file of
 /// the stream it is in, when it holds one: the same sound, so nothing is
 /// heard of it. What it goes on to is looked up again once.
-fn move_here(player: Player) {
+pub(super) fn move_here(player: Player) {
     let first = {
         let mut mirror = mirror();
         if !mirror.outage {
@@ -683,7 +683,7 @@ fn move_here(player: Player) {
     if first {
         follow(player);
     }
-    let (url, until) = {
+    let (url, until, begins, cut) = {
         let mut mirror = mirror();
         let in_stream = mirror.loaded.is_some_and(|loaded| loaded.mix.is_some()) && mirror.standing_in.is_none();
         if !mirror.is_output() || !mirror.sounding || mirror.loading.is_some() || !in_stream {
@@ -693,10 +693,12 @@ fn move_here(player: Player) {
         let (key, until) = (held.key.clone(), held.seconds - NEAR);
         let Some(url) = offline::url(&What::Mix(key.clone())) else { return };
         mirror.moved_here = Some(key);
-        (url, until)
+        // It may have begun far into the stream, see `Mirror::begins`: the
+        // file is whole, and is begun there too.
+        (url, until, mirror.begins, mirror.reads_through(mirror.streamed))
     };
     document::eval(&format!(
-        "window.stellyHandOver && window.stellyHandOver({}, {until});",
+        "window.stellyHandOver && window.stellyHandOver({}, {until}, {begins}, 1, undefined, {cut});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
     ));
 }

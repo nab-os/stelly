@@ -1730,3 +1730,25 @@ fn what_is_played_on_this_device_alone_is_in_a_session_of_its_own() {
     }
     *OUTBOX.lock().unwrap() = None;
 }
+
+/// Far into the night with the connection lost, the file held here takes over
+/// where the night is, not as far into it as the stream it was given.
+#[test]
+fn a_night_begun_far_in_goes_on_there_from_the_file_held_here() {
+    let mut scene = Scene::new();
+    let mix = hours("far", &[1, 2, 3]);
+    scene.keeps(7, std::slice::from_ref(&mix));
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, MixRender { seconds: 10800.0, rendered: 10800.0, ..Scene::render("far", true) }),
+        false => Scene::given(&base, path, &[]),
+    });
+    scene.plays((1..=3).map(track).collect(), vec![mix], 1, 100.0);
+    assert!(scene.given_after(0, "/mix-far?at=3700.", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(2.0);
+    scene.no_answer();
+    mirror().outage = true;
+    scene.with(trouble::move_here);
+    let told = scene.told.0.borrow().iter().rev().find(|js| js.contains("stellyHandOver(")).cloned().expect("handed over");
+    assert!(told.contains("mix-far") && told.contains(", 3700") && told.ends_with(", 1, undefined, true);"), "{told}");
+}
