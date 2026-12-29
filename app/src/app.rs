@@ -117,6 +117,7 @@ impl Pairing {
 /// to. The disk caches are per pairing already and need nothing.
 fn forget_server_state() {
     crate::ui::discover::forget();
+    crate::ui::kept::forget();
     crate::ui::gone::forget();
     crate::ui::forget_known();
     *POINTS.lock().unwrap_or_else(|e| e.into_inner()) = None;
@@ -463,7 +464,16 @@ fn Shell() -> Element {
             let want = (*pipeline.generation.peek(), *nudge.peek());
             if done != Some(want) {
                 match refresh_space(space, selected).await {
-                    Ok(()) => {
+                    // Just started, the server is still reading its space:
+                    // what was known of it stands until it says.
+                    Ok(false) => {
+                        if space.offline.peek().is_some() {
+                            space.offline.set(None);
+                        }
+                        tokio::time::sleep(SPACE_AGAIN).await;
+                        continue;
+                    }
+                    Ok(true) => {
                         done = Some(want);
                         wait = std::time::Duration::from_secs(2);
                         if space.offline.peek().is_some() {
@@ -715,7 +725,6 @@ fn Shell() -> Element {
     let can_back = move || {
         crate::ui::set_guard::HELD.read().is_some()
             || menu.read().is_some()
-            || crate::ui::station::TUNING()
             || crate::ui::gone::OPEN()
             || *player.queue_open.read()
             || *player.full_open.read()
@@ -747,8 +756,6 @@ fn Shell() -> Element {
                         menu.set(None);
                     } else if *crate::ui::gone::OPEN.peek() {
                         *crate::ui::gone::OPEN.write() = false;
-                    } else if *crate::ui::station::TUNING.peek() {
-                        *crate::ui::station::TUNING.write() = false;
                     } else if *queue_open.peek() && narrow {
                         // A drawer over the page on a phone. Docked beside
                         // the page on a wide screen it is never in the way.
@@ -857,6 +864,20 @@ fn Shell() -> Element {
         }
     };
 
+    // Gone on to the next, what a dig plays is what the map shows: only as it
+    // goes on, or it would take the place of a track asked for since.
+    let dug = use_memo(move || {
+        let digs = player.what.read().as_ref().is_some_and(|what| what.kind == crate::session::Kind::Dig);
+        let index = *player.index.read();
+        player.queue.read().get(index).filter(|_| digs).map(|track| track.id)
+    });
+    use_effect(move || {
+        let playing = dug();
+        if playing.is_some() && *map_open.peek() && *selected.peek() != playing {
+            selected.set(playing);
+        }
+    });
+
     // Long-lived eval: runs the map, then waits for selection messages.
     use_future(move || async move {
         let script = format!("{}{}", crate::timings::script_flag(), include_str!("../assets/map.js"));
@@ -896,7 +917,14 @@ fn Shell() -> Element {
             // selection by accident. Selecting stays on the map: the point's
             // card is the way on to its page.
             if let Some(value) = message.get("track_id") {
-                select_from_map(value.as_f64().map(|id| id as i64));
+                let id = value.as_f64().map(|id| id as i64);
+                select_from_map(id);
+                // Heard as it is picked, by its best part. Not over a set nor
+                // in a room, which a look at the map is not to ask about.
+                let asks = player.set.peek().as_ref().is_some_and(|set| !set.ended) || player.room.peek().is_some();
+                if let Some(id) = id.filter(|_| *player.digs.peek() && !asks) {
+                    crate::ui::station::dig_from_star(player, Weights(generator.weights), id);
+                }
             }
         }
     });
@@ -1160,6 +1188,7 @@ fn Shell() -> Element {
 
 
             crate::ui::place::RoomLine {}
+            crate::ui::playing::BackTo {}
             PlayerBar {}
             crate::ui::nav::TabBar {}
             crate::ui::working::AddedLine {}
@@ -1170,6 +1199,7 @@ fn Shell() -> Element {
 
             crate::ui::offline_copy::OfflineKeeper {}
             crate::ui::discover::DiscoverKeeper {}
+            crate::ui::kept::KeptKeeper {}
             crate::ui::gone::GoneKeeper {}
             crate::ui::gone::GoneSheet {}
 
@@ -1290,26 +1320,29 @@ fn held_points() -> Option<(String, bool)> {
         .map(|points| (points.stamp.clone(), points.binary_meta))
 }
 
+/// How soon a server with no space yet is asked again.
+const SPACE_AGAIN: std::time::Duration = std::time::Duration::from_secs(5);
+
 /// Ask what the space looks like now, and bring the index down if it moved.
+/// Whether the server has one.
 /// A rebuild keeps the selection where it can: it is a track id, so only a
 /// track the rebuild dropped has to go.
 async fn refresh_space(
     space: Space,
     mut selected: Signal<Option<i64>>,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<bool> {
     let mut space = space;
     let info = backend().space_info().await?;
+    if info.stamp.is_empty() {
+        return Ok(false);
+    }
     let previous = space.info.peek().stamp.clone();
 
     let held = space.index.peek().stamp.clone();
     if info.stamp != held {
         // `None` is the held index still being current, the stamp having
         // moved back to it since `info` was asked.
-        let index = if info.stamp.is_empty() {
-            Some(SpaceIndex::default())
-        } else {
-            backend().space_index(&held).await?
-        };
+        let index = backend().space_index(&held).await?;
         if let Some(index) = index {
             if selected.peek().is_some_and(|id| !index.ids.contains(&id)) {
                 selected.set(None);
@@ -1322,7 +1355,7 @@ async fn refresh_space(
         crate::ui::forget_known();
     }
     if *space.info.peek() == info {
-        return Ok(());
+        return Ok(true);
     }
     space.info.set(info.clone());
 
@@ -1331,7 +1364,7 @@ async fn refresh_space(
     // written off the UI thread, and waited on so two never cross.
     let cached = CachedSpace { info, index: (**space.index.peek()).clone() };
     let _ = tokio::task::spawn_blocking(move || crate::cache::write(SPACE_CACHE, &cached)).await;
-    Ok(())
+    Ok(true)
 }
 
 /// The library's sort, as the space search on the server understands it.

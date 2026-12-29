@@ -317,7 +317,7 @@ impl Published {
         };
         let splice = splice.map(|json| format!(r#""splice":{json},"#)).unwrap_or_default();
         let may = if may == May::Request { r#""may":"request","# } else { "" };
-        format!(r#"{{"you":{you},"same_queue":{same_queue},{may}{splice}"session":{head}{queue}{tail}}}"#)
+        format!(r#"{{"you":{you},"same_queue":{same_queue},"digs":true,{may}{splice}"session":{head}{queue}{tail}}}"#)
     }
 }
 
@@ -435,6 +435,9 @@ impl Playback {
             volume: here.volume.filter(|_| output == here.output),
             reached: here.reached.clone(),
             unheard: Vec::new(),
+            chosen: Some(device.id),
+            back_to: None,
+            back: None,
             playing: music.playing && output.is_some(),
             output,
             undo: Vec::new(),
@@ -507,7 +510,8 @@ impl Playback {
         } else {
             HashSet::new()
         };
-        let hosts = matches!(op, Op::Load { .. } | Op::StartSet { .. });
+        let hosts = matches!(op, Op::Load { .. } | Op::Dig { .. } | Op::StartSet { .. });
+        let back = matches!(op, Op::Back);
         let undoes = matches!(op, Op::Undo);
         let was = (inner.clocked.session.queue_version, inner.clocked.session.crate_tracks.len());
         let ignored = matches!(op, Op::Ended { .. }) && from != 0 && inner.clocked.session.output != Some(from);
@@ -547,6 +551,10 @@ impl Playback {
                 room.added.clear();
             }
             inner.attribute(who, true, false, &HashSet::new());
+        } else if in_room && back {
+            // All of it was somebody's already.
+            let all = held(&inner.clocked.session.queue, &inner.clocked.session.crate_tracks);
+            inner.attribute(None, false, false, &all);
         } else if in_room && restored {
             // A copy that does not say whose it is, an app's from before
             // rooms or a device's own music, is whoever's device brings it,
@@ -666,11 +674,11 @@ impl Playback {
     /// Put an endless queue's next segment at its end, see `Op::Carry`.
     /// Whether the queue changed: it does not when every track was in it
     /// already.
-    pub fn carry(&self, tracks: Vec<stelly_core::catalogue::RemoteTrack>, kind: stelly_core::session::GroupKind) -> bool {
+    pub fn carry(&self, tracks: Vec<stelly_core::catalogue::RemoteTrack>, kind: stelly_core::session::GroupKind, parts: Vec<stelly_core::session::Part>) -> bool {
         let mut inner = self.inner.lock().unwrap();
         let before = inner.clocked.session.queue_version;
         // No device made it: the server's own, `0`, is never one's id.
-        if self.apply(&mut inner, Op::Carry { tracks, kind }, before, 0, None).is_err() {
+        if self.apply(&mut inner, Op::Carry { tracks, kind, parts }, before, 0, None).is_err() {
             return false;
         }
         let changed = inner.clocked.session.queue_version != before;
@@ -870,7 +878,7 @@ impl Playback {
 mod tests {
     use super::*;
     use stelly_core::api::Scope;
-    use stelly_core::session::{Op, Update};
+    use stelly_core::session::{Op, Part, Update};
 
     fn device(id: i64) -> Device {
         Device {
@@ -941,7 +949,7 @@ mod tests {
         assert_eq!([0, 1, 2].map(|track| of.adder(track).unwrap().to_string()), ["Sam", "Sam", "Lou"]);
         assert_eq!((of.host, room.acts_for(), room.with()), (Some(1), 1, vec!["Lou".to_string(), "Sam".into()]));
         // What Stelly adds is on behalf of who started the list.
-        assert!(room.carry(tracks(5..6), stelly_core::session::GroupKind::Added));
+        assert!(room.carry(tracks(5..6), stelly_core::session::GroupKind::Added, vec![]));
         assert_eq!(room.snapshot().room.unwrap().adder(5), Some("Sam"));
         send(&room, &lou, Op::Step { delta: 1 }).unwrap();
         assert!(sessions.of(1).snapshot().queue.is_empty(), "their own queues are not touched");
@@ -955,6 +963,22 @@ mod tests {
         send(&room, &lou, Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false }).unwrap();
         let of = room.snapshot().room.unwrap();
         assert_eq!((of.host, of.adder(0), of.adder(1)), (Some(2), Some("Lou"), Some("Lou")));
+    }
+
+    #[tokio::test]
+    async fn what_comes_back_after_a_dig_is_still_whose_it_was() {
+        let sessions = Sessions::default();
+        let (room, sam, lou, _streams) = room(&sessions);
+        send(&room, &sam, Op::Load { tracks: tracks(0..2), index: 0, group: None, what: None, on: false }).unwrap();
+        send(&room, &lou, Op::Append { tracks: tracks(2..3), group: None }).unwrap();
+        let recipe = stelly_core::api::Recipe::Other;
+        send(&room, &lou, Op::Dig { tracks: tracks(5..7), parts: vec![], name: "New to you".into(), recipe }).unwrap();
+        let of = room.snapshot().room.unwrap();
+        assert_eq!((of.host, of.adder(5)), (Some(2), Some("Lou")));
+        send(&room, &lou, Op::Back).unwrap();
+        let of = room.snapshot().room.unwrap();
+        assert_eq!([0, 1, 2].map(|track| of.adder(track).map(str::to_string)), [Some("Sam".into()), Some("Sam".into()), Some("Lou".into())]);
+        assert_eq!((of.host, of.adder(5)), (Some(1), None));
     }
 
     #[tokio::test]
@@ -1133,7 +1157,7 @@ mod tests {
         // Joining: everything, as an app from before splices reads it too.
         let update = next(&mut receiver, &mut sent, true);
         assert!(!update.same_queue && update.splice.is_none());
-        assert_eq!(update.session, playback.snapshot());
+        assert_eq!(update.session, Session { chosen: None, ..playback.snapshot() });
 
         command(&playback, Op::Seek { position: 4.0 });
         let update = next(&mut receiver, &mut sent, true);
@@ -1163,7 +1187,7 @@ mod tests {
             if same_queue {
                 session.queue = Vec::new();
             }
-            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, session }).unwrap();
+            let old = serde_json::to_string(&Update { you: 1, same_queue, splice: None, may: May::All, digs: true, session }).unwrap();
             assert_eq!(published.update(1, May::All, sent, false), old);
             sent = Some(published.queue_version());
         }
@@ -1332,6 +1356,27 @@ mod tests {
         assert!(heard.try_recv().is_err());
         send(&playback, &device(1), Op::Ended { index: 0 }).unwrap();
         assert!(heard.try_recv().is_ok());
+    }
+
+    #[test]
+    fn a_part_heard_in_a_dig_is_no_listen_and_no_skip() {
+        let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let playback = Playback::listened(Place::Person(1), Some(listens));
+        let of = device(1);
+        send(&playback, &of, Op::Load { tracks: tracks(1..3), index: 0, group: None, what: None, on: false }).unwrap();
+        let part = |track| Part { track, from: 60.0, until: 90.0, why: String::new() };
+        let recipe = stelly_core::api::Recipe::Other;
+        send(&playback, &of, Op::Dig { tracks: tracks(5..8), parts: vec![part(5), part(6)], name: "New to you".into(), recipe }).unwrap();
+        send(&playback, &of, Op::Step { delta: 1 }).unwrap();
+        // Heard whole, it is a listen again, and one more of the same track.
+        send(&playback, &of, Op::Whole).unwrap();
+        send(&playback, &of, Op::Back).unwrap();
+        let mut told = Vec::new();
+        while let Ok(listen) = heard.try_recv() {
+            told.push((listen.track_id, listen.part));
+        }
+        assert_eq!(told, [(1, false), (5, true), (6, true), (6, false)]);
+        assert_eq!(playback.snapshot().queue.len(), 2);
     }
 
     #[test]

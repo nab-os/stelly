@@ -6,7 +6,7 @@ use std::sync::Arc;
 use axum::extract::{Path, Query, State};
 use axum::Json;
 use serde::Deserialize;
-use stelly_core::api::{DigAnswer, DigRequest, Discover, Source, SourceNow, Station, Suggestion, TrackMeta};
+use stelly_core::api::{DigAnswer, DigRequest, Discover, Kept, Source, SourceNow, Station, Suggestion, TrackMeta};
 use stelly_core::styles::Style;
 use stelly_mix::mix::Mix;
 
@@ -37,19 +37,51 @@ async fn suggest(state: &AppState, user: i64, asks: Vec<(Source, usize, Vec<i64>
         space.suggest(&person, &asks)
     })
     .await?;
+    let mut suggested = Vec::new();
+    for picked in picked {
+        suggested.push(parts(state, picked).await);
+    }
+    Ok(suggested)
+}
+
+/// `count` of `source` for one person, past `before`, as a list to play. A
+/// track asked about, not gone by yet, leads what is near it.
+pub async fn list(state: &AppState, user: i64, source: Source, count: usize, before: Vec<i64>) -> Result<Vec<Suggestion>, Failure> {
+    let lead = match &source {
+        Source::Near { track } if !before.contains(track) => Some(*track),
+        _ => None,
+    };
+    let mut found = match lead {
+        Some(track) => {
+            let led = on_space(state, move |space| Some(space.tracks(&[track]).unwrap_or_default())).await?;
+            parts(state, led.into_iter().map(|track| Picked { track, why: stelly_core::api::Why::Other, near: Vec::new(), around: Vec::new() }).collect()).await
+        }
+        None => Vec::new(),
+    };
+    let more = suggest(state, user, vec![(source, count.min(AT_ONCE).saturating_sub(found.len()), before)]).await?.pop();
+    found.extend(more.unwrap_or_default());
+    Ok(found)
+}
+
+/// `ids`, chosen by a station or a radio, each with its part and why it is
+/// one for `user`.
+pub async fn told(state: &AppState, user: i64, ids: Vec<i64>) -> Result<Vec<Suggestion>, Failure> {
+    let person = state.hub.person(user, crate::likes::now()).await?;
+    let picked = on_space(state, move |space| space.told(&person, &ids)).await?;
+    Ok(parts(state, picked).await)
+}
+
+/// Each with its part to hear.
+async fn parts(state: &AppState, picked: Vec<Picked>) -> Vec<Suggestion> {
     // Read minutes into a start: until then a part is guessed at, rather
     // than Dig kept waiting.
     let service = state.hub.mix();
     let mix = if service.not_ready().is_none() { service.mix().await.ok() } else { None };
-    let mut suggested = Vec::new();
-    for picked in picked {
-        let mut each = Vec::new();
-        for one in picked {
-            each.push(with_part(state, mix.as_ref(), one).await);
-        }
-        suggested.push(each);
+    let mut found = Vec::new();
+    for one in picked {
+        found.push(with_part(state, mix.as_ref(), one).await);
     }
-    Ok(suggested)
+    found
 }
 
 /// What goes in a set. Not before the mix library is read: nothing else can
@@ -179,6 +211,24 @@ pub async fn never(State(state): State<AppState>, PlayAuth(device): PlayAuth) ->
         return Ok(Json(Vec::new()));
     }
     Ok(Json(on_space(&state, move |space| space.tracks(&refused)).await?))
+}
+
+/// What the asker kept for a set to come, the last first.
+pub async fn kept(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> Reply<Vec<Kept>> {
+    Ok(Json(state.hub.kept(device.user_id).await?))
+}
+
+pub async fn keep(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(new): Json<Kept>) -> Reply<serde_json::Value> {
+    // Put back by an Undo, it says when it was kept.
+    let now = crate::likes::now();
+    let at = if new.at > 0 { new.at.min(now) } else { now };
+    state.hub.keep(device.user_id, Kept { at, ..new }).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
+}
+
+pub async fn drop_kept(State(state): State<AppState>, PlayAuth(device): PlayAuth, Path(track): Path<i64>) -> Reply<serde_json::Value> {
+    state.hub.drop_kept(device.user_id, track).await?;
+    Ok(Json(serde_json::json!({ "ok": true })))
 }
 
 #[derive(Deserialize)]

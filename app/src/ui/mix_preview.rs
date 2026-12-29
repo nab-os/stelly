@@ -1,4 +1,4 @@
-//! A way out of a track heard on asking, from "Where to go next": the server
+//! A way out of a track heard on asking, from "Mixes well into": the server
 //! renders the two tracks as a mix of two, this one then the one the way goes
 //! into, and the part around the transition is played, from a little before
 //! it starts to a little after it ends.

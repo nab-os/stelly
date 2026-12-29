@@ -1130,7 +1130,15 @@
     card.style.visibility = away ? "hidden" : "visible";
     // Whole pixels, so the text stays sharp; the lift above the point is the
     // stylesheet's, repeated here because this replaces it.
-    const at = `translate(${Math.round(x)}px, ${Math.round(y)}px) translate(-50%, calc(-100% - 20px))`;
+    // Whole on the map, its tip on the point: a point near an edge has it
+    // beside its middle, one near the top has it under itself.
+    const half = card.offsetWidth / 2 + 8;
+    const middle = width > half * 2 ? Math.min(Math.max(x, half), width - half) : width / 2;
+    const under = y < card.offsetHeight + 26;
+    const lift = under ? "20px" : "calc(-100% - 20px)";
+    card.style.setProperty("--tip", `${Math.round(Math.min(Math.max(x - middle, 22 - half), half - 22))}px`);
+    card.classList.toggle("under", under);
+    const at = `translate(${Math.round(middle)}px, ${Math.round(y)}px) translate(-50%, ${lift})`;
     if (at !== cardAt || card !== cardNode) {
       card.style.transform = at;
       cardAt = at;
@@ -1343,8 +1351,12 @@
     dragging = false;
   });
 
+  // When a finger last picked something: the click the webview makes of that
+  // tap is the same one, and is not to play it twice.
+  let touchedAt = -Infinity;
+
   canvas.addEventListener("click", (e) => {
-    if (dragMoved) return;
+    if (dragMoved || performance.now() - touchedAt < 800) return;
     const { point: found, group } = pick(e.offsetX, e.offsetY);
     if (group >= 0) {
       zoomTo(clusters[group]);
@@ -1531,6 +1543,7 @@
       return;
     }
     if (dragMoved || !touchStart) return;
+    touchedAt = performance.now();
 
     const { point: found, group } = pick(touchStart.x, touchStart.y, 22, 8);
     if (group >= 0) {

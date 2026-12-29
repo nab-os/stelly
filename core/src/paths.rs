@@ -182,6 +182,7 @@ impl Navigator {
         Step {
             track: self.catalog.get(i).clone(),
             similarity,
+            part: None,
         }
     }
 

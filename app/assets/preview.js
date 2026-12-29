@@ -1,4 +1,4 @@
-// A transition heard on asking, from "Where to go next" on a track's page.
+// A transition heard on asking, from "Mixes well into" on a track's page.
 //
 // Called by `ui::mix_preview` with a rendered mix's stream and the stretch of
 // it to play, which this plays in an element of its own: the session's
@@ -104,18 +104,7 @@
     audio.play().catch((error) => {
       if (error.name !== "AbortError") stop("failed", "the preview could not start");
     });
-  // Held where it is, and on again: Dig's own play and pause.
-  const toggle = () => {
-    if (over) return;
-    halted = !halted;
-    if (halted) {
-      audio.pause();
-      dioxus.send({ type: "paused" });
-    } else if (ready) {
-      play();
-    }
-  };
-  const preview = { id, stop, toggle };
+  const preview = { id, stop };
   window.stellyPreview = preview;
   if (session) session.addEventListener("play", taken);
 

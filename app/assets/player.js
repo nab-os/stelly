@@ -75,10 +75,31 @@
   }
   //
   // A track cut into and out of starts at `from` and ends at `until`, with
-  // its music rather than its silences; neither for one played whole.
+  // its music rather than its silences; neither for one played whole. With
+  // `exact`, a dig's, it is heard from `start` and nowhere before or after,
+  // however long the file takes to come.
   let endsAt = null;
-  window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until) => {
+  // It is over, and stands at its end until it is sent elsewhere: what is left
+  // of the file is not to be heard.
+  let over = false;
+  // Where the part starts that is all there is of the track to the system's
+  // own controls, a dig's: they count from there, and none past its end.
+  let partFrom = null;
+  function tellPlace() {
+    if (!("mediaSession" in navigator)) return;
+    const long = partFrom === null || endsAt === null ? null : endsAt - partFrom;
+    navigator.mediaSession.setPositionState?.(long === null ? undefined : { duration: long, playbackRate: 1, position: Math.max(0, Math.min(long, audio.currentTime - partFrom)) });
+  }
+  window.stellyEndsAt = (until) => {
     endsAt = until || null;
+    over = false;
+    if (endsAt === null) partFrom = null;
+    tellPlace();
+  };
+  window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until, exact) => {
+    endsAt = until || null;
+    over = false;
+    partFrom = exact ? from || 0 : null;
     if (mark !== undefined) marked = mark;
     ticketed = ticket;
     dropHanding();
@@ -92,7 +113,7 @@
     // signed, not a place to seek to: played from the top at once. Waiting
     // to seek there held every first play up by seekSoon's five seconds.
     const top = from || 0;
-    const fromTop = !(start >= top + NEAR_THE_TOP);
+    const fromTop = !(exact && start > 0) && !(start >= top + NEAR_THE_TOP);
     // Set even when it is 0: a previous track's position survives a src swap
     // in some webviews.
     audio.currentTime = fromTop ? 0 : start;
@@ -110,7 +131,7 @@
     if (!autoplay) setTimeout(loaded, 0);
     // Never past the end of a track, which ends there.
     const last = () => (mark === undefined && audio.duration > 0 ? audio.duration : Infinity);
-    const there = () => Math.min(last(), autoplay ? start + (performance.now() - asked) / 1000 : start);
+    const there = () => Math.min(last(), autoplay && !exact ? start + (performance.now() - asked) / 1000 : start);
     seekSoon(audio, there, () => swap === swaps, () => {
       if (autoplay) audio.play().then(loaded, loaded);
     });
@@ -146,6 +167,8 @@
       dioxus.send({ type: "handover-failed" });
     }
     audio.currentTime = Math.max(0, seconds);
+    over = false;
+    tellPlace();
     lastAt = Infinity;
   };
 
@@ -268,9 +291,9 @@
     }
     pending = null;
   }
-  window.stellyQueueNext = (url, start, mark, until) => {
+  window.stellyQueueNext = (url, start, mark, until, exact) => {
     dropPending();
-    if (url) pending = { url, start: start || 0, mark, until: until || null, next: null };
+    if (url) pending = { url, start: start || 0, mark, until: until || null, exact, next: null };
     preload();
   };
   function preload() {
@@ -304,9 +327,11 @@
       dropPending();
       return false;
     }
-    const { next, mark, until } = pending;
+    const { next, start, mark, until, exact } = pending;
     pending = null;
     endsAt = until;
+    over = false;
+    partFrom = exact ? start : null;
     next.volume = audio.volume;
     next.muted = audio.muted;
     const old = audio;
@@ -350,7 +375,7 @@
     // tell Rust when they fire, the same as a click on the transport bar.
     // With nothing in it to play or to pause, the wish to is passed on.
     navigator.mediaSession.setActionHandler("play", () => {
-      if (ticketed === null) dioxus.send({ type: "transport", action: "play" });
+      if (ticketed === null || over) dioxus.send({ type: "transport", action: "play" });
       else audio.play().catch(() => {});
     });
     navigator.mediaSession.setActionHandler("pause", () => {
@@ -371,7 +396,9 @@
     // relative Seek on as an absolute time, which nothing here can undo.
     navigator.mediaSession.setActionHandler("seekto", (details) => {
       if (!Number.isFinite(details.seekTime)) return;
-      dioxus.send({ type: "transport", action: "seek", position: Math.max(0, details.seekTime) });
+      const at = Math.max(0, details.seekTime);
+      const position = partFrom === null || endsAt === null ? at : partFrom + Math.min(at, endsAt - partFrom);
+      dioxus.send({ type: "transport", action: "seek", position });
     });
   }
 
@@ -384,20 +411,25 @@
   const events = {
     volumechange: volume,
     ended: () => {
-      endsAt = null;
-      if (!goOn()) dioxus.send({ type: "ended", ticket: ticketed });
+      if (over || goOn()) return;
+      over = true;
+      dioxus.send({ type: "ended", ticket: ticketed });
+      audio.pause();
     },
     // Out of what it has fetched: in a mix, maybe waiting on the render.
     waiting: () => dioxus.send({ type: "waiting" }),
     play: () => {
+      // Played again it ends again, and what was put next since comes then.
+      over = false;
       looks = 0;
+      tellPlace();
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
       dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0, ticket: ticketed });
     },
     // At its end it pauses too, which is nobody's wish.
     pause: () => {
-      if (audio.ended) return;
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "paused";
+      if (audio.ended || over) return;
       dioxus.send({ type: "playing", playing: false, position: audio.currentTime || 0, ticket: ticketed });
     },
     // Signed URLs expire, so a late click on a stale queue entry lands here
@@ -408,6 +440,7 @@
     // messages.
     timeupdate: () => {
       preload();
+      if (over) return;
       if (endsAt !== null && audio.currentTime >= endsAt) {
         events.ended();
         return;
@@ -418,6 +451,7 @@
       lastSent = now;
       // On from where it was, by no more than the time that passed: sound
       // comes out. In the background that may be many seconds.
+      tellPlace();
       const moved = audio.currentTime - lastAt;
       lastAt = audio.currentTime;
       dioxus.send({

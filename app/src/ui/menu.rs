@@ -11,14 +11,15 @@
 //! re-reads that list when the item is chosen, and does nothing if the row has
 //! since gone.
 
-use super::generate::{Generator, Mode};
+use super::generate::Generator;
 use super::mix_edit::{add_to_mix, fill_between, fillable, has_mix, insertable, keep_to, remove_row, replaceable, Spot};
 use super::library::{add_to_space, Library};
 use super::player::{
-    clear_queue, move_by, play_album, play_album_next, play_at, play_track, to_crate, toggle_pin, uncrate,
+    clear_queue, move_by, play_album, play_album_next, play_at, play_track, toggle_pin,
     Player,
 };
-use crate::session::{GroupKind, Session};
+use super::kept::{self, Place};
+use crate::session::GroupKind;
 use super::{glimpse, open_remote_track, Blocklist, LocalIds, MapView, Selection};
 use crate::api::Target;
 use crate::backend::backend;
@@ -246,6 +247,7 @@ fn TrackItems(track: RemoteTrack, play: EventHandler<()>) -> Element {
             "Play"
         }
         PlayNextItem { track: track.clone() }
+        KeepItem { track: track.clone() }
         if in_space {
             RadioItem { track: track.clone() }
         }
@@ -297,7 +299,7 @@ fn RadioItem(track: RemoteTrack) -> Element {
             onclick: move |_| {
                 glimpse(&track);
                 selection.set(Some(id));
-                generator.request(Mode::Radio, id);
+                generator.radio(id);
                 menu.set(None);
             },
             "Radio"
@@ -351,10 +353,8 @@ fn MoreItems(track: RemoteTrack, children: Element) -> Element {
                 },
                 "Show on the map"
             }
-            WorkingItem { track_id: id, title: track.title.clone() }
             super::sets::AddToSet { track_id: id }
         }
-        CrateItem { track: track.clone() }
         if let Some((artist_id, name)) = artist.filter(|_| *blocklist.editable.read()) {
             button {
                 class: "menu-item danger",
@@ -408,7 +408,8 @@ fn ShelfAlbumItems(index: usize) -> Element {
         let since = replaces.then(|| super::place::Since::now(player));
         spawn_forever(async move {
             match backend().album_tracks(&album.id).await {
-                Ok(tracks) if since.is_none_or(|since| since.holds(player)) => then(player, tracks, group),
+                Ok(tracks) if since.as_ref().is_none_or(|since| since.holds(player)) => then(player, tracks, group),
+                Err(err) if since.as_ref().is_none_or(|since| since.wanted()) => super::place::say(player, super::generate::failure(&err)),
                 _ => {}
             }
         });
@@ -571,6 +572,7 @@ fn QueueItems(index: usize) -> Element {
             }
             PlayNextItem { track: track.clone() }
         }
+        KeepItem { track: track.clone() }
         if in_space && !night {
             RadioItem { track: track.clone() }
         }
@@ -758,65 +760,32 @@ fn WholeQueueItems() -> Element {
     }
 }
 
-/// What the crate item offers for track `id` in `session`: `Some(true)` to
-/// take it out when it is kept, `Some(false)` to put it in, `None` when the
-/// queue holds it, played, playing or to come, which the crate refuses, see
-/// `Session::crate_tracks`.
-fn crate_offer(session: &Session, id: i64) -> Option<bool> {
-    if session.crate_tracks.iter().any(|kept| kept.id == id) {
-        return Some(true);
-    }
-    (!session.holds(id)).then_some(false)
-}
-
-/// Put a track in the crate, to play at some point, or take it out when it
-/// is in it, see `Session::crate_tracks`. Nothing for a track the queue
-/// holds.
+/// Keep: in the set being worked on, else in Kept, see `kept`; or out of Kept
+/// again. Nothing for a server with none and no set open.
 #[component]
-fn CrateItem(track: RemoteTrack) -> Element {
+fn KeepItem(track: RemoteTrack) -> Element {
     let player = use_context::<Player>();
-    let mut menu = use_context::<ContextMenu>().0;
-    let id = track.id;
-    let session = Session { queue: player.queue.read().clone(), crate_tracks: player.crate_tracks.read().clone(), ..Session::default() };
-    let Some(kept) = crate_offer(&session, id) else {
-        return rsx! {};
-    };
-    rsx! {
-        button {
-            class: "menu-item",
-            onclick: move |_| {
-                if kept {
-                    uncrate(player, id);
-                } else {
-                    to_crate(player, track.clone());
-                }
-                menu.set(None);
-            },
-            if kept { "Not for later" } else { "Keep for later" }
-        }
-    }
-}
-
-/// "Add to <the set being worked on>", in one click; said done for a track
-/// it holds already. Nothing with no set picked: "Add to set …" is there.
-#[component]
-fn WorkingItem(track_id: i64, title: String) -> Element {
     let working = use_context::<super::working::WorkingSet>();
+    let local = use_context::<LocalIds>();
     let mut menu = use_context::<ContextMenu>().0;
-    let Some(name) = working.id.read().and(working.summary.read().as_ref().map(|set| set.name.clone())) else {
-        return rsx! {};
+    let words = match kept::place_of(track.id, working, local) {
+        Place::Nowhere => return rsx! {},
+        Place::InSet(set) => return rsx! { button { class: "menu-item", disabled: true, "In {set}" } },
+        Place::Kept => "Take it out of Kept".to_string(),
+        Place::ToSet(set) => format!("Keep in {set}"),
+        Place::ToKept => "Keep".to_string(),
     };
-    if working.holds_track(track_id) {
-        return rsx! { button { class: "menu-item", disabled: true, "In {name}" } };
-    }
     rsx! {
         button {
             class: "menu-item",
             onclick: move |_| {
-                working.add(track_id, title.clone());
+                // What it was found in, when it plays now.
+                let session = player.peek_session();
+                let from = session.current().filter(|now| now.id == track.id).and(session.what_plays()).map(|what| what.name);
+                kept::keep(working, local, track.clone(), from.unwrap_or_default());
                 menu.set(None);
             },
-            "Add to {name}"
+            "{words}"
         }
     }
 }
@@ -838,24 +807,7 @@ fn SpaceTrackItems(track_id: i64) -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::{crate_offer, MenuTarget};
-    use crate::catalogue::RemoteTrack;
-    use crate::session::Session;
-
-    #[test]
-    fn the_crate_is_offered_for_a_track_the_queue_does_not_hold() {
-        let track = |id| RemoteTrack { id, ..RemoteTrack::default() };
-        let session = Session { queue: vec![track(1), track(2), track(3)], index: 1, crate_tracks: vec![track(5)], ..Session::default() };
-        // Played, playing or to come: nothing, as the queue holds each track
-        // once and a crated one could never be placed.
-        for id in [1, 2, 3] {
-            assert_eq!(crate_offer(&session, id), None, "{id}");
-        }
-        // Kept already: out of it.
-        assert_eq!(crate_offer(&session, 5), Some(true));
-        // Not in the queue at all: to the crate.
-        assert_eq!(crate_offer(&session, 9), Some(false));
-    }
+    use super::MenuTarget;
 
     /// Every variant, because the pair is only useful if it is total: a
     /// variant that fails to parse is a row whose long press does nothing,

@@ -9,13 +9,16 @@
 
 use super::live::{gap_level, trouble_words};
 use super::menu::{menu_button, ContextMenu, MenuTarget};
-use super::player::{clock, step, toggle, OutputPicker, Player, SeekLine, Times};
+use super::player::{clock, go_back, play_whole, step, toggle, turn_down, OutputPicker, Player, SeekLine, Times};
 use super::queue::use_clock;
 use super::screens::toggle_like;
-use super::station::Tuner;
+use super::station::{dig_near, Tuner};
 use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, LocalIds, MapView, Selection};
-use crate::api::Recipe;
+use crate::api::{DigAnswer, Recipe};
+use crate::backend::backend;
+use crate::catalogue::RemoteTrack;
 use crate::session::{length_at, GroupKind, Kind, May, Playing, What};
+use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::mixing::Level;
 
@@ -31,6 +34,7 @@ pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
         Kind::Artist { .. } => "Artist".into(),
         Kind::Radio if endless => "Radio, goes on by itself".into(),
         Kind::Radio => "Radio".into(),
+        Kind::Dig => "Dig, 30 seconds each".into(),
         Kind::Mix => "Mix".into(),
         Kind::List => "Playing from".into(),
         Kind::Night { .. } => match set {
@@ -38,6 +42,16 @@ pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
             Some(Playing { slot: Some(slot), .. }) => format!("Live, ends {:02}:{:02}", slot.end / 60, slot.end % 60),
             _ => "Live".into(),
         },
+    }
+}
+
+/// Over the bar: the way back to what a dig took the place of.
+#[component]
+pub fn BackTo() -> Element {
+    let player = use_context::<Player>();
+    let Some(name) = player.back_to.read().clone().filter(|_| *player.may.read() == May::All) else { return rsx! {} };
+    rsx! {
+        button { class: "back-to", onclick: move |_| go_back(player), {icons::back()} span { class: "ellipsis", "Back to {name}" } }
     }
 }
 
@@ -58,6 +72,10 @@ pub fn FromLine(artist: String) -> Element {
             rsx! { span { class: "now-from on-air", "{words}" } }
         }
         Kind::Track => rsx! { span { class: "now-from", "{artist}" } },
+        Kind::Dig => rsx! {
+            span { class: "now-artist", "{artist}" }
+            span { class: "now-from", "Dig: {what.name}" }
+        },
         _ => rsx! {
             if artist != what.name {
                 span { class: "now-artist", "{artist}" }
@@ -157,8 +175,10 @@ fn Shape() -> Element {
     let playing = *player.playing.read();
     let liked = library.is_liked("track", &track.id.to_string());
     let listed = length_at(&session.queue, &session.groups, &session.mixing, index).unwrap_or(0.0);
+    let digging = what.kind == Kind::Dig;
+    let part = session.part_at(index).cloned();
     let station = session.group_of(track.id).and_then(|group| match &group.kind {
-        GroupKind::Generated { recipe: recipe @ Recipe::Station { .. } } => Some((group.id, recipe.clone())),
+        GroupKind::Generated { recipe: recipe @ Recipe::Station { .. } } if !digging => Some((group.id, recipe.clone())),
         _ => None,
     });
     let live = session.set.as_ref().is_some_and(|set| !set.ended);
@@ -169,7 +189,10 @@ fn Shape() -> Element {
         None if cut_off => Some((false, "The server doesn't answer".to_string(), "The music goes on for as long as this device holds it.")),
         said => said,
     };
-    let words = kind_words(&what, session.set.as_ref(), *player.endless.read());
+    let words = match &part {
+        None if digging => "Dig, this one whole".to_string(),
+        _ => kind_words(&what, session.set.as_ref(), *player.endless.read()),
+    };
     let guest = *player.may.read() == May::Request;
 
     rsx! {
@@ -216,20 +239,23 @@ fn Shape() -> Element {
                     }
                     {menu_button(menu, MenuTarget::QueueEntry(index))}
                 }
+                if let Some(why) = part.as_ref().map(|part| part.why.clone()).filter(|why| !why.is_empty()) {
+                    p { class: "playing-why", "{why}" }
+                }
                 div { class: "playing-seek",
                     SeekLine { seeking, listed, class: "seek-wide" }
                     Times { seeking, listed }
                 }
                 if !guest {
                     div { class: "playing-ctl",
-                        button { class: "icon-btn", "aria-label": "Previous", disabled: index == 0, onclick: move |_| step(player, -1), {icons::previous()} }
+                        button { class: "icon-btn", "aria-label": "Previous", "data-key": digging.then_some("ArrowLeft"), disabled: index == 0, onclick: move |_| step(player, -1), {icons::previous()} }
                         button {
                             class: "icon-btn play",
                             "aria-label": if playing { "Pause" } else { "Play" },
                             onclick: move |_| toggle(player),
                             if playing { {icons::pause()} } else { {icons::play()} }
                         }
-                        button { class: "icon-btn", "aria-label": "Next", disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
+                        button { class: "icon-btn", "aria-label": "Next", "data-key": digging.then_some("ArrowRight"), disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
                     }
                 }
                 if let Some((group, recipe)) = station {
@@ -238,8 +264,12 @@ fn Shape() -> Element {
                 if live {
                     NextIn {}
                 }
-                div { class: "playing-does",
+                div { class: if digging { "playing-does playing-answers" } else { "playing-does" },
+                    if digging && !guest {
+                        NotForMe { track: track.clone() }
+                    }
                     button {
+                        "data-key": digging.then_some("l"),
                         class: if liked { "liked" } else { "" },
                         "aria-pressed": "{liked}",
                         onclick: {
@@ -248,12 +278,84 @@ fn Shape() -> Element {
                         },
                         {icons::heart(liked)}
                         if liked { "Liked" } else { "Like" }
+                        if digging { KeyName { name: "L" } }
                     }
+                    super::kept::KeepButton { track: track.clone(), key_shown: digging }
                     if live {
                         button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
                     }
-                    OutputPicker { words: true }
+                    if !digging {
+                        OutputPicker { words: true }
+                    }
                 }
+                if digging {
+                    DigDoes { track: track.clone(), whole: part.is_none() }
+                    // The bar and what is over it are out of sight there.
+                    div { class: "playing-foot phone-only", OutputPicker { words: true } BackTo {} }
+                }
+            }
+        }
+    }
+}
+
+/// The key that presses a button, shown on a wide screen; `assets/keys.js`
+/// presses what carries it.
+#[component]
+pub fn KeyName(name: &'static str) -> Element {
+    rsx! { kbd { class: "key-name", "aria-hidden": "true", "{name}" } }
+}
+
+/// The track playing never picked for them again, and on to the next.
+#[component]
+fn NotForMe(track: RemoteTrack) -> Element {
+    let player = use_context::<Player>();
+    rsx! {
+        button {
+            "data-key": "x",
+            onclick: move |_| {
+                let id = track.id;
+                answer(id, Some(DigAnswer::Never));
+                super::place::say_undo(format!("“{}” won't be suggested again", track.title), std::rc::Rc::new(move || answer(id, None)));
+                turn_down(player);
+            },
+            {icons::close()}
+            "Not for me"
+            KeyName { name: "X" }
+        }
+    }
+}
+
+/// Say what one thinks of `track`; none takes it back.
+fn answer(track: i64, said: Option<DigAnswer>) {
+    spawn_forever(async move {
+        if let Err(err) = backend().dig_answer(track, said).await {
+            super::place::say_failed(super::generate::failure(&err));
+        }
+    });
+}
+
+/// What a dig offers of the track playing, besides what any track does.
+#[component]
+fn DigDoes(track: RemoteTrack, whole: bool) -> Element {
+    let player = use_context::<Player>();
+    let weights = use_context::<super::Weights>();
+    if *player.may.read() == May::Request {
+        return rsx! {};
+    }
+    rsx! {
+        div { class: "playing-does playing-dig",
+            // Said done rather than gone, so that nothing moves under a finger.
+            button {
+                class: if whole { "on" } else { "" },
+                disabled: whole,
+                onclick: move |_| play_whole(player),
+                if whole { {icons::check()} "Playing whole" } else { {icons::play()} "Play it whole" }
+            }
+            button {
+                "data-key": "m",
+                onclick: move |_| dig_near(player, weights, track.id, &track.title),
+                "More like this"
+                KeyName { name: "M" }
             }
         }
     }

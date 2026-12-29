@@ -498,7 +498,7 @@ fn the_place_stands_still_and_no_sound_stays_said_whatever_the_server_pushes() {
     let at = scene.position();
     // A server that does not know of trouble, whose clock ran on.
     let session = Session { position: at + 60.0, trouble: None, version: 99, ..mirror().session().clone() };
-    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, session }));
+    scene.with(|player| receive(player, Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, session }));
     scene.waits(Duration::from_millis(300));
     assert!((scene.position() - at).abs() < 0.01, "at {} rather than {at}", scene.position());
     assert_eq!(scene.trouble(), Some(Trouble::Silent));
@@ -691,7 +691,7 @@ impl Scene {
     }
 
     fn pushes(&self, session: &Session) {
-        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, session: session.clone() };
+        let update = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, session: session.clone() };
         self.with(|player| receive(player, update));
     }
 
@@ -938,6 +938,11 @@ fn what_is_slow_to_make_leaves_a_queue_changed_since() {
     let since = scene.with(crate::ui::place::Since::now);
     scene.does(Op::Step { delta: 1 });
     assert!(scene.with(|player| since.holds(player)), "it only played on");
+    scene.does(Op::PlayNext { tracks: vec![track(8)], group: None });
+    assert!(!scene.with(|player| since.holds(player)), "it would be lost");
+    let since = scene.with(crate::ui::place::Since::now);
+    scene.does(Op::Step { delta: 2 });
+    assert!(scene.with(|player| since.holds(player)), "it has played");
     scene.does(Op::Load { tracks: vec![track(9)], index: 0, group: None, what: None, on: false });
     assert!(!scene.with(|player| since.holds(player)));
     assert!(scene.with(|_| crate::ui::place::said()).is_some());
@@ -955,6 +960,123 @@ fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
         heard_volume(player, 0.3);
         assert_eq!((player.queue.peek().len(), *player.volume.peek()), (1, Some(0.3)));
     });
+}
+
+/// The server brings more of what plays while something is on its way: what
+/// was put on is still that.
+#[test]
+fn more_of_what_plays_does_not_send_away_what_is_on_its_way() {
+    let radio = |ids: std::ops::Range<i64>| Op::Load { tracks: ids.map(track).collect(), index: 0, group: None, what: Some(crate::session::What::new(crate::session::Kind::Radio, "Lone radio")), on: false };
+    for start in [dig(&[7, 8]), radio(7..9)] {
+        let scene = Scene::new();
+        scene.serves(&[]);
+        scene.plays(vec![track(1)], vec![], 0, 0.0);
+        scene.does(start);
+        let since = scene.with(Since::now);
+        let (server, _sent) = scene.joins();
+        let queue = server.queue.iter().cloned().chain((20..25).map(track)).collect();
+        scene.pushes(&Session { version: 60, queue_version: server.queue_version + 1, queue, ..server });
+        assert!(scene.with(|player| since.holds(player)));
+        // Something else put on by another device is not that.
+        let since = scene.with(Since::now);
+        scene.does(radio(30..32));
+        assert!(!scene.with(|player| since.holds(player)));
+    }
+}
+
+fn dig(ids: &[i64]) -> Op {
+    let part = |&track: &i64| Part { track, from: 60.0, until: 90.0, why: String::new() };
+    Op::Dig { tracks: ids.iter().map(|&id| track(id)).collect(), parts: ids.iter().map(part).collect(), name: "New to you".into(), recipe: crate::api::Recipe::Other }
+}
+
+/// The element is given a part and nothing else, sets up the next one's, and
+/// plays the track to its end once it is asked for whole.
+#[test]
+fn a_dig_gives_the_element_the_part_of_each() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 1, 40.0);
+    scene.does(dig(&[7, 8]));
+    assert!(scene.given_after(0, "/audio/7", 2 * SECOND));
+    let given = scene.urls().pop().unwrap();
+    assert!(given.contains(", 60, true,") && given.contains("60, 90, true);"), "{given}");
+    scene.sounds(60.0);
+    scene.waits(SECOND / 2);
+    let told = |scene: &Scene, what: &str| scene.told.0.borrow().iter().any(|js| js.contains(what));
+    assert!(told(&scene, "stellyQueueNext(\"") && told(&scene, "/audio/8"), "the next one's part is set up");
+    // Whole, it is the same file, from its start and with no end but its own.
+    scene.does(Op::Whole);
+    assert!(told(&scene, "stellyEndsAt(0)") && told(&scene, "stellySeekTo(0."));
+    let told_of = mirror().past.iter().any(|(past, _)| past.track == 7);
+    assert!(!told_of, "a part is no listen");
+    // Back, where the album was.
+    scene.does(Op::Back);
+    assert!(scene.given_after(1, "/audio/2", 2 * SECOND));
+    let row = scene.row();
+    assert_eq!((row, mirror().session().playing), (1, true));
+    assert!((scene.position() - 40.0).abs() < 2.0);
+}
+
+/// Taken up where its part was over, the clock having run on with no app
+/// there, or near enough that it would be by the time its file has come.
+#[test]
+fn a_part_that_is_over_is_heard_again_rather_than_past_its_end() {
+    for (at, from) in [(90.0, "60"), (89.5, "60"), (75.0, "75")] {
+        let mut scene = Scene::new();
+        scene.serves(&[]);
+        let parts = vec![Part { track: 7, from: 60.0, until: 90.0, why: String::new() }];
+        let session = Session { queue: vec![track(7), track(8)], parts, position: at, output: Some(ME), playing: false, ..Session::default() };
+        mirror().clocked = Clocked::new(session);
+        scene.with(show);
+        assert!(scene.given_after(0, "/audio/7", 2 * SECOND));
+        let given = scene.urls().pop().unwrap();
+        assert!(given.contains(&format!(", {from}, false,")) && given.contains("60, 90, true);"), "{at}: {given}");
+    }
+}
+
+#[test]
+fn a_track_turned_down_stops_even_when_nothing_follows() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1)], vec![], 0, 0.0);
+    scene.does(dig(&[7, 8]));
+    scene.with(turn_down);
+    let row = scene.row();
+    assert_eq!((row, mirror().session().playing), (1, true));
+    scene.with(turn_down);
+    let row = scene.row();
+    assert_eq!((row, mirror().session().playing), (1, false));
+}
+
+/// Where the last track was is no place in the one after it, which is not
+/// heard yet.
+#[test]
+fn another_track_is_shown_from_where_it_starts() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1)], vec![], 0, 150.0);
+    scene.sounds(150.0);
+    scene.does(dig(&[7, 8]));
+    let shown = |scene: &Scene| scene.with(|player| place(player).0);
+    assert!(shown(&scene) < 1.0);
+    // The old one sounds on for a moment.
+    scene.moves(151.0);
+    assert!(shown(&scene) < 1.0, "{}", shown(&scene));
+}
+
+/// The server's word of a dig says only what to come back to: this copy
+/// still has it.
+#[test]
+fn what_a_dig_took_the_place_of_is_kept_here_through_a_push() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=4).map(track).collect(), vec![], 1, 40.0);
+    scene.does(dig(&[7, 8]));
+    let pushed = { let mirror = mirror(); Session { back: None, version: 90, ..mirror.session().clone() } };
+    scene.pushes(&pushed);
+    scene.does(Op::Back);
+    let ids: Vec<i64> = mirror().session().queue.iter().map(|track| track.id).collect();
+    assert_eq!(ids, [1, 2, 3, 4]);
 }
 
 #[test]

@@ -40,6 +40,7 @@ mod export;
 mod hub;
 mod legacy;
 mod likes;
+mod kept;
 mod listens;
 mod lyrics;
 mod mix;

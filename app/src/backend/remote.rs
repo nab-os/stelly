@@ -501,8 +501,20 @@ impl Remote {
         Ok(())
     }
 
-    pub async fn dig(&self, asked: &crate::api::DigRequest) -> Result<Vec<crate::api::Suggestion>> {
-        self.post("/api/dig", asked).await
+    /// What this person kept for a set to come.
+    pub async fn kept(&self) -> Result<Vec<crate::api::Kept>> {
+        self.get("/api/kept").await
+    }
+
+    pub async fn keep(&self, one: &crate::api::Kept) -> Result<()> {
+        let _: serde_json::Value = self.post("/api/kept", one).await?;
+        Ok(())
+    }
+
+    pub async fn drop_kept(&self, track: i64) -> Result<()> {
+        let path = format!("/api/kept/{track}");
+        self.exchange("DELETE", &path, self.http.delete(self.url(&path)).timeout(REQUEST_TIMEOUT)).await?;
+        Ok(())
     }
 
     /// What one says of a track in Dig; `None` takes it back.

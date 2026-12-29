@@ -90,6 +90,7 @@ impl AutoHands for Server {
                 penalty: PENALTY,
                 weights: self.state.hub.tuning(self.playback.acts_for()).await.unwrap_or_default(),
                 exclude: exclude.clone(),
+                best: false,
             };
             let walked = crate::routes::generate_for(&self.state, self.playback.acts_for(), request).await;
             let only: Vec<i64> = walked.map(|steps| steps.iter().map(|step| step.track.track_id).collect()).unwrap_or_default();

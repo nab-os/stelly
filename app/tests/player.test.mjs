@@ -34,7 +34,7 @@ async function started(t) {
   const globals = {
     window,
     document: { getElementById: () => audio, createElement: () => new Audio() },
-    navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler) } },
+    navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler), setPositionState: (state) => (window.state = state) } },
     dioxus: { send: (message) => sent.push(message) },
     performance: { now: () => now },
   };
@@ -162,4 +162,75 @@ test("a pause key with nothing playing is passed on, and an end is no pause", as
   window.stellyHush();
   keys.pause();
   assert.deepEqual(said("transport"), [{ type: "transport", action: "pause" }]);
+});
+
+test("a part is heard from its start however late the file, and stops where it ends", async (t) => {
+  const { audio, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1, undefined, 60, 90, true);
+  await passes(4);
+  assert.ok(audio.paused, "nothing of its beginning meanwhile");
+  audio.ready(200);
+  await passes(0.2);
+  assert.ok(!audio.paused && audio.time === 60, `at ${audio.time}`);
+  // Heard whole after all, its end is the file's.
+  window.stellyEndsAt(0);
+  audio.time = 95;
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 0);
+  window.stellyEndsAt(90);
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 1);
+});
+
+test("a part that is over stops there, whether anything follows or not", async (t) => {
+  const { audio, window, keys, said, passes } = await started(t);
+  const over = async () => {
+    window.stellyPlayUrl("http://x/a", 60, true, 1, undefined, 60, 90, true);
+    audio.ready(200);
+    await passes(0.2);
+    audio.time = 90.1;
+    audio.fire("timeupdate");
+  };
+  await over();
+  assert.equal(said("ended").length, 1);
+  assert.ok(audio.paused, "the song does not go on");
+  assert.ok(!said("playing").some((message) => !message.playing), "nobody paused it");
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 1, "said once");
+  // Played from outside the app, it is Rust's to say from where.
+  keys.play();
+  assert.ok(audio.paused);
+  assert.deepEqual(said("transport"), [{ type: "transport", action: "play" }]);
+  window.stellySeekTo(60);
+  window.stellyResume();
+  audio.time = 90.1;
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 2, "again, it ends again");
+  // Not sent back first: a song whose music is over, with more put next since.
+  window.stellyResume();
+  audio.fire("timeupdate");
+  assert.equal(said("ended").length, 3);
+  assert.ok(audio.paused);
+  // The next one set up, and not come yet.
+  await over();
+  window.stellyQueueNext("http://x/b", 30, 7, 60, true);
+  audio.time = 90.1;
+  audio.fire("timeupdate");
+  assert.ok(audio.paused);
+});
+
+test("the system's controls have the part, and nothing around it", async (t) => {
+  const { audio, window, keys, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1, undefined, 60, 90, true);
+  audio.ready(200);
+  await passes(0.2);
+  assert.deepEqual(window.state, { duration: 30, playbackRate: 1, position: 0 });
+  keys.seekto({ seekTime: 12 });
+  keys.seekto({ seekTime: 150 });
+  assert.deepEqual(said("transport").map((message) => message.position), [72, 90]);
+  // Heard whole, it is the track again.
+  window.stellyEndsAt(0);
+  assert.equal(window.state, undefined);
+  keys.seekto({ seekTime: 12 });
+  assert.equal(said("transport").at(-1).position, 12);
 });

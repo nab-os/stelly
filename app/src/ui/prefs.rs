@@ -42,6 +42,8 @@ pub struct Prefs {
     /// The set every "+" adds to, see `working`. `None` until one is picked.
     #[serde(default)]
     pub working_set: Option<i64>,
+    /// Discover plays the best 30 seconds of each track, not the whole.
+    pub best_parts: bool,
 }
 
 impl Prefs {

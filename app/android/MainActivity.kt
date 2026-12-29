@@ -87,9 +87,7 @@ class MainActivity : WryActivity() {
 private class OnScreen(context: Context) : FrameLayout(context) {
     override fun dispatchWindowVisibilityChanged(visibility: Int) {
         super.dispatchWindowVisibilityChanged(View.VISIBLE)
-        if (visibility != View.VISIBLE) webview(this)?.evaluateJavascript("window.stellyAway && window.stellyAway()", null)
     }
-
 }
 
 private fun webview(view: View): WebView? = when (view) {

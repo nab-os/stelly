@@ -1,15 +1,15 @@
-//! Discover: something to put on, and what one never heard to dig through.
+//! Discover: one list of what to put on, and one choice of how to hear it,
+//! whole tracks or the best 30 seconds of each.
 //! What it shows is the server's to choose, for this person; see its
 //! `discover`. Last time's page stands in while the new one comes.
 
-use super::dig::{may_dig, source_name, used_up};
-use super::player::Player;
-use super::station::{StationTile, TUNING};
-use super::{icons, Cover, Library, View};
-use super::working::{AddToWorking, WorkingSet};
-use crate::api::{DigRequest, Discover, Source, Station, TrackMeta};
-use crate::session::GroupKind;
+use super::player::{toggle, Player};
+use super::station::{self, Start};
+use super::working::WorkingSet;
+use super::{icons, prefs, Library, View, Weights};
+use crate::api::{Discover, Recipe, Source, SourceNow, TrackMeta};
 use crate::backend::{backend, is_no_route};
+use crate::session::{GroupKind, Kind, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::styles::Style;
@@ -72,32 +72,116 @@ pub fn DiscoverKeeper() -> Element {
     rsx! {}
 }
 
-/// The place a source opens on, in the order shown; the one picked if it is
-/// still there, else the first with anything in it.
-fn opens_on(page: &Discover, picked: Option<&Source>) -> Option<usize> {
-    let same = |a: &Source, b: &Source| std::mem::discriminant(a) == std::mem::discriminant(b);
-    picked
-        .and_then(|picked| page.sources.iter().position(|now| same(&now.source, picked)))
-        .or_else(|| page.sources.iter().position(|now| now.first.is_some()))
-        .or((!page.sources.is_empty()).then_some(0))
+/// One line of the list: what a tap puts on, and what it says of it.
+#[derive(Clone, Debug, PartialEq)]
+struct Offer {
+    start: Start,
+    /// Under its name.
+    why: String,
+    /// It has nothing to give now, and why.
+    empty: Option<&'static str>,
+    /// One made from words, by the number it is removed by.
+    made: Option<i64>,
+}
+
+/// `words` with a capital.
+fn titled(words: &str) -> String {
+    let mut letters = words.chars();
+    letters.next().map(|first| first.to_uppercase().chain(letters).collect()).unwrap_or_default()
+}
+
+/// What a station with no style and no words, of only what they never heard,
+/// is: `Source::New` by another name.
+fn is_all_new(recipe: &Recipe) -> bool {
+    matches!(recipe, Recipe::Station { styles, phrase: None, new, .. } if styles.is_empty() && *new >= 1.0)
+}
+
+/// The list: Discover's sources, the set being worked on, then the stations.
+/// `best` as they are to be heard, `playing` the track that plays by id and
+/// title, `set` the one worked on. A server older than digs has only its
+/// stations.
+fn offers(page: &Discover, best: bool, digs: bool, playing: Option<(i64, &str)>, set: Option<(i64, &str)>) -> Vec<Offer> {
+    let title = |id: i64| playing.filter(|(playing, _)| *playing == id).map(|(_, title)| title.to_string());
+    let of = |source: &Source, name: &str| {
+        let recipe = match source {
+            // Heard whole, it is that track's radio.
+            Source::Near { track } if !best => Recipe::Radio { seed: *track },
+            _ => Recipe::Source { source: source.clone(), name: name.to_string() },
+        };
+        let without = if let Source::Near { track } = source { vec![*track] } else { Vec::new() };
+        Start { name: recipe.name(title), recipe, best, without }
+    };
+    let mut offers = Vec::new();
+    // Its place is kept while nothing plays, so that no line moves as
+    // something does.
+    let near = page.sources.iter().any(|now| matches!(now.source, Source::Near { .. }));
+    let nothing = SourceNow { source: Source::Near { track: 0 }, first: None };
+    for now in page.sources.iter().chain((!near && !page.sources.is_empty()).then_some(&nothing)).filter(|_| digs) {
+        let why = match &now.source {
+            Source::New => "Nothing you have heard".to_string(),
+            Source::Out => "This month, by artists you like".to_string(),
+            Source::Forgotten => "Not played for a month or more".to_string(),
+            Source::Near { .. } => "What sounds like the track playing".to_string(),
+            _ => String::new(),
+        };
+        let empty = now.first.is_none().then(|| used_up(&now.source));
+        let start = match &now.source {
+            Source::Near { track: 0 } => Start { name: "Near what plays".into(), ..of(&now.source, "") },
+            source => of(source, ""),
+        };
+        offers.push(Offer { start, why, empty, made: None });
+    }
+    if let Some((id, name)) = set.filter(|_| digs) {
+        let why = "Each mixes with one of its tracks".to_string();
+        offers.push(Offer { start: of(&Source::Set { set: id }, name), why, empty: None, made: None });
+    }
+    for station in page.stations.iter().filter(|station| !(digs && is_all_new(&station.recipe))) {
+        // Dug, it is not a radio.
+        let name = if best { station.name.clone() } else { station.recipe.name(|_| None) };
+        let start = Start { name, recipe: station.recipe.clone(), best, without: Vec::new() };
+        offers.push(Offer { start, why: titled(&station.why), empty: None, made: station.made });
+    }
+    offers
+}
+
+/// What is said once a source has nothing left.
+pub fn used_up(source: &Source) -> &'static str {
+    match source {
+        Source::New => "You have been through everything new for now. There is more tomorrow.",
+        Source::Out => "Nothing else has come out this month by the artists you like.",
+        Source::Forgotten => "You have been through all of them for now.",
+        Source::Set { .. } => "Nothing else mixes with the set for now.",
+        Source::Near { track: 0 } => "Play something, and what sounds like it is here.",
+        _ => "That is all there is here for now.",
+    }
+}
+
+/// Whether what plays, `what` found by `recipe`, is `start`: a station made
+/// from words may be called as another is.
+fn plays(what: Option<&What>, recipe: Option<&Recipe>, start: &Start) -> bool {
+    let kind = if start.best { Kind::Dig } else { Kind::Radio };
+    let station = |recipe: &Recipe| matches!(recipe, Recipe::Station { .. });
+    let same = recipe.is_none_or(|recipe| recipe.same_station(&start.recipe) || (!station(recipe) && !station(&start.recipe)));
+    same && what.is_some_and(|what| what.kind == kind && what.name == start.name)
 }
 
 #[component]
 pub fn DiscoverScreen() -> Element {
     let player = use_context::<Player>();
     let library = use_context::<Library>();
+    let working = use_context::<WorkingSet>();
     let mut failed = use_signal(|| None::<String>);
-    let mut picked = use_signal(|| None::<Source>);
+    let mut best = use_signal(|| prefs::Prefs::load().best_parts);
     // Bumped to read the page again, once a station is made or removed.
     let mut again = use_signal(|| 0u32);
     // Read again as another track plays: "near what plays" is about it.
     let playing = use_memo(move || {
         let index = *player.index.read();
-        player.queue.read().get(index).map(|track| track.id).filter(|_| *player.playing.read())
+        player.queue.read().get(index).map(|track| (track.id, track.title.clone()))
     });
     use_effect(move || {
         let _ = again();
-        let playing = playing();
+        let playing = playing().map(|(id, _)| id);
         spawn(async move { failed.set(read(playing).await.err()) });
     });
 
@@ -120,94 +204,128 @@ pub fn DiscoverScreen() -> Element {
             }
         };
     }
-    if page.fresh {
-        return rsx! { Fresh { page, again: move |_| again += 1 } };
-    }
-
-    let here = may_dig(player.room.read().as_ref(), player.me.read().unwrap_or_default());
-    let on = opens_on(&page, picked.read().as_ref());
+    let digs = *player.digs.read();
+    let parts = best() && digs;
+    let set = working.id.read().and(working.summary.read().as_ref().map(|set| (set.id, set.name.clone())));
+    let now = playing();
+    let offers = offers(&page, parts, digs, now.as_ref().map(|(id, title)| (*id, title.as_str())), set.as_ref().map(|(id, name)| (*id, name.as_str())));
+    let mut choose = move |parts: bool| {
+        best.set(parts);
+        prefs::update(|prefs| prefs.best_parts = parts);
+    };
     rsx! {
         div { class: "discover",
-            Stations { stations: page.stations.clone(), again: move |_| again += 1 }
-            section {
-                h3 { "Dig" }
-                p { class: "muted", "The best 30 seconds of each, one after the other" }
-                if let Some(message) = failed() {
-                    p { class: "error", "{message}" }
+            if let Some(message) = failed() {
+                p { class: "error", "{message}" }
+            }
+            if digs {
+                div { class: "discover-choice", role: "group", "aria-label": "How to hear them",
+                    button { class: if parts { "" } else { "on" }, "aria-pressed": "{!parts}", onclick: move |_| choose(false), "Whole tracks" }
+                    button { class: if parts { "on" } else { "" }, "aria-pressed": "{parts}", onclick: move |_| choose(true), "Best 30 seconds" }
                 }
-                div { class: "dig-sources",
-                    for (i, now) in page.sources.iter().enumerate() {
-                        button {
-                            key: "{i}",
-                            class: if on == Some(i) { "chip active" } else { "chip" },
-                            aria_pressed: on == Some(i),
-                            onclick: {
-                                let source = now.source.clone();
-                                move |_| picked.set(Some(source.clone()))
-                            },
-                            "{source_name(&now.source)}"
-                        }
-                    }
+                p { class: "muted discover-says",
+                    if parts { "The best 30 seconds of each, to dig fast. Your music waits, with a way back to it." } else { "One track after the other, for as long as you like." }
                 }
-                if let Some(now) = on.and_then(|on| page.sources.get(on)).cloned() {
-                    div { class: "dig-card",
-                        if let Some(first) = now.first.clone() {
-                            div { class: "dig-card-top",
-                                Cover { key: "{first.track.track_id}", url: first.track.image.clone(), class: "dig-card-cover eager" }
-                                div { class: "dig-text",
-                                    span { class: "dig-card-title", "{first.track.title}" }
-                                    span { class: "muted", "{first.track.artist}" }
-                                }
+            }
+            if page.fresh {
+                Fresh { styles: page.styles.clone(), parts }
+            }
+            ul { class: "offers",
+                for offer in offers {
+                    OfferRow { key: "{offer.start.name} {offer.made:?}", offer, again: move |_| again += 1 }
+                }
+                if !page.fresh {
+                    li { class: "offer",
+                        button { class: "offer-play", onclick: move |_| library.go(View::Releases),
+                            span { class: "offer-text",
+                                span { class: "offer-name", "New releases" }
+                                span { class: "muted", "The albums out lately, to look through" }
                             }
-                            p { class: "muted", "{first.words()}" }
-                            if here {
-                                button {
-                                    class: "primary",
-                                    onclick: {
-                                        let source = now.source.clone();
-                                        move |_| library.go(View::Dig { source: source.clone() })
-                                    },
-                                    {icons::play()}
-                                    "Start digging"
-                                }
-                            } else {
-                                p { "This device is a room's speaker: dig on another one." }
-                            }
-                        } else {
-                            p { "{used_up(&now.source)}" }
-                        }
-                        if now.source == Source::Out {
-                            button { class: "link", onclick: move |_| library.go(View::Releases), "See all the new releases" }
+                            span { class: "offer-go to", {icons::chevron()} }
                         }
                     }
                 }
             }
-            ForSet { here }
+            Words { parts, again: move |_| again += 1 }
         }
     }
 }
 
-/// What to put on: a few, and all of them once asked for, with a field to
-/// make one from words.
+/// A line of the list. Pressed, it plays; the one that plays pauses, and
+/// plays on.
 #[component]
-fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
+fn OfferRow(offer: Offer, again: EventHandler<()>) -> Element {
     let player = use_context::<Player>();
-    let mut all = use_signal(|| false);
-    let mut words = use_signal(String::new);
-    let mut making = use_signal(|| false);
-    let mut failed = use_signal(|| None::<String>);
-    // The station the track playing is of.
-    let on = use_memo(move || {
-        let index = *player.index.read();
-        let id = player.queue.read().get(index).map(|track| track.id)?;
-        player.groups.read().iter().find(|group| group.tracks.contains(&id)).and_then(|group| match &group.kind {
-            GroupKind::Generated { recipe } if recipe.same_station(recipe) => Some((group.id, recipe.clone())),
+    let weights = use_context::<Weights>();
+    let Offer { start, why, empty, made } = offer;
+    let name = start.name.clone();
+    let recipe = player.queue.read().get(*player.index.read()).and_then(|track| {
+        player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).and_then(|group| match &group.kind {
+            GroupKind::Generated { recipe } => Some(recipe.clone()),
             _ => None,
         })
     });
-    // Left open, it would be back with the page.
-    use_drop(|| *TUNING.write() = false);
-    let playing = on();
+    let on = plays(player.what.read().as_ref(), recipe.as_ref(), &start) && player.set.read().is_none();
+    let sounds = on && *player.playing.read();
+    let coming = station::starting().as_ref() == Some(&start);
+    if let Some(empty) = empty.filter(|_| !on) {
+        return rsx! {
+            li { class: "offer empty",
+                div { class: "offer-text",
+                    span { class: "offer-name", "{name}" }
+                    span { class: "muted", "{empty}" }
+                }
+            }
+        };
+    }
+    rsx! {
+        li { class: if on { "offer on" } else { "offer" },
+            button {
+                class: "offer-play",
+                "aria-label": if sounds { "Pause {name}" } else { "Play {name}" },
+                "aria-current": on.then_some("true"),
+                onclick: move |_| {
+                    if on {
+                        toggle(player);
+                    } else if !coming {
+                        station::start(player, weights, start.clone());
+                    }
+                },
+                span { class: "offer-text",
+                    span { class: "offer-name", "{name}" }
+                    span { class: "muted",
+                        if coming { "Finding its tracks…" } else if sounds { "Playing" } else if on { "Paused" } else { "{why}" }
+                    }
+                }
+                span { class: "offer-go", if sounds { {icons::pause()} } else { {icons::play()} } }
+            }
+            if let Some(id) = made {
+                button {
+                    class: "icon-btn",
+                    "aria-label": "Take {name} off the list",
+                    onclick: move |_| {
+                        spawn(async move {
+                            match backend().drop_station(id).await {
+                                Ok(()) => again.call(()),
+                                Err(err) => super::place::say(player, super::generate::failure(&err)),
+                            }
+                        });
+                    },
+                    {icons::close()}
+                }
+            }
+        }
+    }
+}
+
+/// A line of one's own words, played as it is made, and kept on the list.
+#[component]
+fn Words(parts: bool, again: EventHandler<()>) -> Element {
+    let player = use_context::<Player>();
+    let weights = use_context::<Weights>();
+    let mut words = use_signal(String::new);
+    let mut making = use_signal(|| false);
+    let mut failed = use_signal(|| None::<String>);
     let make = move |event: Event<FormData>| {
         event.prevent_default();
         let phrase = words.peek().trim().to_string();
@@ -221,6 +339,10 @@ fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
                 Ok(()) => {
                     words.set(String::new());
                     again.call(());
+                    let name = titled(&phrase);
+                    let recipe = Recipe::Station { name: name.clone(), styles: vec![], phrase: Some(phrase.clone()), new: 0.5, energy: 0.0, seed: None, skip: 0 };
+                    let name = if parts { name } else { recipe.name(|_| None) };
+                    station::start(player, weights, Start { name, recipe, best: parts, without: vec![] });
                 }
                 Err(err) => failed.set(Some(super::generate::failure(&err))),
             }
@@ -228,153 +350,67 @@ fn Stations(stations: Vec<Station>, again: EventHandler<()>) -> Element {
         });
     };
     rsx! {
-        section { class: if all() { "put-on all" } else { "put-on" },
-            div { class: "put-on-head",
-                h3 { "Put something on" }
-                button { class: "link", aria_expanded: all(), onclick: move |_| all.toggle(), if all() { "Fewer" } else { "All stations" } }
+        form { class: "station-words", onsubmit: make,
+            input {
+                r#type: "text",
+                maxlength: 80,
+                "aria-label": "What to hear, in words",
+                placeholder: "in words, like “rainy Sunday jazz”",
+                value: "{words}",
+                oninput: move |event| words.set(event.value()),
             }
-            p { class: "muted", "One tap, and it plays until you stop it" }
-            if all() {
-                form { class: "station-words", onsubmit: make,
-                    input {
-                        r#type: "text",
-                        maxlength: 80,
-                        "aria-label": "words for a new station",
-                        placeholder: "a station from words, like “rainy Sunday jazz”",
-                        value: "{words}",
-                        oninput: move |event| words.set(event.value()),
-                    }
-                    button { r#type: "submit", disabled: making() || words.read().trim().is_empty(), if making() { "Making…" } else { "Make it" } }
-                }
-                if let Some(message) = failed() { p { class: "error", role: "alert", "{message}" } }
-            }
-            div { class: "stations",
-                for (place, station) in stations.into_iter().enumerate() {
-                    {
-                        let on = playing.clone().filter(|(_, recipe)| recipe.same_station(&station.recipe));
-                        rsx! {
-                            StationTile { key: "{station.made:?} {station.name}", place, on, removable: all(), station, again }
-                        }
-                    }
-                }
-            }
+            button { r#type: "submit", disabled: making() || words.read().trim().is_empty(), if making() { "Finding it…" } else { "Play it" } }
         }
-    }
-}
-
-/// How many tracks for the set are shown.
-const FOR_SET: usize = 6;
-
-/// What would go in the set being worked on, each with the track of it that
-/// it mixes with. One added stays, said to be in, until the page is read
-/// again.
-#[component]
-fn ForSet(here: bool) -> Element {
-    let library = use_context::<Library>();
-    let working = use_context::<WorkingSet>();
-    let found = use_resource(move || async move {
-        let set = (*working.id.read())?;
-        let asked = DigRequest { source: Source::Set { set }, count: FOR_SET, before: Vec::new() };
-        Some((set, backend().dig(&asked).await.map_err(|err| super::generate::failure(&err))))
-    });
-    let Some(set) = *working.id.read() else {
-        return rsx! {
-            section {
-                h3 { "For your set" }
-                p { class: "muted", "Work on a set to get tracks that mix with it." }
-                button { class: "for-set-pick", onclick: move |_| library.go(View::Sets), "Pick a set" }
-            }
-        };
-    };
-    let name = working.summary.read().as_ref().map(|set| set.name.clone());
-    let empty = working.holds.read().is_empty();
-    rsx! {
-        section {
-            h3 { match name { Some(name) => format!("For the set “{name}”"), None => "For your set".to_string() } }
-            p { class: "muted", "Of its styles, and each mixes with one of its tracks" }
-            match found.read().as_ref().and_then(|found| found.as_ref()).filter(|(of, _)| *of == set) {
-                None => rsx! { p { class: "muted", "Looking for what mixes…" } },
-                Some((_, Err(message))) => rsx! { p { class: "error", "{message}" } },
-                Some((_, Ok(tracks))) if tracks.is_empty() => rsx! {
-                    p { if empty { "Put a first track in it, and what mixes with it shows here." } else { "Nothing else mixes with it for now." } }
-                },
-                Some((_, Ok(tracks))) => rsx! {
-                    ul { class: "for-set",
-                        for each in tracks.clone() {
-                            li { key: "{each.track.track_id}",
-                                Cover { url: each.track.image.clone(), class: "for-set-cover" }
-                                div { class: "for-set-text",
-                                    span { class: "for-set-title ellipsis", "{each.track.title}" }
-                                    span { class: "muted ellipsis", "{each.track.artist}" }
-                                    span { "{each.words()}" }
-                                }
-                                AddToWorking { track: each.track.track_id, title: each.track.title.clone() }
-                            }
-                        }
-                    }
-                    if here {
-                        button { class: "for-set-pick", onclick: move |_| library.go(View::Dig { source: Source::Set { set } }),
-                            {icons::play()}
-                            "Hear them"
-                        }
-                    }
-                },
-            }
-        }
+        if let Some(message) = failed() { p { class: "error", role: "alert", "{message}" } }
     }
 }
 
 /// The first time: nothing known yet but what they say they play.
 #[component]
-fn Fresh(page: Discover, again: EventHandler<()>) -> Element {
-    let library = use_context::<Library>();
-    let mut styles = use_signal(|| page.styles.clone());
-    let named = styles.read().iter().map(|style| style.label()).collect::<Vec<_>>();
-    let label = match named.split_last() {
-        None => "Pick a style first".to_string(),
-        Some((one, [])) => format!("Dig {one}"),
-        Some((last, before)) => format!("Dig {} and {last}", before.join(", ")),
-    };
+fn Fresh(styles: Vec<Style>, parts: bool) -> Element {
+    let player = use_context::<Player>();
+    let weights = use_context::<Weights>();
+    let mut styles = use_signal(|| styles);
+    let source = Source::Styles { styles: styles.read().clone() };
+    let name = source.name("", |_| None);
     rsx! {
-        div { class: "discover fresh",
-            section {
-                h2 { "What do you play?" }
-                p { class: "muted", "Stelly knows nothing of you yet. Pick a style or two and start digging: every like teaches it." }
-                div { class: "dig-sources wrap",
-                    for style in Style::ALL {
-                        {
-                            let on = styles.read().contains(&style);
-                            rsx! {
-                                button {
-                                    key: "{style.label()}",
-                                    class: if on { "chip active" } else { "chip" },
-                                    aria_pressed: on,
-                                    onclick: move |_| {
-                                        let mut styles = styles.write();
-                                        if on { styles.retain(|each| *each != style) } else { styles.push(style) }
-                                    },
-                                    "{style.label()}"
-                                }
+        section { class: "fresh",
+            h2 { "What do you play?" }
+            p { class: "muted", "Stelly knows nothing of you yet. Pick a style or two and listen: every like teaches it." }
+            div { class: "fresh-styles",
+                for style in Style::ALL {
+                    {
+                        let on = styles.read().contains(&style);
+                        rsx! {
+                            button {
+                                key: "{style.label()}",
+                                class: if on { "chip active" } else { "chip" },
+                                aria_pressed: on,
+                                onclick: move |_| {
+                                    let mut styles = styles.write();
+                                    if on { styles.retain(|each| *each != style) } else { styles.push(style) }
+                                },
+                                "{style.label()}"
                             }
                         }
                     }
                 }
-                button {
-                    class: "primary",
-                    disabled: styles.read().is_empty(),
-                    onclick: move |_| {
+            }
+            button {
+                class: "primary",
+                disabled: styles.read().is_empty(),
+                onclick: {
+                    let name = name.clone();
+                    move |_| {
                         let picked = styles.peek().clone();
-                        library.go(View::Dig { source: Source::Styles { styles: picked.clone() } });
+                        let recipe = Recipe::Source { source: Source::Styles { styles: picked.clone() }, name: String::new() };
+                        station::start(player, weights, Start { name: name.clone(), recipe, best: parts, without: vec![] });
                         spawn_forever(async move {
                             let _ = backend().pick_styles(&picked).await;
                         });
-                    },
-                    if !styles.read().is_empty() { {icons::play()} }
-                    "{label}"
-                }
-            }
-            if !page.stations.is_empty() {
-                Stations { stations: page.stations.clone(), again }
+                    }
+                },
+                if styles.read().is_empty() { "Pick a style first" } else { {icons::play()} "Play {name}" }
             }
         }
     }
@@ -430,7 +466,7 @@ pub fn NotForMe() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::api::{SourceNow, Suggestion, Why};
+    use crate::api::{Station, Suggestion, Why};
 
     fn now(source: Source, full: bool) -> SourceNow {
         let first = full.then(|| Suggestion {
@@ -448,13 +484,32 @@ mod tests {
         SourceNow { source, first }
     }
 
+    fn station(name: &str, styles: Vec<Style>, new: f32) -> Station {
+        let recipe = Recipe::Station { name: name.into(), styles, phrase: None, new, energy: 0.0, seed: None, skip: 0 };
+        Station { name: name.into(), why: String::new(), recipe, marks: vec![], made: None }
+    }
+
     #[test]
-    fn it_opens_on_the_source_picked_or_the_first_with_anything() {
-        let page = Discover { sources: vec![now(Source::New, false), now(Source::Out, true), now(Source::Near { track: 4 }, true)], ..Discover::default() };
-        assert_eq!(opens_on(&page, None), Some(1));
-        assert_eq!(opens_on(&page, Some(&Source::New)), Some(0), "asked for, empty or not");
-        assert_eq!(opens_on(&page, Some(&Source::Near { track: 9 })), Some(2), "another track plays now");
-        assert_eq!(opens_on(&page, Some(&Source::Forgotten)), Some(1));
-        assert_eq!(opens_on(&Discover::default(), None), None);
+    fn it_is_one_list_each_line_called_what_the_player_will_call_it() {
+        let page = Discover {
+            sources: vec![now(Source::New, true), now(Source::Out, false), now(Source::Near { track: 4 }, true)],
+            stations: vec![station("Techno", vec![Style::Techno], 0.5), station("Somewhere new", vec![], 1.0)],
+            ..Discover::default()
+        };
+        let names = |best, digs| offers(&page, best, digs, Some((4, "Lone")), Some((9, "Friday"))).into_iter().map(|offer| offer.start.name).collect::<Vec<_>>();
+        assert_eq!(names(true, true), ["New to you", "Just out", "Near Lone", "For Friday", "Techno"]);
+        assert_eq!(names(false, true), ["New to you", "Just out", "Lone radio", "For Friday", "Techno radio"]);
+        assert_eq!(names(false, false), ["Techno radio", "Somewhere new radio"], "a server from before digs");
+        let quiet = Discover { sources: vec![now(Source::New, true)], ..Discover::default() };
+        let waits = super::offers(&quiet, true, true, None, None).pop().unwrap();
+        assert_eq!((waits.start.name.as_str(), waits.empty.is_some()), ("Near what plays", true), "in its place");
+        let offers = offers(&page, true, true, Some((4, "Lone")), None);
+        assert_eq!((offers[0].empty, offers[1].empty.is_some()), (None, true));
+        assert!(plays(Some(&What::new(Kind::Dig, "Near Lone")), None, &offers[2].start) && !plays(Some(&What::new(Kind::Radio, "Near Lone")), None, &offers[2].start));
+        // Two of one name, a style and the word for it: only the one playing.
+        let style = Start { name: "Techno".into(), recipe: station("Techno", vec![Style::Techno], 0.5).recipe, best: true, without: vec![] };
+        let word = Start { recipe: Recipe::Station { name: "Techno".into(), styles: vec![], phrase: Some("techno".into()), new: 0.5, energy: 0.0, seed: Some(4), skip: 0 }, ..style.clone() };
+        let what = What::new(Kind::Dig, "Techno");
+        assert_eq!([&style, &word].map(|start| plays(Some(&what), Some(&word.recipe), start)), [false, true]);
     }
 }

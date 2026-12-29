@@ -33,7 +33,7 @@ fn place_of(view: &View, map_open: bool, live: bool) -> Option<Place> {
         View::Dj if live => Some(Place::Live),
         View::Dj => Some(Place::Sets),
         View::Sets | View::Mixes | View::SavedMix { .. } => Some(Place::Sets),
-        View::Discover | View::Dig { .. } | View::Releases => Some(Place::Discover),
+        View::Discover | View::Releases => Some(Place::Discover),
         View::Settings | View::Search { .. } => None,
         _ => Some(Place::Library),
     }
@@ -343,7 +343,7 @@ mod tests {
 
     #[test]
     fn each_view_lights_its_place() {
-        for view in [View::Discover, View::Dig { source: crate::api::Source::New }, View::Releases] {
+        for view in [View::Discover, View::Releases] {
             assert!(place_of(&view, false, false) == Some(Place::Discover));
         }
         assert!(place_of(&View::Dj, false, true) == Some(Place::Live));

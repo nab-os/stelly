@@ -694,6 +694,19 @@ impl Hub {
             .await
     }
 
+    /// What `user_id` kept for a set to come, see `kept`.
+    pub async fn kept(&self, user_id: i64) -> Result<Vec<stelly_core::api::Kept>> {
+        self.db.read(move |conn| crate::kept::list(conn, user_id)).await
+    }
+
+    pub async fn keep(&self, user_id: i64, new: stelly_core::api::Kept) -> Result<()> {
+        self.db.write(move |conn| crate::kept::keep(conn, user_id, &new)).await
+    }
+
+    pub async fn drop_kept(&self, user_id: i64, track: i64) -> Result<()> {
+        self.db.write(move |conn| crate::kept::drop(conn, user_id, track)).await
+    }
+
     /// The tracks that are not for `user_id`, the last refused first.
     pub async fn refused_lately(&self, user_id: i64) -> Result<Vec<i64>> {
         self.db.read(move |conn| crate::taste::refused(conn, user_id)).await

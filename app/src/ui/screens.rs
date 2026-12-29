@@ -6,7 +6,7 @@
 //! it, a radio, its neighbours, a path to it or a drift away from it, which
 //! lands in the queue as a section of its own.
 
-use super::generate::{Generator, Mode};
+use super::generate::Generator;
 use super::pipeline::queued_label;
 use super::icons;
 use super::library::{ArtistRows, Library, TracksView, View, ViewToggle};
@@ -308,13 +308,22 @@ pub fn TrackScreen(track: RemoteTrack) -> Element {
                             }
                         }
                     }
-                    // Into the set being worked on, in one click.
-                    if in_space {
-                        div { class: "working-add-row",
-                            super::working::AddToWorking { track: track.id, title: track.title.clone(), named: true }
+                    div { class: "hero-actions",
+                        if in_space {
+                            button {
+                                disabled: *generator.busy.read(),
+                                onclick: move |_| generator.radio(seed),
+                                {icons::radio()}
+                                "Radio"
+                            }
+                        }
+                        super::kept::KeepButton { track: track.clone() }
+                        AddOrBadge {
+                            held: if in_space { Held::All } else { Held::None },
+                            target: Target::Track(track.id),
+                            status,
                         }
                     }
-                    StartBox { track: track.clone(), in_space, status }
                     if let Some(message) = status() {
                         p { class: "muted", "{message}" }
                     }
@@ -401,243 +410,6 @@ fn energy_words(energy: f32) -> &'static str {
         "Medium"
     } else {
         "High"
-    }
-}
-
-/// What is wanted from a track, each a button with its ways under it.
-#[derive(Clone, Copy, PartialEq, Debug)]
-enum Intent {
-    /// The radios and the neighbours.
-    Like,
-    /// A drift towards words, or somewhere new.
-    Somewhere,
-    /// A mix, or a wave.
-    Mix,
-}
-
-impl Intent {
-    fn title(self) -> &'static str {
-        match self {
-            Intent::Like => "More like this",
-            Intent::Somewhere => "Take me somewhere",
-            Intent::Mix => "Make a mix",
-        }
-    }
-
-    fn icon(self) -> Element {
-        match self {
-            Intent::Like => icons::radio(),
-            Intent::Somewhere => icons::path(),
-            Intent::Mix => icons::mix(),
-        }
-    }
-
-    /// Its ways, the one most often wanted first.
-    fn modes(self) -> &'static [Mode] {
-        match self {
-            Intent::Like => &[Mode::Radio, Mode::Favourites, Mode::Neighbours],
-            Intent::Somewhere => &[Mode::Drift, Mode::Excursion],
-            Intent::Mix => &[Mode::Mix, Mode::Wave],
-        }
-    }
-}
-
-/// What to start from a track, its own row under play and queue: a radio,
-/// split from the other walks behind its arrow, and the path button, which
-/// says what it would do with a path's start already set or not. A track the
-/// space does not hold has nowhere to walk from, so both stay locked, say
-/// why, and adding it to the space is the way in.
-#[component]
-fn StartBox(track: RemoteTrack, in_space: bool, status: Signal<Option<String>>) -> Element {
-    let generator = use_context::<Generator>();
-    let mut selection = use_context::<Selection>().0;
-    let offline = use_context::<super::Space>().offline.read().is_some();
-    let mut open_intent = use_signal(|| None::<Intent>);
-    let mut phrase = use_signal(String::new);
-    let mut sounds_like = use_signal(String::new);
-
-    let id = track.id;
-    let busy = *generator.busy.read();
-    let steer = generator.can_steer();
-    let drifting = *generator.drift_for.read() == Some(id);
-    let mixing = *generator.mix_for.read() == Some(id);
-    let locked = !in_space;
-    // Whose catalogue an artist radio from here keeps to, when it has one.
-    let by = track.artist_id.filter(|_| !track.artist.is_empty()).map(|artist| (artist, track.artist.clone()));
-    let by_name = track.artist.clone();
-
-    // From this track: it is the one in hand, for the map, and the seed.
-    let mut start = move |mode: Mode| {
-        selection.set(Some(id));
-        generator.request(mode, id);
-    };
-
-    rsx! {
-        div { class: if locked { "start-box locked" } else { "start-box" },
-            div { class: "start-row",
-                // Three things to want from a track, each opening its
-                // ways: more like it, somewhere else, or a mix.
-                for intent in [Intent::Like, Intent::Somewhere, Intent::Mix] {
-                    div { key: "{intent.title()}", class: "intent",
-                        button {
-                            class: if open_intent() == Some(intent) { "intent-btn on" } else { "intent-btn" },
-                            disabled: locked || busy,
-                            "aria-expanded": "{open_intent() == Some(intent)}",
-                            onclick: move |_| open_intent.set(if open_intent() == Some(intent) { None } else { Some(intent) }),
-                            {intent.icon()}
-                            if busy && intent == Intent::Like { "working…" } else { "{intent.title()}" }
-                            span { class: "intent-caret", {icons::chevron()} }
-                        }
-                        if open_intent() == Some(intent) {
-                            // Under the menu, over everything else: a click
-                            // anywhere outside it closes it.
-                            div { class: "split-scrim", onclick: move |_| open_intent.set(None) }
-                            div { class: "split-menu",
-                                for mode in intent.modes().iter().copied() {
-                                    button {
-                                        key: "{mode.label()}",
-                                        class: "split-item",
-                                        disabled: mode.steered() && !steer,
-                                        title: if mode.steered() && !steer { "needs the CLAP text tower on the server: stelly-server models" } else { "" },
-                                        onclick: move |_| {
-                                            open_intent.set(None);
-                                            match mode {
-                                                Mode::Drift => generator.aim_drift(id),
-                                                Mode::Mix => generator.aim_mix(id),
-                                                _ => start(mode),
-                                            }
-                                        },
-                                        {mode.icon()}
-                                        span { class: "split-text",
-                                            span { class: "title",
-                                                match mode {
-                                                    Mode::Drift => "Drift towards words…".to_string(),
-                                                    Mode::Mix => "A mix, sounding like…".to_string(),
-                                                    _ => mode.title().to_string(),
-                                                }
-                                            }
-                                            span { class: "muted", "{mode.blurb()}" }
-                                        }
-                                    }
-                                }
-                                // Its artist's catalogue, from here: named,
-                                // since whose radio it is is the point of it.
-                                if intent == Intent::Like {
-                                    if let Some((artist, name)) = by.clone() {
-                                        button {
-                                            class: "split-item",
-                                            onclick: move |_| {
-                                                open_intent.set(None);
-                                                selection.set(Some(id));
-                                                generator.artist_radio(artist, name.clone(), Some(id));
-                                            },
-                                            {Mode::Artist.icon()}
-                                            span { class: "split-text",
-                                                span { class: "title", "{by_name} radio" }
-                                                span { class: "muted", "Radio through their tracks on the map, from this one" }
-                                            }
-                                        }
-                                    }
-                                }
-                                div { class: "split-foot muted",
-                                    "{generator.count} tracks, in place of what plays · change in settings"
-                                }
-                            }
-                        }
-                    }
-                }
-
-                span { class: "spacer" }
-                AddOrBadge {
-                    held: if in_space { Held::All } else { Held::None },
-                    target: Target::Track(id),
-                    status,
-                }
-            }
-
-            if drifting && !locked {
-                div { class: "start-row drift-row",
-                    {icons::drift()}
-                    input {
-                        class: "search",
-                        placeholder: "drift towards… darker and slower",
-                        value: "{phrase}",
-                        oninput: move |event| phrase.set(event.value()),
-                        onkeydown: move |event| {
-                            if event.key() == Key::Enter && !phrase.peek().trim().is_empty() && !*generator.busy.peek() {
-                                selection.set(Some(id));
-                                generator.drift(id, phrase.peek().trim());
-                            }
-                        },
-                    }
-                    button {
-                        class: "primary",
-                        disabled: phrase().trim().is_empty() || busy || !steer,
-                        onclick: move |_| {
-                            selection.set(Some(id));
-                            generator.drift(id, phrase.peek().trim());
-                        },
-                        "Drift"
-                    }
-                    button {
-                        class: "chip",
-                        title: "never mind",
-                        onclick: move |_| { let mut drift_for = generator.drift_for; drift_for.set(None); },
-                        "×"
-                    }
-                }
-            }
-
-            // The mix's box: what it should sound like, which can be left
-            // empty, said before it is planned.
-            if mixing && !locked {
-                div { class: "start-row drift-row",
-                    {icons::mix()}
-                    input {
-                        class: "search",
-                        disabled: !steer,
-                        placeholder: if steer { "sounds like… (optional) deep rolling techno" } else { "sounds like… needs the CLAP text tower on the server" },
-                        value: "{sounds_like}",
-                        oninput: move |event| sounds_like.set(event.value()),
-                        onkeydown: move |event| {
-                            if event.key() == Key::Enter && !*generator.busy.peek() {
-                                selection.set(Some(id));
-                                generator.mix(id, Some(sounds_like.peek().clone()));
-                            }
-                        },
-                    }
-                    button {
-                        class: "primary",
-                        disabled: busy,
-                        onclick: move |_| {
-                            selection.set(Some(id));
-                            generator.mix(id, Some(sounds_like.peek().clone()));
-                        },
-                        "Mix"
-                    }
-                    button {
-                        class: "chip",
-                        title: "never mind",
-                        onclick: move |_| { let mut mix_for = generator.mix_for; mix_for.set(None); },
-                        "×"
-                    }
-                }
-            }
-
-            if locked {
-                span { class: "start-why muted",
-                    "{track.title} isn't in your space yet. Add it to start something from here."
-                }
-            } else if offline {
-                span { class: "start-why error", "The server is unreachable, generating needs it." }
-            } else if let Some(message) = generator.status.read().clone() {
-                if *generator.failed.read() {
-                    span { class: "start-why error", title: "{message}", "{message}" }
-                } else {
-                    span { class: "start-why muted", "{message}" }
-                }
-            }
-        }
     }
 }
 
@@ -1298,7 +1070,7 @@ pub fn ArtistScreen(artist: RemoteArtist) -> Element {
                                     let (id, name) = (artist.id, artist.name.clone());
                                     move |_| generator.artist_radio(id, name.clone(), None)
                                 },
-                                "Artist radio"
+                                "Radio"
                             }
                             super::working::AddSourceToWorking { kind: stelly_core::sets::SourceKind::Artist, id: artist.id.to_string(), name: artist.name.clone() }
                         }

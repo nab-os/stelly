@@ -14,9 +14,10 @@ use super::player::{go, request, send_output, Player};
 use crate::api::{Room, RoomEdit, RoomNow, Scope};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{InRoom, May};
+use crate::session::{InRoom, May, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::rc::Rc;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -25,19 +26,45 @@ const LOOKS_EVERY: Duration = Duration::from_secs(4);
 
 /// How long a word said stays.
 const SAID_FOR: Duration = Duration::from_secs(6);
+const UNDO_FOR: Duration = Duration::from_secs(10);
 
 pub const ONLY_REQUESTS: &str = "someone else's set is playing: you can request tracks";
 
-/// The last word said over the player bar, and which it was.
-static SAID: GlobalSignal<Option<(u64, String)>> = Signal::global(|| None);
+/// What takes back what was just done.
+type TakeBack = Rc<dyn Fn()>;
+
+/// The last word said over the player bar, which it was, and a way to take
+/// back what it says was done.
+#[derive(Clone)]
+struct Said {
+    turn: u64,
+    words: String,
+    undo: Option<TakeBack>,
+}
+
+static SAID: GlobalSignal<Option<Said>> = Signal::global(|| None);
 
 /// Say `words` over the player bar, for a few seconds.
 pub fn say(_: Player, words: impl Into<String>) {
-    let turn = SAID.peek().as_ref().map_or(0, |(turn, _)| *turn) + 1;
-    *SAID.write() = Some((turn, words.into()));
+    said_for(words.into(), None, SAID_FOR);
+}
+
+/// `say`, where no player is at hand.
+pub fn say_failed(words: String) {
+    said_for(words, None, SAID_FOR);
+}
+
+/// `say`, with an Undo that does `undo`.
+pub fn say_undo(words: String, undo: TakeBack) {
+    said_for(words, Some(undo), UNDO_FOR);
+}
+
+fn said_for(words: String, undo: Option<TakeBack>, time: Duration) {
+    let turn = SAID.peek().as_ref().map_or(0, |said| said.turn) + 1;
+    *SAID.write() = Some(Said { turn, words, undo });
     spawn_forever(async move {
-        tokio::time::sleep(SAID_FOR).await;
-        if SAID.peek().as_ref().is_some_and(|(at, _)| *at == turn) {
+        tokio::time::sleep(time).await;
+        if SAID.peek().as_ref().is_some_and(|said| said.turn == turn) {
             *SAID.write() = None;
         }
     });
@@ -46,38 +73,62 @@ pub fn say(_: Player, words: impl Into<String>) {
 /// How many things slow to come were asked for, to know the last.
 static WISHES: AtomicU64 = AtomicU64::new(0);
 
-/// The queue as it was when something slow to come was asked for, to take its
-/// place: here, it is played only if nothing was put on or changed since, here
-/// or in the room gone to, and nothing else was asked for.
-#[derive(Clone, Copy, Debug)]
+/// What was on when something slow to come was asked for, to take its place:
+/// here, it is played only if nothing else was put on since, here or in the
+/// room gone to, nor asked for.
+#[derive(Clone, Debug)]
 pub struct Since {
     wish: u64,
+    on: PutOn,
+    /// The tracks put next by hand.
+    next: Vec<i64>,
+}
+
+/// What was put on, and in which room. Not the queue as it is: the server adds
+/// to one that goes on by itself.
+#[derive(Clone, Debug, PartialEq)]
+struct PutOn {
     room: Option<i64>,
-    queue: u64,
+    set: Option<i64>,
+    what: Option<What>,
+    /// The first of its tracks: the same radio put on again is another.
+    first: Option<i64>,
+}
+
+/// Something was asked for: whatever slow was, before, is not wanted any more.
+pub fn wish() -> u64 {
+    WISHES.fetch_add(1, Relaxed) + 1
+}
+
+impl PutOn {
+    fn now(player: Player) -> Self {
+        PutOn {
+            room: player.room.peek().as_ref().map(|room| room.id),
+            set: player.set.peek().as_ref().map(|set| set.id),
+            what: player.what.peek().clone(),
+            first: player.queue.peek().first().map(|track| track.id),
+        }
+    }
 }
 
 impl Since {
     pub fn now(player: Player) -> Self {
-        let (room, queue) = Self::place(player);
-        Since { wish: WISHES.fetch_add(1, Relaxed) + 1, room, queue }
-    }
-
-    fn place(player: Player) -> (Option<i64>, u64) {
-        (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0)
+        Since { wish: wish(), on: PutOn::now(player), next: player.next.peek().clone() }
     }
 
     /// Whether it is the last thing asked for.
-    pub fn wanted(self) -> bool {
+    pub fn wanted(&self) -> bool {
         self.wish == WISHES.load(Relaxed)
     }
 
-    /// Whether it may be played. Says so when the queue is another, but not
+    /// Whether it may be played. Says so when something else is on, but not
     /// when something else was asked for, which will be seen to come.
-    pub fn holds(self, player: Player) -> bool {
+    pub fn holds(&self, player: Player) -> bool {
         if !self.wanted() {
             return false;
         }
-        let holds = (self.room, self.queue) == Self::place(player);
+        // One put next since would be lost; one played since is only gone by.
+        let holds = self.on == PutOn::now(player) && player.next.peek().iter().all(|id| self.next.contains(id));
         if !holds {
             say(player, "The queue changed meanwhile, so it was left as it is");
         }
@@ -87,14 +138,14 @@ impl Since {
 
 /// Take `words` down, if they are what is said.
 pub fn unsay(words: &str) {
-    if SAID.peek().as_ref().is_some_and(|(_, said)| said == words) {
+    if SAID.peek().as_ref().is_some_and(|said| said.words == words) {
         *SAID.write() = None;
     }
 }
 
 #[cfg(test)]
 pub fn said() -> Option<String> {
-    SAID.peek().as_ref().map(|(_, words)| words.clone())
+    SAID.peek().as_ref().map(|said| said.words.clone())
 }
 
 /// Say that only requests are taken here now.
@@ -479,8 +530,20 @@ pub fn RoomLine() -> Element {
             // a wide screen.
             div { class: "room-line here", "{room.name}" }
         }
-        if let Some((_, words)) = SAID() {
-            div { class: "added-line", role: "status", span { "{words}" } }
+        if let Some(Said { words, undo, .. }) = SAID() {
+            div { class: "added-line", role: "status",
+                span { "{words}" }
+                if let Some(undo) = undo {
+                    button {
+                        class: "link",
+                        onclick: move |_| {
+                            *SAID.write() = None;
+                            undo();
+                        },
+                        "Undo"
+                    }
+                }
+            }
         }
     }
 }

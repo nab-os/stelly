@@ -1,124 +1,27 @@
-//! Making a sequence of tracks out of the space.
+//! Making a sequence of tracks out of the space, started from a track's or an
+//! artist's page, the search box or a row's menu, and played in place of what
+//! was: a radio from a track, through an artist's tracks, or of whatever
+//! sounds like some words.
 //!
-//! Started from a track's page, the search box or a row's menu, and played in
-//! place of what was. Eight modes, because they differ only in how the
-//! sequence is chosen:
-//!   - **neighbours**: the k most similar tracks.
-//!   - **radio**: a greedy walk, pushed away from artists already used.
-//!   - **favourites radio**: radio that keeps to the tracks you like and
-//!     those of the albums you like, for when you want what you know. From
-//!     a track, or from your newest likes.
-//!   - **path**: A to B, shortest route or evenly paced.
-//!   - **drift**: away from a track, towards a phrase.
-//!   - **mood**: whatever sounds like a phrase, no track needed.
-//!   - **excursion**: from what you know to somewhere next to it you have
-//!     not been, and a look around there. No track needed either.
-//!   - **wave**: energy rising and falling, calm at the start and at its
-//!     peak at the end, as a sine or a saw. From a track, or from what you
-//!     know.
-//!
-//! And a mix, which is not chosen out of the space but planned by the
-//! server's set planner from the tracks analysed for mixing, in an order that
-//! mixes, and rendered by it as one stream, which plays as a DJ set does, see `GroupKind::Mix`.
+//! And a saved mix played again, which is not chosen out of the space but
+//! planned by the server's set planner from the tracks analysed for mixing,
+//! and rendered by it as one stream, see `GroupKind::Mix`.
 
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use crate::backend::backend;
-use super::icons;
 use super::place::Since;
 use super::player::{play_made, Player};
 pub use crate::api::Recipe;
-use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Shape, Step, TrackMeta, DEFAULT_REACH};
+use crate::api::{GenerateRequest, MixPlan, MixSetRequest, Step, TrackMeta};
 use crate::catalogue::RemoteTrack;
 use crate::session::{GroupKind, MixSegment};
 use std::collections::HashMap;
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum Mode {
-    Neighbours,
-    Radio,
-    Favourites,
-    Artist,
-    Path,
-    Drift,
-    Mood,
-    Excursion,
-    Wave,
-    Mix,
-}
 
 /// Minutes a set is planned for, per track asked for: a track in a mix is
 /// heard from its best way in to its best way out, a few minutes, and the
 /// plan is cut to the count after.
 pub(crate) const MIX_MINUTES_PER_TRACK: f64 = 4.0;
-
-impl Mode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Mode::Neighbours => "neighbours",
-            Mode::Radio => "radio",
-            Mode::Favourites => "favourites",
-            Mode::Artist => "artist radio",
-            Mode::Path => "path",
-            Mode::Drift => "drift",
-            Mode::Mood => "mood",
-            Mode::Excursion => "excursion",
-            Mode::Wave => "wave",
-            Mode::Mix => "mix",
-        }
-    }
-
-    pub(crate) fn icon(self) -> Element {
-        match self {
-            Mode::Neighbours => icons::neighbours(),
-            Mode::Radio => icons::radio(),
-            Mode::Favourites => icons::heart(true),
-            Mode::Artist => icons::artist(),
-            Mode::Path => icons::path(),
-            Mode::Drift => icons::drift(),
-            Mode::Mood => icons::mood(),
-            Mode::Excursion => icons::excursion(),
-            Mode::Wave => icons::wave(),
-            Mode::Mix => icons::mix(),
-        }
-    }
-
-    pub(crate) fn blurb(self) -> &'static str {
-        match self {
-            Mode::Neighbours => "The tracks most alike",
-            Mode::Radio => "Keep walking, never repeat",
-            Mode::Favourites => "Radio that keeps to what you like",
-            Mode::Artist => "Radio through one artist's tracks",
-            Mode::Path => "Walk here from the path's start",
-            Mode::Drift => "Away, towards a phrase",
-            Mode::Mood => "Whatever sounds like a phrase",
-            Mode::Excursion => "Somewhere next door you haven't been",
-            Mode::Wave => "Starts slow, ends high",
-            Mode::Mix => "One continuous DJ mix",
-        }
-    }
-
-    /// The mode as a button says it.
-    pub(crate) fn title(self) -> &'static str {
-        match self {
-            Mode::Neighbours => "Neighbours",
-            Mode::Radio => "Radio",
-            Mode::Favourites => "Favourites radio",
-            Mode::Artist => "Artist radio",
-            Mode::Path => "Path",
-            Mode::Drift => "Drift",
-            Mode::Mood => "Mood",
-            Mode::Excursion => "Somewhere new",
-            Mode::Wave => "Wave",
-            Mode::Mix => "Mix",
-        }
-    }
-
-    /// Whether the mode needs the server to embed a phrase.
-    pub(crate) fn steered(self) -> bool {
-        matches!(self, Mode::Drift | Mode::Mood)
-    }
-}
 
 /// What is being made, see `Generator::pending`.
 #[derive(Clone, PartialEq, Debug)]
@@ -146,7 +49,6 @@ pub const ARTIST_PENALTY: f32 = 0.10;
 pub struct Generator {
     /// Where results go: the queue, as a group of their own.
     pub(super) player: Player,
-    pub mode: Signal<Mode>,
     /// The tracks the map traces: the last result, or the group whose header
     /// asked for its map.
     pub route: Signal<Vec<i64>>,
@@ -154,15 +56,10 @@ pub struct Generator {
     pub busy: Signal<bool>,
     /// The group `busy` and `status` are about: the station being tuned.
     pub about: Signal<Option<u64>>,
-    /// How many tracks to produce, for the modes that take a count.
+    /// How many tracks to produce.
     pub count: Signal<usize>,
-    /// Similarity subtracted per prior use of an artist, in radio mode.
+    /// Similarity subtracted per prior use of an artist.
     pub artist_penalty: Signal<f32>,
-    pub phrase: Signal<String>,
-    pub from: Signal<Option<i64>>,
-    pub to: Signal<Option<i64>>,
-    /// Path shape: evenly paced interpolation rather than the shortest route.
-    pub even: Signal<bool>,
     pub status: Signal<Option<String>>,
     /// Whether `status` reports a failure, to be shown as one.
     pub failed: Signal<bool>,
@@ -172,35 +69,18 @@ pub struct Generator {
     /// The sliders, sent with every request: the server keeps no weights of
     /// its own for a device.
     pub weights: Signal<HashMap<String, f32>>,
-    /// The track whose page should show drift's phrase box, asked for from
-    /// a row's menu, which has no room to type in.
-    pub drift_for: Signal<Option<i64>>,
-    /// The track whose page should show the mix's box, where what it should
-    /// sound like can be said before it is made.
-    pub mix_for: Signal<Option<i64>>,
     /// A new list or mix being made, said over the bar while it is waited
     /// for, see `Making`.
     pub pending: Signal<Option<Pending>>,
-    /// How many nearer places the next excursion passes over, or calm
-    /// openers the next wave: none for a new one, one more each time the
-    /// same is asked again, as `last` says.
-    pub skip: Signal<u32>,
-    last: Signal<Option<(Mode, Option<i64>)>>,
-    /// How a wave's energy moves.
-    pub shape: Signal<Shape>,
-    /// How a wave measures energy: 0 against the tracks around its start,
-    /// 1 against the whole space.
-    pub reach: Signal<f32>,
-    /// Whose catalogue an artist radio keeps to, their id and name.
-    pub artist: Signal<Option<(i64, String)>>,
+    /// The artist and seed of the last artist radio, and how many times it
+    /// was asked for since: the same again starts elsewhere.
+    last: Signal<Option<(i64, Option<i64>, u32)>>,
 }
 
 impl Generator {
     pub fn new(player: Player) -> Self {
         Self {
             player,
-            // The one mode that works before anything is selected.
-            mode: Signal::new(Mode::Mood),
             route: Signal::new(Vec::new()),
             busy: Signal::new(false),
             about: Signal::new(None),
@@ -208,88 +88,46 @@ impl Generator {
             // 0.10 measured out as 19.4 distinct artists per 20 tracks
             // against 14.8 unpenalised, for 0.786 similarity against 0.796.
             artist_penalty: Signal::new(ARTIST_PENALTY),
-            phrase: Signal::new(String::new()),
-            from: Signal::new(None),
-            to: Signal::new(None),
-            even: Signal::new(false),
             status: Signal::new(None),
             failed: Signal::new(false),
             tower: Signal::new(false),
             weights: Signal::new(HashMap::new()),
-            drift_for: Signal::new(None),
-            mix_for: Signal::new(None),
             pending: Signal::new(None),
-            skip: Signal::new(0),
             last: Signal::new(None),
-            shape: Signal::new(Shape::default()),
-            reach: Signal::new(DEFAULT_REACH),
-            artist: Signal::new(None),
         }
     }
 
-    /// Whether drift and mood are offerable at all.
+    /// Whether what words sound like can be asked for at all.
     pub(crate) fn can_steer(&self) -> bool {
         *self.tower.read()
     }
 
-    /// Produce a sequence and play it, in place of what plays.
-    pub fn run(self, selected: Option<i64>) {
-        let mode = *self.mode.peek();
-        if mode == Mode::Mix {
-            if let Some(seed) = selected {
-                self.mix(seed, None);
-            }
-            return;
-        }
-        let (mut skip, mut last) = (self.skip, self.last);
-        // The same one again is not what asking twice means.
-        let again = *last.peek() == Some((mode, selected));
-        let next = if again { *skip.peek() + 1 } else { 0 };
-        skip.set(next);
-        last.set(Some((mode, selected)));
-        self.produce(selected);
+    /// A radio from track `seed`.
+    pub fn radio(self, seed: i64) {
+        self.make(Recipe::Radio { seed }, Some(seed), "nothing found, try a different start");
     }
 
-    /// Produce a sequence. Spawned, because the walk is the server's: one
-    /// round trip, the phrase embedded on the way for drift and mood.
-    fn produce(self, selected: Option<i64>) {
+    /// An artist radio through `artist`'s tracks on the map, from `seed`, or
+    /// without one from a track near the middle of their catalogue.
+    pub fn artist_radio(self, artist: i64, name: String, seed: Option<i64>) {
+        let mut last = self.last;
+        let skip = last.peek().filter(|&(of, from, _)| (of, from) == (artist, seed)).map_or(0, |(_, _, times)| times + 1);
+        last.set(Some((artist, seed, skip)));
+        self.make(Recipe::Artist { artist, name, seed, skip }, seed, "too few of their tracks on the map to make a radio of: add more of their albums first");
+    }
+
+    /// Whatever sounds like `phrase`.
+    pub fn feel(self, phrase: &str) {
+        self.make(Recipe::Mood { phrase: phrase.to_string() }, None, "nothing found, try other words");
+    }
+
+    /// Have `recipe` make a list and play it, in place of what plays, the
+    /// track it starts from first. `none` is what is said when it finds
+    /// nothing.
+    fn make(self, recipe: Recipe, selected: Option<i64>, none: &'static str) {
         let mut generator = self;
         generator.busy.set(true);
-
-        let count = *self.count.peek();
-        let mode = *self.mode.peek();
-        let penalty = *self.artist_penalty.peek();
-        let even = *self.even.peek();
-        let phrase = self.phrase.peek().clone();
-        let (from, to) = (*self.from.peek(), *self.to.peek());
-        let skip = *self.skip.peek();
-        let (shape, reach) = (*self.shape.peek(), *self.reach.peek());
-        let artist = self.artist.peek().clone();
-
-        // Built from the same peeked inputs the walk uses, so the label can
-        // never describe a different run than the rows below it.
-        let recipe = match mode {
-            Mode::Neighbours => selected.map(|seed| Recipe::Neighbours { seed }),
-            Mode::Radio => selected.map(|seed| Recipe::Radio { seed }),
-            Mode::Favourites => Some(Recipe::Favourites { seed: selected, skip }),
-            Mode::Artist => artist.map(|(artist, name)| Recipe::Artist { artist, name, seed: selected, skip }),
-            Mode::Path => match (from, to) {
-                (Some(a), Some(b)) => Some(Recipe::Path { a, b, even }),
-                _ => None,
-            },
-            Mode::Drift => selected.map(|seed| Recipe::Drift { seed, phrase }),
-            Mode::Mood => Some(Recipe::Mood { phrase }),
-            Mode::Excursion => Some(Recipe::Excursion { seed: selected, skip }),
-            Mode::Wave => Some(Recipe::Wave { seed: selected, shape, reach, skip }),
-            // Not a walk through the space, see `mix`.
-            Mode::Mix => None,
-        };
-        let Some(recipe) = recipe else {
-            generator.busy.set(false);
-            return;
-        };
-
-        let pending = Pending { what: describe(&recipe, super::side::label_for), doing: "finding its tracks…".into(), failed: false };
+        let pending = Pending { what: recipe.name(|id| Some(super::side::title_for(id))), doing: "finding its tracks…".into(), failed: false };
         generator.pending.set(Some(pending.clone()));
         // Not again what was just heard, nor the track it starts from, which
         // goes in front.
@@ -297,27 +135,20 @@ impl Generator {
         let played = self.player.queue.peek().iter().take(index + 1).map(|track| track.id).collect::<Vec<_>>();
         let request = GenerateRequest {
             recipe: recipe.clone(),
-            count,
-            penalty,
+            count: *self.count.peek(),
+            penalty: *self.artist_penalty.peek(),
             weights: self.weights.peek().clone(),
             exclude: played.into_iter().chain(selected).collect(),
+            best: false,
         };
         let since = Since::now(self.player);
 
-        // Forever, not scoped: `request` is called from the row menu, which
+        // Forever, not scoped: it is asked for from the row menu, which
         // closes in the same click, and a scoped task dies with it before it
-        // is ever polled, leaving `busy` set and the button on "working…".
+        // is ever polled, leaving `busy` set.
         spawn_forever(async move {
             let done = match backend().generate(&request).await {
-                Ok(steps) if steps.is_empty() => Err(match mode {
-                    Mode::Mood => "nothing found, try other words",
-                    Mode::Excursion => "nowhere to go yet: like or play a few tracks first",
-                    Mode::Wave if selected.is_none() => "nowhere to start yet: like or play a few tracks first",
-                    Mode::Favourites => "too few favourites to play from: like a few more tracks or albums first",
-                    Mode::Artist => "too few of their tracks on the map to make a radio of: add more of their albums first",
-                    _ => "nothing found, try a different start",
-                }
-                .to_string()),
+                Ok(steps) if steps.is_empty() => Err(none.to_string()),
                 Ok(steps) => Ok(dedup_by_recording(steps)),
                 Err(err) => Err(failure(&err)),
             };
@@ -349,46 +180,12 @@ impl Generator {
         play_made(self.player, tracks, GroupKind::Generated { recipe }, None);
     }
 
-    /// Run a mode directly, rather than whichever one the panel happens to be
-    /// showing. Switches the panel to match, so its inputs describe the rows
-    /// that just appeared.
-    pub fn request(self, mode: Mode, seed: i64) {
-        let mut generator = self;
-        generator.mode.set(mode);
-        generator.run(Some(seed));
-    }
-
-    /// Ask for drift's phrase on a track's page, without running it. What
-    /// drift still lacks is the phrase, and guessing one would be inventing
-    /// the user's intent.
-    pub fn aim_drift(self, id: i64) {
-        let mut generator = self;
-        generator.drift_for.set(Some(id));
-    }
-
-    /// Ask for the mix's box on a track's page, where what it should sound
-    /// like can be said, or left out.
-    pub fn aim_mix(self, id: i64) {
-        let mut generator = self;
-        generator.mix_for.set(Some(id));
-    }
-
-    /// A DJ mix from `seed`, sounding like `like` if that says anything, of
-    /// as many tracks as the others are long: planned by the server, which
-    /// starts rendering it as one stream at once, and played. See
-    /// `GroupKind::Mix`.
-    pub fn mix(self, seed: i64, like: Option<String>) {
-        let count = *self.count.peek();
-        self.mix_of(seed, like, count);
-    }
-
-    /// `mix`, of `count` tracks rather than as many as the others are long:
-    /// a saved mix planned again is as long as it was.
+    /// A DJ mix of `count` tracks from `seed`, sounding like `like` if that
+    /// says anything: planned by the server, which starts rendering it as one
+    /// stream at once, and played. See `GroupKind::Mix`.
     pub fn mix_of(self, seed: i64, like: Option<String>, count: usize) {
-        let mut generator = self;
+        let generator = self;
         let like = like.map(|like| like.trim().to_string()).filter(|like| !like.is_empty());
-        generator.mode.set(Mode::Mix);
-        generator.mix_for.set(None);
         let from = super::side::title_for(seed);
         let what = match &like {
             Some(like) => format!("Mix from {from}, sounding like “{like}”"),
@@ -447,32 +244,6 @@ impl Generator {
             current.doing = doing.to_string();
         }
     }
-
-    /// Drift from a track towards a phrase.
-    pub fn drift(self, seed: i64, phrase: &str) {
-        let mut generator = self;
-        generator.phrase.set(phrase.to_string());
-        generator.drift_for.set(None);
-        generator.request(Mode::Drift, seed);
-    }
-
-    /// An artist radio through `artist`'s tracks on the map, from `seed`, or
-    /// without one from a track near the middle of their catalogue.
-    pub fn artist_radio(self, artist: i64, name: String, seed: Option<i64>) {
-        let mut generator = self;
-        generator.artist.set(Some((artist, name)));
-        generator.mode.set(Mode::Artist);
-        generator.run(seed);
-    }
-
-    /// Run mood on a phrase, from a preset or the box.
-    pub fn feel(self, phrase: &str) {
-        let mut generator = self;
-        generator.mode.set(Mode::Mood);
-        generator.phrase.set(phrase.to_string());
-        generator.run(None);
-    }
-
 }
 
 pub(crate) const UNREACHED: &str = "Couldn't reach the server. Try again once it's back.";
@@ -578,61 +349,6 @@ pub fn Making() -> Element {
     }
 }
 
-/// Which end of a path a track is being named as.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub enum PathEnd {
-    A,
-    B,
-}
-
-/// An artist radio's artist, as a heading names them: their name, or a
-/// stand-in for a recipe that came without one.
-pub(crate) fn artist_name(name: &str) -> &str {
-    if name.is_empty() {
-        "Artist"
-    } else {
-        name
-    }
-}
-
-/// The result's heading. Says what made these rows, because with generation
-/// explicit they outlive the selection and the tab that produced them.
-pub(crate) fn describe(recipe: &Recipe, label: impl Fn(Option<i64>) -> String) -> String {
-    match recipe {
-        Recipe::Neighbours { seed } => format!("Neighbours of {}", label(Some(*seed))),
-        Recipe::Radio { seed } => format!("Radio from {}", label(Some(*seed))),
-        Recipe::Favourites { seed: Some(seed), .. } => format!("Favourites radio from {}", label(Some(*seed))),
-        Recipe::Favourites { seed: None, .. } => "Favourites radio from your newest likes".into(),
-        Recipe::Artist { name, seed: Some(seed), .. } => format!("{} radio from {}", artist_name(name), label(Some(*seed))),
-        Recipe::Artist { name, seed: None, .. } => format!("{} radio", artist_name(name)),
-        Recipe::Other => "A list made by a newer version of Stelly".into(),
-        Recipe::Steer { seed, .. } => format!("Steered from {}", label(Some(*seed))),
-        Recipe::Path { a, b, even } => format!(
-            "Path {} → {}{}",
-            label(Some(*a)),
-            label(Some(*b)),
-            if *even { ", evenly paced" } else { "" }
-        ),
-        Recipe::Drift { seed, phrase } => {
-            format!("Drift from {} towards “{phrase}”", label(Some(*seed)))
-        }
-        Recipe::Mood { phrase } => format!("Sounds like “{phrase}”"),
-        Recipe::Station { name, .. } => format!("{name}, a station"),
-        Recipe::Excursion { seed: Some(seed), .. } => format!("Somewhere new from {}", label(Some(*seed))),
-        Recipe::Excursion { seed: None, .. } => "Somewhere new".into(),
-        Recipe::Wave { seed: Some(seed), shape, .. } => format!("Wave ({}) from {}", shape_label(*shape), label(Some(*seed))),
-        Recipe::Wave { seed: None, shape, .. } => format!("Wave ({}) from what you know", shape_label(*shape)),
-    }
-}
-
-/// A wave's shape in a word.
-pub(crate) fn shape_label(shape: Shape) -> &'static str {
-    match shape {
-        Shape::Sine => "sine",
-        Shape::Saw => "saw",
-    }
-}
-
 /// Keep the first occurrence of each recording, dropping the rest.
 ///
 /// The server's walks already skip other releases of a song they have used
@@ -672,6 +388,7 @@ mod tests {
                 y: None,
             },
             similarity: None,
+            part: None,
         }
     }
 
@@ -712,19 +429,5 @@ mod tests {
             step(3, None),
         ];
         assert_eq!(dedup_by_recording(steps).len(), 3);
-    }
-
-    /// An artist radio is headed by whose it is, and one from a recipe that
-    /// came without a name still reads as a heading.
-    #[test]
-    fn an_artist_radio_is_described_by_its_artist() {
-        use super::{describe, Recipe};
-        let label = |id: Option<i64>| format!("track {}", id.unwrap_or_default());
-        let seedless = Recipe::Artist { artist: 1, name: "Low".into(), seed: None, skip: 0 };
-        assert_eq!(describe(&seedless, label), "Low radio");
-        let seeded = Recipe::Artist { artist: 1, name: "Low".into(), seed: Some(4), skip: 2 };
-        assert_eq!(describe(&seeded, label), "Low radio from track 4");
-        let nameless = Recipe::Artist { artist: 1, name: String::new(), seed: None, skip: 0 };
-        assert_eq!(describe(&nameless, label), "Artist radio");
     }
 }

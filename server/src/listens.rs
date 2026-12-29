@@ -55,13 +55,15 @@ pub struct Listen {
     pub listened_seconds: f64,
     pub track_seconds: Option<f64>,
     pub ended: Ended,
+    /// Only its part was, in a dig: neither a listen nor a skip.
+    pub part: bool,
 }
 
 impl Listen {
     /// Heard half through, or four minutes of it, whichever comes first.
     pub fn played_through(&self) -> bool {
         let half = self.track_seconds.map_or(f64::INFINITY, |seconds| seconds / 2.0);
-        self.listened_seconds >= half.min(240.0)
+        !self.part && self.listened_seconds >= half.min(240.0)
     }
 }
 
@@ -75,6 +77,8 @@ pub struct Moment {
     pub sounding: bool,
     pub output: Option<i64>,
     pub position: f64,
+    /// The track is heard by its part.
+    pub part: bool,
 }
 
 impl Moment {
@@ -86,6 +90,7 @@ impl Moment {
             sounding: session.playing && session.output.is_some(),
             output: session.output,
             position: clocked.position(),
+            part: session.part_at(session.index).is_some(),
         }
     }
 
@@ -107,6 +112,7 @@ struct Open {
     /// The output is gone, with nobody having stopped it: it may well play
     /// on, and be back with the same song.
     away: bool,
+    part: bool,
 }
 
 /// One session's listen in progress.
@@ -144,7 +150,7 @@ impl Tracker {
             let starts_over = match op {
                 // A radio from the song playing, which plays on.
                 Op::Load { on: true, .. } if after.track_id() == Some(open.track_id) => after.position < before.position,
-                Op::Load { .. } | Op::Jump { .. } | Op::Clear => true,
+                Op::Load { .. } | Op::Dig { .. } | Op::Whole | Op::Back | Op::Jump { .. } | Op::Clear => true,
                 Op::Step { .. } => after.index != before.index,
                 Op::Ended { index } => *index == before.index,
                 Op::Output { device_id: None } => before.output.is_some() && !open.away,
@@ -168,9 +174,11 @@ impl Tracker {
                     listened_seconds: open.listened,
                     track_seconds: open.track_seconds,
                     ended,
+                    part: open.part,
                 });
                 self.open = None;
             } else {
+                open.part = after.part;
                 open.position = after.position;
                 open.at = now;
                 open.sounding = after.sounding;
@@ -191,6 +199,7 @@ impl Tracker {
                     at: now,
                     sounding: true,
                     away: false,
+                    part: after.part,
                 });
             }
         }
@@ -245,7 +254,7 @@ impl Untold {
             let known = |&(track, at): &(i64, i64)| track == past.track && (at - started_at).abs() < SAME_START;
             if !self.noted.iter().any(known) {
                 let ended = if past.ended { Ended::Finished } else { Ended::Skipped };
-                found.push(Listen { user_id: 0, device_id: Some(device), track_id: past.track, started_at, listened_seconds: past.seconds, track_seconds: seconds(past.track), ended });
+                found.push(Listen { user_id: 0, device_id: Some(device), track_id: past.track, started_at, listened_seconds: past.seconds, track_seconds: seconds(past.track), ended, part: false });
             }
         }
         if let Some(listen) = closed.filter(|listen| !played.iter().any(|past| past.track == listen.track_id)) {
@@ -320,6 +329,15 @@ pub fn store(conn: &mut SqliteConnection, listen: &Listen) -> Result<()> {
     Ok(())
 }
 
+/// Note what `listen` was: a listen, or a part heard in a dig, which is not
+/// brought back for a while.
+fn keep(conn: &mut SqliteConnection, listen: &Listen) -> Result<()> {
+    if !listen.part {
+        return store(conn, listen);
+    }
+    crate::taste::note(conn, listen.user_id, listen.track_id, stelly_core::api::DigAnswer::Heard, unix_now())
+}
+
 /// Tries a listen gets, a minute apart, while the database stays locked.
 const LISTEN_TRIES: u32 = 10;
 
@@ -338,7 +356,7 @@ pub fn record(db_path: std::path::PathBuf, mut listens: tokio::sync::mpsc::Unbou
                     let stored = tokio::task::spawn_blocking(move || {
                         use std::sync::atomic::Ordering;
                         if !done.load(Ordering::SeqCst) {
-                            store(&mut crate::db::open_for_write(&db_path)?, &listen)?;
+                            keep(&mut crate::db::open_for_write(&db_path)?, &listen)?;
                             done.store(true, Ordering::SeqCst);
                         }
                         if listen.played_through() {
@@ -370,7 +388,7 @@ mod tests {
     const SONG: Option<(i64, Option<f64>)> = Some((7, Some(200.0)));
 
     fn at(index: usize, track: Option<(i64, Option<f64>)>, sounding: bool, position: f64) -> Moment {
-        Moment { index, track, sounding, output: Some(1), position }
+        Moment { index, track, sounding, output: Some(1), position, part: false }
     }
 
     /// Feeds a tracker ops at seconds since the start.
@@ -514,11 +532,13 @@ mod tests {
             listened_seconds: listened,
             track_seconds: track,
             ended: Ended::Skipped,
+            part: false,
         };
         assert!(listen(100.0, Some(200.0)).played_through());
         assert!(!listen(99.0, Some(200.0)).played_through());
         assert!(listen(240.0, Some(900.0)).played_through());
         assert!(!listen(200.0, None).played_through());
         assert!(listen(240.0, None).played_through());
+        assert!(!Listen { part: true, ..listen(240.0, None) }.played_through());
     }
 }
