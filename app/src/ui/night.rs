@@ -886,13 +886,58 @@ pub fn spot_words(spot: &Spot) -> (String, bool) {
     }
 }
 
+/// How many releases of one recording are weighed against each other.
+const RELEASES: usize = 4;
+
 /// `found` in the order they are listed for what was typed: a title that is
-/// just that, then the liked ones, then as they came.
-pub fn ordered(mut found: Vec<crate::api::TrackMeta>, typed: &str, liked: impl Fn(i64) -> bool) -> Vec<crate::api::TrackMeta> {
+/// just that, then the liked ones, then as they came. The releases of one
+/// recording are one line, the liked ones first.
+pub fn ordered(mut found: Vec<crate::api::TrackMeta>, typed: &str, liked: impl Fn(i64) -> bool) -> Vec<Vec<crate::api::TrackMeta>> {
     let typed = typed.trim().to_lowercase();
     found.sort_by_key(|meta| (meta.title.to_lowercase() != typed, !liked(meta.track_id)));
-    found.truncate(SHOWN);
-    found
+    let same = |a: &crate::api::TrackMeta, b: &crate::api::TrackMeta| {
+        let named = a.title.to_lowercase() == b.title.to_lowercase() && a.artist.to_lowercase() == b.artist.to_lowercase();
+        named || a.isrc.is_some() && a.isrc == b.isrc
+    };
+    let mut lines: Vec<Vec<crate::api::TrackMeta>> = Vec::new();
+    for meta in found {
+        match lines.iter_mut().find(|line| same(&line[0], &meta)) {
+            Some(line) if line.len() < RELEASES => line.push(meta),
+            Some(_) => {}
+            None => lines.push(vec![meta]),
+        }
+    }
+    lines.truncate(SHOWN);
+    lines
+}
+
+/// A release of a recording, and how its places in the night are weighed.
+#[derive(Clone, Debug, Default)]
+pub struct Release {
+    id: i64,
+    liked: bool,
+    fits: Vec<(usize, f64)>,
+}
+
+/// Which of the releases of one recording a line is about, the liked first in
+/// `weighed`: one in the night already, else the one that mixes best, a liked
+/// one before the others that mix.
+pub fn of_releases(session: &Session, position: f64, weighed: &[Release]) -> usize {
+    if let Some(there) = weighed.iter().position(|release| session.holds(release.id)) {
+        return there;
+    }
+    let rank = |Release { liked, fits, .. }: &Release| {
+        let (at, mixes) = request_spot(session, position, fits);
+        let score = fits.iter().find(|(row, _)| *row == at).map_or(0.0, |(_, score)| *score);
+        (mixes, mixes && *liked, if mixes { score } else { 0.0 })
+    };
+    let mut best = 0;
+    for (at, one) in weighed.iter().enumerate().skip(1) {
+        if rank(one) > rank(&weighed[best]) {
+            best = at;
+        }
+    }
+    best
 }
 
 /// *Request*, over the night: a track by its title or artist, each saying
@@ -942,7 +987,7 @@ fn Requests() -> Element {
                     ul {
                         for track in waiting {
                             li { key: "{track.id}",
-                                Asked { track: track.clone(), asking, by: room.as_ref().and_then(|room| room.adder(track.id).map(str::to_string)), waits: runs }
+                                Asked { releases: vec![track.clone()], asking, by: room.as_ref().and_then(|room| room.adder(track.id).map(str::to_string)), waits: runs }
                             }
                         }
                     }
@@ -952,8 +997,8 @@ fn Requests() -> Element {
                     Some(Ok((text, list))) if text.chars().count() >= 2 && list.is_empty() => rsx! { p { class: "muted", "Nothing on the map is called “{text}”." } },
                     Some(Ok((text, list))) if !list.is_empty() => rsx! {
                         ul {
-                            for meta in ordered(list.clone(), text, |id| library.is_liked("track", &id.to_string())) {
-                                li { key: "{meta.track_id}", Asked { track: meta.as_remote(), asking } }
+                            for line in ordered(list.clone(), text, |id| library.is_liked("track", &id.to_string())) {
+                                li { key: "{line[0].track_id}", Asked { releases: line.iter().map(|meta| meta.as_remote()).collect::<Vec<_>>(), asking } }
                             }
                         }
                     },
@@ -964,34 +1009,43 @@ fn Requests() -> Element {
     }
 }
 
-/// A track to put in the night: where it would go, and *Put in*. One that
-/// `waits` was asked for in a room, and can be refused.
+/// A track to put in the night, by the one of its `releases` that goes best,
+/// see `of_releases`: where it would go, and *Put in*. One that `waits` was
+/// asked for in a room, and can be refused.
 #[component]
-fn Asked(track: RemoteTrack, asking: Signal<Option<i64>>, #[props(default)] by: Option<String>, #[props(default)] waits: bool) -> Element {
+fn Asked(releases: Vec<RemoteTrack>, asking: Signal<Option<i64>>, #[props(default)] by: Option<String>, #[props(default)] waits: bool) -> Element {
     let player = use_context::<Player>();
     let mut asking = asking;
     let now = use_context::<Clock>().0;
-    let id = track.id;
+    let library = use_context::<Library>();
     let version = use_memo(move || player.laid.read().0);
-    let fits = use_resource(move || {
+    let ids: Vec<i64> = releases.iter().map(|track| track.id).collect();
+    // The place of the one to put in, and how it is weighed there.
+    let weighed = use_resource(use_reactive!(|ids| {
         version();
         async move {
             let session = player.peek_session();
-            if session.holds(id) {
-                return None;
-            }
             // Copied out: held through the question, the position could not
             // move meanwhile.
             let position = player.position.peek().0;
-            Some(weigh(&session, position, id).await)
+            if let Some(there) = ids.iter().position(|id| session.holds(*id)) {
+                return (there, Ok(Vec::new()));
+            }
+            let fits = futures_util::future::join_all(ids.iter().map(|&id| weigh(&session, position, id))).await;
+            let known: Vec<_> = ids.iter().zip(&fits).map(|(&id, fits)| Release { id, liked: library.is_liked("track", &id.to_string()), fits: fits.clone().unwrap_or_default() }).collect();
+            let best = of_releases(&session, position, &known);
+            (best, fits[best].clone())
         }
-    });
+    }));
+    let (best, fits) = weighed.read().clone().map_or((0, None), |(best, fits)| (best, Some(fits)));
+    let track = releases[best.min(releases.len() - 1)].clone();
+    let id = track.id;
     let session = player.session();
     let position = player.position.peek().0;
-    let where_to = already(&session, position, now(), id).or_else(|| match &*fits.read() {
-        Some(Some(Ok(fits))) => Some(spot(&session, position, now(), fits)),
-        Some(Some(Err(_))) => Some(Spot::Unknown),
-        _ => None,
+    let where_to = already(&session, position, now(), id).or_else(|| match &fits {
+        Some(Ok(fits)) => Some(spot(&session, position, now(), fits)),
+        Some(Err(_)) => Some(Spot::Unknown),
+        None => None,
     });
     // A guest's waits aside there, on a server older than the app.
     let waits_aside = *player.may.read() == May::Request && !session.mixed && !*player.nights.read();
@@ -1299,8 +1353,22 @@ mod tests {
     fn the_very_title_then_the_liked_come_first() {
         let meta = |id: i64, title: &str| crate::api::TrackMeta { track_id: id, title: title.into(), ..Default::default() };
         let found = vec![meta(1, "Scars of Love"), meta(2, "Old Scars"), meta(3, "Scars")];
-        let ids: Vec<i64> = ordered(found, " scars", |id| id == 2).iter().map(|meta| meta.track_id).collect();
-        assert_eq!(ids, vec![3, 2, 1]);
+        let ids = |found| ordered(found, " scars", |id| id == 2 || id == 5).iter().map(|line| line.iter().map(|meta| meta.track_id).collect::<Vec<_>>()).collect::<Vec<_>>();
+        assert_eq!(ids(found.clone()), vec![vec![3], vec![2], vec![1]]);
+        // Three releases of one recording are one line, the liked one first.
+        let again = [found, vec![meta(4, "scars"), meta(5, "Scars")]].concat();
+        assert_eq!(ids(again), vec![vec![5, 3, 4], vec![2], vec![1]]);
+    }
+
+    #[test]
+    fn of_a_recordings_releases_the_one_that_goes_best_is_put_in() {
+        let session = six();
+        let release = |liked: bool, id: i64, fits: &[(usize, f64)]| Release { id, liked, fits: fits.to_vec() };
+        let of = |weighed: &[Release]| of_releases(&session, 0.0, weighed);
+        assert_eq!(of(&[release(true, 11, &[(3, 0.6)]), release(false, 12, &[(3, 0.9)])]), 0, "the liked one mixes too");
+        assert_eq!(of(&[release(true, 11, &[(3, 0.1)]), release(false, 12, &[(3, 0.5)]), release(false, 13, &[(4, 0.7)])]), 2, "it does not");
+        assert_eq!(of(&[release(true, 11, &[]), release(false, 12, &[])]), 0);
+        assert_eq!(of(&[release(true, 11, &[(3, 0.9)]), release(false, 5, &[])]), 1, "one is in the night");
     }
 
     #[test]
