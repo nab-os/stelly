@@ -129,6 +129,9 @@ pub struct Under {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Came {
     pub id: i64,
+    /// The set as it left it: once it is changed, or this undone, what is
+    /// said here is no longer so.
+    pub revision: u64,
     pub fixed: usize,
     pub left: Vec<(FixAt, String)>,
     /// It was stopped, or could not go on, and why.
@@ -197,6 +200,7 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
         // A track swapped can mend the places on both its sides.
         came.fixed += before.saturating_sub(places(&doc, summary.as_ref()).len()).max(1);
     }
+    came.revision = doc.revision;
     (doc, came)
 }
 
@@ -323,7 +327,7 @@ pub(super) fn FixAll(doc: SetDoc, titles: HashMap<i64, TrackMeta>, building: boo
             } else if of > 0 {
                 button { class: "primary", disabled: building, onclick: move |_| prepping.fix_all(), "Fix all I can" }
             }
-            if let Some(ended) = came().filter(|came| came.id == doc.id) {
+            if let Some(ended) = came().filter(|came| (came.id, came.revision) == (doc.id, doc.revision)) {
                 div { class: "fix-came", role: "status",
                     div { class: "fix-came-head",
                         p { "{came_words(&ended)}" if let Some(why) = &ended.ended { " {why}" } }
