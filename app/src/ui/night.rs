@@ -1106,12 +1106,13 @@ fn Asked(releases: Vec<RemoteTrack>, asking: Signal<Option<i64>>, #[props(defaul
         Some(Err(_)) => Some(Spot::Unknown),
         None => None,
     });
-    // A guest's waits aside there, on a server older than the app.
-    let waits_aside = *player.may.read() == May::Request && !session.mixed && !*player.nights.read();
-    let guest = *player.may.read() == May::Request;
+    let (guest, nights) = (*player.may.read() == May::Request, *player.nights.read());
+    // On a server older than the app it waits aside where nothing is mixed,
+    // and goes in elsewhere, cut in or not.
+    let waits_aside = guest && !session.mixed && !nights;
     let where_to = where_to.map(|spot| match spot {
         Spot::Mixes(..) | Spot::Cuts(_) | Spot::Unknown if waits_aside => Spot::Theirs,
-        Spot::Cuts(_) if guest => Spot::TheirsToCut,
+        Spot::Cuts(_) if guest && nights => Spot::TheirsToCut,
         spot => spot,
     });
     let aside = matches!(where_to, Some(Spot::Theirs | Spot::TheirsToCut));
