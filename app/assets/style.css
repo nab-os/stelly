@@ -3591,6 +3591,18 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 /* What is said there goes under the name, over nothing that is pressed. */
 .app:has(.playing-now) .added-line { top: calc(env(safe-area-inset-top) + 72px); bottom: auto; }
 body:has(.titlebar) .app:has(.playing-now) .added-line { top: 104px; }
+/* On a night it goes over the strip, the one thing nobody reads at a glance,
+   and never over what plays or comes next. */
+.app:has(.night) .added-line { box-sizing: border-box; min-height: 44px; max-height: 66px; padding: 6px 14px; font-size: 13px; line-height: 1.3; }
+.app:has(.night) .added-line > span { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+@media (min-width: 901px) {
+  /* The bar, then the night's own foot and its controls. */
+  :is(body, body:has(.titlebar)) .app:has(.night) .added-line { top: auto; bottom: calc(87px + clamp(10px, 2vh, 20px) + 64px + clamp(8px, 1.8vh, 18px)); }
+}
+@media (max-width: 900px) {
+  .app:has(.night) .added-line { top: calc(env(safe-area-inset-top) + 54px); width: calc(100vw - 32px); justify-content: space-between; }
+  body:has(.titlebar) .app:has(.night) .added-line { top: 88px; }
+}
 /* The answers and what else a dig offers, each always in its place whatever
    the others say. */
 .playing-answers, .playing-dig { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
