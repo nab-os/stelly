@@ -1631,11 +1631,22 @@ impl crate::mixes::Planner for Planning {
     fn fill(&self, before: &SetDoc, after: &mut SetDoc) {
         if self.fills {
             fill_dropped(&self.mix, self.scale, before, after);
+            know_lengths(&self.mix, after);
         }
     }
 
     fn cut(&self, from: i64, to: i64) -> Option<MixWay> {
         bridges::cut(&self.mix, from, to)
+    }
+}
+
+/// How long each track put in or moved is, which an edit does not know: taken
+/// for four minutes otherwise, wherever it is not mixed out of.
+fn know_lengths(mix: &Mix, doc: &mut SetDoc) {
+    if doc.lengths.len() == doc.tracks.len() {
+        for (row, length) in doc.tracks.iter().zip(&mut doc.lengths).filter(|(_, length)| length.is_none()) {
+            *length = mix.track(row.id).map(|track| track.analysis.seconds);
+        }
     }
 }
 
@@ -2724,6 +2735,22 @@ mod tests {
     /// A set with a cut is written for old apps and the export as a plan
     /// with a way into every track, the cut a way that cuts, which renders;
     /// a later write without the library keeps it.
+    #[test]
+    fn a_track_put_in_or_moved_has_its_own_length() {
+        let (mix, ids) = library(30);
+        let mix = std::sync::Arc::new(mix);
+        let doc = drafted(&mix, &ids[5..], &set(20, Shape::Steady));
+        let long = |id: i64| mix.track(id).map(|track| track.analysis.seconds);
+        let planner = Planning { scale: bridges::Scales::default().of(&mix), mix: mix.clone(), fills: true };
+        for (track, at) in [(ids[0], 1), (doc.tracks[0].id, 2)] {
+            let mut after = doc.clone();
+            after.apply(SetEdit::Place { track, at, stellys: false }).unwrap();
+            crate::mixes::Planner::fill(&planner, &doc, &mut after);
+            assert_eq!(after.lengths[after.row_of(track).unwrap()], long(track));
+            assert!(long(track).is_some());
+        }
+    }
+
     #[test]
     fn a_set_with_a_cut_is_written_as_a_plan_that_renders() {
         use crate::mixes::{edit_set, get, save_set, NoPlanning, Saved};
