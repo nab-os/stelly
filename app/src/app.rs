@@ -919,14 +919,11 @@ fn Shell() -> Element {
             if let Some(value) = message.get("track_id") {
                 let id = value.as_f64().map(|id| id as i64);
                 select_from_map(id);
-                // Heard as it is picked, by its best part. Not over a set,
-                // which a look at the map is not to ask about.
-                let live = player.set.peek().as_ref().is_some_and(|set| !set.ended);
-                if let Some(id) = id.filter(|_| *player.digs.peek() && !live && *player.may.peek() == crate::session::May::All) {
-                    // "Artist - Title", or the title alone.
-                    let label = message.get("label").and_then(|v| v.as_str()).unwrap_or("it");
-                    let title = label.split_once(" - ").map_or(label, |(_, title)| title);
-                    crate::ui::station::dig_near(player, Weights(generator.weights), id, title, true);
+                // Heard as it is picked, by its best part. Not over a set nor
+                // in a room, which a look at the map is not to ask about.
+                let asks = player.set.peek().as_ref().is_some_and(|set| !set.ended) || player.room.peek().is_some();
+                if let Some(id) = id.filter(|_| *player.digs.peek() && !asks) {
+                    crate::ui::station::dig_from_star(player, Weights(generator.weights), id);
                 }
             }
         }

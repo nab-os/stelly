@@ -34,7 +34,7 @@ async function started(t) {
   const globals = {
     window,
     document: { getElementById: () => audio, createElement: () => new Audio() },
-    navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler) } },
+    navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler), setPositionState: (state) => (window.state = state) } },
     dioxus: { send: (message) => sent.push(message) },
     performance: { now: () => now },
   };
@@ -212,4 +212,20 @@ test("a part that is over stops there, whether anything follows or not", async (
   audio.time = 90.1;
   audio.fire("timeupdate");
   assert.ok(audio.paused);
+});
+
+test("the system's controls have the part, and nothing around it", async (t) => {
+  const { audio, window, keys, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/a", 60, true, 1, undefined, 60, 90, true);
+  audio.ready(200);
+  await passes(0.2);
+  assert.deepEqual(window.state, { duration: 30, playbackRate: 1, position: 0 });
+  keys.seekto({ seekTime: 12 });
+  keys.seekto({ seekTime: 150 });
+  assert.deepEqual(said("transport").map((message) => message.position), [72, 90]);
+  // Heard whole, it is the track again.
+  window.stellyEndsAt(0);
+  assert.equal(window.state, undefined);
+  keys.seekto({ seekTime: 12 });
+  assert.equal(said("transport").at(-1).position, 12);
 });

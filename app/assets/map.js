@@ -1369,7 +1369,7 @@
       // click.
       placeCard();
       // Small message: exactly what eval is for.
-      dioxus.send({ type: "select", track_id: ids[found], label: meta.label(found) });
+      dioxus.send({ type: "select", track_id: ids[found] });
     } else if (selected >= 0) {
       // Clicking the background clears the selection, the way clicking beside
       // a list clears that. Guarded on there being one, so an idle click on
@@ -1557,7 +1557,7 @@
       hover = found;
       schedule();
       placeCard();
-      dioxus.send({ type: "select", track_id: ids[found], label: meta.label(found) });
+      dioxus.send({ type: "select", track_id: ids[found] });
     } else if (selected >= 0) {
       selected = -1;
       hover = -1;

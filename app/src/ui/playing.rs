@@ -350,7 +350,7 @@ fn DigDoes(track: RemoteTrack, part: Option<Part>) -> Element {
             }
             button {
                 "data-key": "m",
-                onclick: move |_| dig_near(player, weights, track.id, &track.title, false),
+                onclick: move |_| dig_near(player, weights, track.id, &track.title),
                 "More like this"
                 KeyName { name: "M" }
             }

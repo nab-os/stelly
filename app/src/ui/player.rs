@@ -1340,15 +1340,16 @@ async fn set_up_next(player: Player, queued: Queued, track: RemoteTrack) {
         None => return,
     };
     let Ok(url) = url else { return };
-    let (starts, until) = {
+    let (starts, until, exact) = {
         let mirror = mirror();
         if mirror.queued.as_ref().is_none_or(|now| now.mark != queued.mark) {
             return;
         }
-        if queued.held.is_none() { played_part(&mirror, track.id) } else { (queued.start, 0.0) }
+        let (starts, until) = if queued.held.is_none() { played_part(&mirror, track.id) } else { (queued.start, 0.0) };
+        (starts, until, mirror.session().parts.iter().any(|part| part.track == track.id))
     };
     document::eval(&format!(
-        "window.stellyQueueNext && window.stellyQueueNext({}, {starts}, {}, {until});",
+        "window.stellyQueueNext && window.stellyQueueNext({}, {starts}, {}, {until}, {exact});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
         queued.mark,
     ));

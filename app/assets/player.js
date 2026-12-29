@@ -82,13 +82,24 @@
   // It is over, and stands at its end until it is sent elsewhere: what is left
   // of the file is not to be heard.
   let over = false;
+  // Where the part starts that is all there is of the track to the system's
+  // own controls, a dig's: they count from there, and none past its end.
+  let partFrom = null;
+  function tellPlace() {
+    if (!("mediaSession" in navigator)) return;
+    const long = partFrom === null || endsAt === null ? null : endsAt - partFrom;
+    navigator.mediaSession.setPositionState?.(long === null ? undefined : { duration: long, playbackRate: 1, position: Math.max(0, Math.min(long, audio.currentTime - partFrom)) });
+  }
   window.stellyEndsAt = (until) => {
     endsAt = until || null;
     over = false;
+    if (endsAt === null) partFrom = null;
+    tellPlace();
   };
   window.stellyPlayUrl = (url, start, autoplay, ticket, mark, from, until, exact) => {
     endsAt = until || null;
     over = false;
+    partFrom = exact ? from || 0 : null;
     if (mark !== undefined) marked = mark;
     ticketed = ticket;
     dropHanding();
@@ -157,6 +168,7 @@
     }
     audio.currentTime = Math.max(0, seconds);
     over = false;
+    tellPlace();
     lastAt = Infinity;
   };
 
@@ -279,9 +291,9 @@
     }
     pending = null;
   }
-  window.stellyQueueNext = (url, start, mark, until) => {
+  window.stellyQueueNext = (url, start, mark, until, exact) => {
     dropPending();
-    if (url) pending = { url, start: start || 0, mark, until: until || null, next: null };
+    if (url) pending = { url, start: start || 0, mark, until: until || null, exact, next: null };
     preload();
   };
   function preload() {
@@ -315,10 +327,11 @@
       dropPending();
       return false;
     }
-    const { next, mark, until } = pending;
+    const { next, start, mark, until, exact } = pending;
     pending = null;
     endsAt = until;
     over = false;
+    partFrom = exact ? start : null;
     next.volume = audio.volume;
     next.muted = audio.muted;
     const old = audio;
@@ -383,7 +396,9 @@
     // relative Seek on as an absolute time, which nothing here can undo.
     navigator.mediaSession.setActionHandler("seekto", (details) => {
       if (!Number.isFinite(details.seekTime)) return;
-      dioxus.send({ type: "transport", action: "seek", position: Math.max(0, details.seekTime) });
+      const at = Math.max(0, details.seekTime);
+      const position = partFrom === null || endsAt === null ? at : partFrom + Math.min(at, endsAt - partFrom);
+      dioxus.send({ type: "transport", action: "seek", position });
     });
   }
 
@@ -407,6 +422,7 @@
       // A file ended starts from its top again.
       if (endsAt === null) over = false;
       looks = 0;
+      tellPlace();
       if ("mediaSession" in navigator) navigator.mediaSession.playbackState = "playing";
       dioxus.send({ type: "playing", playing: true, position: audio.currentTime || 0, ticket: ticketed });
     },
@@ -435,6 +451,7 @@
       lastSent = now;
       // On from where it was, by no more than the time that passed: sound
       // comes out. In the background that may be many seconds.
+      tellPlace();
       const moved = audio.currentTime - lastAt;
       lastAt = audio.currentTime;
       dioxus.send({

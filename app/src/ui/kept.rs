@@ -9,7 +9,7 @@ use super::player::{play_list, Player};
 use super::working::WorkingSet;
 use super::{icons, open_remote_track, Cover, LocalIds, Selection};
 use crate::api::Kept;
-use crate::backend::backend;
+use crate::backend::{backend, is_no_route};
 use crate::catalogue::RemoteTrack;
 use crate::session::{Kind, What};
 use dioxus::core::spawn_forever;
@@ -36,20 +36,36 @@ pub fn forget() {
     *KEPT.write() = None;
 }
 
-async fn read() {
-    if let Ok(found) = backend().kept().await {
-        *KEPT.write() = Some(found);
+/// How soon a server that did not answer is asked again.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Read what is kept. Whether there is an answer: a server with no Kept has
+/// given its own.
+async fn read() -> bool {
+    match backend().kept().await {
+        Ok(found) => {
+            *KEPT.write() = Some(found);
+            true
+        }
+        Err(err) => is_no_route(&err),
     }
 }
 
-/// Reads what is kept once the server is there, and again when another device
-/// may have kept more.
+/// Reads what is kept once the server is there, until it says.
 #[component]
 pub fn KeptKeeper() -> Element {
     let me = use_context::<Player>().me;
+    let mut reading = use_hook(|| CopyValue::new(None::<dioxus::core::Task>));
     use_effect(move || {
+        if let Some(task) = reading.write().take() {
+            task.cancel();
+        }
         if me.read().is_some() {
-            spawn_forever(read());
+            reading.set(Some(spawn(async move {
+                while !read().await {
+                    tokio::time::sleep(AGAIN).await;
+                }
+            })));
         }
     });
     rsx! {}
@@ -218,7 +234,7 @@ pub fn KeptList() -> Element {
     let mut making = use_signal(|| false);
     let now = super::sets::now_unix();
     // Another device may have kept some since.
-    use_hook(|| spawn_forever(read()));
+    use_hook(|| spawn_forever(async { let _ = read().await; }));
     let Some(kept) = KEPT() else { return rsx! {} };
     if kept.is_empty() {
         return rsx! {

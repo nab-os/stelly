@@ -9,7 +9,7 @@ use super::working::WorkingSet;
 use super::{icons, prefs, Library, View, Weights};
 use crate::api::{Discover, Recipe, Source, SourceNow, TrackMeta};
 use crate::backend::{backend, is_no_route};
-use crate::session::{Kind, What};
+use crate::session::{GroupKind, Kind, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::styles::Style;
@@ -156,10 +156,13 @@ pub fn used_up(source: &Source) -> &'static str {
     }
 }
 
-/// Whether what plays, `what`, is `start`.
-fn plays(what: Option<&What>, start: &Start) -> bool {
+/// Whether what plays, `what` found by `recipe`, is `start`: a station made
+/// from words may be called as another is.
+fn plays(what: Option<&What>, recipe: Option<&Recipe>, start: &Start) -> bool {
     let kind = if start.best { Kind::Dig } else { Kind::Radio };
-    what.is_some_and(|what| what.kind == kind && what.name == start.name)
+    let station = |recipe: &Recipe| matches!(recipe, Recipe::Station { .. });
+    let same = recipe.is_none_or(|recipe| recipe.same_station(&start.recipe) || (!station(recipe) && !station(&start.recipe)));
+    same && what.is_some_and(|what| what.kind == kind && what.name == start.name)
 }
 
 #[component]
@@ -229,7 +232,7 @@ pub fn DiscoverScreen() -> Element {
             }
             ul { class: "offers",
                 for offer in offers {
-                    OfferRow { key: "{offer.start.name}", offer, again: move |_| again += 1 }
+                    OfferRow { key: "{offer.start.name} {offer.made:?}", offer, again: move |_| again += 1 }
                 }
                 if !page.fresh {
                     li { class: "offer",
@@ -256,9 +259,15 @@ fn OfferRow(offer: Offer, again: EventHandler<()>) -> Element {
     let weights = use_context::<Weights>();
     let Offer { start, why, empty, made } = offer;
     let name = start.name.clone();
-    let on = plays(player.what.read().as_ref(), &start) && player.set.read().is_none();
+    let recipe = player.queue.read().get(*player.index.read()).and_then(|track| {
+        player.groups.read().iter().find(|group| group.tracks.contains(&track.id)).and_then(|group| match &group.kind {
+            GroupKind::Generated { recipe } => Some(recipe.clone()),
+            _ => None,
+        })
+    });
+    let on = plays(player.what.read().as_ref(), recipe.as_ref(), &start) && player.set.read().is_none();
     let sounds = on && *player.playing.read();
-    let coming = station::starting().as_ref() == Some(&name);
+    let coming = station::starting().as_ref() == Some(&start);
     if let Some(empty) = empty.filter(|_| !on) {
         return rsx! {
             li { class: "offer empty",
@@ -496,6 +505,11 @@ mod tests {
         assert_eq!((waits.start.name.as_str(), waits.empty.is_some()), ("Near what plays", true), "in its place");
         let offers = offers(&page, true, true, Some((4, "Lone")), None);
         assert_eq!((offers[0].empty, offers[1].empty.is_some()), (None, true));
-        assert!(plays(Some(&What::new(Kind::Dig, "Near Lone")), &offers[2].start) && !plays(Some(&What::new(Kind::Radio, "Near Lone")), &offers[2].start));
+        assert!(plays(Some(&What::new(Kind::Dig, "Near Lone")), None, &offers[2].start) && !plays(Some(&What::new(Kind::Radio, "Near Lone")), None, &offers[2].start));
+        // Two of one name, a style and the word for it: only the one playing.
+        let style = Start { name: "Techno".into(), recipe: station("Techno", vec![Style::Techno], 0.5).recipe, best: true, without: vec![] };
+        let word = Start { recipe: Recipe::Station { name: "Techno".into(), styles: vec![], phrase: Some("techno".into()), new: 0.5, energy: 0.0, seed: Some(4), skip: 0 }, ..style.clone() };
+        let what = What::new(Kind::Dig, "Techno");
+        assert_eq!([&style, &word].map(|start| plays(Some(&what), Some(&word.recipe), start)), [false, true]);
     }
 }

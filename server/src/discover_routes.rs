@@ -219,7 +219,10 @@ pub async fn kept(State(state): State<AppState>, PlayAuth(device): PlayAuth) -> 
 }
 
 pub async fn keep(State(state): State<AppState>, PlayAuth(device): PlayAuth, Json(new): Json<Kept>) -> Reply<serde_json::Value> {
-    state.hub.keep(device.user_id, Kept { at: crate::likes::now(), ..new }).await?;
+    // Put back by an Undo, it says when it was kept.
+    let now = crate::likes::now();
+    let at = if new.at > 0 { new.at.min(now) } else { now };
+    state.hub.keep(device.user_id, Kept { at, ..new }).await?;
     Ok(Json(serde_json::json!({ "ok": true })))
 }
 

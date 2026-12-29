@@ -39,8 +39,8 @@ async fn found(recipe: Recipe, exclude: Vec<i64>, best: bool, weights: Weights) 
 /// Which station, or change to one, is the last asked for: one still on its
 /// way when another is asked is not wanted any more.
 static ASKED: AtomicU64 = AtomicU64::new(0);
-/// The name of the station on its way, for its tile to say so.
-static STARTING: GlobalSignal<Option<String>> = Signal::global(|| None);
+/// What is on its way, for its line to say so.
+static STARTING: GlobalSignal<Option<Start>> = Signal::global(|| None);
 /// How the sliders were left, while what they ask for is on its way: they,
 /// and the next slide, go by it.
 static WANTED: GlobalSignal<Option<Recipe>> = Signal::global(|| None);
@@ -59,7 +59,7 @@ pub struct Start {
 /// Put `it` on. Not tied to what was pressed: leaving the page loses nothing.
 pub fn start(player: Player, weights: Weights, it: Start) {
     let mine = ASKED.fetch_add(1, Relaxed) + 1;
-    *STARTING.write() = Some(it.name.clone());
+    *STARTING.write() = Some(it.clone());
     *WANTED.write() = None;
     let since = super::place::Since::now(player);
     spawn_forever(async move {
@@ -81,15 +81,20 @@ pub fn start(player: Player, weights: Weights, it: Start) {
     });
 }
 
-/// Dig around `track`, called `title`: itself first when it was asked to be
-/// heard, as a star on the map is.
-pub fn dig_near(player: Player, weights: Weights, track: i64, title: &str, itself: bool) {
+/// Dig around `track`, called `title`.
+pub fn dig_near(player: Player, weights: Weights, track: i64, title: &str) {
     let recipe = Recipe::Source { source: Source::Near { track }, name: String::new() };
-    start(player, weights, Start { name: format!("Near {title}"), recipe, best: true, without: if itself { vec![] } else { vec![track] } });
+    start(player, weights, Start { name: format!("Near {title}"), recipe, best: true, without: vec![track] });
 }
 
-/// What is on its way, by name.
-pub fn starting() -> Option<String> {
+/// Hear a star of the map, `track`, then what is around it.
+pub fn dig_from_star(player: Player, weights: Weights, track: i64) {
+    let recipe = Recipe::Source { source: Source::Near { track }, name: String::new() };
+    start(player, weights, Start { name: "The map".into(), recipe, best: true, without: vec![] });
+}
+
+/// What is on its way.
+pub fn starting() -> Option<Start> {
     STARTING()
 }
 

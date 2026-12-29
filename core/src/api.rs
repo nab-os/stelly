@@ -1605,7 +1605,7 @@ pub enum DigAnswer {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Kept {
     pub track: crate::catalogue::RemoteTrack,
-    /// Unix seconds; the server's own say.
+    /// Unix seconds; 0 leaves it to the server.
     #[serde(default)]
     pub at: i64,
     /// What played as it was kept, by name; empty when nothing did.
