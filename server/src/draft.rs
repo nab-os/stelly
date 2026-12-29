@@ -902,16 +902,16 @@ impl Drafter<'_> {
     }
 
     /// The first artist `plan`, going on from the last row, has too much of,
-    /// and those of his tracks in it that may stay.
-    fn too_many(&self, plan: &MixPlan) -> Option<(i64, HashSet<i64>)> {
+    /// and those of his tracks in it that may stay. `to`, the one it goes
+    /// to, is kept, whoever's it is.
+    fn too_many(&self, plan: &MixPlan, to: Option<i64>) -> Option<(i64, HashSet<i64>)> {
         self.artists?;
         let mut playing: Vec<(f64, i64)> = self.rows.iter().zip(&self.starts).filter(|(row, _)| row.open && !row.mine).filter_map(|(row, start)| Some((*start, self.artist(row.id)?))).collect();
         playing.extend(&self.ahead);
         let mut at = self.clock / 60.0;
         for (k, (&id, way)) in plan.tracks.iter().skip(1).zip(&plan.ways).enumerate() {
             at += advance(way) / 60.0;
-            // The one it goes to is kept, whoever's it is.
-            let Some(artist) = self.artist(id).filter(|_| self.pool.contains(&id)) else { continue };
+            let Some(artist) = self.artist(id).filter(|_| Some(id) != to && self.pool.contains(&id)) else { continue };
             if crowding(playing.iter().copied(), at, &self.welcome).contains(&artist) {
                 let stay = plan.tracks[1..=k].iter().copied().filter(|&id| self.artist(id) == Some(artist)).collect();
                 return Some((artist, stay));
@@ -958,7 +958,7 @@ impl Drafter<'_> {
                 let found = in_band(self.mix, self.energy, &pool, from, to, minutes, band, &avoid, like, self.per_track(), Some(sound), tempo, self.pairs.as_ref(), self.cancel)?;
                 // Too much of one artist within it: again with no more of his
                 // than may be there, unless nothing else mixes.
-                let Some((artist, stay)) = found.as_ref().and_then(|plan| self.too_many(plan)) else { return Ok(found.or(before)) };
+                let Some((artist, stay)) = found.as_ref().and_then(|plan| self.too_many(plan, to)) else { return Ok(found.or(before)) };
                 before = found;
                 pool.retain(|id| self.artist(*id) != Some(artist) || stay.contains(id));
             }
@@ -2412,6 +2412,43 @@ mod tests {
             lengths: Vec::new(),
             clock: 0.0,
         }
+    }
+
+    /// The track gone to is kept, and may be in the pool too: it stays
+    /// whoever has their share, and the search for a way ends.
+    #[test]
+    fn a_kept_track_of_a_crowded_artist_is_gone_to() {
+        let (mix, ids) = library(600);
+        let (curve, cancel) = (Curve::preset(Shape::Steady), AtomicBool::new(false));
+        let near = |id: &i64| mix.track(*id).and_then(|t| t.bpm()).is_some_and(|bpm| (122.0..126.0).contains(&bpm));
+        let near: Vec<i64> = ids.iter().copied().filter(near).collect();
+        let bridged = |artists: Option<&HashMap<i64, i64>>, to: i64| {
+            let mut drafter = drafter(&mix, &curve, &ids, HashSet::new(), &cancel);
+            drafter.artists = artists;
+            drafter.ahead = vec![(20.0, 1), (25.0, 1), (30.0, 1)];
+            let row = drafter.row(near[0]);
+            drafter.push(row, None);
+            drafter.used.insert(to);
+            drafter.bridge(near[0], Some(to), 15.0, 7.0, None).ok().flatten()
+        };
+        let to = near[1..].iter().copied().find(|&to| bridged(None, to).is_some()).unwrap();
+        let artists = HashMap::from([(to, 1)]);
+        let done = AtomicBool::new(false);
+        std::thread::scope(|scope| {
+            // Given up on after a while, rather than looking for ever.
+            scope.spawn(|| {
+                for _ in 0..200 {
+                    if done.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                cancel.store(true, Ordering::SeqCst);
+            });
+            let found = bridged(Some(&artists), to);
+            done.store(true, Ordering::SeqCst);
+            assert_eq!(found.expect("a way").tracks.last(), Some(&to));
+        });
     }
 
     #[test]
