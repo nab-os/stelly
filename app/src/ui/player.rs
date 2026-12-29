@@ -574,6 +574,7 @@ impl Mirror {
         let mut session = std::mem::take(&mut self.clocked.session);
         session.position = position;
         self.clocked = Clocked::new(session);
+        self.heard = position;
     }
 
     /// How far the stream the element holds has to be rendered for it to play
@@ -3154,6 +3155,11 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             let (mut position, mut duration) = (number("position"), number("duration"));
             let streaming = {
                 let mirror = mirror();
+                // Said before it is where it was sent: at its top, which is
+                // another place of the night.
+                if mirror.rehearsing() && mirror.loading.is_some() {
+                    return;
+                }
                 mirror.is_output() && mirror.loaded.is_some_and(|loaded| loaded.mix.is_some())
             };
             if streaming {

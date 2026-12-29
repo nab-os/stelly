@@ -1201,6 +1201,10 @@ fn a_rehearsal_starts_where_it_was_asked_the_first_time_too() {
         assert!(scene.given_after(0, "/stream/a", 5 * SECOND));
         let given = scene.urls().pop().unwrap();
         assert!(given.contains(&format!("/stream/a\", {at}.00")) && given.contains(", true, ") && given.ends_with("undefined, undefined, true);"), "{given}");
+        // It says where it is before it is there.
+        let cue = mirror().session().cue;
+        scene.moves(0.0);
+        assert_eq!(mirror().session().cue, cue);
         assert!((mirror().session().position - at.parse::<f64>().unwrap() % 100.0).abs() < 0.01, "and the screen says so");
     }
 }
