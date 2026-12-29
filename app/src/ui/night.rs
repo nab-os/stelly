@@ -230,12 +230,22 @@ pub static SHEET: GlobalSignal<Option<Sheet>> = Signal::global(|| None);
 /// Whether the waveform of what plays is shown, which is seldom wanted.
 static WAVE: GlobalSignal<bool> = Signal::global(|| false);
 
+/// The local clock, in seconds since midnight, for the whole of the night.
+#[derive(Clone, Copy)]
+struct Clock(Signal<Option<f64>>);
+
 /// The night, in the player.
 #[component]
 pub fn Night() -> Element {
     let player = use_context::<Player>();
     let (mut open, mut queue_open) = (player.full_open, player.queue_open);
-    let now = use_clock();
+    // One clock for all of it, or its parts would say another minute.
+    let now = use_context_provider(|| Clock(Signal::new(None))).0;
+    let read = use_clock();
+    use_effect(move || {
+        let mut now = now;
+        now.set(read());
+    });
     // Shut with the player, or gone from by Back, it is not there next time.
     use_drop(|| *SHEET.write() = None);
     let session = player.session();
@@ -399,7 +409,7 @@ fn ticks(now: f64, (from, to): (f64, f64), width: f64) -> Vec<(f64, String)> {
 #[component]
 fn Strip() -> Element {
     let player = use_context::<Player>();
-    let now = use_clock();
+    let now = use_context::<Clock>().0;
     let mut width = use_signal(|| 340.0_f64);
     let ids = use_memo(move || player.queue.read().iter().map(|track| track.id).collect::<Vec<_>>());
     let energy = use_resource(move || {
@@ -509,7 +519,7 @@ fn Way(level: Option<Level>, #[props(default)] why: Option<String>) -> Element {
 #[component]
 fn Next() -> Element {
     let player = use_context::<Player>();
-    let now = use_clock();
+    let now = use_context::<Clock>().0;
     let session = player.session();
     let position = player.position.peek().0;
     let Some(next) = session.queue.get(session.index + 1).cloned() else {
@@ -564,7 +574,7 @@ fn Closing() -> Element {
 #[component]
 fn Controls() -> Element {
     let player = use_context::<Player>();
-    let now = use_clock();
+    let now = use_context::<Clock>().0;
     let guest = *player.may.read() == May::Request;
     let session = player.session();
     let steer = session.steer;
@@ -795,6 +805,7 @@ pub enum Spot {
     Cuts(Option<String>),
     /// It is in the night already: coming up then, or played.
     Coming(Option<String>),
+    Now,
     Played,
     /// It could not be weighed.
     Unknown,
@@ -815,6 +826,7 @@ pub fn already(session: &Session, position: f64, now: Option<f64>, track: i64) -
     let ahead = row.checked_sub(session.index).filter(|ahead| *ahead > 0);
     Some(match ahead {
         Some(ahead) => Spot::Coming(now.zip(session.row_starts(position).get(ahead).copied()).map(|(now, at)| clock_at(now, at))),
+        None if row == session.index => Spot::Now,
         None => Spot::Played,
     })
 }
@@ -826,6 +838,7 @@ pub fn spot_words(spot: &Spot) -> (String, bool) {
         Spot::Mixes(level, when) => (format!("{}, would play{}", level_words(*level), at(when)), false),
         Spot::Cuts(when) => (format!("would cut in{}: mixes with nothing", at(when)), true),
         Spot::Coming(when) => (format!("coming up already{}", at(when)), false),
+        Spot::Now => ("playing now".into(), false),
         Spot::Played => ("played already tonight".into(), false),
         Spot::Unknown => ("its place is found once it is put in".into(), false),
     }
@@ -915,7 +928,7 @@ fn Requests() -> Element {
 fn Asked(track: RemoteTrack, asking: Signal<Option<i64>>, #[props(default)] by: Option<String>, #[props(default)] waits: bool) -> Element {
     let player = use_context::<Player>();
     let mut asking = asking;
-    let now = use_clock();
+    let now = use_context::<Clock>().0;
     let id = track.id;
     let version = use_memo(move || player.laid.read().0);
     let fits = use_resource(move || {
@@ -938,7 +951,7 @@ fn Asked(track: RemoteTrack, asking: Signal<Option<i64>>, #[props(default)] by: 
         Some(Some(Err(_))) => Some(Spot::Unknown),
         _ => None,
     });
-    let there = matches!(where_to, Some(Spot::Coming(_) | Spot::Played));
+    let there = matches!(where_to, Some(Spot::Coming(_) | Spot::Now | Spot::Played));
     let (words, warns) = where_to.as_ref().map(spot_words).unwrap_or(("finding its place…".into(), false));
     rsx! {
         div { class: "asked",
@@ -1231,7 +1244,7 @@ mod tests {
         assert_eq!(words(&[(3, 0.5), (4, 0.8)]), ("smooth, would play at 22:20".into(), false));
         assert_eq!(words(&[(3, 0.1)]), ("would cut in at 22:15: mixes with nothing".into(), true));
         let there = |track| already(&session, 0.0, Some(0.0), track).map(|spot| spot_words(&spot).0);
-        assert_eq!((there(3).unwrap().as_str(), there(1).unwrap().as_str(), there(9)), ("coming up already at 00:10", "played already tonight", None));
+        assert_eq!((there(3).unwrap().as_str(), there(1).unwrap().as_str(), there(9)), ("coming up already at 00:10", "playing now", None));
     }
 
     #[test]

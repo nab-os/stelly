@@ -220,11 +220,11 @@ impl std::fmt::Display for NotNow {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.write_str(match self {
             NotNow::Mixing => "already mixing",
-            NotNow::NothingSoon => "nothing to mix into soon enough",
+            NotNow::NothingSoon => "no way out near enough",
             NotNow::NoNext => "nothing after this track",
-            NotNow::Earlier => "it mixes out sooner already",
-            NotNow::Unplaced => "the stream does not say where in this track it is",
-            NotNow::Plain => "playing on its own: mixing starts from the next track",
+            NotNow::Earlier => "mixes soon already",
+            NotNow::Unplaced => "its place is not known",
+            NotNow::Plain => "not from this track",
         })
     }
 }
@@ -371,7 +371,7 @@ pub(super) fn MixNow(from: i64, off: bool) -> Element {
     });
     let session = Session { position: player.position.read().0, ..player.session() };
     let at = match mix_now_from(&session) {
-        Ok(None) => Err("this one plays to its end".to_string()),
+        Ok(None) => Err("plays to its end".to_string()),
         Ok(Some(at)) => Ok(at),
         Err(not) => Err(not.to_string()),
     };

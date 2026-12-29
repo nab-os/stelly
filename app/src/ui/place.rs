@@ -27,6 +27,8 @@ const LOOKS_EVERY: Duration = Duration::from_secs(4);
 /// How long a word said stays.
 const SAID_FOR: Duration = Duration::from_secs(6);
 pub const UNDO_FOR: Duration = Duration::from_secs(10);
+/// A choice takes longer to read than an Undo.
+const OFFER_FOR: Duration = Duration::from_secs(20);
 
 /// Where what plays is this device's alone, see `player::go_alone`.
 pub const ONLY_HERE: &str = if cfg!(target_os = "android") { "On this phone only" } else { "On this computer only" };
@@ -65,7 +67,7 @@ pub fn say_undo(words: String, undo: TakeBack) {
 
 /// `say`, with a button called `name` that does `act`.
 pub fn say_offer(words: String, name: &'static str, act: TakeBack) {
-    said_for(words, Some((name, act)), UNDO_FOR);
+    said_for(words, Some((name, act)), OFFER_FOR);
 }
 
 fn said_for(words: String, offer: Option<(&'static str, TakeBack)>, time: Duration) {
@@ -521,12 +523,25 @@ fn my_request(undo: Option<&str>, me: &str) -> bool {
     undo.is_some_and(|label| label.starts_with("request ") && label.ends_with(&format!(" ({me})")))
 }
 
+/// That what plays is this device's alone, and the way back to the night.
+#[component]
+pub fn AloneLine() -> Element {
+    let player = use_context::<Player>();
+    let Some(alone) = player.alone.read().clone() else { return rsx! {} };
+    rsx! {
+        div { class: "room-line alone", role: "status",
+            span { "{ONLY_HERE}" }
+            button { class: "link", onclick: move |_| super::player::rejoin(player), "Back to {alone.night}" }
+        }
+    }
+}
+
 /// The line over the player bar, and the last word said.
 #[component]
 pub fn RoomLine() -> Element {
     let player = use_context::<Player>();
     let mut full_open = player.full_open;
-    let alone = player.alone.read().clone();
+    let alone = player.alone.read().is_some();
     let me = use_context::<super::Me>().0;
     // What an undo came to, once it is known, whoever pressed it.
     let mut seen = use_signal(|| player.undone.peek().clone());
@@ -551,11 +566,8 @@ pub fn RoomLine() -> Element {
     let guest = *player.may.read() == May::Request;
     let waiting = player.room.read().as_ref().map(|room| (room.name.clone(), player.crate_tracks.read().len())).filter(|(_, waiting)| *waiting > 0);
     rsx! {
-        if let Some(alone) = alone {
-            div { class: "room-line alone", role: "status",
-                span { "{ONLY_HERE}" }
-                button { class: "link", onclick: move |_| super::player::rejoin(player), "Back to {alone.night}" }
-            }
+        if alone {
+            AloneLine {}
         } else if let Some(line) = line {
             div { class: if guest { "room-line guest" } else { "room-line" }, role: "status",
                 "{line}"
