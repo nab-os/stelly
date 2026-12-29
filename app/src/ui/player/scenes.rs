@@ -2009,4 +2009,14 @@ fn unmuting_goes_back_to_the_level_from_before() {
         let_go_volume(player, 0.0);
     });
     assert_eq!(kept(), Some(0.6));
+    // The wheel turned down to nothing and on, from where it began.
+    scene.with(|player| {
+        heard_volume(player, 0.3);
+        let mut wheeled = None;
+        for _ in 0..8 {
+            wheel_volume(player, &mut wheeled, false);
+        }
+        assert_eq!(*player.volume.peek(), Some(0.0));
+    });
+    assert_eq!(kept(), Some(0.3));
 }

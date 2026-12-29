@@ -2544,6 +2544,26 @@ fn mute(player: Player, level: f64) {
     }
 }
 
+/// The wheel over the slider: the level it was turned from, and its last notch.
+type Wheeled = Option<(f64, Instant)>;
+
+/// Notches closer together than this are one turn.
+const ONE_TURN: Duration = Duration::from_secs(2);
+
+/// Turns the volume by a notch of the wheel.
+fn wheel_volume(player: Player, wheeled: &mut Wheeled, up: bool) {
+    let Some(level) = *player.volume.peek() else { return };
+    let now = Instant::now();
+    let from = wheeled.filter(|(_, last)| now - *last < ONE_TURN).map_or(level, |(from, _)| from);
+    *wheeled = Some((from, now));
+    // In whole hundredths, or the last notch down stops a hair over nothing.
+    let to = ((level + if up { 0.05 } else { -0.05 }) * 100.0).round() / 100.0;
+    if to <= 0.0 && level > 0.0 {
+        muted_from(from);
+    }
+    set_volume(player, to);
+}
+
 /// Kept past a restart, or unmuting then would go to a level nobody chose.
 fn muted_from(level: f64) {
     super::prefs::update(|prefs| prefs.unmuted = Some(level));
@@ -3311,6 +3331,7 @@ pub fn PlayerBar() -> Element {
     // let go. See `SeekLine`.
     let seeking = use_signal(|| None::<f64>);
     let mut turning = use_signal(|| None::<f64>);
+    let mut wheeled = use_signal(|| None);
     let mut queue_open = player.queue_open;
     let mut full_open = player.full_open;
 
@@ -3397,14 +3418,8 @@ pub fn PlayerBar() -> Element {
                     onwheel: move |event: WheelEvent| {
                         event.prevent_default();
                         let dy = event.delta().strip_units().y;
-                        // Read into a local first: a guard held as a call
-                        // argument lives through the call, and `set_volume`
-                        // writes the same signal.
-                        let Some(level) = *player.volume.peek() else {
-                            return;
-                        };
                         if dy != 0.0 {
-                            set_volume(player, level + if dy < 0.0 { 0.05 } else { -0.05 });
+                            wheel_volume(player, &mut wheeled.write(), dy < 0.0);
                         }
                     },
                     button {
