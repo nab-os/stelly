@@ -5,7 +5,7 @@
 //! says of the rest why they need the person. And a track moved to another
 //! time, which leaves the others where they are.
 
-use super::steps::{to_check, ToCheck};
+use super::steps::{to_check, Step, ToCheck, STEP};
 use super::undo::{edit_with_undo, PrepUndo};
 use super::{keep_undo, undo_of, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
@@ -74,7 +74,14 @@ fn listed(names: &[String]) -> String {
 /// What `fix` does and what it comes to: "Swap «X» for «Y»: smooth in, ok
 /// out"; `named` gives a track's title.
 pub fn fix_words(fix: &Fix, named: impl Fn(i64) -> String) -> String {
-    let out = listed(&fix.out.iter().map(|id| named(*id)).collect::<Vec<_>>());
+    let whose = |id: i64| fix.asked.iter().find(|asked| asked.track == id).map(|asked| &asked.from);
+    let mut out = listed(&fix.out.iter().map(|id| match whose(*id) {
+        Some(from) => format!("{}, asked for from {from}", named(*id)),
+        None => named(*id),
+    }).collect::<Vec<_>>());
+    if fix.out.last().is_some_and(|id| whose(*id).is_some()) {
+        out.push(',');
+    }
     let put = listed(&fix.put.iter().map(|put| format!("«{}»", put.track.title)).collect::<Vec<_>>());
     let does = match fix.kind {
         FixKind::Swap => format!("Swap {out} for {put}"),
@@ -133,9 +140,42 @@ pub struct Came {
     /// said here is no longer so.
     pub revision: u64,
     pub fixed: usize,
-    pub left: Vec<(FixAt, String)>,
+    pub left: Vec<Left>,
     /// It was stopped, or could not go on, and why.
     pub ended: Option<String>,
+}
+
+/// A place *Fix all I can* left, and why.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Left {
+    pub at: FixAt,
+    pub why: String,
+    /// The tempo jumps there.
+    pub tempo: bool,
+}
+
+impl Left {
+    fn new(at: FixAt, fixes: &Fixes) -> Self {
+        let unfixed = fixes.unfixed.unwrap_or(Unfixed::Other);
+        let words = why_words(unfixed);
+        let mut why = format!("{}{}.", words[..1].to_uppercase(), &words[1..]);
+        if let Some(asked) = fixes.costly.first().and_then(|fix| fix.asked.first()) {
+            why.push_str(&format!(" Open it for a fix that takes out one asked for from {}.", asked.from));
+        }
+        Self { at, why, tempo: matches!(unfixed, Unfixed::Tempo { .. }) }
+    }
+}
+
+impl Came {
+    /// The place `at`, when it was left.
+    pub fn left_at(&self, at: FixAt) -> Option<&Left> {
+        self.left.iter().find(|left| left.at == at)
+    }
+
+    /// Whether most of what is left is tempo jumps, which a build goes about.
+    fn mostly_tempo(&self) -> bool {
+        self.left.iter().filter(|left| left.tempo).count() * 2 > self.left.len()
+    }
 }
 
 /// "Fixed 7. 2 need you."
@@ -185,8 +225,8 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
                 break;
             }
         };
-        let Some(best) = fixes.fixes.into_iter().next() else {
-            came.left.push((place, why_words(fixes.unfixed.unwrap_or(Unfixed::Other))));
+        let Some(best) = fixes.fixes.first().cloned() else {
+            came.left.push(Left::new(place, &fixes));
             continue;
         };
         let before = places(&doc, summary.as_ref()).len();
@@ -354,14 +394,21 @@ impl Prepping {
     }
 }
 
-/// *Fix all I can*, how far it is, and what it came to, over *To check*.
+impl Prepping {
+    /// What *Fix all I can* came to, while `doc` is as it left it.
+    pub(super) fn came_of(self, doc: &SetDoc) -> Option<Came> {
+        (self.came)().filter(|came| (came.id, came.revision) == (doc.id, doc.revision))
+    }
+}
+
+/// *Fix all I can*, how far it is, and what it came to, over *To check*, where
+/// each place left says why.
 #[component]
-pub(super) fn FixAll(doc: SetDoc, titles: HashMap<i64, TrackMeta>, building: bool) -> Element {
+pub(super) fn FixAll(doc: SetDoc, building: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let mut fixing = prepping.fixing;
     let mut came = prepping.came;
     let of = places(&doc, prepping.summary_for(&doc).as_ref()).len();
-    let named = |id: i64| titles.get(&id).map(|meta| format!("«{}»", meta.title)).unwrap_or_else(|| format!("track {id}"));
     rsx! {
         div { class: "fix-all",
             if let Some(under) = fixing() {
@@ -374,22 +421,22 @@ pub(super) fn FixAll(doc: SetDoc, titles: HashMap<i64, TrackMeta>, building: boo
             } else if of > 0 {
                 button { class: "primary", disabled: building, onclick: move |_| prepping.fix_all(), "Fix all I can" }
             }
-            if let Some(ended) = came().filter(|came| (came.id, came.revision) == (doc.id, doc.revision)) {
+            if let Some(ended) = prepping.came_of(&doc) {
                 div { class: "fix-came", role: "status",
                     div { class: "fix-came-head",
                         p { "{came_words(&ended)}" if let Some(why) = &ended.ended { " {why}" } }
                         button { class: "to-check-note", "aria-label": "Close", onclick: move |_| came.set(None), "×" }
                     }
-                    if !ended.left.is_empty() {
-                        ul {
-                            for (place, why) in ended.left {
-                                li {
-                                    match place {
-                                        FixAt::Transition { from, to } => format!("{} → {}: {why}", named(from), named(to)),
-                                        FixAt::Track { track } => format!("{}: {why}", named(track)),
-                                    }
-                                }
-                            }
+                    if ended.mostly_tempo() && super::draftable(&doc) {
+                        p { class: "muted", "Most are tempo jumps. A rebuild around your tracks can take them out." }
+                        button {
+                            disabled: building,
+                            // Where it is followed, and undone.
+                            onclick: move |_| {
+                                *STEP.write() = Some(Step::Build);
+                                prepping.draft();
+                            },
+                            "Rebuild"
                         }
                     }
                 }
@@ -416,7 +463,7 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
         // Changed meanwhile, it is read again; an older server has none.
         _ => return rsx! {},
     };
-    let mut fixes_left = fixes.fixes.into_iter();
+    let mut fixes_left = fixes.fixes.into_iter().chain(fixes.costly);
     let Some(best) = fixes_left.next() else {
         let why = why_words(fixes.unfixed.unwrap_or(Unfixed::Other));
         return rsx! { p { class: "muted fix-said", "No fix: {why}." } };
@@ -474,7 +521,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
 mod tests {
     use super::super::tests::{set, Fake};
     use super::*;
-    use stelly_core::api::{FixTrack, MixWay};
+    use stelly_core::api::{AskedOut, FixTrack, MixWay};
     use stelly_core::sets::{CrateEntry, SetTrack};
 
     fn meta(id: i64, title: &str) -> TrackMeta {
@@ -503,7 +550,7 @@ mod tests {
             SetEdit::Way { from: put, to, way: way(to, 0.4) },
         ];
         let joins = vec![FixJoin { from, to: put, score: Some(0.6) }, FixJoin { from: put, to, score: Some(0.4) }];
-        Fix { kind: FixKind::Swap, out: vec![out], put: vec![FixTrack { track: meta(put, "New"), seconds: Some(252.0) }], joins, longer: 12.0, edits }
+        Fix { asked: vec![], kind: FixKind::Swap, out: vec![out], put: vec![FixTrack { track: meta(put, "New"), seconds: Some(252.0) }], joins, longer: 12.0, edits }
     }
 
     #[test]
@@ -512,7 +559,12 @@ mod tests {
         let fix = swap(3, 9, 2, 4, 2);
         assert_eq!(fix_words(&fix, named), "Swap «3» for «New»: smooth in, ok out");
         assert_eq!(fix_details(&fix), "Someone, 4:12");
-        let gone = Fix { kind: FixKind::Remove, out: vec![3, 4], put: vec![], joins: vec![FixJoin { from: 2, to: 5, score: Some(0.4) }], longer: -400.0, edits: vec![] };
+        // Whose it is that goes, when it was asked for.
+        let asked = Fix { asked: vec![AskedOut { track: 3, from: "Gesaffelstein".into() }], ..fix.clone() };
+        assert_eq!(fix_words(&asked, named), "Swap «3», asked for from Gesaffelstein, for «New»: smooth in, ok out");
+        assert_eq!(fix_words(&Fix { out: vec![2, 3], ..asked.clone() }, named), "Swap «2» and «3», asked for from Gesaffelstein, for «New»: smooth in, ok out");
+        assert_eq!(fix_words(&Fix { kind: FixKind::Remove, put: vec![], joins: vec![], ..asked }, named), "Take «3», asked for from Gesaffelstein, out");
+        let gone = Fix { asked: vec![], kind: FixKind::Remove, out: vec![3, 4], put: vec![], joins: vec![FixJoin { from: 2, to: 5, score: Some(0.4) }], longer: -400.0, edits: vec![] };
         assert_eq!((fix_words(&gone, named), fix_details(&gone)), ("Take «3» and «4» out: ok".into(), "7 min shorter".into()));
         let two = Fix { kind: FixKind::Two, put: vec![fix.put[0].clone(), fix.put[0].clone()], out: vec![], joins: [Some(0.6), Some(0.4), None].map(|score| FixJoin { from: 1, to: 2, score }).to_vec(), ..gone };
         assert_eq!(fix_words(&two, named), "Put «New» and «New» between: smooth, then ok, then a cut");
@@ -524,8 +576,8 @@ mod tests {
         let mut doc = night();
         doc.plan.ways.retain(|way| way.to != 3 && way.to != 6);
         let store = Fake::new(doc.clone());
-        store.fixes.borrow_mut().insert(FixAt::Transition { from: 2, to: 3 }, Fixes { fixes: vec![swap(3, 9, 2, 4, 2)], unfixed: None });
-        store.fixes.borrow_mut().insert(FixAt::Transition { from: 5, to: 6 }, Fixes { fixes: vec![], unfixed: Some(Unfixed::Yours) });
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 2, to: 3 }, Fixes { fixes: vec![swap(3, 9, 2, 4, 2)], unfixed: None, ..Fixes::default() });
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 5, to: 6 }, Fixes { unfixed: Some(Unfixed::Yours), ..Fixes::default() });
         let mut undo = PrepUndo::default();
         let mut heard = Vec::new();
         let (now, came) = fix_all(&store, &mut undo, doc.clone(), None, |_, _| {}, |at, of| { heard.push((at, of)); true }).await;
@@ -533,6 +585,17 @@ mod tests {
         assert_eq!(now.tracks.iter().map(|row| row.id).collect::<Vec<_>>(), [1, 2, 9, 4, 5, 6]);
         assert_eq!((came.fixed, came.left.len(), came_words(&came).as_str()), (1, 1, "Fixed 1. 1 needs you."));
         assert_eq!(undo.len(), 1, "a step each");
+        // One that takes out what was asked for is the person's to choose.
+        let costly = Fix { asked: vec![AskedOut { track: 3, from: "Mirage".into() }], ..swap(3, 9, 2, 4, 2) };
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 2, to: 3 }, Fixes { costly: vec![costly], unfixed: Some(Unfixed::Tempo { from: 124.0, to: 97.0, yours: false }), ..Fixes::default() });
+        *store.doc.borrow_mut() = doc.clone();
+        let (now, came) = fix_all(&store, &mut PrepUndo::default(), doc.clone(), None, |_, _| {}, |_, _| true).await;
+        assert_eq!((now.tracks.len(), now.row_of(3), came.fixed), (6, Some(2), 0));
+        assert_eq!(came.left[0].why, "The tempo goes from 124 to 97 BPM, which no track bridges. Open it for a fix that takes out one asked for from Mirage.");
+        assert_eq!(came.left[1].why, "The tracks here are yours or asked for, and nothing goes between them.");
+        assert!(!came.mostly_tempo(), "one of two");
+        let came = Came { left: came.left[..1].to_vec(), ..came };
+        assert!(came.mostly_tempo() && !Came { left: vec![], ..came }.mostly_tempo());
         // Stopped, it stays where it is.
         let store = Fake::new(doc.clone());
         let (now, came) = fix_all(&store, &mut PrepUndo::default(), doc.clone(), None, |_, _| {}, |_, _| false).await;
@@ -544,7 +607,7 @@ mod tests {
         let doc = night();
         let store = Fake::new(doc.clone());
         // Where it left mixes with nothing, and is mended.
-        store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![swap(3, 9, 1, 4, 1)], unfixed: None });
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![swap(3, 9, 1, 4, 1)], unfixed: None, ..Fixes::default() });
         let mut undo = PrepUndo::default();
         let (now, said) = move_to(&store, &mut undo, &doc, 2, 15).await;
         assert_eq!(said, None);
@@ -570,7 +633,7 @@ mod tests {
         let mut short = swap(3, 90, 1, 4, 1);
         let Some(SetEdit::Way { way, .. }) = short.edits.last_mut() else { panic!() };
         (way.out_at, way.into_at) = ((10.0, 12.0), (0.0, 2.0));
-        store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![short], unfixed: None });
+        store.fixes.borrow_mut().insert(FixAt::Transition { from: 1, to: 3 }, Fixes { fixes: vec![short], unfixed: None, ..Fixes::default() });
         let (now, said) = move_to(&store, &mut PrepUndo::default(), &doc, 2, 25).await;
         assert_eq!(said, None);
         let plays = starts(&now)[now.row_of(2).unwrap()] / 60.0;

@@ -2678,10 +2678,11 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .fix-all > button { justify-self: start; min-height: 36px; }
 .fix-came { padding: 8px 10px; border-radius: 8px; background: var(--row); font-size: 13px; }
 .fix-came-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
-.to-check .fix-came ul { display: block; margin-top: 4px; }
-.fix-came li { padding: 4px 0; line-height: 1.4; color: var(--muted); overflow-wrap: anywhere; }
+.fix-came > p { line-height: 1.4; }
+.fix-came > button { margin-top: 6px; min-height: 32px; background: var(--row-hover); }
 .to-check-item:has(.to-check-fix) { flex-wrap: wrap; }
 .to-check-fix { flex: 1 0 100%; padding: 0 6px 8px 22px; }
+.to-check-why { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .fix-said { font-size: 13px; line-height: 1.4; }
 .fixes { display: grid; gap: 10px; }
 .fix { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--row); }
@@ -2693,7 +2694,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .fix-does .hear-named { min-width: 112px; }
 .fix-more { justify-self: start; }
 @media (max-width: 900px) {
-  .fix-all > button, .fix-does button, .fix-more { min-height: 44px; }
+  .fix-all > button, .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
 }
 .to-check-item .to-check-go { flex: 1; }
 .prep-head .prep-name, .prep-name { font-size: 20px; letter-spacing: 0.005em; }

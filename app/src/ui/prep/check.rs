@@ -102,6 +102,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let off = off_vibe(&doc, &vibe.closeness);
     let vibe_note = vibe.said.clone().or_else(|| off_vibe_words(off.len()));
     let left = to_check(&doc, night.summary.as_ref());
+    let came = prepping.came_of(&doc);
     let done_notes: Vec<Note> = doc.notes.iter().filter(|note| note.done).cloned().collect();
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
@@ -158,7 +159,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                 }
                 aside { class: "to-check",
                     h4 { "To check" }
-                    FixAll { doc: doc.clone(), titles: night.titles.clone(), building }
+                    FixAll { doc: doc.clone(), building }
                     if left.is_empty() {
                         p { class: "muted", "Nothing left to check." }
                     } else {
@@ -172,6 +173,10 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                             move |_| go_to_item(&item, &doc, zoom, &bars, &starts, player)
                                         },
                                         "{to_check_words(&item, &doc, &night.titles)}"
+                                        // Looked at, its fix says it.
+                                        if let Some(left) = came.as_ref().filter(|_| !is_looked_at(&item)).and_then(|came| came.left_at(place_of(&item, &doc)?)) {
+                                            span { class: "to-check-why", "{left.why}" }
+                                        }
                                     }
                                     if let ToCheck::Note { id, .. } = &item {
                                         {
