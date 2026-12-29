@@ -345,6 +345,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
         short_by,
         over_by,
         outside: outside_the_slot(doc).len(),
+        yours: doc.crate_tracks.len(),
         open_notes: open_notes(doc).len(),
         created_at: doc.created_at,
     }

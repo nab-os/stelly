@@ -86,6 +86,7 @@ pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
 /// length, "12 tracks · 54 min", or "no tracks yet".
 pub fn size_words(s: &SetSummary) -> String {
     let tracks = match s.tracks {
+        0 if s.yours > 0 => return format!("{} of yours, not built yet", s.yours),
         0 => return "no tracks yet".to_string(),
         1 => "1 track".to_string(),
         n => format!("{n} tracks"),
@@ -958,6 +959,13 @@ pub(super) fn SlotForm(chosen: EventHandler<(Slot, Shape)>, close: EventHandler<
     }
 }
 
+/// Take `track` out of the person's own of set `id`.
+async fn take_out_of(id: i64, track: i64) -> anyhow::Result<()> {
+    let doc = backend().set(id).await?;
+    backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::CrateRemove { track } }).await?.done()?;
+    Ok(())
+}
+
 /// "Add to a set…" in a track's menu: opens to the sets, and puts the track
 /// in the one picked as a crate track with no anchor.
 #[component]
@@ -982,7 +990,18 @@ pub fn AddToSet(track_id: i64, #[props(default)] opened: bool) -> Element {
                 Ok(_) => {
                     super::prep::reload_if_open(id);
                     super::kept::placed_in_a_set(track_id);
-                    (format!("in My tracks of {name}"), false)
+                    // Over the bar, as what was open to add it may be gone.
+                    let title = super::side::title_for(track_id);
+                    let take_out = move || {
+                        spawn_forever(async move {
+                            if take_out_of(id, track_id).await.is_ok() {
+                                super::prep::reload_if_open(id);
+                                super::kept::out_of_the_set(track_id);
+                            }
+                        });
+                    };
+                    super::place::say_undo(format!("“{title}” is in {name}"), std::rc::Rc::new(take_out));
+                    return;
                 }
                 Err(err) => (failure(&err), true),
             };
@@ -1326,7 +1345,8 @@ mod tests {
         let set = SetSummary { slot: Some(slot(None, "23:00", "02:00")), tracks: 12, seconds: 54.0 * 60.0, ..Default::default() };
         assert_eq!(size_words(&set), "12 tracks · 54 min");
         assert_eq!(size_words(&SetSummary { tracks: 1, seconds: 0.0, ..set.clone() }), "1 track");
-        assert_eq!(size_words(&SetSummary { tracks: 0, seconds: 0.0, ..set }), "no tracks yet");
+        assert_eq!(size_words(&SetSummary { tracks: 0, seconds: 0.0, ..set.clone() }), "no tracks yet");
+        assert_eq!(size_words(&SetSummary { tracks: 0, yours: 4, ..set }), "4 of yours, not built yet");
     }
 
     /// After the dots, the words of the first check not done, or "ready";

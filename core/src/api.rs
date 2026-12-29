@@ -935,6 +935,10 @@ pub struct SetSummary {
     /// holds, as `sets::outside_the_slot` finds them.
     #[serde(skip_serializing_if = "is_zero")]
     pub outside: usize,
+    /// How many tracks the person put in it to be placed. Missing from
+    /// servers older than it, as none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub yours: usize,
     /// How many of the set's notes are still open, as `sets::open_notes`
     /// finds them: left to check, so the set is not ready while any is.
     /// Missing from servers older than it, as none.
