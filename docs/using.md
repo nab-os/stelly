@@ -93,6 +93,10 @@ While another device plays the night, a phone can play something of its own: pre
 track and choose *Play it on this phone only*. Nothing done there reaches the night,
 and *Back to* its name brings it back.
 
+When the device that plays the night is closed, asleep or off the network, the others
+say so and offer *Play on this phone*: the night goes on from there, and the first one
+stops as soon as it is back.
+
 ## When a track disappears
 
 Music providers take tracks down. Stelly asks about the tracks of your coming sets
