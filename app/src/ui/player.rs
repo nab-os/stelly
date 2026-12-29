@@ -1363,7 +1363,7 @@ fn show(mut player: Player) {
     set_if_changed(player.room, session.room.clone());
     set_if_changed(player.may, may);
     set_if_changed(player.trouble, session.trouble.clone());
-    set_if_changed(player.away, session.out_of_reach(me));
+    set_if_changed(player.away, session.out_of_reach(me, nights));
     set_if_changed(player.away_since, session.away_since.filter(|_| session.is_night()));
 
     let current = session.current().map(|track| track.id);

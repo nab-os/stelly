@@ -3585,11 +3585,11 @@ impl Session {
 
     /// The device the night plays on, when `me` is another and that one is out
     /// of reach. It may only have lost its line, so it keeps the sound until
-    /// someone says otherwise. A server older than `away` leaves it out of
-    /// `devices`, without a name.
-    pub fn out_of_reach(&self, me: i64) -> Option<Away> {
+    /// someone says otherwise. A server older than `away`, which has not
+    /// `told`, leaves it out of `devices`, without a name.
+    pub fn out_of_reach(&self, me: i64, told: bool) -> Option<Away> {
         let output = self.output.filter(|&output| output != me && self.is_night())?;
-        let listed = self.devices.is_empty() || self.devices.iter().any(|device| device.device_id == output);
+        let listed = told || self.devices.is_empty() || self.devices.iter().any(|device| device.device_id == output);
         self.away.clone().or((!listed).then(Away::default))
     }
 
@@ -4114,20 +4114,21 @@ mod tests {
     fn a_night_whose_output_is_out_of_reach_says_so_until_another_plays_it() {
         let mut night = Session { set: Some(Playing::default()), ..left_by_the_output() };
         // By an older server, which does not name it.
-        assert_eq!(night.out_of_reach(PHONE), Some(Away::default()));
-        assert_eq!(night.out_of_reach(ME), None);
+        assert_eq!(night.out_of_reach(PHONE, false), Some(Away::default()));
+        assert_eq!(night.out_of_reach(PHONE, true), None, "it is to say so itself");
+        assert_eq!(night.out_of_reach(ME, false), None);
         let away = Away { name: "computer".into(), quiet: true, paused: false };
         night.away = Some(away.clone());
-        assert_eq!(night.out_of_reach(PHONE), Some(away));
+        assert_eq!(night.out_of_reach(PHONE, true), Some(away));
         // Nothing is guessed: a pause and a play leave the sound there.
         for op in [Op::Pause, Op::Play] {
             night.apply(op, 0, PHONE).unwrap();
             assert_eq!((night.output, night.away.is_some()), (Some(ME), true));
         }
         night.apply(Op::Output { device_id: Some(PHONE) }, 0, PHONE).unwrap();
-        assert_eq!((night.output, night.playing, night.position, night.out_of_reach(ME)), (Some(PHONE), true, 30.0, None));
+        assert_eq!((night.output, night.playing, night.position, night.out_of_reach(ME, true)), (Some(PHONE), true, 30.0, None));
         // Any other music is let go of by the server.
-        assert_eq!(left_by_the_output().out_of_reach(PHONE), None);
+        assert_eq!(left_by_the_output().out_of_reach(PHONE, false), None);
     }
 
     /// The server was started again and another device was first to give it a

@@ -24,6 +24,9 @@ use stelly_core::session::{Away, Clocked, Command, InRoom, KeptAs, May, Output, 
 /// another device can pick up the sound without a trip to the picker.
 const GRACE: Duration = Duration::from_secs(10);
 
+/// How long it may be gone before the others are told.
+const PATIENCE: Duration = Duration::from_secs(2);
+
 /// How long an output that plays may say nothing before that is said: two and a
 /// half of its reports.
 const QUIET: Duration = Duration::from_secs(25);
@@ -152,7 +155,8 @@ struct Inner {
     untold: Untold,
     /// Since when nothing plays, see `GUARDED`.
     paused: Option<Instant>,
-    /// Since when the output of a night is out of reach, see `Inner::away`.
+    /// Since when the output of a night is out of reach, see
+    /// `Inner::quiet_or_gone`.
     away: Option<Instant>,
     /// It was paused when it went, and nobody asked it to play since.
     stood: bool,
@@ -254,15 +258,22 @@ impl Inner {
         room.people.retain(|(id, _)| host == Some(*id) || added.iter().any(|(_, user)| user == id) || gone.values().any(|user| user == id));
     }
 
-    /// The output of a night when it is not connected, or says nothing of what
-    /// it should be playing.
-    fn away(&self) -> Option<Away> {
+    /// Whether the output of a night is not connected, or says nothing of what
+    /// it should be playing, which it then is `quiet` about.
+    fn quiet_or_gone(&self) -> Option<bool> {
         let session = &self.clocked.session;
         let output = session.output.filter(|_| session.is_night())?;
-        let gone = !self.connected.contains_key(&output);
         let holds = session.trouble.as_ref().is_some_and(|trouble| trouble.holds_still());
         let quiet = session.playing && !holds && self.heard.is_some_and(|heard| heard.elapsed() >= QUIET);
-        (gone || quiet).then(|| Away { name: self.names.get(&output).cloned().unwrap_or_default(), quiet: !gone, paused: self.stood })
+        let gone = !self.connected.contains_key(&output);
+        (gone || quiet).then_some(!gone)
+    }
+
+    /// That, as the devices are told: not of a line that is back at once.
+    fn away(&self) -> Option<Away> {
+        let quiet = self.quiet_or_gone().filter(|quiet| *quiet || self.away.is_some_and(|since| since.elapsed() >= PATIENCE))?;
+        let name = self.clocked.session.output.and_then(|output| self.names.get(&output)).cloned().unwrap_or_default();
+        Some(Away { name, quiet, paused: self.stood })
     }
 
     fn devices(&self) -> Vec<Output> {
@@ -930,7 +941,9 @@ impl Playback {
         {
             let playback = self.clone();
             tokio::spawn(async move {
-                tokio::time::sleep(GRACE).await;
+                tokio::time::sleep(PATIENCE).await;
+                playback.look();
+                tokio::time::sleep(GRACE - PATIENCE).await;
                 playback.release(device_id);
             });
         }
@@ -973,10 +986,10 @@ impl Playback {
     /// here, under the lock, and again for every listening device.
     fn publish(&self, inner: &mut Inner) {
         inner.clocked.session.devices = inner.devices();
-        inner.stood = inner.away().is_some() && !inner.clocked.session.playing && (inner.away.is_none() || inner.stood);
-        let away = inner.away();
-        inner.away = away.as_ref().map(|_| inner.away.unwrap_or_else(Instant::now));
-        inner.clocked.session.away = away;
+        let out = inner.quiet_or_gone().is_some();
+        inner.stood = out && !inner.clocked.session.playing && (inner.away.is_none() || inner.stood);
+        inner.away = out.then(|| inner.away.unwrap_or_else(Instant::now));
+        inner.clocked.session.away = inner.away();
         let mut splice = None;
         if inner.queue.version != inner.clocked.session.queue_version {
             let tracks = inner.clocked.session.queue.clone();
@@ -1549,6 +1562,12 @@ mod tests {
         send(&playback, &laptop, night()).unwrap();
         assert_eq!(playback.snapshot().away, None);
         drop(speaks);
+        let gone_a_while = || {
+            playback.inner.lock().unwrap().away = Instant::now().checked_sub(PATIENCE);
+            playback.look();
+        };
+        assert_eq!(playback.snapshot().away, None, "it may be back at once");
+        gone_a_while();
         let away = Some(Away { name: laptop.name.clone(), ..Away::default() });
         playback.release(1);
         let session = playback.snapshot();
@@ -1563,6 +1582,7 @@ mod tests {
         // Paused before it went, it is known not to play, until someone asks.
         send(&playback, &laptop, Op::Pause).unwrap();
         drop(speaks);
+        gone_a_while();
         let paused = || playback.snapshot().away.unwrap().paused;
         assert!(paused());
         send(&playback, &phone, Op::Play).unwrap();
