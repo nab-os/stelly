@@ -376,11 +376,19 @@ impl Prepping {
         if working && self.doc.peek().as_ref().map(|doc| doc.id) == *OPEN_SET.peek() {
             return;
         }
+        // What was worked on ended meanwhile: what it came to is still to be read.
+        if self.doc.peek().as_ref().map(|doc| doc.id) != *OPEN_SET.peek() {
+            self.left();
+        }
         self.doc.set(None);
-        self.said.set(None);
         self.drafting.set(None);
         self.summary.set(None);
         self.summary_asked.set(0);
+    }
+
+    /// Its page left, or another set opened: what was said there was read.
+    fn left(mut self) {
+        self.said.set(None);
         self.built.set(None);
         self.came.set(None);
     }
@@ -677,11 +685,13 @@ pub fn use_prepping() -> Prepping {
         prepping.opened();
         prepping
     });
+    use_drop(move || prepping.left());
     let Prepping { doc, summary, summary_asked, .. } = prepping;
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
         let mut prepping = prepping;
+        let again = prepping.doc.peek().is_some();
         // Nothing chosen on a set just opened, but what was asked for from elsewhere.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
@@ -704,7 +714,9 @@ pub fn use_prepping() -> Prepping {
                 Ok(loaded) if *OPEN_SET.peek() == Some(id) => {
                     note_revision(&loaded, false);
                     prepping.doc.set(Some(loaded));
-                    prepping.said.set(None);
+                    if again {
+                        prepping.said.set(None);
+                    }
                 }
                 Ok(_) => {}
                 Err(err) => prepping.said.set(Some(super::generate::failure(&err))),
@@ -1154,6 +1166,7 @@ pub(super) mod tests {
                 prepping.opened();
                 prepping
             });
+            use_drop(move || prepping.left());
             PAGE.set(Some(prepping));
             rsx! {}
         }
@@ -1175,6 +1188,15 @@ pub(super) mod tests {
         shows(true);
         let again = PAGE.take().unwrap();
         assert!(again == first && again.doc.peek().is_some());
+        // Ended with the page gone, it is said once, on that set alone.
+        shows(false);
+        first.fixing.set(None);
+        first.came.set(Some(fixing::Came::default()));
+        shows(true);
+        assert!(first.came.peek().is_some());
+        shows(false);
+        shows(true);
+        assert!(first.came.peek().is_none());
     }
 
     /// A store holding one set, refusing edits made against an older
