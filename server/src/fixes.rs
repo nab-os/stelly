@@ -17,7 +17,7 @@ use std::collections::{HashMap, HashSet};
 
 use stelly_core::api::{FixAt, FixJoin, FixKind, MixWay, Unfixed, SET_STRETCH};
 use stelly_core::mixing::{LONGEST_PICK, RUN_UP_TO};
-use stelly_core::sets::{played_seconds, starts, SetDoc, SetEdit};
+use stelly_core::sets::{played_seconds, risky_transitions, starts, SetDoc, SetEdit};
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
 use stelly_mix::set;
@@ -329,6 +329,10 @@ impl Place<'_> {
         for edit in &edits {
             after.apply(edit.clone()).ok()?;
         }
+        // The cut it leaves may be where the track taken out went in well.
+        if wanted.cut && risky_transitions(&after).len() >= risky_transitions(self.doc).len() {
+            return None;
+        }
         if after.lengths.len() == after.tracks.len() {
             for (row, length) in after.tracks.iter().zip(&mut after.lengths).filter(|(row, _)| put.contains(&row.id)) {
                 *length = self.library.mix.track(row.id).map(|track| track.analysis.seconds);
@@ -371,7 +375,7 @@ mod tests {
     use rand::rngs::StdRng;
     use rand::SeedableRng;
     use stelly_core::mixing::OK_FROM;
-    use stelly_core::sets::{risky_transitions, CrateEntry, SetTrack};
+    use stelly_core::sets::{CrateEntry, SetTrack};
 
     /// A library of one sound in which the tracks `tempi` name play at those,
     /// and 1000 to 1059 at 124; every other is of its own.
@@ -498,6 +502,18 @@ mod tests {
         let best = &found(&mix, &pool, &doc, FixAt::Transition { from: 2, to: 3 }).unwrap()[0];
         assert_eq!((&best.out[..], best.joins.last().unwrap().score), (&[3, 4][..], None));
         assert_eq!((risky_transitions(&doc).len(), risky_transitions(&made(&doc, best)).len()), (2, 1));
+    }
+
+    #[test]
+    fn a_fix_leaves_no_new_cut_for_the_one_it_mends() {
+        let (mix, pool) = library(&[(1, 124.0), (2, 124.0), (3, 97.0), (6, 97.5), (4, 97.0), (5, 97.0), (7, 97.0), (8, 97.0)]);
+        let mut doc = set(&mix, bridges::Scales::default().of(&mix), &[1, 2, 3, 6, 4, 5, 7, 8]);
+        // A run begins at 6, which 3 goes into well.
+        doc.seams = vec![3];
+        assert_eq!(risky_transitions(&doc), [(2, 3)]);
+        for fix in found(&mix, &pool, &doc, FixAt::Transition { from: 2, to: 3 }).unwrap_or_default() {
+            assert!(risky_transitions(&made(&doc, &fix)).is_empty(), "{:?} for {:?}", fix.put, fix.out);
+        }
     }
 
     #[test]
