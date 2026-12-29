@@ -60,7 +60,7 @@ impl Fault {
             Fault::Unreachable => "Couldn't reach the server, trying again…".into(),
             Fault::Unsure(why) => format!("{why}, trying again…"),
             Fault::Broken => format!("“{title}” does not play, trying again…"),
-            Fault::Rendering => "Rendering this transition…".into(),
+            Fault::Rendering => String::new(),
         }
     }
 }
@@ -198,7 +198,8 @@ pub(super) async fn start(mut player: Player, ticket: u64) {
             eprintln!("“{}” does not load: {fault:?}", row.track.title);
         }
         mirror().rendering = fault == Fault::Rendering;
-        player.status.set(Some(fault.words(&row.track.title)));
+        // A rehearsal's wait is said by the bar's own line, see `playing::FromLine`.
+        player.status.set((fault != Fault::Rendering).then(|| fault.words(&row.track.title)));
         transport("stellyHush");
         mirror().sounding = false;
         if !mirror().session().playing {
@@ -557,17 +558,19 @@ pub(super) async fn hold_ahead(player: Player) {
     let mut missed: HashMap<What, Instant> = HashMap::new();
     loop {
         tokio::time::sleep(HOLD_EVERY).await;
-        let (following, given, playing, gone) = {
+        let (following, given, wanted, gone) = {
             let mirror = mirror();
             // The mix may have been edited since into other renders than the
             // element was given.
             let given = mirror.held.iter().chain(mirror.queued.iter().filter_map(|queued| queued.held.as_ref()));
             let given: Vec<What> = given.map(|render| What::Mix(render.key.clone())).collect();
-            (following(&mirror), given, mirror.session().playing, mirror.outage)
+            // Only rehearsed, it would have the server render, and this device
+            // fetch, more than is listened to.
+            (following(&mirror), given, mirror.session().playing && !mirror.rehearsing(), mirror.outage)
         };
         let whats: Vec<What> = following.iter().map(|(what, _)| what.clone()).chain(given).collect();
         offline::hold_only(&whats);
-        if !playing || gone {
+        if !wanted || gone {
             continue;
         }
         missed.retain(|_, at| at.elapsed() < MISSED_FOR);

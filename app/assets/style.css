@@ -2661,6 +2661,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .rehearse-does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
 .rehearse-note { flex: 1 1 200px; min-width: 0; }
 .rehearse-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; color: var(--amber); }
+.rehearse-waits { flex-basis: 100%; margin: 0; color: var(--amber); }
 .rehearse-words { margin: 0; }
 .prep-scroll { position: relative; }
 .night-press { position: absolute; left: 0; cursor: pointer; }

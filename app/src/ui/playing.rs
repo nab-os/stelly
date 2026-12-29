@@ -17,7 +17,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::api::{DigAnswer, Recipe};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{length_at, GroupKind, Kind, May, Playing, What};
+use crate::session::{length_at, GroupKind, Kind, May, Playing, Trouble, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::mixing::Level;
@@ -74,7 +74,14 @@ pub fn FromLine(artist: String) -> Element {
         }
         Kind::Track => rsx! { span { class: "now-from", "{artist}" } },
         Kind::Rehearsal { .. } => {
+            // What is waited for, over the hour, which stands still then.
+            let trouble = player.trouble.read().clone();
             let hour = session.rehearsal.as_ref().zip(session.night_second(player.position.read().0)).map(|(rehearsal, second)| format!(", {}", rehearsal.hour(second))).unwrap_or_default();
+            let hour = match trouble {
+                Some(Trouble::Rendering) => ", rendering…".to_string(),
+                Some(Trouble::Unmixed { .. }) => format!("{hour}, not mixed"),
+                _ => hour,
+            };
             // Apart, so that a long name never hides the hour.
             rsx! {
                 span { class: "now-rehearsed", "Rehearsing {what.name}" }

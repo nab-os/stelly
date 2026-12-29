@@ -3,6 +3,7 @@
 //! is done with it while it plays. Two tracks going into each other, and a
 //! part of a track that would take a gone one's place, are heard the same way.
 
+use super::live::trouble_words;
 use super::generate::{as_remote, failure, mix_rows};
 use super::place::{say, Since};
 use super::player::{hear_only, rehearse, rehearse_to, toggle, Player};
@@ -12,7 +13,7 @@ use super::sets::pieces_of;
 use super::{icons, Library, View};
 use crate::api::{MixPlan, MixWay, Offer};
 use crate::backend::backend;
-use crate::session::{GroupKind, May, MixSegment, Op, Part, Rehearsal, Session, SetPiece};
+use crate::session::{GroupKind, May, MixSegment, Op, Part, Rehearsal, Session, SetPiece, Trouble};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -248,10 +249,21 @@ pub fn OnStep(doc: SetDoc) -> Element {
         div { class: "rehearse-bar",
             Hour { before: "Rehearsing, " }
             Does { set: doc.id }
+            Waits {}
             if !is_as_now(&session, &doc) {
                 Changed { doc }
             }
         }
+    }
+}
+
+/// Why it does not play as the night would, if it does not.
+#[component]
+fn Waits() -> Element {
+    let player = use_context::<Player>();
+    let words = player.trouble.read().as_ref().filter(|trouble| matches!(trouble, Trouble::Rendering | Trouble::Unmixed { .. })).and_then(|trouble| trouble_words(trouble, true));
+    rsx! {
+        if let Some((_, words, more)) = words { p { class: "rehearse-waits", role: "status", "{words}. {more}" } }
     }
 }
 

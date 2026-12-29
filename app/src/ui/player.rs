@@ -1741,7 +1741,8 @@ async fn stand_in(mut player: Player, row: &Row, mix: &MixSegment, failed: bool)
         crate::timings::end("play-cued", "play", "");
     }
     let comes = !mirror().is_damaged(&mix.key);
-    player.status.set((comes && !failed).then(|| MIXING_IN.into()));
+    // Of a rehearsal, the bar's own line says so.
+    player.status.set((comes && !failed && player.rehearsal.peek().is_none()).then(|| MIXING_IN.into()));
     document::eval(&format!(
         "window.stellyPlayUrl && window.stellyPlayUrl({}, {start}, {autoplay}, {}, {mark});",
         serde_json::to_string(&url).unwrap_or_else(|_| "''".into()),
