@@ -3469,6 +3469,7 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 @media (max-width: 900px) {
   .room-line.alone { justify-content: space-between; padding: 6px 16px; }
   .alone-line { width: 100%; }
+  .alone-line > .room-line { flex: 1; min-width: 0; }
 }
 @media (max-width: 900px) {
   .room-line.here { display: block; padding: 4px 16px; font-size: 12px; font-weight: 600; color: var(--accent); }
