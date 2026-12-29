@@ -221,6 +221,11 @@ pub struct Session {
     /// `Session::out_of_reach`. Absent from servers older than it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub away: Option<Away>,
+    /// The server's own: a night is paused as its output was back only long
+    /// after, away since then, in Unix seconds. Until it plays again. Absent
+    /// from servers older than it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub away_since: Option<i64>,
     /// The last command taken of each device, so that one knows whether a
     /// session it is sent is from before what it did since. Absent from
     /// servers older than it.
@@ -2110,6 +2115,9 @@ impl Session {
         }
         if self.output != output {
             self.away = None;
+        }
+        if self.playing || self.output != output {
+            self.away_since = None;
         }
         let cued = self.cue != playback.0;
         if self.output != output && self.output.is_some() && !back {

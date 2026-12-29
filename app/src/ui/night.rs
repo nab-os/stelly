@@ -319,6 +319,7 @@ pub fn Night() -> Element {
 #[component]
 fn Faults() -> Element {
     let player = use_context::<Player>();
+    let now = use_context::<Clock>().0();
     let cut_off = use_context::<super::Space>().offline.read().is_some();
     if let Some(away) = player.away.read().clone().filter(|_| !cut_off) {
         return rsx! {
@@ -329,6 +330,11 @@ fn Faults() -> Element {
                 }
                 super::away::PlayHere {}
             }
+        };
+    }
+    if let Some(words) = super::away::back_line(player, now) {
+        return rsx! {
+            div { class: "live-trouble night-away", role: "status", p { class: "live-trouble-words", "{words}" } }
         };
     }
     let said = said_trouble(player, cut_off);

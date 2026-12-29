@@ -132,6 +132,8 @@ pub struct Player {
     /// The device the night plays on is out of reach of this one, see
     /// `Session::out_of_reach`.
     pub away: Signal<Option<Away>>,
+    /// Why the night is paused, see `Session::away_since`.
+    pub away_since: Signal<Option<i64>>,
 }
 
 /// What a device playing something of its own left to the others, see
@@ -204,6 +206,7 @@ impl Player {
             render: Signal::new(None),
             trouble: Signal::new(None),
             away: Signal::new(None),
+            away_since: Signal::new(None),
         }
     }
 
@@ -1361,6 +1364,7 @@ fn show(mut player: Player) {
     set_if_changed(player.may, may);
     set_if_changed(player.trouble, session.trouble.clone());
     set_if_changed(player.away, session.out_of_reach(me));
+    set_if_changed(player.away_since, session.away_since.filter(|_| session.is_night()));
 
     let current = session.current().map(|track| track.id);
     // Of the one before, on the output, until the element says better.

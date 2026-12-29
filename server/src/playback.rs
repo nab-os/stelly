@@ -28,6 +28,10 @@ const GRACE: Duration = Duration::from_secs(10);
 /// half of its reports.
 const QUIET: Duration = Duration::from_secs(25);
 
+/// How long the output of a night may be away and still play on by itself when
+/// it is back: past it, nobody is waiting for it.
+const LEFT_ON: Duration = Duration::from_secs(10 * 60);
+
 /// How long a set in a room may be paused and still be only its host's to
 /// run: past it, nobody is coming back to it.
 const GUARDED: Duration = Duration::from_secs(60 * 60);
@@ -879,6 +883,16 @@ impl Playback {
     /// Start listening for `device`. The returned guard stops it when dropped.
     pub fn connect(self: &Arc<Self>, device: &Device) -> (watch::Receiver<Arc<Published>>, Listening) {
         let mut inner = self.inner.lock().unwrap();
+        // Opened again the next day, it would sound by itself in the room. One
+        // that had only lost its line plays on, and says so.
+        let left = inner.away.map(|since| since.elapsed()).filter(|away| *away >= LEFT_ON);
+        let session = &inner.clocked.session;
+        if let Some(away) = left.filter(|_| session.output == Some(device.id) && session.playing && !inner.connected.contains_key(&device.id)) {
+            let queue_version = session.queue_version;
+            if self.apply(&mut inner, Op::Pause, queue_version, 0, None).is_ok() {
+                inner.clocked.session.away_since = Some(unix_now() - away.as_secs() as i64);
+            }
+        }
         inner
             .connected
             .entry(device.id)
@@ -1551,6 +1565,31 @@ mod tests {
         let resume = Op::Resume { track: 1, index: 0, position: 9.0, playing: true, row: None, played: vec![], over: false };
         send(&playback, &laptop, resume).unwrap();
         assert_eq!(playback.snapshot().output, Some(2));
+    }
+
+    #[tokio::test]
+    async fn a_night_left_on_does_not_sound_by_itself_the_next_day() {
+        let playback = Playback::new();
+        let laptop = device(1);
+        let (_, speaks) = playback.connect(&laptop);
+        send(&playback, &laptop, night()).unwrap();
+        let back_after = |speaks: Listening, minutes: u64| {
+            drop(speaks);
+            playback.inner.lock().unwrap().away = Instant::now().checked_sub(Duration::from_secs(minutes * 60));
+            playback.connect(&laptop).1
+        };
+        // A crash, and started again.
+        let speaks = back_after(speaks, 9);
+        assert!(playback.snapshot().playing);
+        let speaks = back_after(speaks, 10);
+        let session = playback.snapshot();
+        assert_eq!((session.playing, session.output), (false, Some(1)));
+        assert!((unix_now() - session.away_since.unwrap() - 600).abs() <= 1);
+        // It had only lost its line, and says where it is.
+        let resume = || Op::Resume { track: 1, index: 0, position: 9.0, playing: true, row: None, played: vec![], over: false };
+        send(&playback, &laptop, resume()).unwrap();
+        assert_eq!((playback.snapshot().playing, playback.snapshot().away_since), (true, None));
+        drop(speaks);
     }
 
     #[tokio::test]

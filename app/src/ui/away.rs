@@ -3,6 +3,7 @@
 //! every other screen says so, and whoever presses play is asked rather than
 //! left in silence or given a second sound, see `Session::out_of_reach`.
 
+use super::dj::clock_at;
 use super::player::{resume_on, Player};
 use crate::session::{Away, May, Session};
 use dioxus::prelude::*;
@@ -26,6 +27,32 @@ pub fn short_words(away: &Away) -> String {
     if away.name.is_empty() { what.into() } else { format!("{what}: “{}”", away.name) }
 }
 
+/// This device, in a sentence.
+const HERE: &str = if cfg!(target_os = "android") { "this phone" } else { "this computer" };
+
+/// Why a night left on does not play, its output, called `name` where it is
+/// another device, back after `gone` seconds at `now` since midnight.
+pub fn back_words(name: Option<&str>, gone: f64, now: Option<f64>) -> String {
+    let name = name.map_or(HERE.to_string(), |name| format!("“{name}”"));
+    let days = (gone / 86_400.0) as u64;
+    match now {
+        _ if days == 1 => format!("Paused: {name} was away for a day."),
+        _ if days > 1 => format!("Paused: {name} was away for {days} days."),
+        Some(now) => format!("Paused: {name} was away since {}.", clock_at((now - gone).rem_euclid(86_400.0), 0.0)),
+        None => format!("Paused: {name} was away."),
+    }
+}
+
+/// `back_words`, of what plays, when that is why it is paused.
+pub fn back_line(player: Player, now: Option<f64>) -> Option<String> {
+    let since = (*player.away_since.read()).filter(|_| player.away.read().is_none())?;
+    let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
+    let output = (*player.output.read()).filter(|output| Some(*output) != *player.me.read());
+    let devices = player.devices.read();
+    let name = output.map(|output| devices.iter().find(|device| device.device_id == output).map_or("the device that plays", |device| device.name.as_str()));
+    Some(back_words(name, (unix - since).max(0) as f64, now))
+}
+
 pub const MAY_PLAY: &str = "It may still be playing there.";
 
 /// Where the night would go on, pressed on `me`, and what that is called: on
@@ -33,7 +60,7 @@ pub const MAY_PLAY: &str = "It may still be playing there.";
 /// left.
 fn elsewhere(session: &Session, me: i64) -> Option<(i64, String)> {
     if session.may_sound(me) {
-        return Some((me, if cfg!(target_os = "android") { "this phone" } else { "this computer" }.into()));
+        return Some((me, HERE.into()));
     }
     let speaker = session.devices.iter().find(|device| session.may_sound(device.device_id) && Some(device.device_id) != session.output)?;
     Some((speaker.device_id, format!("“{}”", speaker.name)))
@@ -117,6 +144,14 @@ mod tests {
         assert_eq!(words(&away("computer", false)), "“computer” is not connected");
         assert_eq!(words(&away("computer", true)), "“computer” does not answer");
         assert_eq!(words(&away("", false)), "The device that plays is not connected");
+    }
+
+    #[test]
+    fn a_night_left_on_says_since_when() {
+        let hour = 3600.0;
+        assert_eq!(back_words(None, 10.0 * hour, Some(9.5 * hour)), format!("Paused: {HERE} was away since 23:30."));
+        assert_eq!(back_words(Some("laptop"), 30.0 * hour, Some(0.0)), "Paused: “laptop” was away for a day.");
+        assert_eq!(back_words(Some("laptop"), hour, None), "Paused: “laptop” was away.");
     }
 
     #[test]
