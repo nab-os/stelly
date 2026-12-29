@@ -81,9 +81,12 @@ the track as a request instead. Space plays and pauses; Escape shuts what is ope
 
 The player shows the night: what plays, how long until it mixes out, what comes
 next, and how late the end is. *Calmer*, *As now* and *More energy* change what
-comes in ten minutes or more; with none lit, the night follows the set's own curve. *Request* finds a track, and says when it would play and how
-it mixes before you put it in. *End the night*, behind ⋯, stops the music now or
-after the track playing. What played is kept as a set, which you can throw away.
+comes in ten minutes or more; with none lit, the night follows the set's own
+curve. *Request* finds a track, and says when it would play and how it mixes
+before you put it in. Behind ⋯ are the skip to the next track and the step back,
+which cut at once instead of mixing, and *End the night*, which stops the music
+now or after the track playing. What played is kept as a set, which you can
+throw away.
 
 While another device plays the night, a phone can play something of its own: press a
 track and choose *Play it on this phone only*. Nothing done there reaches the night,
