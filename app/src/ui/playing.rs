@@ -17,7 +17,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::api::{DigAnswer, Recipe};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{length_at, GroupKind, Kind, May, Part, Playing, What};
+use crate::session::{length_at, GroupKind, Kind, May, Playing, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::mixing::Level;
@@ -264,7 +264,7 @@ fn Shape() -> Element {
                 if live {
                     NextIn {}
                 }
-                div { class: "playing-does",
+                div { class: if digging { "playing-does playing-answers" } else { "playing-does" },
                     if digging && !guest {
                         NotForMe { track: track.clone() }
                     }
@@ -289,11 +289,10 @@ fn Shape() -> Element {
                     }
                 }
                 if digging {
-                    DigDoes { track: track.clone(), part }
-                    div { class: "playing-does", OutputPicker { words: true } }
+                    DigDoes { track: track.clone(), whole: part.is_none() }
+                    // The bar and what is over it are out of sight there.
+                    div { class: "playing-foot phone-only", OutputPicker { words: true } BackTo {} }
                 }
-                // The bar and what is over it are out of sight there.
-                div { class: "phone-only", BackTo {} }
             }
         }
     }
@@ -337,7 +336,7 @@ fn answer(track: i64, said: Option<DigAnswer>) {
 
 /// What a dig offers of the track playing, besides what any track does.
 #[component]
-fn DigDoes(track: RemoteTrack, part: Option<Part>) -> Element {
+fn DigDoes(track: RemoteTrack, whole: bool) -> Element {
     let player = use_context::<Player>();
     let weights = use_context::<super::Weights>();
     if *player.may.read() == May::Request {
@@ -345,8 +344,12 @@ fn DigDoes(track: RemoteTrack, part: Option<Part>) -> Element {
     }
     rsx! {
         div { class: "playing-does playing-dig",
-            if part.is_some() {
-                button { onclick: move |_| play_whole(player), {icons::play()} "Play it whole" }
+            // Said done rather than gone, so that nothing moves under a finger.
+            button {
+                class: if whole { "on" } else { "" },
+                disabled: whole,
+                onclick: move |_| play_whole(player),
+                if whole { {icons::check()} "Playing whole" } else { {icons::play()} "Play it whole" }
             }
             button {
                 "data-key": "m",

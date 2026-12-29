@@ -3547,6 +3547,14 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 @media (max-width: 900px) { .app:has(> .back-to) .added-line { bottom: 192px; } }
 
 /* A dig in the player: why it is suggested, and the keys that answer. */
+/* What is said there goes under the name, over nothing that is pressed. */
+.app:has(.playing-now) .added-line { top: calc(env(safe-area-inset-top) + 72px); bottom: auto; }
+body:has(.titlebar) .app:has(.playing-now) .added-line { top: 104px; }
+/* The answers and what else a dig offers, each always in its place whatever
+   the others say. */
+.playing-answers, .playing-dig { display: grid; grid-auto-flow: column; grid-auto-columns: minmax(0, 1fr); }
+.playing-answers > button, .playing-dig > button { justify-content: center; padding: 0 8px; min-width: 0; white-space: nowrap; }
+.playing-dig > button:disabled { opacity: 1; color: var(--accent); }
 /* From the foot up, so that what is pressed again and again stays under the
    finger whatever the title and the reason take. */
 .playing-body:has(.playing-dig) { align-items: end; }
@@ -3576,7 +3584,12 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
   .fresh .chip { min-height: 44px; }
   .key-name { display: none; }
   .playing-does > button { flex: 1 1 auto; justify-content: center; }
-  .playing-side .phone-only { display: flex !important; }
+  .playing-foot.phone-only { display: flex !important; gap: 8px; }
+  .playing-foot .output-picker { flex: 0 1 auto; max-width: 50%; margin: 0; }
+  .playing-foot .output-picker:only-child { flex: 1; max-width: none; }
+  .playing-foot .back-to { flex: 1 1 0; }
+  .playing-foot .output-btn { width: 100%; max-width: none; height: 44px; padding: 0 10px; border-radius: 6px; background: var(--row); color: var(--text); }
+  .playing-foot .output-name { display: inline; font-size: 13px; font-weight: 600; }
   .kept { padding: 12px; }
   /* The buttons on a line of their own. */
   .kept-head .spacer { flex: 1 0 100%; height: 0; }
