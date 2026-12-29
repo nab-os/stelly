@@ -322,7 +322,7 @@ async fn plays(player: Player, session: &Session, row: usize, track: &RemoteTrac
 /// other not playing. False when the queue is no longer the one that was
 /// asked about, or was paused, which going there would undo.
 fn go_past(player: Player, row: &Row, next: usize) -> bool {
-    let titles = {
+    let (titles, rehearsing) = {
         let mut mirror = mirror();
         if !row.is_now(&mirror) || !mirror.session().playing {
             return false;
@@ -331,10 +331,12 @@ fn go_past(player: Player, row: &Row, next: usize) -> bool {
         mirror.let_go();
         mirror.heard = 0.0;
         mirror.skipped = Some((titles.clone(), Instant::now()));
-        titles
+        (titles, mirror.rehearsing())
     };
     eprintln!("gone past {titles:?}, which can't play");
-    commit(player, Op::Jump { index: next });
+    // A row picked while only the transitions are heard is heard from the one
+    // into it, which begins in the track that can't play.
+    commit(player, if rehearsing { Op::At { index: next, position: 0.0 } } else { Op::Jump { index: next } });
     report_position(player);
     true
 }

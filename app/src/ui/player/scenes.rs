@@ -1468,3 +1468,17 @@ fn the_night_does_not_play_on_in_what_its_rehearsal_was_given() {
         assert_eq!((streamed, played), (20.0, vec![1]), "{from}");
     }
 }
+
+/// With only the transitions heard, a track that can't play is gone past into
+/// the next, and not back to the transition it can't play.
+#[test]
+fn a_track_that_cannot_play_does_not_hold_up_the_transitions() {
+    let mut scene = Scene::new();
+    scene.serves(&[1]);
+    let tracks = [1, 2, 4].map(|id| SetPiece { tracks: vec![track(id)], kind: None }).to_vec();
+    let rehearsal = Rehearsal { set: Some(5), starts: vec![(1, 0.0), (2, 200.0), (4, 400.0)], ends: 600.0, only: true, ..Rehearsal::default() };
+    scene.does(Op::Rehearse { rehearsal, name: "Saturday".into(), pieces: tracks, parts: vec![], second: 0.0, into: None });
+    assert!(scene.given_after(0, "/audio/2", 5 * SECOND), "{:?}", scene.urls());
+    assert_eq!((scene.row(), scene.position().round()), (1, 0.0));
+    assert!(mirror().said < 20, "{} commands", mirror().said);
+}
