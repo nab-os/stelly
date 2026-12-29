@@ -2690,6 +2690,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .fix-does { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 2px; }
 .fix-does button { min-height: 32px; }
 .fix-does button:not(.primary) { background: var(--row-hover); }
+.fix-does .hear-named { min-width: 112px; }
 .fix-more { justify-self: start; }
 @media (max-width: 900px) {
   .fix-all > button, .fix-does button, .fix-more { min-height: 44px; }

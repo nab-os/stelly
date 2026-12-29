@@ -186,6 +186,7 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
             came.left.push((place, why_words(fixes.unfixed.unwrap_or(Unfixed::Other))));
             continue;
         };
+        let before = places(&doc, summary.as_ref()).len();
         let (now, said) = edit_with_undo(store, undo, &doc, best.edits).await;
         doc = now;
         shown(&doc, undo);
@@ -193,7 +194,8 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
             came.ended = Some(said);
             break;
         }
-        came.fixed += 1;
+        // A track swapped can mend the places on both its sides.
+        came.fixed += before.saturating_sub(places(&doc, summary.as_ref()).len()).max(1);
     }
     (doc, came)
 }
