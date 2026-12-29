@@ -2424,54 +2424,58 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* Under the timeline, the transition chosen; beside it, the crate. */
 .prep-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
-.prep-crate { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.prep-crate { min-width: 0; }
+.prep-crate h4 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 .prep-crate p { margin: 0; }
 .prep-crate ul { margin: 0; padding: 0; list-style: none; }
 .prep-crate-list, .prep-crate-found { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); column-gap: 16px; align-items: start; }
 /* The crate scrolls on its own, so the night stays in view above it. */
-.prep-crate-list { max-height: max(180px, calc(100vh - 560px)); overflow-y: auto; overflow-x: hidden; }
-.prep-crate-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--row); font-size: 12px; min-width: 0; }
+.prep-crate-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 14px; min-width: 0; }
 .prep-crate-row[data-mix-drag] { cursor: grab; }
-.prep-crate-cover { flex: none; width: 28px; height: 28px; border-radius: 4px; object-fit: cover; }
+.prep-crate-cover { flex: none; width: 44px; height: 44px; border-radius: 4px; object-fit: cover; }
 .prep-crate-name { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.prep-crate-where { font-size: 11px; }
+.prep-crate-where { font-size: 13px; overflow-wrap: anywhere; }
 .prep-crate-where.risky { color: var(--danger); }
-.prep-crate-only { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
 .prep-sources-head { margin: 12px 0 4px; }
 .prep-sources { list-style: none; margin: 0; padding: 0; }
-.prep-source { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.prep-source { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
 .prep-source > .ellipsis { flex: 1; min-width: 0; }
 .prep-source-count { display: flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
 .prep-source-count span { min-width: 1.5em; text-align: center; }
-.brief-lyrics { margin-top: 14px; font-size: 13px; }
-.prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
-.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 420px; }
+.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .prep-crate .prep-crate-found { margin-bottom: 10px; }
 .prep-crate-found .prep-energy { margin-left: 6px; }
 .prep-crate-found .prep-energy-bar { width: 40px; height: 4px; }
 .prep-crate-search .icon { width: 14px; height: 14px; }
-.prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
+.prep-crate-search input { flex: 1; min-width: 0; min-height: 40px; box-sizing: border-box; padding: 3px 10px; font-size: 14px; user-select: text; -webkit-user-select: text; }
 
-.brief-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.brief-part { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.brief-part h4 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-.brief-part p { margin: 0; }
-.brief-part .new-set { margin: 0; }
-.brief-shapes { display: flex; flex-wrap: wrap; gap: 6px; }
-.brief-split { flex: 0 0 1px; align-self: stretch; margin: 2px 4px; background: var(--row); }
-.brief-part .prep-scroll { background: var(--row); }
-.brief-hint { font-size: 12px; }
-.brief-vibe-words { width: 100%; box-sizing: border-box; }
-.brief-vibe-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.brief-vibe-strength input { flex: 1 1 120px; min-width: 0; }
-.brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.brief-warning p { flex-basis: 100%; color: var(--amber); font-size: 13px; }
 
 /* Build: the build button with what it says beside it, and what the last
    build changed, with undo. */
+.my-tracks-wait { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; font-size: 13px; }
+/* Plan. */
+.plan { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.plan-part { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.plan h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.plan p { margin: 0; }
+.plan-slot { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.plan-slot > label, .plan-slot .new-set-day { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
+.plan-slot input { min-height: 40px; box-sizing: border-box; }
+.plan-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-split { flex: 0 0 1px; align-self: stretch; margin: 2px 4px; background: var(--row); }
+.plan .prep-scroll { background: var(--row); }
+.plan-hint { font-size: 13px; }
+.plan-words { width: 100%; min-height: 40px; box-sizing: border-box; }
+.plan-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-strength input { flex: 1 1 120px; min-width: 0; }
+.plan-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-warning p { flex-basis: 100%; color: var(--amber); font-size: 13px; }
+.plan-build .primary { min-height: 48px; }
+.plan-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--amber); vertical-align: middle; }
+@media (max-width: 900px) {
+  .plan-chips .chip, .plan-slot input, .plan-slot .chip, .plan-words, .plan-warning button, .prep-crate-search input { min-height: 44px; }
+}
 .build-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.build-hint { font-size: 12px; }
 .build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
 
 
@@ -3395,8 +3399,6 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .tab:hover:not(:disabled) { background: transparent; }
 
 /* Beside Build, while the server is still starting: why a build waits. */
-.build-waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font-size: 13px; }
-.build-waiting .activity-dot { background: var(--amber); }
 
 /* A track's tempo and key in a list, in columns of their own. */
 .row-bpm, .row-key { flex: none; text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }

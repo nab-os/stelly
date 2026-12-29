@@ -919,18 +919,18 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
 /// date field, which shows a grey date of its own, does not read as one;
 /// once picked, the date, and "any day" to take it off again.
 #[component]
-pub(super) fn DayField(date: Signal<String>) -> Element {
+pub(super) fn DayField(date: Signal<String>, #[props(default = "day")] name: &'static str) -> Element {
     let mut date = date;
     let mut picking = use_signal(|| false);
     if date.read().is_empty() && !picking() {
         return rsx! {
-            span { class: "muted new-set-day", "day"
+            span { class: "muted new-set-day", "{name}"
                 button { class: "chip", onclick: move |_| picking.set(true), "any day" }
             }
         };
     }
     rsx! {
-        span { class: "muted new-set-day", "day"
+        span { class: "muted new-set-day", "{name}"
             input { r#type: "date", value: "{date}", autofocus: true, oninput: move |event| date.set(event.value()) }
             button {
                 class: "chip",

@@ -3,11 +3,11 @@
 //! where there is room for two side by side: there *To do* and *My tracks*
 //! are beside each other and *Plan* opens over the second.
 
-use super::brief::Plan;
 use super::build::BuildBar;
 use super::crate_panel::{my_tracks, MyTracks};
 use super::layout::Zoom;
 use super::left::{ready_done, to_check, ToCheck};
+use super::plan::{since_words, Plan};
 use super::timeline::{note_marks, Press, Timeline};
 use super::todo::{use_off_feel, ToDo};
 use super::place_sheet::{looked_now, shown_on_night, shut, x_of, Looked, PlaceSheet, LOOKED};
@@ -143,7 +143,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
     };
     let my_tracks = rsx! {
         section { class: "prep-crate",
-            MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone() }
+            MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone(), off: busy }
         }
     };
     let place = looked.map(|looked| {
@@ -162,7 +162,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             }
         }
     });
-    let plan = rsx! { Plan { doc: doc.clone(), titles: night.titles.clone() } };
+    let plan = rsx! { Plan { doc: doc.clone(), titles: night.titles.clone(), mine, off: busy } };
     rsx! {
         div {
             class: "prep",
@@ -256,6 +256,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                             },
                             "{name}"
                             if count > 0 { span { class: "set-count", " {count}" } }
+                            if each == Tab::Plan { PlanDot { doc: doc.clone() } }
                         }
                     }
                 }
@@ -266,6 +267,16 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                 }
                 {place}
             }
+        }
+    }
+}
+
+/// A dot on Plan, when it was changed since the night was built.
+#[component]
+fn PlanDot(doc: SetDoc) -> Element {
+    rsx! {
+        if let Some(since) = since_words(&doc) {
+            span { class: "plan-dot", role: "img", "aria-label": "{since}", title: "{since}" }
         }
     }
 }
@@ -305,6 +316,7 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
                         *TAB.write() = Some(if planning { Tab::Todo } else { Tab::Plan });
                     },
                     "Plan"
+                    PlanDot { doc: doc.clone() }
                 }
             }
             if wide || undoable {

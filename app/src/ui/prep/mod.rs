@@ -11,7 +11,6 @@
 //! is done. All of it goes through a `SetStore`, the server's sets in the
 //! app and a fake in the tests.
 
-mod brief;
 mod build;
 mod crate_panel;
 mod editor;
@@ -20,6 +19,7 @@ pub mod layout;
 mod left;
 mod page;
 mod place_sheet;
+mod plan;
 mod timeline;
 mod todo;
 pub(crate) use timeline::{note_marks, Press, Timeline};

@@ -1,12 +1,13 @@
 //! Plan: when the night is, its energy, the styles and the feel Stelly's
 //! picks keep to. All of it is saved as it is changed, and only a build
-//! follows it. A slot that would leave tracks the person set at a time outside
-//! it says which before it is made, and is made anyway if asked.
+//! follows it: one button, with what it will do and what changed since the last.
+//! A slot that would leave tracks the person set at a time outside it says which
+//! before it is made, and is made anyway if asked.
 
 use super::editor::at_words;
 use super::layout::{clock, shape_of};
 use super::timeline::Timeline;
-use super::{shape_words, slot_edits, use_night, NightScroll, Prepping, SHAPES};
+use super::{draftable, shape_words, slot_edits, use_night, NightScroll, Prepping, SHAPES};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::sets::{slot_from_form, DayField, SlotForm};
@@ -30,14 +31,14 @@ pub fn slot_warning(doc: &SetDoc, slot: &Slot, titles: &HashMap<i64, TrackMeta>)
     let named: Vec<String> = outside
         .iter()
         .map(|&(track, minute)| {
-            let name = titles.get(&track).map_or_else(|| format!("track {track}"), |meta| format!("«{}»", meta.title));
+            let name = titles.get(&track).map_or_else(|| format!("track {track}"), |meta| meta.title.clone());
             format!("{name} at {}", at_words(&given, minute))
         })
         .collect();
     match named.len() {
         0 => None,
-        1 => Some(format!("1 of your tracks falls outside it: {} — it stays, and Check lists it", named[0])),
-        n => Some(format!("{n} of your tracks fall outside it: {} — they stay, and Check lists them", named.join(", "))),
+        1 => Some(format!("1 of your tracks falls outside it: {}. It stays, and To do lists it.", named[0])),
+        n => Some(format!("{n} of your tracks fall outside it: {}. They stay, and To do lists them.", named.join(", "))),
     }
 }
 
@@ -46,11 +47,8 @@ pub fn preset_edit(shape: Shape) -> SetEdit {
     SetEdit::Curve { curve: Some(Curve::preset(shape)) }
 }
 
-/// What Brief says of changing the energy.
-const ENERGY_HINT: &str = "Changing the energy only saves it: Rebuild in Build to follow it.";
-
-/// What Brief says of changing the styles.
-const STYLE_HINT: &str = "Stelly's picks keep to these; your own tracks stay whatever they are. Styles that don't go together each get a part of the night. Rebuild in Build to follow a change.";
+/// What Plan says of the styles.
+const STYLE_HINT: &str = "Styles that don't go together each get a part of the night.";
 
 /// What Stelly goes by for a set's styles left to it, in words.
 pub fn styles_words(kept: &SetStyles) -> String {
@@ -59,13 +57,13 @@ pub fn styles_words(kept: &SetStyles) -> String {
         return "Nothing to go by yet: any style goes.".into();
     }
     let from = match kept.from {
-        StylesFrom::Vibe => "from your vibe",
+        StylesFrom::Vibe => "from the feel",
         StylesFrom::Tracks => "from your tracks",
         StylesFrom::Built => "from what the set plays now",
         StylesFrom::Library => "what your library has most of, until you add tracks",
         StylesFrom::Picked | StylesFrom::Unknown => return named,
     };
-    format!("{named} — {from}")
+    format!("{named}, {from}")
 }
 
 /// The edit a style's chip sends, made from set `doc` as it is when sent:
@@ -88,9 +86,6 @@ pub const VIBE_SUGGESTIONS: [&str; 7] = ["dark", "hypnotic", "warm", "groovy", "
 
 /// How much the vibe counts, as the slider steps.
 pub const STRENGTHS: [f32; 4] = [0.25, 0.5, 0.75, 1.0];
-
-/// What Brief says of changing the vibe.
-const VIBE_HINT: &str = "Changing the vibe only saves it: Rebuild in Build to follow it. It leans Stelly's picks; your own tracks stay.";
 
 fn is_suggestion(word: &str) -> bool {
     VIBE_SUGGESTIONS.iter().any(|each| each.eq_ignore_ascii_case(word))
@@ -174,19 +169,67 @@ pub fn strength_words(strength: f32) -> &'static str {
     }
 }
 
+/// The build button's name, and why it is off when it is.
+pub fn build_words(doc: &SetDoc) -> (&'static str, Option<String>) {
+    let name = if doc.tracks.is_empty() { "Build the night" } else { "Rebuild the night" };
+    (name, (!draftable(doc)).then(|| "Give the night a time first".to_string()))
+}
+
+/// What a build will do, `mine` being how many tracks are the person's.
+pub fn will_words(doc: &SetDoc, mine: usize) -> String {
+    let (yours, s, es) = if mine == 1 { ("Your track".to_string(), "s", "es") } else { (format!("Your {mine} tracks"), "", "") };
+    match (mine, doc.tracks.is_empty(), doc.crate_only) {
+        (0, _, true) => "Only your tracks play, and there are none yet.".into(),
+        (0, true, _) => "Stelly picks every track.".into(),
+        (0, false, _) => "Stelly picks every track again, and you can undo it.".into(),
+        (_, true, true) => format!("{yours} go{es} in, and nothing else."),
+        (_, true, false) => format!("{yours} go{es} in. Stelly picks the others."),
+        (_, false, true) => format!("{yours} stay{s}, and nothing else plays. You can undo it."),
+        (_, false, false) => format!("{yours} stay{s}. Stelly picks the others again, and you can undo it."),
+    }
+}
+
+/// Whether the curve was changed since the last build; never, for a set
+/// not built yet.
+pub fn curve_changed(doc: &SetDoc) -> bool {
+    doc.built_curve.is_some() && doc.built_curve != doc.curve
+}
+
+/// Whether the vibe was changed since the last build; never, for a set
+/// not built yet, nor for one built from My tracks only, which no vibe
+/// leans.
+pub fn vibe_changed(doc: &SetDoc) -> bool {
+    !doc.crate_only && doc.built_curve.is_some() && doc.built_vibe != doc.vibe
+}
+
+/// Whether the styles asked for were changed since the last build, as
+/// `vibe_changed`.
+pub fn styles_changed(doc: &SetDoc) -> bool {
+    !doc.crate_only && doc.built_curve.is_some() && doc.built_styles != doc.styles
+}
+
+/// What was changed since the last build, in words, if anything.
+pub fn since_words(doc: &SetDoc) -> Option<String> {
+    let changed: Vec<&str> =
+        [(curve_changed(doc), "energy"), (styles_changed(doc), "styles"), (vibe_changed(doc), "feel")].into_iter().filter(|(changed, _)| *changed).map(|(_, what)| what).collect();
+    let (last, before) = changed.split_last()?;
+    let what = if before.is_empty() { last.to_string() } else { format!("{} and {last}", before.join(", ")) };
+    Some(format!("{what} changed since"))
+}
+
 /// When the night is, its energy over it, and what Stelly picks by.
 #[component]
-pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
+pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let night = use_night(&doc);
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
+    let (build, why_not) = build_words(&doc);
     rsx! {
-        div { class: "brief-main",
-            section { class: "brief-part",
-                h4 { class: "muted", "Slot" }
+        div { class: "plan",
+            section { class: "plan-part",
                 if let Some(slot) = doc.slot.clone() {
-                    SlotChange { key: "{slot.date:?}-{slot.start}-{slot.end}", slot, doc: doc.clone(), titles: titles.clone() }
+                    SlotChange { slot, titles: titles.clone() }
                 } else if giving() {
                     SlotForm {
                         chosen: move |(slot, shape): (Slot, Shape)| {
@@ -196,14 +239,14 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
                         close: move |_| giving.set(false),
                     }
                 } else {
-                    p { class: "muted", "No slot yet: give it one to build the set." }
-                    button { class: "chip", onclick: move |_| giving.set(true), "Give it a slot" }
+                    p { class: "muted", "No times yet: the night is built between two." }
+                    button { onclick: move |_| giving.set(true), "Give the night a time" }
                 }
             }
-            section { class: "brief-part",
-                h4 { class: "muted", "Energy" }
+            section { class: "plan-part",
+                h4 { "Energy" }
                 if doc.slot.is_some() {
-                    div { class: "brief-shapes",
+                    div { class: "plan-chips",
                         for each in SHAPES {
                             button {
                                 class: if shape == Some(each) { "chip active" } else { "chip" },
@@ -217,32 +260,27 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
                             }
                         }
                     }
-                    if shape.is_none() && doc.curve.is_some() {
-                        p { class: "muted", "Drawn by hand: drag the handles on the night, or pick a preset." }
-                    }
                 }
                 NightScroll { width: night.width, fit: true,
                     Timeline {
                         laid: night.laid.clone(),
-                        names: night.names.clone(),
+                        names: HashMap::new(),
                         now_x: None,
                         chosen: None,
                         picked: None,
                         curve: doc.curve.clone(),
-                        unplayable: night.unplayable.clone(),
                         shaping: true,
                         moving: false,
                         choosing: false,
                     }
                 }
-                p { class: "muted brief-hint", "{ENERGY_HINT}" }
+                if doc.curve.is_some() {
+                    p { class: "muted plan-hint", "Drag the handles to draw your own." }
+                }
             }
-            if !doc.crate_only {
-                StylePart { doc: doc.clone() }
-            }
-            section { class: "brief-part brief-vibe",
-                h4 { class: "muted", "Vibe" }
-                div { class: "brief-shapes",
+            section { class: "plan-part",
+                h4 { "Feel" }
+                div { class: "plan-chips",
                     for word in VIBE_SUGGESTIONS {
                         {
                             let on = doc.vibe.as_ref().is_some_and(|vibe| vibe.words.iter().any(|each| each.eq_ignore_ascii_case(word)));
@@ -265,9 +303,10 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
                             // Remade only when the saved words change, not at each
                             // revision, so a draft landing keeps what is being typed.
                             key: "{typed}",
-                            class: "brief-vibe-words",
+                            class: "plan-words",
                             r#type: "text",
-                            placeholder: "or your own words, comma-separated: 90s French house",
+                            "aria-label": "Your own words for the feel",
+                            placeholder: "Your own words, with commas between",
                             value: "{typed}",
                             onchange: move |event: Event<FormData>| {
                                 let asked = event.value();
@@ -277,11 +316,11 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
                     }
                 }
                 if let Some(vibe) = doc.vibe.clone() {
-                    div { class: "brief-vibe-strength",
-                        label { class: "muted", r#for: "brief-vibe-strength", "how much it counts" }
+                    div { class: "plan-strength",
+                        label { class: "muted", r#for: "plan-strength", "How much it counts" }
                         input {
                             key: "{vibe.strength}",
-                            id: "brief-vibe-strength",
+                            id: "plan-strength",
                             aria_valuetext: "{strength_words(vibe.strength)}",
                             r#type: "range",
                             min: "0.25",
@@ -298,16 +337,35 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
                         span { "{strength_words(vibe.strength)}" }
                     }
                 }
-                p { class: "muted brief-hint", "{VIBE_HINT}" }
-                label { class: "prep-crate-only brief-lyrics",
-                    input {
-                        r#type: "checkbox",
-                        checked: doc.no_lyrics,
-                        onchange: move |event: Event<FormData>| prepping.edit(SetEdit::NoLyrics { on: event.checked() }),
+                div { class: "plan-chips",
+                    button {
+                        class: if doc.no_lyrics { "chip active" } else { "chip" },
+                        aria_pressed: doc.no_lyrics,
+                        onclick: move |_| prepping.edit_with(|doc| Some(SetEdit::NoLyrics { on: !doc.no_lyrics })),
+                        "No lyrics"
                     }
-                    "Skip tracks with lyrics"
+                    button {
+                        class: if doc.crate_only { "chip active" } else { "chip" },
+                        aria_pressed: doc.crate_only,
+                        onclick: move |_| prepping.edit_with(|doc| Some(SetEdit::CrateOnly { on: !doc.crate_only })),
+                        "Only my tracks"
+                    }
                 }
-                p { class: "muted brief-hint", "Stelly won't pick a track known to have lyrics. Yours stay, so do albums you added, and tracks it knows nothing of yet." }
+                if doc.no_lyrics {
+                    p { class: "muted plan-hint", "Stelly won't pick a track known to have lyrics. Yours stay, and so do albums you added." }
+                }
+            }
+            if !doc.crate_only {
+                StylePart { doc: doc.clone() }
+            }
+            section { class: "plan-part plan-build",
+                p { "{will_words(&doc, mine)}" }
+                button { class: "primary", disabled: off || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
+                if let Some(why) = &why_not {
+                    p { class: "muted plan-hint", "{why}" }
+                } else if let Some(since) = since_words(&doc) {
+                    p { class: "muted plan-hint", "{since}" }
+                }
             }
         }
     }
@@ -335,9 +393,9 @@ fn StylePart(doc: SetDoc) -> Element {
     };
     let on = doc.styles.clone().unwrap_or_else(|| chose.clone());
     rsx! {
-        section { class: "brief-part brief-style",
-            h4 { class: "muted", "Style" }
-            div { class: "brief-shapes",
+        section { class: "plan-part",
+            h4 { "Styles" }
+            div { class: "plan-chips",
                 button {
                     class: if auto { "chip active" } else { "chip" },
                     aria_pressed: auto,
@@ -350,7 +408,7 @@ fn StylePart(doc: SetDoc) -> Element {
                     onclick: move |_| prepping.edit_with(|doc| (doc.styles != Some(Vec::new())).then_some(SetEdit::Styles { styles: Some(Vec::new()) })),
                     "anything"
                 }
-                span { class: "brief-split", aria_hidden: true }
+                span { class: "plan-split", aria_hidden: true }
                 for style in Style::ALL {
                     {
                         let picked = on.contains(&style);
@@ -377,16 +435,19 @@ fn StylePart(doc: SetDoc) -> Element {
             if let Some(said) = said {
                 p { "{said}" }
             }
-            p { class: "muted brief-hint", "{STYLE_HINT}" }
+            p { class: "muted plan-hint", "{STYLE_HINT}" }
         }
     }
 }
 
-/// The slot of a set that has one, in fields to change: *Change slot*
-/// says first which of the person's tracks it would leave outside, then
-/// changes it anyway or not.
+/// How long a time is left alone before it is saved: a field tells of each
+/// digit.
+const TYPED: std::time::Duration = std::time::Duration::from_millis(900);
+
+/// The times of a set that has them, saved once changed; first asked, when that
+/// would leave tracks of the person's outside.
 #[component]
-fn SlotChange(slot: Slot, doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
+fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>) -> Element {
     let prepping = use_context::<Prepping>();
     let (day, from, to) = slot_fields(&slot);
     let mut date = use_signal(|| day);
@@ -396,61 +457,60 @@ fn SlotChange(slot: Slot, doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Eleme
     // The slot asked for, with what it would leave outside, until it is
     // changed anyway or not.
     let mut asking = use_signal(|| None::<(Slot, String)>);
-    // A field changed while it is asked is a slot the ask did not warn of:
-    // the ask is dropped, so *change anyway* never sends a slot the fields
-    // don't show.
-    use_effect(move || {
-        let _ = (date(), start(), end());
-        asking.set(None);
-    });
-    let current = slot.clone();
-    let change = move |_| match slot_from_form(&date.peek(), &start.peek(), &end.peek()) {
-        // The same slot, its offset read again on this device or not.
-        Ok(asked) if (&asked.date, asked.start, asked.end) == (&current.date, current.start, current.end) => failed.set(None),
-        Ok(asked) => {
-            failed.set(None);
-            match slot_warning(&doc, &asked, &titles) {
-                Some(warning) => asking.set(Some((asked, warning))),
-                None => prepping.edit(SetEdit::Slot { slot: Some(asked) }),
-            }
-        }
-        Err(why) => failed.set(Some(why)),
+    let mut show = move |slot: &Slot| {
+        let (day, from, to) = slot_fields(slot);
+        date.set(day);
+        start.set(from);
+        end.set(to);
     };
-    let reset = slot_fields(&slot);
+    // Undone, or changed on another device.
+    use_effect(use_reactive!(|slot| show(&slot)));
+    let names = use_signal(|| titles.clone());
+    use_effect(use_reactive!(|titles| {
+        let mut names = names;
+        names.set(titles);
+    }));
+    use_effect(move || {
+        let typed = (date(), start(), end());
+        // Changed while it is asked, it is a slot the ask did not warn of.
+        asking.set(None);
+        failed.set(None);
+        spawn(async move {
+            tokio::time::sleep(TYPED).await;
+            let now = (date.peek().clone(), start.peek().clone(), end.peek().clone());
+            let Some(doc) = prepping.doc.peek().clone().filter(|_| now == typed) else { return };
+            match slot_from_form(&typed.0, &typed.1, &typed.2) {
+                // The same slot, its offset read again on this device or not.
+                Ok(asked) if doc.slot.as_ref().is_some_and(|slot| slot_fields(slot) == slot_fields(&asked)) => {}
+                Ok(asked) => match slot_warning(&doc, &asked, &names.peek()) {
+                    Some(warning) => asking.set(Some((asked, warning))),
+                    None => prepping.edit(SetEdit::Slot { slot: Some(asked) }),
+                },
+                Err(why) => failed.set(Some(why)),
+            }
+        });
+    });
     rsx! {
-        div { class: "new-set brief-slot",
-            DayField { date }
-            label { class: "muted", "start" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
-            label { class: "muted", "end" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
-            if asking.read().is_none() {
-                button { class: "chip", onclick: change, "Change slot" }
-            }
-            if let Some(message) = failed() {
-                span { class: "error", "{message}" }
-            }
+        div { class: "plan-slot",
+            DayField { date, name: "Night of" }
+            label { class: "muted", "From" input { r#type: "time", value: "{start}", oninput: move |event| start.set(event.value()) } }
+            label { class: "muted", "To" input { r#type: "time", value: "{end}", oninput: move |event| end.set(event.value()) } }
+        }
+        if let Some(message) = failed() {
+            p { class: "error", "{message}" }
         }
         if let Some((asked, warning)) = asking() {
-            div { class: "brief-warning",
+            div { class: "plan-warning",
                 p { "{warning}" }
                 button {
-                    class: "chip active",
+                    class: "primary",
                     onclick: move |_| {
                         asking.set(None);
                         prepping.edit(SetEdit::Slot { slot: Some(asked.clone()) });
                     },
-                    "change anyway"
+                    "Change it anyway"
                 }
-                button {
-                    class: "chip",
-                    onclick: move |_| {
-                        let (day, from, to) = reset.clone();
-                        date.set(day);
-                        start.set(from);
-                        end.set(to);
-                        asking.set(None);
-                    },
-                    "never mind"
-                }
+                button { onclick: move |_| show(&slot), "Never mind" }
             }
         }
     }
@@ -460,7 +520,7 @@ fn SlotChange(slot: Slot, doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Eleme
 mod tests {
     use super::super::undo::{edit_with_undo, PrepUndo};
     use super::*;
-    use stelly_core::sets::CrateEntry;
+    use stelly_core::sets::{CrateEntry, SetTrack};
 
     #[test]
     fn shortening_the_slot_warns_about_tracks_set_at_a_time_outside() {
@@ -470,12 +530,12 @@ mod tests {
         let titles = HashMap::from([(7, TrackMeta { track_id: 7, title: "Late One".into(), ..TrackMeta::default() })]);
         assert_eq!(
             slot_warning(&doc, &shorter, &titles).as_deref(),
-            Some("1 of your tracks falls outside it: «Late One» at 01:30 — it stays, and Check lists it")
+            Some("1 of your tracks falls outside it: Late One at 01:30. It stays, and To do lists it.")
         );
         doc.crate_tracks.push(CrateEntry { track: 9, anchor: Some(100) });
         assert_eq!(
             slot_warning(&doc, &shorter, &titles).as_deref(),
-            Some("2 of your tracks fall outside it: track 9 at 00:40, «Late One» at 01:30 — they stay, and Check lists them")
+            Some("2 of your tracks fall outside it: track 9 at 00:40, Late One at 01:30. They stay, and To do lists them.")
         );
         assert_eq!(slot_warning(&doc, doc.slot.as_ref().unwrap(), &titles), None);
         assert_eq!(slot_fields(&shorter), ("2026-12-19".to_string(), "23:00".to_string(), "00:00".to_string()));
@@ -501,7 +561,7 @@ mod tests {
         doc.styles = Some(vec![]);
         assert_eq!(style_edit(&doc, &[], Style::Metal), picked(&[Style::Metal]));
         let kept = |from| SetStyles { styles: vec![Style::Trance, Style::HipHop], from };
-        assert_eq!(styles_words(&kept(StylesFrom::Tracks)), "trance, hip-hop — from your tracks");
+        assert_eq!(styles_words(&kept(StylesFrom::Tracks)), "trance, hip-hop, from your tracks");
         assert_eq!(styles_words(&SetStyles::default()), "Nothing to go by yet: any style goes.");
     }
 
@@ -546,9 +606,55 @@ mod tests {
         let mut undo = PrepUndo::default();
         let (doc, said) = edit_with_undo(&store, &mut undo, &super::super::tests::set(), vec![vibe_toggled(None, "deep")]).await;
         assert_eq!((doc.vibe.map(|vibe| vibe.words), said), (Some(vec!["deep".to_string()]), None));
-        // No build holds by construction: Brief's vibe handlers call
+        // No build holds by construction: Plan's handlers call
         // `prepping.edit` / `prepping.edits`, never `draft`.
         assert_eq!(*store.asked.borrow(), ["edit at 5"], "no build");
         assert_eq!(undo.len(), 1);
+    }
+
+    #[test]
+    fn rebuild_says_when_the_vibe_changed_since() {
+        let mut doc = SetDoc { tracks: rows(&[1, 2]), ..super::super::tests::set() };
+        doc.vibe = Some(Vibe { words: vec!["deep".into()], strength: 0.5 });
+        assert_eq!(since_words(&doc), None, "never built");
+        doc.built_curve = doc.curve.clone();
+        assert_eq!(since_words(&doc).as_deref(), Some("feel changed since"));
+        doc.built_vibe = doc.vibe.clone();
+        assert_eq!(since_words(&doc), None);
+        doc.vibe = Some(Vibe { strength: 1.0, ..doc.vibe.clone().unwrap() });
+        assert!(vibe_changed(&doc));
+        doc.built_curve = Some(Curve::preset(Shape::Steady));
+        assert_eq!(since_words(&doc).as_deref(), Some("energy and feel changed since"));
+        let styled = SetDoc { styles: Some(vec![stelly_core::styles::Style::Techno]), ..doc.clone() };
+        assert_eq!(since_words(&styled).as_deref(), Some("energy, styles and feel changed since"));
+        doc.vibe = doc.built_vibe.clone();
+        assert_eq!(since_words(&doc).as_deref(), Some("energy changed since"));
+        let crate_only = SetDoc { crate_only: true, built_curve: doc.curve.clone(), vibe: Some(Vibe::default()), ..doc.clone() };
+        assert_eq!(since_words(&crate_only), None, "no vibe leans My tracks only");
+        let before_vibes = SetDoc { built_curve: doc.curve.clone(), vibe: None, built_vibe: None, ..doc };
+        assert_eq!(since_words(&before_vibes), None, "built before sets had vibes");
+    }
+
+    #[test]
+    fn one_button_builds_and_says_what_it_will_do() {
+        let mut doc = super::super::tests::set();
+        assert_eq!(build_words(&doc), ("Build the night", None));
+        assert_eq!(will_words(&doc, 8), "Your 8 tracks go in. Stelly picks the others.");
+        doc.tracks = rows(&[1, 2]);
+        assert_eq!(build_words(&doc), ("Rebuild the night", None));
+        assert_eq!(will_words(&doc, 8), "Your 8 tracks stay. Stelly picks the others again, and you can undo it.");
+        assert_eq!(will_words(&doc, 1), "Your track stays. Stelly picks the others again, and you can undo it.");
+        assert_eq!(will_words(&doc, 0), "Stelly picks every track again, and you can undo it.");
+        assert_eq!(will_words(&SetDoc { crate_only: true, ..doc.clone() }, 8), "Your 8 tracks stay, and nothing else plays. You can undo it.");
+        assert_eq!(build_words(&SetDoc { slot: None, ..doc.clone() }), ("Rebuild the night", Some("Give the night a time first".into())));
+        assert!(!curve_changed(&doc), "never built: nothing to compare");
+        doc.built_curve = doc.curve.clone();
+        assert!(!curve_changed(&doc));
+        doc.built_curve = Some(Curve::preset(Shape::Steady));
+        assert!(curve_changed(&doc));
+    }
+
+    fn rows(ids: &[i64]) -> Vec<SetTrack> {
+        ids.iter().map(|&id| SetTrack { id, open: true, ..SetTrack::default() }).collect()
     }
 }
