@@ -604,13 +604,17 @@ pub fn use_prepping() -> Prepping {
         // Nothing chosen on a set just opened, but what Live asked for.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
-        *CHOSEN.write() = asked;
-        *BLOCK.write() = None;
+        // Read again, it keeps what is chosen on it.
+        let another = prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id);
+        if another || asked.is_some() {
+            *CHOSEN.write() = asked;
+            *BLOCK.write() = None;
+        }
         if asked.is_some() {
             reveal();
         }
         // Another set: its summary is not in yet.
-        if prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id) {
+        if another {
             prepping.summary.set(None);
             prepping.summary_asked.set(0);
         }
@@ -925,9 +929,9 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
     }));
 }
 
-/// The head of every step: the set's name, its checklist, see
-/// `checks::ChecklistRow`, what the step puts beside them, undo, `end`, then what is done with the set as a
-/// whole, see `sets::SetMenu`; and under it what Prep last said.
+/// The head of every step: the set's name, what is done with it as a whole,
+/// see `sets::SetMenu`, its checklist, see `checks::ChecklistRow`, what the
+/// step puts beside them, undo, then `end`; and under it what Prep last said.
 #[component]
 pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
     let prepping = use_context::<Prepping>();
@@ -937,6 +941,7 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
     rsx! {
         div { class: "prep-head",
             h3 { class: "prep-name ellipsis", "{doc.name}" }
+            crate::ui::sets::SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
             if let Some(words) = slot_line(&doc, summary.as_ref()) {
                 span { class: "prep-slot", "{words}" }
             }
@@ -949,7 +954,6 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
                 "undo"
             }
             {end}
-            crate::ui::sets::SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
         }
         if let Some(said) = (prepping.said)() {
             p { class: "section-status muted", "{said}" }

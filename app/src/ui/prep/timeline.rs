@@ -667,7 +667,7 @@ pub fn Press(laid: Layout, #[props(default)] whole: bool, at: EventHandler<f64>)
     let per_second = f64::from(laid.per_second.max(f32::MIN_POSITIVE));
     rsx! {
         div {
-            class: "night-press",
+            class: if whole { "night-press" } else { "night-press strip" },
             title: "Rehearse from here",
             style: "top: {top}px; height: {HEIGHT - top}px; width: {laid.width}px",
             onclick: move |event: Event<MouseData>| at.call(event.element_coordinates().x.max(0.0) / per_second),

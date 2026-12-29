@@ -330,7 +330,7 @@ async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usiz
         anyhow::bail!("the set has no tracks yet");
     }
     let starting = starting(doc, now_unix());
-    Ok((Playing::of(doc), pieces_of(doc, starting.runs).await, starting.at, starting.locked))
+    Ok((Playing::of(doc), pieces_of(doc, starting.runs, false).await, starting.at, starting.locked))
 }
 
 /// What starting the set `kept` on this device at the unix time `unix`
@@ -354,10 +354,18 @@ pub(super) fn copy_from(kept: &crate::offline::Kept, row: usize) -> (Vec<SetPiec
 }
 
 /// `runs` of the set `doc` as pieces, each rendered as a mix but a track that
-/// plays alone as it is.
-pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>) -> Vec<SetPiece> {
+/// plays alone as it is. Their renders are started, unless they are to be
+/// `rehearsed`: each is then once it is come to, so that the one waited for
+/// has the server to itself.
+pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>, rehearsed: bool) -> Vec<SetPiece> {
     let ids: Vec<i64> = runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
-    let renders = futures_util::future::join_all(runs.iter().map(|run| async move { if is_rendered(doc, run) { backend().mix_render(run).await.ok() } else { None } }));
+    let renders = futures_util::future::join_all(runs.iter().map(|run| async move {
+        match (is_rendered(doc, run), rehearsed) {
+            (false, _) => None,
+            (true, true) => backend().mix_render_look(run).await.ok(),
+            (true, false) => backend().mix_render(run).await.ok(),
+        }
+    }));
     let (rows, renders) = futures_util::future::join(mix_rows(&ids, &[]), renders).await;
     let mut rows = with_lengths(rows, doc).into_iter();
     let mut pieces = Vec::with_capacity(runs.len());
@@ -563,7 +571,7 @@ fn SetRow(set: SetSummary, now: i64) -> Element {
                 onclick: move |_| open_set(library, set.id),
                 span { class: "set-text",
                     span { class: "title ellipsis", "{set.name}" }
-                    span { class: if words == "ready" { "set-words ready" } else { "set-words" }, "{words}" }
+                    span { class: if words == "ready" { "set-words is-ready" } else { "set-words" }, "{words}" }
                 }
                 if let Some(slot) = &set.slot {
                     span { class: "muted set-slot", "{slot_words(slot, Some(now))}" }

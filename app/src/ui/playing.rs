@@ -75,7 +75,11 @@ pub fn FromLine(artist: String) -> Element {
         Kind::Track => rsx! { span { class: "now-from", "{artist}" } },
         Kind::Rehearsal { .. } => {
             let hour = session.rehearsal.as_ref().zip(session.night_second(player.position.read().0)).map(|(rehearsal, second)| format!(", {}", rehearsal.hour(second))).unwrap_or_default();
-            rsx! { span { class: "now-from", "Rehearsing {what.name}{hour}" } }
+            // Apart, so that a long name never hides the hour.
+            rsx! {
+                span { class: "now-rehearsed", "Rehearsing {what.name}" }
+                span { class: "now-from", "{hour}" }
+            }
         }
         Kind::Dig => rsx! {
             span { class: "now-artist", "{artist}" }

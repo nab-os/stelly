@@ -105,6 +105,7 @@ pub(super) fn ReadyStep(doc: SetDoc) -> Element {
                     div { class: "ready-start",
                         StartButton { id: doc.id, name: doc.name.clone(), primary: true }
                     }
+                    crate::ui::rehearse::OnStep { doc: doc.clone() }
                 }
                 DjExport { id: doc.id }
             }

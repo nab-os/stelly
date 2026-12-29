@@ -1092,6 +1092,21 @@ impl Remote {
         self.post("/api/mix/render", plan).await
     }
 
+    /// `mix_render`, by a listener at second `at` of it, where it is rendered
+    /// first. An older server begins at its top.
+    pub async fn mix_render_at(&self, plan: &MixPlan, at: Option<f64>) -> Result<MixRender> {
+        match at {
+            Some(at) => self.post(&format!("/api/mix/render?at={:.1}", at.max(0.0)), plan).await,
+            None => self.mix_render(plan).await,
+        }
+    }
+
+    /// Where the tracks of `plan` lie along its stream, its render not being
+    /// started for it. An older server starts it.
+    pub async fn mix_render_look(&self, plan: &MixPlan) -> Result<MixRender> {
+        self.post("/api/mix/render?look=true", plan).await
+    }
+
     /// How far the render of `key` has got. `at`, the stream's second the
     /// listener is at, keeps the render going ahead of it. `None` when the
     /// server has no such render, having thrown it away: ask for it again.

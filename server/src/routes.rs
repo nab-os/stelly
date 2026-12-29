@@ -1573,9 +1573,18 @@ async fn mix_find(
 async fn mix_render(
     State(state): State<AppState>,
     _: PlayAuth,
+    Query(query): Query<RenderQuery>,
     Json(request): Json<crate::render::RenderRequest>,
 ) -> Reply<stelly_core::api::MixRender> {
-    Ok(Json(render_plan(&state, request, None).await?))
+    if !query.look {
+        return Ok(Json(render_plan(&state, request, query.at).await?));
+    }
+    let mix = state.hub.mix().mix().await?;
+    let music = state.hub.music_at_ends(&mix, &request.tracks).await?;
+    let render = state.hub.render().clone();
+    let looked = tokio::task::spawn_blocking(move || Ok::<_, anyhow::Error>(render.look(&crate::render::Plan::of(&mix, &request, &music)?)));
+    let looked = looked.await.map_err(anyhow::Error::from)?.map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
+    Ok(Json(looked))
 }
 
 /// Start a planned mix's render, or find it: what `/api/mix/render` does,
@@ -1591,11 +1600,7 @@ pub(crate) async fn render_plan(
     let render = state.hub.render().clone();
     let started = tokio::task::spawn_blocking(move || {
         let plan = crate::render::Plan::of(&mix, &request, &music).map_err(|err| Failure::unprocessable(format!("{err:#}")))?;
-        let started = render.start(plan).map_err(Failure::from)?;
-        Ok::<_, Failure>(match at {
-            Some(at) => render.status(&started.key, Some(at)).unwrap_or(started),
-            None => started,
-        })
+        render.start_at(plan, at).map_err(Failure::from)
     })
     .await
     .map_err(anyhow::Error::from)??;
@@ -1628,6 +1633,10 @@ struct RenderQuery {
     /// own device.
     #[serde(default)]
     whole: bool,
+    /// Only say where its tracks lie along the stream, starting none: a set
+    /// is rehearsed one of its pieces at a time.
+    #[serde(default)]
+    look: bool,
 }
 
 // ------------------------------------------------------------ saved mixes

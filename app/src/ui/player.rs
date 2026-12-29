@@ -1844,7 +1844,7 @@ async fn render_of(mix: &MixSegment, at: Option<f64>) -> anyhow::Result<MixRende
         Some(render) if render.failed.is_none() => Ok(render),
         _ => {
             let plan = crate::api::MixPlan { tracks: mix.tracks(), ways: mix.ways.clone(), ..Default::default() };
-            backend().mix_render(&plan).await
+            backend().mix_render_at(&plan, at).await
         }
     }
 }

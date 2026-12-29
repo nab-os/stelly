@@ -1168,6 +1168,7 @@ button.adding:disabled {
 .now-artist { flex: 0 1 auto; }
 .now-artist::after { content: ","; }
 .now-from { flex: 0 0 auto; max-width: 100%; }
+.now-rehearsed { flex: 0 1 auto; margin-right: -5px; }
 .now-from.on-air { color: var(--amber); }
 /* Right after the names, so the names give way before it does. */
 .now-like { flex: none; }
@@ -2624,12 +2625,14 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.45; }
 .set-text .title { font-size: 15px; font-weight: 600; }
 .set-words { font-size: 13px; font-weight: 400; }
-.set-words.ready { color: var(--path-a); }
+.set-words.is-ready { color: var(--path-a); }
 .set-slot { flex: none; font-size: 13px; font-weight: 400; font-variant-numeric: tabular-nums; }
 /* What is done with the open set as a whole, under its head. */
 .set-more-btn { width: 36px; height: 36px; color: var(--text); font-size: 18px; }
-.set-more { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
+.set-more { order: 1; display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
 .set-more .live-btn { width: auto; min-height: 0; flex: none; }
+/* What it asks before it starts goes under them, which stay where they are. */
+.set-more > .actions, .set-more > .live-said { order: 1; flex-basis: 100%; }
 .set-asks { display: flex; flex-basis: 100%; flex-wrap: wrap; align-items: center; gap: 8px; }
 .set-asks input { flex: 0 1 320px; min-width: 0; }
 
@@ -2652,6 +2655,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    leaves the transitions' own hit areas to them. */
 .rehearse-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; }
 .rehearse-bar button, .rehearse-does button { display: inline-flex; align-items: center; gap: 8px; }
+.hear-named { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-width: 190px; }
 .rehearse-hour { font-variant-numeric: tabular-nums; }
 .rehearse-bar > .rehearse-hour { min-width: 130px; font-weight: 600; }
 .rehearse-does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
@@ -2660,7 +2664,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .rehearse-words { margin: 0; }
 .prep-scroll { position: relative; }
 .night-press { position: absolute; left: 0; cursor: pointer; }
-.night-press:hover { background: var(--row-hover); opacity: .3; }
+@media (hover: hover) { .night-press.strip:hover { background: var(--row-hover); opacity: .3; } }
 .prep-playhead { stroke: var(--text); stroke-width: 2; pointer-events: none; }
 .playing-night { min-height: 238px; }
 .playing-body:has(.rehearse-does) { grid-template-columns: minmax(0, 300px) minmax(0, 620px); max-width: 1020px; }
@@ -3529,6 +3533,7 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .playing-side .back-to { min-height: 44px; border-radius: 6px; }
 
 .app:has(> .back-to) .added-line { bottom: 150px; }
+.app:has(> .back-to) .player-status { bottom: calc(100% + 52px); }
 @media (max-width: 900px) { .app:has(> .back-to) .added-line { bottom: 192px; } }
 
 /* A dig in the player: why it is suggested, and the keys that answer. */

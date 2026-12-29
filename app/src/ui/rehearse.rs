@@ -6,6 +6,7 @@
 use super::generate::{as_remote, failure, mix_rows};
 use super::place::{say, Since};
 use super::player::{hear_only, rehearse, rehearse_to, toggle, Player};
+use super::prep::layout::NARROW;
 use super::prep::{check_transition, edit_apart, note_marks, use_night, NightScroll, Press, Timeline, BUILDING, RELOAD};
 use super::sets::pieces_of;
 use super::{icons, Library, View};
@@ -14,6 +15,7 @@ use crate::backend::backend;
 use crate::session::{GroupKind, May, MixSegment, Op, Part, Rehearsal, Session, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
+use std::collections::HashMap;
 use stelly_core::sets::{last_plays_for, render_runs, starts, SetDoc, SetEdit};
 
 /// What an older server is said to lack, where a rehearsal is offered.
@@ -72,7 +74,7 @@ pub fn set(player: Player, doc: SetDoc, at: At, only: Option<bool>) {
         return rehearse_to(player, at);
     }
     ask(player, Asked::Set(doc.id), async move {
-        let pieces = pieces_of(&doc, render_runs(&doc)).await;
+        let pieces = pieces_of(&doc, render_runs(&doc), true).await;
         let (second, into) = match at {
             At::Second(second) => (second, None),
             At::Into(track) => (0.0, Some(track)),
@@ -168,9 +170,10 @@ pub fn Hear(from: i64, way: MixWay, #[props(default)] named: bool) -> Element {
     let words = if playing { "Pause" } else { "Rehearse this transition" };
     rsx! {
         button {
-            class: if named { "" } else { "icon-btn" },
+            // Named, as wide either way, so that nothing beside it moves.
+            class: if named { "hear-named" } else { "icon-btn" },
             "aria-label": "{words}",
-            title: "{words}",
+            title: if named { "" } else { words },
             "aria-busy": "{coming}",
             disabled: coming,
             onclick: move |event: Event<MouseData>| {
@@ -393,7 +396,8 @@ fn WholeNight(doc: SetDoc) -> Element {
             NightScroll { width: night.width, fit: true,
                 Timeline {
                     laid: night.laid.clone(),
-                    names: night.names.clone(),
+                    // Too narrow for them, they would hide it and each other.
+                    names: if (night.width)() < NARROW { HashMap::new() } else { night.names.clone() },
                     now_x: None,
                     chosen: None,
                     picked: None,

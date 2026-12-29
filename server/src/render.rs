@@ -1051,6 +1051,17 @@ impl Live {
         self.heard.notify_all();
     }
 
+    /// The app says it is at second `at` of the stream, or about to be: a
+    /// place not rendered yet is rendered next. Which byte that is.
+    fn is_at(&self, at: f64) -> u64 {
+        let byte = (samples(at) / FRAME_SAMPLES * FRAME_BYTES).min(self.meta.audio_bytes);
+        self.serve(byte);
+        if self.progress.borrow().written_from(byte).is_none() {
+            self.want(byte, true);
+        }
+        byte
+    }
+
     /// A listener waits for `byte`, not rendered yet: a reader stuck there,
     /// or the app saying it is there, `at_once`.
     fn want(&self, byte: u64, at_once: bool) {
@@ -1460,8 +1471,32 @@ impl RenderService {
     /// disk, or a new one, which takes what it can from another's stream,
     /// see `Splice`, and keeps `AHEAD` of the listener. Blocking: it reads
     /// and writes the directory.
+    #[cfg(test)]
     pub fn start(&self, plan: Plan) -> Result<MixRender> {
-        self.begin(plan, Mode::Listened)
+        self.start_at(plan, None)
+    }
+
+    /// `start`, by a listener at second `at` of the stream, which is rendered
+    /// first, before its top.
+    pub fn start_at(&self, plan: Plan, at: Option<f64>) -> Result<MixRender> {
+        let key = plan.key.clone();
+        let started = self.begin(plan, Mode::Listened, at)?;
+        Ok(at.and_then(|_| self.status(&key, at)).unwrap_or(started))
+    }
+
+    /// Where each track of `plan` lies along its stream, and how far its
+    /// render has got, none being started: with no stream to play while there
+    /// is none.
+    pub fn look(&self, plan: &Plan) -> MixRender {
+        self.status(&plan.key, None).unwrap_or_else(|| MixRender {
+            key: plan.key.clone(),
+            stream: String::new(),
+            seconds: seconds_of(audio_bytes(samples(plan.timeline.end()))),
+            rendered: 0.0,
+            done: false,
+            failed: None,
+            tracks: plan.timeline.cues(&plan.ids),
+        })
     }
 
     /// The render of `plan` ahead of time, as `start`, but rendered to the
@@ -1469,10 +1504,10 @@ impl RenderService {
     /// for one, and not counted against `LIVE`: a set's, for the keeper of
     /// set renders.
     pub fn start_whole(&self, plan: Plan) -> Result<MixRender> {
-        self.begin(plan, Mode::Whole)
+        self.begin(plan, Mode::Whole, None)
     }
 
-    fn begin(&self, plan: Plan, mode: Mode) -> Result<MixRender> {
+    fn begin(&self, plan: Plan, mode: Mode, at: Option<f64>) -> Result<MixRender> {
         let key = plan.key.clone();
         let mut live = lock(&self.live);
         if let Some(job) = live.get(&key) {
@@ -1513,6 +1548,10 @@ impl RenderService {
         prepare(&file, meta.audio_bytes)?;
         write_meta(&self.meta_path(&key), &meta)?;
         let job = Arc::new(Live::new(key.clone(), meta, mode));
+        // Wanted before it begins, or its first track would be rendered first.
+        if let Some(at) = at {
+            job.is_at(at);
+        }
         live.insert(key.clone(), job.clone());
         make_room(&mut live, &key);
         drop(live);
@@ -1574,17 +1613,9 @@ impl RenderService {
     /// second the listener is at, keeps the render ahead of it.
     pub fn status(&self, key: &str, at: Option<f64>) -> Option<MixRender> {
         if let Some(job) = lock(&self.live).get(key).cloned() {
-            let byte = at.map(|at| (samples(at) / FRAME_SAMPLES * FRAME_BYTES).min(job.meta.audio_bytes));
-            match byte {
-                Some(byte) => {
-                    job.serve(byte);
-                    // Said by the app, which is there or about to be: a place
-                    // not rendered yet is rendered next.
-                    if job.progress.borrow().written_from(byte).is_none() {
-                        job.want(byte, true);
-                    }
-                }
-                None => job.touch(),
+            let byte = at.map(|at| job.is_at(at));
+            if byte.is_none() {
+                job.touch();
             }
             return Some(job.status(byte));
         }
@@ -2363,6 +2394,32 @@ pub(crate) mod tests {
 
     async fn body_of(response: Response) -> Vec<u8> {
         axum::body::to_bytes(response.into_body(), usize::MAX).await.unwrap().to_vec()
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_render_begins_where_its_listener_is_and_looking_starts_none() {
+        let (ids, tracks, ways, audio) = three();
+        let (dir, service) = service("begins", audio);
+        let plan = || Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
+        let looked = service.look(&plan());
+        assert_eq!((looked.stream.as_str(), looked.rendered, looked.tracks.len()), ("", 0.0, 3));
+        assert!(service.status(&looked.key, None).is_none(), "nothing is rendered for it");
+        // In the last track: nothing before the ones around it.
+        let at = looked.seconds - 5.0;
+        service.start_at(plan(), Some(at)).unwrap();
+        let mut first = None;
+        for _ in 0..600 {
+            let written = lock(&service.live).get(&looked.key).map(|job| job.progress.borrow().written.clone()).unwrap_or_default();
+            if let Some(&(from, _)) = written.iter().find(|(from, to)| to > from) {
+                first = Some(from);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(first.is_some_and(|from| from > 0), "{first:?}");
+        assert_eq!(service.look(&plan()).seconds, looked.seconds);
+        assert!(!service.look(&plan()).stream.is_empty(), "the one going on");
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test(flavor = "multi_thread")]
