@@ -99,7 +99,7 @@ pub fn set(player: Player, doc: SetDoc, at: At, only: Option<bool>) {
         return rehearse_to(player, at);
     }
     ask(player, Asked::Set(doc.id), async move {
-        let pieces = pieces_of(&doc, render_runs(&doc), true).await;
+        let pieces = pieces_of(&doc, render_runs(&doc), true).await.map_err(|err| failure(&err))?;
         let (second, into) = match at {
             At::Second(second) => (second, None),
             At::Into(track) => (0.0, Some(track)),

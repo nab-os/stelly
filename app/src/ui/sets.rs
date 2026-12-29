@@ -330,7 +330,7 @@ async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usiz
         anyhow::bail!("the set has no tracks yet");
     }
     let starting = starting(doc, now_unix());
-    Ok((Playing::of(doc), pieces_of(doc, starting.runs, false).await, starting.at, starting.locked))
+    Ok((Playing::of(doc), pieces_of(doc, starting.runs, false).await?, starting.at, starting.locked))
 }
 
 /// What starting the set `kept` on this device at the unix time `unix`
@@ -356,20 +356,23 @@ pub(super) fn copy_from(kept: &crate::offline::Kept, row: usize) -> (Vec<SetPiec
 /// `runs` of the set `doc` as pieces, each rendered as a mix but a track that
 /// plays alone as it is. Their renders are started, unless they are to be
 /// `rehearsed`: each is then once it is come to, so that the one waited for
-/// has the server to itself.
-pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>, rehearsed: bool) -> Vec<SetPiece> {
+/// has the server to itself. An error when one of those can't be asked about:
+/// its transitions would be heard as the cuts they are not. For the night it
+/// plays as plain rows, rather than not at all.
+pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>, rehearsed: bool) -> anyhow::Result<Vec<SetPiece>> {
     let ids: Vec<i64> = runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
     let renders = futures_util::future::join_all(runs.iter().map(|run| async move {
-        match (is_rendered(doc, run), rehearsed) {
+        Ok::<_, anyhow::Error>(match (is_rendered(doc, run), rehearsed) {
             (false, _) => None,
-            (true, true) => backend().mix_render_look(run).await.ok(),
+            (true, true) => Some(backend().mix_render_look(run).await?),
             (true, false) => backend().mix_render(run).await.ok(),
-        }
+        })
     }));
     let (rows, renders) = futures_util::future::join(mix_rows(&ids, &[]), renders).await;
     let mut rows = with_lengths(rows, doc).into_iter();
     let mut pieces = Vec::with_capacity(runs.len());
     for (run, render) in runs.into_iter().zip(renders) {
+        let render = render?;
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
         let kind = render.map(|render| {
             GroupKind::Mix(MixSegment {
@@ -384,7 +387,7 @@ pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>, rehearsed: bool)
         });
         pieces.push(SetPiece { tracks, kind });
     }
-    pieces
+    Ok(pieces)
 }
 
 /// `rows` with the length `doc` knows of each, where the row has none: a

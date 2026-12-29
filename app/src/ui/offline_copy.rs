@@ -64,7 +64,7 @@ fn get(id: i64) {
         let got = async {
             let doc = backend().set(id).await?;
             // The whole set, whatever the clock says it has got to.
-            let pieces = super::sets::pieces_of(&doc, render_runs(&doc), false).await;
+            let pieces = super::sets::pieces_of(&doc, render_runs(&doc), false).await?;
             offline::keep(Playing::of(&doc), doc, pieces, |share| {
                 // A hundredth at a time: each step redraws what shows it.
                 let moved = !matches!(DOING.peek().get(&id), Some(Doing::Getting(was)) if share - was < 0.01);
