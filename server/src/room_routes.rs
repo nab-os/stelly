@@ -240,8 +240,8 @@ const TRIES: usize = 3;
 
 /// Put a track in where it mixes best, for someone who may not edit the
 /// queue themselves. A set not mixed yet is from then on, as when its host
-/// puts one in; anything else not mixed is left as it plays, the track set
-/// aside.
+/// puts one in. One that mixes with nothing there would be a cut in someone
+/// else's night: it is set aside for them, as it is where nothing is mixed.
 pub async fn request(
     State(state): State<AppState>,
     PlayAuth(device): PlayAuth,
@@ -262,14 +262,17 @@ pub async fn request(
             return Err(Failure::unprocessable("it is already requested"));
         }
         let night = session.set.as_ref().is_some_and(|set| !set.ended);
-        if !session.mixed && !night {
+        let spot = match session.mixed || night {
+            true => Some(request_spot(&session, session.position, &weigh(&state, &session, track.id).await?)),
+            false => None,
+        };
+        let Some((at, mixes)) = spot.filter(|(_, mixes)| *mixes) else {
             let aside = Op::Crate { track: track.clone() };
             if playback.request(&device, aside, label.clone(), session.queue_version).is_ok() {
                 return Ok(Json(Requested::default()));
             }
             continue;
-        }
-        let (at, mixes) = request_spot(&session, session.position, &weigh(&state, &session, track.id).await?);
+        };
         let track = crate::routes::with_lengths(&state, &playback, vec![track.clone()]).await.remove(0);
         let put = Op::Place { track, at, replace: false };
         // It leaves the queue version as it was.
@@ -433,17 +436,18 @@ mod tests {
             assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{why}");
         }
 
-        // In a set it is put in, mixing turned on for it as its host's own
-        // request does.
+        // In a set, one that mixes with nothing waits for whoever runs it,
+        // and the night is left as it was.
         let tracks = tracks(&[1, 2, 3, 4]).into_iter().map(|track| RemoteTrack { duration: Some(3000), ..track }).collect::<Vec<_>>();
         let pieces = vec![stelly_core::session::SetPiece { tracks: tracks[..3].to_vec(), kind: None }];
         let playing = stelly_core::session::Playing { name: "Friday".into(), ..Default::default() };
         let start = serde_json::to_value(Command { queue_version: 0, op: Op::StartSet { playing, pieces, at: 0, locked: vec![] }, stamp: None }).unwrap();
         assert_eq!(server.ask("POST", "/api/session", s, HOME, start).await.0, StatusCode::OK);
         let (status, asked) = server.ask("POST", &format!("/api/session/request?room={id}"), p, HOME, serde_json::json!({ "track": tracks[3] })).await;
-        assert_eq!((status, &asked["at"]), (StatusCode::OK, &2.into()), "{asked}");
+        assert_eq!((status, &asked["at"]), (StatusCode::OK, &none), "{asked}");
         let (_, room) = server.ask("GET", &format!("/api/session?room={id}"), p, HOME, none.clone()).await;
-        assert_eq!((&room["queue"][2]["id"], &room["mixed"], &room["set"]["asked"]), (&4.into(), &true.into(), &serde_json::json!([4])));
+        let waiting = room["crate"].as_array().unwrap().iter().any(|track| track["id"] == 4);
+        assert_eq!((room["queue"].as_array().unwrap().len(), &room["mixed"], waiting), (3, &false.into(), true));
         let end = serde_json::to_value(Command { queue_version: 0, op: Op::EndSet, stamp: None }).unwrap();
         assert_eq!(server.ask("POST", "/api/session", s, HOME, end).await.0, StatusCode::OK);
 

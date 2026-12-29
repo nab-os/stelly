@@ -880,6 +880,8 @@ pub enum Spot {
     Unknown,
     /// It waits for whoever runs the set, who places it.
     Theirs,
+    /// The same, as nothing mixes into it.
+    TheirsToCut,
 }
 
 /// Where `track` would go in `session`, as `fits` weigh its places, see
@@ -912,6 +914,7 @@ pub fn spot_words(spot: &Spot) -> (String, bool) {
         Spot::Now => ("playing now".into(), false),
         Spot::Played => ("played already tonight".into(), false),
         Spot::Theirs => ("whoever runs the set places it".into(), false),
+        Spot::TheirsToCut => ("whoever runs the set decides: it mixes with nothing".into(), false),
         Spot::Unknown => ("its place is found once it is put in".into(), false),
     }
 }
@@ -1079,7 +1082,13 @@ fn Asked(releases: Vec<RemoteTrack>, asking: Signal<Option<i64>>, #[props(defaul
     });
     // A guest's waits aside there, on a server older than the app.
     let waits_aside = *player.may.read() == May::Request && !session.mixed && !*player.nights.read();
-    let where_to = where_to.map(|spot| if waits_aside && matches!(spot, Spot::Mixes(..) | Spot::Cuts(_) | Spot::Unknown) { Spot::Theirs } else { spot });
+    let guest = *player.may.read() == May::Request;
+    let where_to = where_to.map(|spot| match spot {
+        Spot::Mixes(..) | Spot::Cuts(_) | Spot::Unknown if waits_aside => Spot::Theirs,
+        Spot::Cuts(_) if guest => Spot::TheirsToCut,
+        spot => spot,
+    });
+    let aside = matches!(where_to, Some(Spot::Theirs | Spot::TheirsToCut));
     let there = matches!(where_to, Some(Spot::Coming(_) | Spot::Now | Spot::Played));
     let (words, warns) = where_to.as_ref().map(spot_words).unwrap_or(("finding its place…".into(), false));
     rsx! {
@@ -1115,7 +1124,12 @@ fn Asked(releases: Vec<RemoteTrack>, asking: Signal<Option<i64>>, #[props(defaul
                             }
                         });
                     },
-                    if asking() == Some(id) { "Putting it in…" } else { "Put in" }
+                    match (asking() == Some(id), aside) {
+                        (true, true) => "Asking…",
+                        (false, true) => "Ask for it",
+                        (true, false) => "Putting it in…",
+                        (false, false) => "Put in",
+                    }
                 }
             }
         }

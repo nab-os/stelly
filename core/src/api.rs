@@ -1417,7 +1417,7 @@ pub struct RoomNow {
 
 /// What asking for a track came to, see `POST /api/session/request`: the
 /// row it went in at, and whether it mixes there; no row when it was set
-/// aside for whoever runs the set, as the queue is not mixed.
+/// aside for whoever runs the set, as it would not mix.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Requested {

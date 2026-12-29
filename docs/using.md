@@ -58,8 +58,9 @@ Pick the room from the speaker button in the player bar:
 
 Your own queue stays as it was, and is there when you pick *Back to my own queue*.
 
-While someone's set plays in a room, the others can only request tracks. In a set
-that is not a mixed queue, the requests wait under *Request*, in the night, for whoever runs it.
+While someone's set plays in a room, the others can only request tracks. One that
+mixes goes in by itself; one that mixes with nothing waits under *Request*, in the
+night, for whoever runs the set.
 
 "Anyone at home" is whoever is on the same network as the speaker. A phone on
 mobile data is not: choose the person by name instead.
