@@ -1064,7 +1064,13 @@ fn Asked(releases: Vec<RemoteTrack>, asking: Signal<Option<i64>>, #[props(defaul
             if let Some(there) = ids.iter().position(|id| session.holds(*id)) {
                 return (there, Ok(Vec::new()));
             }
-            let fits = futures_util::future::join_all(ids.iter().map(|&id| weigh(&session, position, id))).await;
+            let first = weigh(&session, position, ids[0]).await;
+            // Another release is only wanted where this one does not mix.
+            if ids.len() == 1 || first.as_ref().is_ok_and(|fits| request_spot(&session, position, fits).1) {
+                return (0, first);
+            }
+            let others = futures_util::future::join_all(ids[1..].iter().map(|&id| weigh(&session, position, id))).await;
+            let fits: Vec<_> = std::iter::once(first).chain(others).collect();
             let known: Vec<_> = ids.iter().zip(&fits).map(|(&id, fits)| Release { id, liked: library.is_liked("track", &id.to_string()), fits: fits.clone().unwrap_or_default() }).collect();
             let best = of_releases(&session, position, &known);
             (best, fits[best].clone())
