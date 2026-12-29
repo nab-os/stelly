@@ -155,6 +155,12 @@ pub fn PlayingNow() -> Element {
         }
     });
     let night = use_memo(move || player.set.read().as_ref().is_some_and(|set| !set.ended));
+    // Over, or another thing put on: the next one does not open on its sheet.
+    use_effect(move || {
+        if !night() {
+            *super::night::SHEET.write() = None;
+        }
+    });
     if !open() || !playing() {
         return rsx! {};
     }

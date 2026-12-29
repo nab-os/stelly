@@ -564,7 +564,9 @@ pub fn RoomLine() -> Element {
     // What a guest cannot use is taken off the screen by it, see `.guest` in
     // the stylesheet.
     let guest = *player.may.read() == May::Request;
-    let waiting = player.room.read().as_ref().map(|room| (room.name.clone(), player.crate_tracks.read().len())).filter(|(_, waiting)| *waiting > 0);
+    // They are for a set, whose night has them.
+    let night = player.set.read().as_ref().is_some_and(|set| !set.ended);
+    let waiting = player.room.read().as_ref().map(|room| (room.name.clone(), player.crate_tracks.read().len())).filter(|(_, waiting)| night && *waiting > 0);
     rsx! {
         if alone {
             AloneLine {}
