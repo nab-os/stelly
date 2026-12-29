@@ -962,6 +962,25 @@ fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
     });
 }
 
+/// The session's level is taken up before the first sound, with nothing known
+/// of this device's yet.
+#[test]
+fn the_output_takes_the_sessions_level_before_it_has_one_of_its_own() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays((1..=2).map(track).collect(), vec![], 0, 0.0);
+    scene.with(|player| {
+        mirror().local = None;
+        let mut session = mirror().session().clone();
+        session.volume = Some(0.3);
+        session.version += 1;
+        let clocked = Clocked::new(session);
+        mirror().clocked = clocked;
+        follow_volume(player);
+        assert_eq!((mirror().local, *player.volume.peek()), (Some(0.3), Some(0.3)));
+    });
+}
+
 /// The server brings more of what plays while something is on its way: what
 /// was put on is still that.
 #[test]

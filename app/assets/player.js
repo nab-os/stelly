@@ -16,6 +16,19 @@
   // change or a hand-over, and the page's own is then empty.
   window.stellySession = () => audio;
 
+  // How loud it plays here: as it was left the last time, null until the
+  // first sound ever has told. The system remembers one level for every
+  // program that plays music and WebKitGTK gives it to each new sound, unless
+  // the element was given one of its own first. So each is, before it loads
+  // and before it plays. Given what it says it has already, it counts as not
+  // given, so it goes there from beside it.
+  let level = window.stellyLevel ?? null;
+  function keepLevel(element) {
+    if (level === null) return;
+    if (element.volume === level) element.volume = level > 0.5 ? level - 0.001 : level + 0.001;
+    element.volume = level;
+  }
+
   // `start` is where the session is by now, which is not always the top: a
   // device taking over the sound picks up mid-track. Says "loaded" once the
   // element has started or given up, so Rust can tell the pause a src swap
@@ -108,6 +121,7 @@
     looks = 0;
     lastAt = Infinity;
     const asked = performance.now();
+    keepLevel(audio);
     audio.src = url;
     // A start a moment in is the session's clock running while the URL was
     // signed, not a place to seek to: played from the top at once. Waiting
@@ -156,7 +170,10 @@
       if (swap === swaps) window.stellyHush();
     }, LEAVING);
   };
-  window.stellyResume = () => audio.play().catch(() => {});
+  window.stellyResume = () => {
+    keepLevel(audio);
+    audio.play().catch(() => {});
+  };
   window.stellyPause = () => audio.pause();
   window.stellySeekTo = (seconds, mark) => {
     if (mark !== undefined) marked = mark;
@@ -218,7 +235,7 @@
     const swap = swaps;
     const next = document.createElement("audio");
     next.preload = "auto";
-    next.volume = audio.volume;
+    keepLevel(next);
     next.muted = audio.muted;
     const mine = () => handing !== null && handing.next === next && swap === swaps;
     const failed = () => {
@@ -287,7 +304,7 @@
           setTimeout(moves, 30);
           return;
         }
-        next.volume = audio.volume;
+        keepLevel(next);
         next.muted = audio.muted;
         clearTimeout(handing.timer);
         handing = null;
@@ -345,6 +362,7 @@
       { once: true },
     );
     pending.next = next;
+    keepLevel(next);
     next.src = pending.url;
     next.currentTime = pending.start;
     if (pending.start > 0) {
@@ -366,7 +384,7 @@
     endsAt = until;
     over = false;
     partFrom = exact ? start : null;
-    next.volume = audio.volume;
+    keepLevel(next);
     next.muted = audio.muted;
     const old = audio;
     unwire(old);
@@ -382,12 +400,22 @@
     return true;
   }
   window.stellyVolume = (value) => {
-    audio.volume = Math.max(0, Math.min(1, value));
+    level = Math.max(0, Math.min(1, value));
+    audio.volume = level;
+    // Said again when nothing moved: the slider let go where it was.
+    volume();
   };
   // Whatever moves it, this page or the system's mixer, which WebKitGTK
-  // passes on to the element. Once now, for the slider's starting point.
-  const volume = () => dioxus.send({ type: "volume", level: audio.volume });
-  volume();
+  // passes on to the element, a hair off what it was given.
+  const volume = () => {
+    if (level === null || Math.abs(audio.volume - level) >= 0.005) level = audio.volume;
+    dioxus.send({ type: "volume", level });
+  };
+  // Once now, for the slider's starting point, when it is known.
+  if (level !== null) {
+    keepLevel(audio);
+    volume();
+  }
 
   // What the OS shows as "now playing", and where a hardware or mouse
   // previous/next button (and a lock screen's transport row) actually comes
@@ -410,7 +438,7 @@
     // With nothing in it to play or to pause, the wish to is passed on.
     navigator.mediaSession.setActionHandler("play", () => {
       if (ticketed === null || over) dioxus.send({ type: "transport", action: "play" });
-      else audio.play().catch(() => {});
+      else window.stellyResume();
     });
     navigator.mediaSession.setActionHandler("pause", () => {
       if (audio.paused) dioxus.send({ type: "transport", action: "pause" });
@@ -504,6 +532,8 @@
       // comes out. In the background that may be many seconds.
       tellPlace();
       const moved = audio.currentTime - lastAt;
+      // The first sound ever, at the level it says it has: no word of it comes.
+      if (level === null) volume();
       lastAt = audio.currentTime;
       dioxus.send({
         type: "time",

@@ -2461,12 +2461,10 @@ fn follow_volume(player: Player) {
         if !mirror.is_output() || mirror.volume_refused || mirror.turning {
             return;
         }
-        let Some(local) = mirror.local else {
-            return;
-        };
+        let local = mirror.local;
         match mirror.session().volume {
-            None if mirror.shared => Some(Op::Volume { level: local }),
-            Some(wanted) if !same_level(wanted, local) => {
+            None if mirror.shared => local.map(|level| Op::Volume { level }),
+            Some(wanted) if !local.is_some_and(|local| same_level(wanted, local)) => {
                 // Taken as done, so the next push does not set it again
                 // before the system has answered.
                 mirror.local = Some(wanted);
@@ -3511,11 +3509,25 @@ pub fn OutputPicker(#[props(default)] words: bool) -> Element {
 /// other device these events are the element being told to stop.
 pub fn use_transport(player: Player) {
     use_future(move || async move {
-        let script = format!("{}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"));
+        #[cfg(target_os = "android")]
+        let level = String::new();
+        #[cfg(not(target_os = "android"))]
+        let mut left = super::prefs::Prefs::load().volume;
+        #[cfg(not(target_os = "android"))]
+        let level = left.map(|level| format!("window.stellyLevel = {level};")).unwrap_or_default();
+        let script = format!("{}{level}{}", crate::timings::script_flag(), include_str!("../../assets/player.js"));
         let mut handle = document::eval(&script);
 
         while let Ok(message) = handle.recv::<serde_json::Value>().await {
             element_says(player, &message);
+            #[cfg(not(target_os = "android"))]
+            if message["type"] == "volume" && !mirror().turning {
+                let level = message["level"].as_f64();
+                if level != left {
+                    left = level;
+                    super::prefs::update(|prefs| prefs.volume = level);
+                }
+            }
         }
     });
 
