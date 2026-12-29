@@ -2569,7 +2569,12 @@ fn replacing(player: Player, op: Op) {
 }
 
 /// `op`, and `then`, unless it is asked about first.
-fn put_on(player: Player, op: Op, then: Vec<Op>) {
+fn put_on(player: Player, op: Op, mut then: Vec<Op>) {
+    // Only sets are mixed: left on, by an older app or a night steered, it
+    // would go on to this.
+    if mirror().session().mixed && !matches!(op, Op::Clear) {
+        then.push(Op::Mixed { on: false });
+    }
     let over = super::set_guard::over(mirror().session(), &op);
     match over {
         // What follows waits for the answer too: keeping what plays changes

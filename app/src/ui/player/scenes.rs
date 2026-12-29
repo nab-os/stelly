@@ -1811,3 +1811,25 @@ fn nothing_is_set_up_after_the_track_the_night_ends_after() {
     scene.waits(SECOND);
     assert!(set_up(&scene).contains("/audio/2"), "{}", set_up(&scene));
 }
+
+/// Mixing left on, by an older app or a night that was steered, does not go on
+/// to what is put on after: everyday music plays as it is.
+#[test]
+fn what_is_put_on_after_a_mixed_queue_plays_as_it_is() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    let what = || crate::session::What::new(crate::session::Kind::Likes, "Liked tracks");
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    for mixed in [true, false] {
+        scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+        mirror().shared = true;
+        mirror().clocked.session.mixed = mixed;
+        *OUTBOX.lock().unwrap() = Some(outbox.clone());
+        scene.with(|player| play_list(player, vec![track(5), track(6)], 0, what()));
+        let now = mirror().session().clone();
+        assert_eq!((now.mixed, now.queue[0].id), (false, 5));
+        let off = ops(&mut sent).iter().any(|op| *op == Op::Mixed { on: false });
+        assert_eq!(off, mixed, "said only when it is on");
+        *OUTBOX.lock().unwrap() = None;
+    }
+}
