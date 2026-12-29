@@ -2236,7 +2236,9 @@ impl Session {
         let set = self.set.as_ref()?;
         let ways = set.played.windows(2).filter_map(|pair| self.way_heard(pair[0], pair[1])).collect();
         let plan = crate::api::MixPlan { tracks: set.played.clone(), ways, ..crate::api::MixPlan::default() };
-        Some((format!("{} as played", set.name), plan))
+        // One kept so and played again is called the same.
+        let name = set.name.trim_end_matches(" as played");
+        Some((format!("{name} as played"), plan))
     }
 
     /// The way track `from` was mixed into `to` by: the two one after the
@@ -7010,6 +7012,8 @@ mod tests {
         apply(&mut session, end(Ends::Now));
         assert_eq!((session.playing, set(&session).ended, session.index), (false, true, 1));
         assert_eq!(session.as_played().unwrap().1.tracks, vec![1, 2]);
+        session.set.as_mut().unwrap().name = "Friday as played".into();
+        assert_eq!(session.as_played().unwrap().0, "Friday as played");
 
         // It stops when that track has ended, the rest of it still there: at
         // its own end, not where its stream would have gone on.
