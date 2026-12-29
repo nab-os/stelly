@@ -337,6 +337,8 @@ struct Mirror {
     /// WebKitGTK gets to a place by reading all there is before it, which in
     /// a render begun elsewhere is not there.
     begins: f64,
+    /// The renders the server has said are there whole, by key.
+    whole: HashSet<String>,
     /// Bumped each time the element is sent somewhere in a mix's stream. Its
     /// reports carry the one they were made under, so one from before a seek
     /// is not read as coming from after it.
@@ -431,6 +433,7 @@ impl Default for Mirror {
             loaded: None,
             streamed: 0.0,
             begins: 0.0,
+            whole: HashSet::new(),
             mark: 0,
             marks: 0,
             held: None,
@@ -593,12 +596,15 @@ impl Mirror {
     /// Whether the element goes on in what it holds, or is sent elsewhere in it
     /// as it is. A rehearsal's is given the stream again from there, see
     /// `begins`, unless it is there already or that is a file of this device.
+    /// On a computer a stream not known to be there whole is not sought in
+    /// either, but looked at again: see `as_read`.
     fn goes_on(&self) -> bool {
-        if !self.rehearsing() || self.standing_in.is_some() || self.loaded.is_none_or(|loaded| loaded.mix.is_none()) {
+        if self.standing_in.is_some() || self.loaded.is_none_or(|loaded| loaded.mix.is_none()) {
             return true;
         }
-        let there = held_place(self, self.clocked.position()).is_some_and(|at| (at - self.streamed).abs() <= NEAR);
-        there || self.held.as_ref().is_some_and(|held| is_here(&held.key))
+        let Some((at, held)) = held_place(self, self.clocked.position()).zip(self.held.as_ref()) else { return !self.rehearsing() };
+        let sought = !self.rehearsing() && (cfg!(target_os = "android") || self.whole.contains(&held.key));
+        sought || (at - self.streamed).abs() <= NEAR || is_here(&held.key)
     }
 
     /// Whether sound is to come out here.
@@ -1612,12 +1618,15 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
         mirror.is_damaged(&mix.key)
     };
     let render = match render_of(&mix, place).await {
-        Ok(render) => render,
+        Ok(render) => as_read(render).await,
         // With no server the track itself plays only when it is held here.
         Err(err) => return if stand_in(player, row, &mix, false).await? { Ok(()) } else { Err(err.into()) },
     };
     let mix = {
         let mut mirror = mirror();
+        if render.done {
+            mirror.whole.insert(render.key.clone());
+        }
         let mix = take_render(&mut mirror, &mix, &render);
         if row.is_now(&mirror) {
             mirror.held = Some(mix.clone());
@@ -1673,6 +1682,21 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
     ));
     describe_now(&row.track);
     Ok(())
+}
+
+/// `render` as far as the element can play it. WebKitGTK gets to a place in a
+/// stream by reading all there is before it, so on a computer what counts is
+/// what is there from the top without a gap, not from where the listener is:
+/// sent past a part that is missing, it waits there without a sound. Not of a
+/// rehearsal, which is given its stream from the place on, see
+/// `Mirror::begins`.
+async fn as_read(render: MixRender) -> MixRender {
+    if cfg!(target_os = "android") || render.done || render.failed.is_some() || is_here(&render.key) || mirror().rehearsing() {
+        return render;
+    }
+    let top = backend().mix_render_status(&render.key, None).await;
+    let rendered = top.ok().flatten().map_or(0.0, |top| top.rendered);
+    MixRender { rendered, ..render }
 }
 
 /// The player's word while the track plays itself in place of a stream not
@@ -3607,8 +3631,12 @@ async fn watch_render(mut player: Player) {
             Some(render) => Ok(Some(render)),
             None => backend().mix_render_status(&key, listening.then_some(at)).await,
         };
+        if let Some(render) = status.as_ref().ok().and_then(Option::as_ref).filter(|render| render.done) {
+            mirror().whole.insert(render.key.clone());
+        }
         match status {
             Ok(Some(render)) if standing => {
+                let render = as_read(render).await;
                 seen_render(player, &render, None);
                 stand_down(player, &render);
             }
@@ -3709,7 +3737,12 @@ fn hand_over(player: Player, render: &MixRender) {
 fn not_handed_over(player: Player) {
     {
         let mut mirror = mirror();
-        if let Some(old) = mirror.handed_from.take().filter(|_| mirror.standing_in.is_none()) {
+        // The track plays on, and the mix takes over at the next try.
+        if let Some(stand_in) = mirror.standing_in.as_mut() {
+            stand_in.mark = None;
+            return;
+        }
+        if let Some(old) = mirror.handed_from.take() {
             mirror.held = Some(old);
             if !handover_overdue(&mirror) {
                 return;

@@ -181,6 +181,11 @@
   // element need not be in to play. If it cannot be ready before `until`,
   // Rust is told, and sends the element to the new stream itself.
   const LEAD = 4;
+  // How far it has to move to be taken for sounding, how far behind it may be
+  // then, seconds, and how often it is sent on for that.
+  const MOVED = 0.05;
+  const BEHIND = 0.3;
+  const SENDS = 5;
   let handing = null;
   function dropHanding() {
     if (!handing) return;
@@ -250,15 +255,40 @@
         setTimeout(take, 50);
         return;
       }
-      // Into what it has fetched already, so at once, and as loud.
-      next.volume = audio.volume;
-      next.muted = audio.muted;
-      next.currentTime = Math.max(0, there() - begins);
-      next.play().then(() => {
+      // Unheard until it moves: WebKitGTK says it plays before it has read its
+      // way there, seconds before it sounds, and what sounds goes on until
+      // then. Behind by then, it is sent on to where that is.
+      next.muted = true;
+      let from, sent = 0;
+      const send = () => {
+        next.currentTime = Math.max(0, there() - begins);
+        from = next.currentTime;
+        sent++;
+      };
+      const moves = () => {
         if (!mine()) {
           next.pause();
           return;
         }
+        if (there() >= until) {
+          failed();
+          return;
+        }
+        // Paused meanwhile: once it is played again.
+        if (audio.paused) {
+          next.pause();
+          setTimeout(take, 250);
+          return;
+        }
+        const moved = next.currentTime > from + MOVED;
+        const behind = moved && sent < SENDS && there() - begins - next.currentTime > BEHIND;
+        if (behind) send();
+        if (!moved || behind) {
+          setTimeout(moves, 30);
+          return;
+        }
+        next.volume = audio.volume;
+        next.muted = audio.muted;
         clearTimeout(handing.timer);
         handing = null;
         const old = audio;
@@ -273,7 +303,9 @@
           marked = mark;
           dioxus.send({ type: "handed", mark, begins });
         }
-      }, failed);
+      };
+      send();
+      next.play().then(moves, failed);
     };
     next.addEventListener("canplaythrough", take, { once: true });
     next.src = cut ? `${url}?at=${target.toFixed(3)}` : url;

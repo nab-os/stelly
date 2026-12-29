@@ -1347,3 +1347,101 @@ fn an_offered_track_is_rehearsed_by_its_part() {
     scene.does(Op::Back);
     assert_eq!(scene.position().round(), 40.0);
 }
+
+/// A set of tracks 1 to 3 in the mix `a`, live, of whose render the server
+/// says `from_there` when told where the listener is, and `from_top` when not.
+fn live_with(scene: &mut Scene, from_there: MixRender, from_top: MixRender) {
+    let base = scene.base.clone();
+    scene.answers(move |path| match path.starts_with("/api/mix/render") {
+        true => json(200, if path.contains("?at=") { &from_there } else { &from_top }),
+        false => Scene::given(&base, path, &[]),
+    });
+    let mut a = mix("a", &[1, 2, 3]);
+    a.cues.iter_mut().enumerate().for_each(|(k, cue)| cue.own = Some((k as f64 * 100.0, 1.0)));
+    scene.does(Op::StartSet { playing: Playing::default(), pieces: vec![piece(&a)], at: 0, locked: vec![] });
+}
+
+fn rendered(seconds: f64) -> MixRender {
+    MixRender { rendered: seconds, ..Scene::render("a", false) }
+}
+
+fn handed(scene: &Scene) -> usize {
+    scene.told.0.borrow().iter().filter(|js| js.contains("stellyHandOver(")).count()
+}
+
+/// Rendered from the listener on and not before, the stream has a part missing
+/// that the element would stop at: the track plays itself, and goes on until
+/// all before it is there.
+#[test]
+fn a_track_is_not_left_for_a_stream_with_a_part_missing_before_it() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(250.0), rendered(60.0));
+    scene.does(Op::Jump { index: 1 });
+    assert!(scene.given_after(0, "/audio/2", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(1.0);
+    scene.with(|player| spawn_forever(watch_render(player)));
+    scene.waits(4 * SECOND);
+    assert_eq!((handed(&scene), scene.urls().len()), (0, 1));
+    let base = scene.base.clone();
+    scene.answers(move |path| if path.starts_with("/api/mix/render") { json(200, rendered(250.0)) } else { Scene::given(&base, path, &[]) });
+    scene.waits(4 * SECOND);
+    assert_eq!((handed(&scene), scene.urls().len()), (1, 1));
+}
+
+/// The same from within the stream, whose beginning is there: it is not sought
+/// in, past the part that is missing.
+#[test]
+fn a_jump_past_a_part_missing_leaves_the_stream_for_the_track() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(90.0), rendered(90.0));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 2 });
+    assert!(scene.given_after(1, "/audio/3", 3 * SECOND), "{:?}", scene.urls());
+    assert!(!scene.told.0.borrow().iter().any(|js| js.contains("stellySeekTo(200")));
+}
+
+/// The stream that was to take over did not come: what sounds goes on, and it
+/// is tried again.
+#[test]
+fn a_hand_over_that_stalls_leaves_the_track_playing() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(0.0), rendered(0.0));
+    assert!(scene.given_after(0, "/audio/1", 3 * SECOND));
+    scene.sounds(1.0);
+    for tries in 1..3 {
+        scene.with(|player| stand_down(player, &rendered(90.0)));
+        assert_eq!(handed(&scene), tries);
+        scene.element(serde_json::json!({ "type": "handover-failed" }));
+        assert_eq!((scene.urls().len(), mirror().loading), (1, None));
+    }
+}
+
+/// Its render gone wrong, a stream ends well before the track's part of it
+/// does: the track plays itself from there.
+#[test]
+fn a_stream_that_ends_short_gives_way_to_the_track() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(90.0), rendered(90.0));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(40.0);
+    let base = scene.base.clone();
+    let failed = || MixRender { failed: Some("the disk is full".into()), ..rendered(40.0) };
+    scene.answers(move |path| if path.starts_with("/api/mix/render") { json(200, failed()) } else { Scene::given(&base, path, &[]) });
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    assert!(scene.given_after(1, "/audio/1\", 4", 3 * SECOND), "{:?}", scene.urls());
+    assert_eq!(scene.row(), 0);
+}
+
+/// Rendered whole, a set is given and sent about as it was.
+#[test]
+fn a_set_rendered_whole_is_sent_about_in_its_own_stream() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, Scene::render("a", true), Scene::render("a", true));
+    assert!(scene.given_after(0, "/stream/a\"", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 2 });
+    let sought = scene.told.0.borrow().iter().filter(|js| js.contains("stellySeekTo(200")).count();
+    assert_eq!((scene.urls().len(), sought), (1, 1));
+}
