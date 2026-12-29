@@ -248,14 +248,14 @@ fn Shape() -> Element {
                 }
                 if !guest {
                     div { class: "playing-ctl",
-                        button { class: "icon-btn", "aria-label": "Previous", disabled: index == 0, onclick: move |_| step(player, -1), {icons::previous()} }
+                        button { class: "icon-btn", "aria-label": "Previous", "data-key": digging.then_some("ArrowLeft"), disabled: index == 0, onclick: move |_| step(player, -1), {icons::previous()} }
                         button {
                             class: "icon-btn play",
                             "aria-label": if playing { "Pause" } else { "Play" },
                             onclick: move |_| toggle(player),
                             if playing { {icons::pause()} } else { {icons::play()} }
                         }
-                        button { class: "icon-btn", "aria-label": "Next", disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
+                        button { class: "icon-btn", "aria-label": "Next", "data-key": digging.then_some("ArrowRight"), disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
                     }
                 }
                 if let Some((group, recipe)) = station {
