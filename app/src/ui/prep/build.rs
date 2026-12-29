@@ -177,12 +177,14 @@ pub(super) fn BuildStep(doc: SetDoc) -> Element {
                             shaping: false,
                             checking: true,
                         }
-                        Press {
-                            laid: night.laid.clone(),
-                            at: {
-                                let doc = doc.clone();
-                                move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
-                            },
+                        if *player.rehearses.read() {
+                            Press {
+                                laid: night.laid.clone(),
+                                at: {
+                                    let doc = doc.clone();
+                                    move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
+                                },
+                            }
                         }
                     }
                 }

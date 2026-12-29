@@ -19,8 +19,8 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::sets::{last_plays_for, render_runs, starts, SetDoc, SetEdit};
 
-/// What an older server is said to lack, where a rehearsal is offered.
-pub const OLD_SERVER: &str = "Update the server to rehearse here.";
+/// What an older server is said to lack, over a set's steps.
+const OLD_SERVER: &str = "Update the server to rehearse here.";
 
 /// Where a set is rehearsed from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -164,9 +164,7 @@ pub fn Hear(from: i64, way: MixWay, #[props(default)] named: bool) -> Element {
     let playing = here && *player.playing.read();
     let coming = on_its_way(&Asked::Pair(from, way.clone()));
     if !*player.rehearses.read() {
-        return rsx! {
-            if named { span { class: "muted", "{OLD_SERVER}" } }
-        };
+        return rsx! {};
     }
     let words = if playing { "Pause" } else { "Rehearse this transition" };
     rsx! {

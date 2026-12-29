@@ -1324,3 +1324,26 @@ fn nothing_rehearsed_is_told_as_played() {
     scene.does(Op::Step { delta: 1 });
     assert!(mirror().past.is_empty() && mirror().song.is_none());
 }
+
+/// What is offered for a gone track is heard by its part and no further, and
+/// what played comes back.
+#[test]
+fn an_offered_track_is_rehearsed_by_its_part() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1)], vec![], 0, 40.0);
+    let parts = vec![Part { track: 7, from: 60.0, until: 90.0, why: String::new() }];
+    let pieces = vec![SetPiece { tracks: vec![track(7)], kind: None }];
+    scene.does(Op::Rehearse { rehearsal: Rehearsal::default(), name: "t7, for Saturday".into(), pieces, parts, second: 0.0, into: None });
+    assert!(scene.given_after(0, "/audio/7", 2 * SECOND));
+    let given = scene.urls().pop().unwrap();
+    assert!(given.contains(", 60, true,") && given.contains("60, 90, true);"), "{given}");
+    scene.sounds(60.0);
+    let ticket = scene.ticket();
+    scene.element(serde_json::json!({ "type": "ended", "ticket": ticket }));
+    assert!(!mirror().session().playing);
+    scene.does(Op::Play);
+    assert_eq!(scene.position().round(), 60.0, "again from its start");
+    scene.does(Op::Back);
+    assert_eq!(scene.position().round(), 40.0);
+}

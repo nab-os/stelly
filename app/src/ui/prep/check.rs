@@ -136,12 +136,14 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             rehearsed: Some(doc.id),
                             shaping: false,
                         }
-                        Press {
-                            laid: laid.clone(),
-                            at: {
-                                let doc = doc.clone();
-                                move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
-                            },
+                        if *player.rehearses.read() {
+                            Press {
+                                laid: laid.clone(),
+                                at: {
+                                    let doc = doc.clone();
+                                    move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
+                                },
+                            }
                         }
                     }
                     ChosenEditor {

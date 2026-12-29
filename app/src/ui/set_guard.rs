@@ -136,7 +136,7 @@ pub fn SetGuard() -> Element {
                 }
                 p {
                     match track.as_ref().map(|track| track.title.as_str()).or(made(&held.op)) {
-                        _ if room && rehearsing => "A rehearsal is for whoever prepares a night.".to_string(),
+                        _ if room && rehearsing => "A rehearsal tries a set out before its night.".to_string(),
                         _ if room => "A dig plays the best 30 seconds of one track after the other.".to_string(),
                         Some(name) if rehearsing => format!("Rehearsing “{name}” now would end the set."),
                         Some(name) => format!("Playing “{name}” now would end the set."),
