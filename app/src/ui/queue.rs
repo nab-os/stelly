@@ -44,11 +44,14 @@ pub fn use_clock() -> Signal<Option<f64>> {
     let mut now = use_signal(|| None);
     use_future(move || async move {
         loop {
-            // One not answered leaves the last, no older than the next is soon.
-            if let Some(read) = super::dj::local_seconds().await {
-                now.set(Some(read));
+            // Not answered as a screen opens, it is asked again at once.
+            match super::dj::local_seconds().await {
+                Some(read) => {
+                    now.set(Some(read));
+                    tokio::time::sleep(CLOCK_EVERY).await;
+                }
+                None => tokio::time::sleep(std::time::Duration::from_millis(300)).await,
             }
-            tokio::time::sleep(CLOCK_EVERY).await;
         }
     });
     now

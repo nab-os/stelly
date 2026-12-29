@@ -197,10 +197,11 @@ pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<
     let off = (off + 720.0).rem_euclid(1440.0) - 720.0;
     let minutes = off.abs().round() as u32;
     let long = if minutes < 60 { format!("{minutes} min") } else { format!("{} h {:02}", minutes / 60, minutes % 60) };
+    // Told to a couple of minutes, that is on time.
     Some(match minutes {
-        0 | 1 => (format!("on time, ends {at}"), false),
-        2..=180 if off > 0.0 => (format!("{long} late, ends {at}"), true),
-        2..=180 => (format!("{long} early, ends {at}"), false),
+        0..=2 => (format!("on time, ends {at}"), false),
+        3..=180 if off > 0.0 => (format!("{long} late, ends {at}"), true),
+        3..=180 => (format!("{long} early, ends {at}"), false),
         _ => (format!("ends {at}"), false),
     })
 }
