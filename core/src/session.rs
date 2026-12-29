@@ -1599,6 +1599,7 @@ impl Session {
             }
             Op::Back => self.go_back(from),
             Op::Append { tracks, group } => {
+                self.hear_whole(&tracks, from);
                 let start = self.queue.len();
                 let tracks = self.take_again(tracks, false);
                 if !tracks.is_empty() {
@@ -1616,6 +1617,7 @@ impl Session {
             }
             Op::PlayNext { tracks, group } => {
                 let before = self.queue.clone();
+                self.hear_whole(&tracks, from);
                 let tracks = self.take_again(tracks, true);
                 let at = self.by_hand().end;
                 self.queue.splice(at..at, tracks.iter().cloned());
@@ -1724,6 +1726,7 @@ impl Session {
                 let id = track.id;
                 self.place(track, at, replace);
                 if from != 0 && self.queue.get(at).is_some_and(|placed| placed.id == id) {
+                    self.parts.retain(|part| part.track != id);
                     self.lock(id);
                     self.put_by_hand(id);
                 }
@@ -2404,6 +2407,15 @@ impl Session {
     /// The second of its track the row at `row` ends at, when it is known.
     pub fn ends_at(&self, row: usize) -> Option<f64> {
         self.part_at(row).map(|part| part.until).or_else(|| self.length(row))
+    }
+
+    /// What a device puts in by hand is heard whole, a dig's too: `tracks`, but
+    /// for the one playing.
+    fn hear_whole(&mut self, tracks: &[RemoteTrack], from: i64) {
+        let playing = self.current().map(|track| track.identity());
+        let by_hand: HashSet<TrackIdentity> = tracks.iter().map(|track| track.identity()).filter(|_| from != 0).collect();
+        let ids: HashSet<i64> = self.queue.iter().filter(|track| by_hand.contains(&track.identity()) && Some(track.identity()) != playing).map(|track| track.id).collect();
+        self.parts.retain(|part| !ids.contains(&part.track));
     }
 
     /// See `Op::Dig`.
@@ -3977,6 +3989,19 @@ mod tests {
         apply(&mut session, Op::Pause);
         apply(&mut session, Op::Play);
         assert_eq!(session.position, 70.0);
+    }
+
+    #[test]
+    fn a_track_of_a_dig_put_next_by_hand_is_heard_whole() {
+        for op in [put_next(&[9]), Op::Append { tracks: tracks(&[7]), group: None }] {
+            let mut session = album_on();
+            apply(&mut session, dig("New to you", &[7, 8, 9]));
+            apply(&mut session, Op::Step { delta: 1 });
+            let by_hand = if let Op::PlayNext { .. } = &op { 9 } else { 7 };
+            apply(&mut session, op);
+            assert!(session.parts.iter().all(|part| part.track != by_hand), "{by_hand}");
+            assert_eq!(session.parts.len(), 2, "the others by their part");
+        }
     }
 
     #[test]
