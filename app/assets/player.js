@@ -25,7 +25,7 @@
   let level = window.stellyLevel ?? null;
   function keepLevel(element) {
     if (level === null) return;
-    if (element.volume === level) element.volume = level > 0.5 ? level - 0.001 : level + 0.001;
+    if (element.volume === level) element.volume = level > 0 ? level * 0.999 : 1e-6;
     element.volume = level;
   }
 
