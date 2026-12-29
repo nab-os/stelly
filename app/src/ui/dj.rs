@@ -652,11 +652,11 @@ mod tests {
     #[test]
     fn each_refusal_says_why() {
         assert_eq!(NotNow::Mixing.to_string(), "already mixing");
-        assert_eq!(NotNow::NothingSoon.to_string(), "nothing to mix into soon enough");
+        assert_eq!(NotNow::NothingSoon.to_string(), "no way out near enough");
         assert_eq!(NotNow::NoNext.to_string(), "nothing after this track");
-        assert_eq!(NotNow::Earlier.to_string(), "it mixes out sooner already");
-        assert_eq!(NotNow::Unplaced.to_string(), "the stream does not say where in this track it is");
-        assert_eq!(NotNow::Plain.to_string(), "playing on its own: mixing starts from the next track");
+        assert_eq!(NotNow::Earlier.to_string(), "mixes soon already");
+        assert_eq!(NotNow::Unplaced.to_string(), "its place is not known");
+        assert_eq!(NotNow::Plain.to_string(), "not from this track");
     }
 
     #[test]
