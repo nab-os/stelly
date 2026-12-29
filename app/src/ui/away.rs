@@ -5,7 +5,7 @@
 
 use super::dj::clock_at;
 use super::player::{resume_on, Player};
-use crate::session::{Away, May, Session};
+use crate::session::{Away, May, Session, Trouble};
 use dioxus::prelude::*;
 
 /// The question, once play was pressed.
@@ -30,27 +30,36 @@ pub fn short_words(away: &Away) -> String {
 /// This device, in a sentence.
 const HERE: &str = if cfg!(target_os = "android") { "this phone" } else { "this computer" };
 
-/// Why a night left on does not play, its output, called `name` where it is
-/// another device, back after `gone` seconds at `now` since midnight.
-pub fn back_words(name: Option<&str>, gone: f64, now: Option<f64>) -> String {
-    let name = name.map_or(HERE.to_string(), |name| format!("“{name}”"));
+/// Why what was left on does not play, its output, called `name` where it is
+/// another device, back after `gone` seconds at `now` since midnight. In the
+/// bar it is `short`.
+pub fn back_words(name: Option<&str>, gone: f64, now: Option<f64>, short: bool) -> String {
     let days = (gone / 86_400.0) as u64;
-    match now {
-        _ if days == 1 => format!("Paused: {name} was away for a day."),
-        _ if days > 1 => format!("Paused: {name} was away for {days} days."),
-        Some(now) => format!("Paused: {name} was away since {}.", clock_at((now - gone).rem_euclid(86_400.0), 0.0)),
-        None => format!("Paused: {name} was away."),
+    let long = match now {
+        _ if days == 1 => " for a day".to_string(),
+        _ if days > 1 => format!(" for {days} days"),
+        Some(now) => format!(" since {}", clock_at((now - gone).rem_euclid(86_400.0), 0.0)),
+        None => String::new(),
+    };
+    match name {
+        _ if short => format!("Paused, away{long}"),
+        Some(name) => format!("Paused: “{name}” was away{long}."),
+        None => format!("Paused: {HERE} was away{long}."),
     }
 }
 
 /// `back_words`, of what plays, when that is why it is paused.
-pub fn back_line(player: Player, now: Option<f64>) -> Option<String> {
-    let since = (*player.away_since.read()).filter(|_| player.away.read().is_none())?;
+pub fn back_line(player: Player, now: Option<f64>, short: bool) -> Option<String> {
+    let slept = match *player.trouble.read() {
+        Some(Trouble::Slept { since }) => Some(since),
+        _ => None,
+    };
+    let since = slept.or(*player.away_since.read()).filter(|_| player.away.read().is_none())?;
     let unix = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).ok()?.as_secs() as i64;
     let output = (*player.output.read()).filter(|output| Some(*output) != *player.me.read());
     let devices = player.devices.read();
     let name = output.map(|output| devices.iter().find(|device| device.device_id == output).map_or("the device that plays", |device| device.name.as_str()));
-    Some(back_words(name, (unix - since).max(0) as f64, now))
+    Some(back_words(name, (unix - since).max(0) as f64, now, short))
 }
 
 /// What it does there, as far as is known.
@@ -154,9 +163,10 @@ mod tests {
     #[test]
     fn a_night_left_on_says_since_when() {
         let hour = 3600.0;
-        assert_eq!(back_words(None, 10.0 * hour, Some(9.5 * hour)), format!("Paused: {HERE} was away since 23:30."));
-        assert_eq!(back_words(Some("laptop"), 30.0 * hour, Some(0.0)), "Paused: “laptop” was away for a day.");
-        assert_eq!(back_words(Some("laptop"), hour, None), "Paused: “laptop” was away.");
+        assert_eq!(back_words(None, 10.0 * hour, Some(9.5 * hour), false), format!("Paused: {HERE} was away since 23:30."));
+        assert_eq!(back_words(Some("laptop"), 30.0 * hour, Some(0.0), false), "Paused: “laptop” was away for a day.");
+        assert_eq!(back_words(None, 10.0 * hour, Some(9.5 * hour), true), "Paused, away since 23:30");
+        assert_eq!(back_words(Some("laptop"), hour, None, false), "Paused: “laptop” was away.");
     }
 
     #[test]

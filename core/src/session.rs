@@ -344,6 +344,9 @@ pub enum Trouble {
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         failed: bool,
     },
+    /// It paused by itself: this device slept since then, Unix seconds, and
+    /// nothing is to sound when it wakes. Not known to apps older than it.
+    Slept { since: i64 },
     #[serde(other)]
     Other,
 }

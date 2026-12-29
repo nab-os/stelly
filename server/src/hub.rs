@@ -137,6 +137,27 @@ struct CorpusCounts {
 }
 
 impl CorpusCounts {
+    /// The counts held, or `count`ed. On a task of its own: a client that
+    /// gives up would let go of the lock with its count still running, and
+    /// the next one's would run beside it.
+    async fn get(self: &Arc<Self>, count: impl std::future::Future<Output = Result<Corpus>> + Send + 'static) -> Result<Corpus> {
+        let counts = self.clone();
+        tokio::spawn(async move {
+            let mut held = counts.held.lock().await;
+            let epoch = counts.epoch.load(Ordering::SeqCst);
+            if let Some((at, taken, corpus)) = &*held {
+                if *taken == epoch && at.elapsed() < CORPUS_TTL {
+                    return Ok(corpus.clone());
+                }
+            }
+            let corpus = count.await?;
+            *held = Some((Instant::now(), epoch, corpus.clone()));
+            Ok(corpus)
+        })
+        .await
+        .context("the counts panicked")?
+    }
+
     fn clear(&self) {
         self.epoch.fetch_add(1, Ordering::SeqCst);
     }
@@ -1000,16 +1021,8 @@ impl Hub {
 
     /// The counts as of at most `CORPUS_TTL` ago. They scan whole tables.
     pub async fn corpus(&self) -> Result<Corpus> {
-        let mut held = self.corpus.held.lock().await;
-        let epoch = self.corpus.epoch.load(Ordering::SeqCst);
-        if let Some((at, taken, corpus)) = &*held {
-            if *taken == epoch && at.elapsed() < CORPUS_TTL {
-                return Ok(corpus.clone());
-            }
-        }
-        let corpus = self.db.read(stages::corpus).await?;
-        *held = Some((Instant::now(), epoch, corpus.clone()));
-        Ok(corpus)
+        let db = self.db.clone();
+        self.corpus.get(async move { db.read(stages::corpus).await }).await
     }
 
     // -------------------------------------------------------------- crawling
@@ -1425,4 +1438,28 @@ async fn crawl_loop(job: &CrawlJob, env_dir: &Path, db_path: &Path, max_distance
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod corpus_tests {
+    use super::*;
+    use std::sync::atomic::AtomicUsize;
+
+    #[tokio::test]
+    async fn clients_that_give_up_leave_one_count_running() {
+        let (counts, ran) = (Arc::new(CorpusCounts::default()), Arc::new(AtomicUsize::new(0)));
+        let count = || {
+            let ran = ran.clone();
+            async move {
+                ran.fetch_add(1, Ordering::SeqCst);
+                tokio::time::sleep(Duration::from_millis(200)).await;
+                Ok(Corpus { tracks: 5, ..Corpus::default() })
+            }
+        };
+        for _ in 0..3 {
+            assert!(tokio::time::timeout(Duration::from_millis(20), counts.get(count())).await.is_err());
+        }
+        assert_eq!(counts.get(count()).await.unwrap().tracks, 5);
+        assert_eq!(ran.load(Ordering::SeqCst), 1);
+    }
 }

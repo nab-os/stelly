@@ -418,6 +418,9 @@ struct Mirror {
     silence: Option<Silence>,
     /// It is the render that is waited for.
     rendering: bool,
+    /// Paused as this device slept, since then, Unix seconds, until it is
+    /// played again.
+    slept: Option<i64>,
     /// The tracks gone past as they could not play, and when: said for a
     /// while.
     skipped: Option<(Vec<String>, Instant)>,
@@ -488,6 +491,7 @@ impl Default for Mirror {
             edit_refused: false,
             silence: None,
             rendering: false,
+            slept: None,
             skipped: None,
             faults: None,
             damaged: None,
@@ -1088,6 +1092,7 @@ pub fn rejoin(player: Player) {
 fn receive(player: Player, update: Update) {
     let mut resync = false;
     let mut resumed = None;
+    let slept;
     {
         let mut mirror = mirror();
         // Playing since before the session was ever joined, from a copy on
@@ -1151,7 +1156,9 @@ fn receive(player: Player, update: Update) {
         // Not when it is another place now: made a room's speaker, or no
         // longer one, what it played is not what plays there.
         let place = |session: &Session| session.room.as_ref().map(|room| room.id);
-        if std::mem::take(&mut mirror.outage) && place(mirror.session()) == place(&session) {
+        let outage = std::mem::take(&mut mirror.outage);
+        slept = outage && mirror.slept.is_some();
+        if outage && place(mirror.session()) == place(&session) {
             resumed = mirror.clocked.snapshot().resume_of(&session, mirror.me, begun_here, session.version < mirror.seen);
         }
         if let Some(mut resume) = resumed {
@@ -1178,6 +1185,7 @@ fn receive(player: Player, update: Update) {
             if let Some(level) = volume {
                 commit(player, Op::Volume { level });
             }
+            say_slept(player);
             if resync {
                 spawn_forever(catch_up(player));
             }
@@ -1203,8 +1211,15 @@ fn receive(player: Player, update: Update) {
             crate::cache::write_soon(SESSION_CACHE, CachedSession::of(&session));
         }
         mirror.take(session);
+        if slept && mirror.is_output() {
+            mirror.clocked.session.playing = false;
+        }
     }
     show(player);
+    // Why it is paused is known to nobody else yet.
+    if slept {
+        say_slept(player);
+    }
     if resync {
         spawn_forever(catch_up(player));
     }
@@ -1304,6 +1319,9 @@ fn set_if_changed<T: PartialEq + 'static>(mut signal: Signal<T>, value: T) {
 fn show(mut player: Player) {
     let (session, position, me, shared, volume, may, digs, rehearses, nights) = {
         let mut mirror = mirror();
+        if mirror.session().playing || mirror.is_remote() {
+            mirror.slept = None;
+        }
         mirror.settle();
         mirror.tally(false);
         let volume = if mirror.is_remote() {
@@ -1362,7 +1380,10 @@ fn show(mut player: Player) {
     set_if_changed(player.volume, volume);
     set_if_changed(player.room, session.room.clone());
     set_if_changed(player.may, may);
-    set_if_changed(player.trouble, session.trouble.clone());
+    // The server may have let go of this device meanwhile, or be older than
+    // the word.
+    let slept = mirror().slept.map(|since| Trouble::Slept { since });
+    set_if_changed(player.trouble, slept.or(session.trouble.clone()));
     set_if_changed(player.away, session.out_of_reach(me, nights));
     set_if_changed(player.away_since, session.away_since.filter(|_| session.is_night()));
 
@@ -2247,6 +2268,75 @@ fn sounding(player: Player, ticket: Option<u64>, playing: bool, position: f64) {
     }
 }
 
+/// Nothing was seen of the element since then, Unix seconds, while `passed`
+/// went by on the page's clock: this device slept, and does not go on by itself
+/// as it wakes, whatever it takes its connection for. Unless it is only the
+/// clock that was put right.
+fn slept(player: Player, since: f64, passed: f64) {
+    let asleep = asleep_for();
+    let was = std::mem::replace(&mut *ASLEEP.lock().unwrap_or_else(|e| e.into_inner()), asleep);
+    if passed + (asleep - was) < SLEPT {
+        return;
+    }
+    {
+        let mut mirror = mirror();
+        if !mirror.is_output() || !mirror.session().playing {
+            return;
+        }
+        mirror.slept = Some(since as i64);
+        if let Some(silence) = mirror.silence.take() {
+            mirror.heard = silence.position;
+        }
+        // At once, and back where it was: some of the time asleep goes by for
+        // the element too. Words of its own still on their way say it plays.
+        mirror.sounding = false;
+        if mirror.loading.is_none() {
+            let (at, mark) = match mirror.loaded.and_then(|loaded| loaded.mix) {
+                Some(_) => (element_time(&mirror, mirror.streamed), mirror.remark()),
+                None => (mirror.heard - mirror.shift, mirror.mark),
+            };
+            document::eval(&format!("window.stellyPause && (window.stellyPause(), window.stellySeekTo({at}, {mark}));"));
+        }
+    }
+    say_slept(player);
+}
+
+/// Tell the others, the server first, that it is paused and since when.
+fn say_slept(player: Player) {
+    let op = {
+        let mirror = mirror();
+        let Some(since) = mirror.slept.filter(|_| mirror.is_output()) else { return };
+        let position = if mirror.loading.is_some() { mirror.session().position } else { mirror.heard };
+        Op::Report { index: mirror.session().index, playing: false, position, trouble: Some(Trouble::Slept { since }) }
+    };
+    commit(player, op);
+}
+
+/// The shortest sleep that counts as one, seconds: player.js's ten minutes,
+/// but for the moment it takes.
+const SLEPT: f64 = 590.0;
+
+/// `asleep_for`, when the element was last heard of.
+static ASLEEP: LazyLock<Mutex<f64>> = LazyLock::new(|| Mutex::new(asleep_for()));
+
+/// How long the machine has been suspended in all, seconds.
+#[cfg(any(target_os = "linux", target_os = "android"))]
+fn asleep_for() -> f64 {
+    let read = |clock| {
+        let mut time = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        // SAFETY: it writes the time to the struct it is given, and no more.
+        unsafe { libc::clock_gettime(clock, &mut time) };
+        time.tv_sec as f64 + time.tv_nsec as f64 / 1e9
+    };
+    read(libc::CLOCK_BOOTTIME) - read(libc::CLOCK_MONOTONIC)
+}
+
+/// Not known elsewhere: every wake is taken for one.
+#[cfg(not(any(target_os = "linux", target_os = "android")))]
+fn asleep_for() -> f64 {
+    f64::INFINITY
+}
+
 fn report_position(player: Player) {
     let op = {
         let mut mirror = mirror();
@@ -2259,7 +2349,7 @@ fn report_position(player: Player) {
         let trying = mirror.silence.is_some() || mirror.loading.is_some();
         Op::Report {
             index: mirror.session().index,
-            playing: if trying { mirror.session().playing } else { mirror.sounding },
+            playing: mirror.slept.is_none() && if trying { mirror.session().playing } else { mirror.sounding },
             position: mirror.silence.map_or(mirror.heard, |silence| silence.position),
             trouble: trouble::said(&mirror),
         }
@@ -3460,6 +3550,7 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
     let number = |key| message.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0);
     match message.get("type").and_then(|v| v.as_str()) {
         Some("time") => {
+            *ASLEEP.lock().unwrap_or_else(|e| e.into_inner()) = asleep_for();
             let (mut position, mut duration) = (number("position"), number("duration"));
             let streaming = {
                 let mirror = mirror();
@@ -3527,6 +3618,7 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
             sounding(player, ticket, playing, position);
             announce();
         }
+        Some("slept") => slept(player, number("since"), number("passed")),
         Some("heard") => crate::timings::end("play-heard", "play", ""),
         // The second element could not take over the stream in time.
         Some("handover-failed") => not_handed_over(player),

@@ -436,6 +436,23 @@
     });
   }
 
+  // The last look at the element, by the wall clock, the one that runs on
+  // while the machine sleeps, and where it was then.
+  let looked = { at: Date.now(), now: performance.now(), audio, place: 0 };
+  // Whether nothing was looked at for ten minutes in which the song did not go
+  // on either: asleep. Not so a phone that slows the page down in the
+  // background, its music playing. Said before the element says more, so that
+  // nothing goes on by itself: Rust pauses it.
+  const ASLEEP = 600;
+  function slept() {
+    const was = looked;
+    looked = { at: Date.now(), now: performance.now(), audio, place: audio.currentTime };
+    const went = audio === was.audio ? Math.max(0, looked.place - was.place) : 0;
+    if ((looked.at - was.at) / 1000 - went < ASLEEP) return false;
+    dioxus.send({ type: "slept", since: was.at / 1000, passed: (looked.now - was.now) / 1000 });
+    return true;
+  }
+
   // What the element says, from the element that is the player only: one a
   // hand-over has left goes quiet before it is paused, so its pause is
   // nobody's.
@@ -503,7 +520,7 @@
     events.playing = () => dioxus.send({ type: "heard" });
   }
   // Of an element that holds nothing, only the volume means something.
-  const ofWhatPlays = ([name, listener]) => [name, name === "volumechange" ? listener : () => ticketed !== null && listener()];
+  const ofWhatPlays = ([name, listener]) => [name, name === "volumechange" ? listener : () => ticketed !== null && !slept() && listener()];
   const heard = Object.fromEntries(Object.entries(events).map(ofWhatPlays));
   function wire(element) {
     for (const [name, listener] of Object.entries(heard)) element.addEventListener(name, listener);
@@ -524,6 +541,7 @@
   let dry = 0;
   let had = 0;
   setInterval(() => {
+    if (slept()) looks = 0;
     looks = audio.currentTime === last ? looks + 1 : 0;
     last = audio.currentTime;
     const has = audio.readyState && audio.buffered.length ? audio.buffered.end(audio.buffered.length - 1) : 0;

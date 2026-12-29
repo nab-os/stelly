@@ -96,7 +96,8 @@ pub fn trouble_words(trouble: &Trouble, here: bool) -> Option<(bool, String, &'s
         Trouble::Rendering => (false, "Rendering this transition".into(), "It starts by itself."),
         Trouble::Unmixed { failed: false } => (false, "Not mixed yet".into(), "The track plays as it is until then."),
         Trouble::Unmixed { failed: true } => (false, "This mix could not be rendered".into(), "The track plays as it is."),
-        Trouble::Other => return None,
+        // With the hour, see `away::back_line`.
+        Trouble::Slept { .. } | Trouble::Other => return None,
     })
 }
 
@@ -332,7 +333,7 @@ fn Faults() -> Element {
             }
         };
     }
-    if let Some(words) = super::away::back_line(player, now) {
+    if let Some(words) = super::away::back_line(player, now, false) {
         return rsx! {
             div { class: "live-trouble night-away", role: "status", p { class: "live-trouble-words", "{words}" } }
         };

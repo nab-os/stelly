@@ -32,8 +32,8 @@ const PATIENCE: Duration = Duration::from_secs(2);
 const QUIET: Duration = Duration::from_secs(25);
 
 /// How long the output of a night may be away and still play on by itself when
-/// it is back: past it, nobody is waiting for it.
-const LEFT_ON: Duration = Duration::from_secs(10 * 60);
+/// it is back, seconds: past it, nobody is waiting for it.
+const LEFT_ON: i64 = 10 * 60;
 
 /// How long a set in a room may be paused and still be only its host's to
 /// run: past it, nobody is coming back to it.
@@ -158,6 +158,9 @@ struct Inner {
     /// Since when the output of a night is out of reach, see
     /// `Inner::quiet_or_gone`.
     away: Option<Instant>,
+    /// The same by the wall clock, Unix seconds: the other stands still while
+    /// this machine sleeps.
+    away_at: i64,
     /// It was paused when it went, and nobody asked it to play since.
     stood: bool,
     /// When the output last said anything, or was last asked to.
@@ -898,12 +901,13 @@ impl Playback {
         let mut inner = self.inner.lock().unwrap();
         // Opened again the next day, it would sound by itself in the room. One
         // that had only lost its line plays on, and says so.
-        let left = inner.away.map(|since| since.elapsed()).filter(|away| *away >= LEFT_ON);
+        let since = inner.away_at;
+        let left = inner.away.is_some() && unix_now() - since >= LEFT_ON;
         let session = &inner.clocked.session;
-        if let Some(away) = left.filter(|_| session.output == Some(device.id) && session.playing && !inner.connected.contains_key(&device.id)) {
+        if left && session.output == Some(device.id) && session.playing && !inner.connected.contains_key(&device.id) {
             let queue_version = session.queue_version;
             if self.apply(&mut inner, Op::Pause, queue_version, 0, None).is_ok() {
-                inner.clocked.session.away_since = Some(unix_now() - away.as_secs() as i64);
+                inner.clocked.session.away_since = Some(since);
             }
         }
         inner
@@ -988,6 +992,9 @@ impl Playback {
         inner.clocked.session.devices = inner.devices();
         let out = inner.quiet_or_gone().is_some();
         inner.stood = out && !inner.clocked.session.playing && (inner.away.is_none() || inner.stood);
+        if out && inner.away.is_none() {
+            inner.away_at = unix_now();
+        }
         inner.away = out.then(|| inner.away.unwrap_or_else(Instant::now));
         inner.clocked.session.away = inner.away();
         let mut splice = None;
@@ -1609,9 +1616,9 @@ mod tests {
         let laptop = device(1);
         let (_, speaks) = playback.connect(&laptop);
         send(&playback, &laptop, night()).unwrap();
-        let back_after = |speaks: Listening, minutes: u64| {
+        let back_after = |speaks: Listening, minutes: i64| {
             drop(speaks);
-            playback.inner.lock().unwrap().away = Instant::now().checked_sub(Duration::from_secs(minutes * 60));
+            playback.inner.lock().unwrap().away_at -= minutes * 60;
             playback.connect(&laptop).1
         };
         // A crash, and started again.
