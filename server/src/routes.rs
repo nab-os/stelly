@@ -1811,7 +1811,7 @@ async fn start_draft(
         id,
         None,
         move |cancel, progress| {
-            let (mix, space, energies, closeness, sourced, styles) = handle
+            let (mix, space, energies, closeness, sourced, styles, artists) = handle
                 .block_on(draft_inputs(&job_state, user, &doc))
                 .map_err(|err| crate::draft::Drafted::Failed(format!("{err:#}")))?;
             if let Some(said) = crate::draft::vibe_said(&doc, closeness.as_ref()) {
@@ -1820,7 +1820,8 @@ async fn start_draft(
             let energy = |track: i64| energies.get(&track).copied();
             let (kept_to, by_track) = &styles;
             let styled = crate::draft::Styled { styles: &kept_to.styles, tracks: by_track };
-            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &sourced, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
+            let asked = crate::draft::Asked { sources: &sourced, artists: Some(&artists), welcome: artists_asked(&doc) };
+            crate::draft::draft(&mix, &energy, &space, &doc, closeness.as_ref(), Some(&styled), &asked, &job_state.drafts.kept.for_mix(&mix), cancel, progress)
         },
         move |drafted| async move {
             let planner = planning(&save_state, false).await;
@@ -1831,10 +1832,15 @@ async fn start_draft(
     Ok((StatusCode::ACCEPTED, Json(serde_json::json!({ "job": job }))).into_response())
 }
 
+/// The artists `doc` asks for a few tracks of, by their ids.
+fn artists_asked(doc: &SetDoc) -> HashSet<i64> {
+    doc.sources.iter().filter(|source| source.kind == stelly_core::sets::SourceKind::Artist).filter_map(|source| source.id.parse().ok()).collect()
+}
+
 /// What a draft works from: the mix library, the space's tracks it may pick
 /// from, their energies, their closeness to the vibe when it counts and the
 /// server can hear it, the tracks of the set's artists and albums, and the
-/// styles it keeps to with those of every track.
+/// styles it keeps to with those of every track, and whose each is.
 type DraftInputs = (
     std::sync::Arc<stelly_mix::mix::Mix>,
     Vec<i64>,
@@ -1842,6 +1848,7 @@ type DraftInputs = (
     Option<HashMap<i64, f32>>,
     Vec<(u8, Vec<i64>)>,
     (SetStyles, std::sync::Arc<HashMap<i64, stelly_core::styles::Mask>>),
+    HashMap<i64, i64>,
 );
 
 async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Result<DraftInputs> {
@@ -1866,7 +1873,7 @@ async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Resu
     let handle = tokio::runtime::Handle::current();
     let axes_state = state.clone();
     let doc = doc.clone();
-    let (space, energies, closeness, sourced, styles) = on_space(state, move |space| {
+    let (space, energies, closeness, sourced, styles, artists) = on_space(state, move |space| {
         let space_ids: Vec<i64> = space.derived()?.index.ids.iter().copied().filter(|id| !sung.contains(id) && !refused.contains(id)).collect();
         // An album asked for is taken as it is, sung or not; an artist's
         // tracks keep to the set's filter, as there are many to choose from.
@@ -1884,11 +1891,11 @@ async fn draft_inputs(state: &AppState, user: i64, doc: &SetDoc) -> anyhow::Resu
         asked.extend(sourced.iter().flat_map(|(_, ids)| ids.iter().copied()));
         let energies = space.energies(&asked, || handle.block_on(energy_axes(&axes_state)))?;
         let closeness = direction.and_then(|direction| space.closeness(&asked, &direction));
-        Some((space_ids, energies, closeness, sourced, (styles, by_track)))
+        Some((space_ids, energies, closeness, sourced, (styles, by_track), space.artists()?))
     })
     .await
     .map_err(|err| anyhow::anyhow!("{}", err.message()))?;
-    Ok((mix, space, energies, closeness, sourced, styles))
+    Ok((mix, space, energies, closeness, sourced, styles, artists))
 }
 
 /// The most tracks one ask of a set's vibe may name.
