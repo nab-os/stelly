@@ -1919,3 +1919,43 @@ fn a_night_that_is_over_shows_the_start_of_its_last_track() {
     scene.moves(100.0);
     assert_eq!(shown(&scene), 0.0);
 }
+
+/// Asleep for ten minutes or more with music on, it does not go on as it
+/// wakes, nor say it plays when the server is there again; and says why.
+#[test]
+fn what_played_as_the_machine_slept_is_paused_when_it_wakes() {
+    let scene = Scene::new();
+    scene.serves(&[]);
+    scene.plays(vec![track(1), track(2)], vec![], 0, 0.0);
+    scene.sounds(40.0);
+    mirror().shared = true;
+    let (outbox, mut sent) = tokio::sync::mpsc::unbounded_channel();
+    *OUTBOX.lock().unwrap() = Some(outbox);
+    let slept = |passed: f64| scene.element(serde_json::json!({ "type": "slept", "since": 1000.0, "passed": passed }));
+    slept(1.0);
+    assert!(mirror().session().playing, "only the clock was put right");
+    slept(700.0);
+    let away = Some(Trouble::Slept { since: 1000 });
+    let paused = Op::Report { index: 0, playing: false, position: 40.0, trouble: away.clone() };
+    assert_eq!(ops(&mut sent), [paused]);
+    assert_eq!(*scene.player.trouble.peek(), away);
+    // What the element said before it heard of it changes nothing.
+    mirror().reported = None;
+    scene.moves(41.0);
+    assert!(ops(&mut sent).is_empty() && !mirror().session().playing);
+    // The server, that thought it played on or had let go of it.
+    let known = vec![crate::session::Reached { device: ME, run: *RUN, number: 90 }];
+    for (output, reached) in [(Some(ME), vec![]), (Some(ME), known.clone()), (None, known)] {
+        let theirs = Session { version: 90, output, reached, playing: output.is_some(), trouble: None, position: 700.0, ..mirror().session().clone() };
+        mirror().outage = true;
+        mirror().pending = 0;
+        let word = Update { you: ME, same_queue: false, splice: None, may: May::All, digs: true, rehearses: true, nights: true, session: theirs };
+        scene.with(|player| receive(player, word));
+        assert!(!mirror().session().playing);
+        assert_eq!(*scene.player.trouble.peek(), away);
+        assert!(ops(&mut sent).iter().all(|op| !matches!(op, Op::Resume { playing: true, .. } | Op::Report { playing: true, .. })));
+    }
+    scene.does(Op::Play);
+    assert_eq!(*scene.player.trouble.peek(), None);
+    *OUTBOX.lock().unwrap() = None;
+}

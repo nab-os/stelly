@@ -29,7 +29,7 @@ class Audio {
 // The script started, its clock turned by hand.
 async function started(t) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
-  let now = 0;
+  let now = 0, wall = 1_800_000_000_000;
   const audio = new Audio(), others = [], sent = [], keys = {}, window = {};
   const globals = {
     window,
@@ -37,18 +37,22 @@ async function started(t) {
     navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler), setPositionState: (state) => (window.state = state) } },
     dioxus: { send: (message) => sent.push(message) },
     performance: { now: () => now },
+    Date: { now: () => wall },
   };
   new Function(...Object.keys(globals), script)(...Object.values(globals));
   await Promise.resolve();
   const passes = async (seconds) => {
     for (let tenth = 0; tenth < seconds * 10; tenth++) {
       now += 100;
+      wall += 100;
       t.mock.timers.tick(100);
       await Promise.resolve();
     }
   };
   const said = (type) => sent.filter((message) => message.type === type);
-  return { audio, others, window, keys, said, passes };
+  // The machine asleep, its own clock with it, but not the wall's.
+  const sleeps = (seconds) => (wall += seconds * 1000);
+  return { audio, others, window, keys, said, passes, sleeps };
 }
 
 test("an element that stands still says so for as long as it does, paused or not, and whether more comes", async (t) => {
@@ -310,4 +314,35 @@ test("a pause while a stream is about to take over stays a pause", async (t) => 
   next.time += 0.1;
   await passes(1);
   assert.equal(said("handed").length, 1);
+});
+
+test("ten minutes asleep are said before anything else is, and not of a song that went on", async (t) => {
+  const { audio, others, window, said, passes, sleeps } = await started(t);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  audio.ready(4000);
+  audio.currentTime = 30;
+  await passes(1);
+  sleeps(590);
+  await passes(1);
+  assert.equal(said("slept").length, 0, "a nap");
+  const since = 1_800_000_000 + 1 + 590 + 1;
+  sleeps(3600);
+  // The song ends as it wakes: what is next is not played.
+  window.stellyQueueNext("http://x/b", 0, 7);
+  audio.ended = true;
+  audio.fire("ended");
+  assert.deepEqual(said("slept").map(({ since }) => Math.round(since)), [since]);
+  assert.equal(said("ended").length, 0);
+  await passes(5);
+  assert.equal(said("slept").length, 1, "said once");
+  // Slowed down in the background, it played all along.
+  sleeps(1200);
+  audio.currentTime += 1190;
+  await passes(1);
+  assert.equal(said("slept").length, 1);
+  // It stopped there after five minutes.
+  sleeps(1200);
+  audio.currentTime += 300;
+  audio.fire("timeupdate");
+  assert.equal(said("slept").length, 2);
 });

@@ -9,6 +9,7 @@
 
 use super::night::{said_trouble, AfterIt, Night};
 use super::menu::{menu_button, ContextMenu, MenuTarget};
+use super::queue::use_clock;
 use super::player::{clock, go_back, play_whole, step, toggle, turn_down, use_steps, OutputPicker, Player, SeekLine, Times};
 use super::screens::toggle_like;
 use super::station::{dig_near, Tuner};
@@ -58,6 +59,10 @@ pub fn BackTo() -> Element {
 #[component]
 pub fn FromLine(artist: String) -> Element {
     let player = use_context::<Player>();
+    let now = use_clock();
+    if let Some(words) = super::away::back_line(player, now(), true) {
+        return rsx! { span { class: "now-from", "{words}" } };
+    }
     let session = player.session();
     let Some(what) = session.what_plays() else { return rsx! {} };
     let set = session.set.as_ref();
@@ -192,6 +197,7 @@ fn Shape() -> Element {
     let (mut open, mut queue_open) = (player.full_open, player.queue_open);
     let seeking = use_signal(|| None::<f64>);
     let steps = use_steps(player);
+    let now = use_clock();
     library.ensure_liked_loaded();
 
     let session = player.session();
@@ -247,6 +253,9 @@ fn Shape() -> Element {
             div { class: "playing-side",
                 if let Some((silent, words, more)) = trouble {
                     p { class: if silent { "playing-trouble silent" } else { "playing-trouble" }, role: "alert", "{words}. {more}" }
+                }
+                if let Some(words) = super::away::back_line(player, now(), false) {
+                    p { class: "playing-trouble", role: "status", "{words}" }
                 }
                 AfterIt {}
                 div { class: "playing-names",

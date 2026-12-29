@@ -124,6 +124,9 @@ const NEAR_THE_END: f64 = 10.0;
 
 /// What the output says of the sound now, see `Session::trouble`.
 pub(super) fn said(mirror: &Mirror) -> Option<Trouble> {
+    if let Some(since) = mirror.slept {
+        return Some(Trouble::Slept { since });
+    }
     if mirror.silence.is_some() {
         return Some(if mirror.rendering && mirror.rehearsing() { Trouble::Rendering } else { Trouble::Silent });
     }
