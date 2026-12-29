@@ -990,6 +990,23 @@ fn a_dig_gives_the_element_the_part_of_each() {
     assert!((scene.position() - 40.0).abs() < 2.0);
 }
 
+/// Taken up where its part was over, the clock having run on with no app
+/// there, or near enough that it would be by the time its file has come.
+#[test]
+fn a_part_that_is_over_is_heard_again_rather_than_past_its_end() {
+    for (at, from) in [(90.0, "60"), (89.5, "60"), (75.0, "75")] {
+        let mut scene = Scene::new();
+        scene.serves(&[]);
+        let parts = vec![Part { track: 7, from: 60.0, until: 90.0, why: String::new() }];
+        let session = Session { queue: vec![track(7), track(8)], parts, position: at, output: Some(ME), playing: false, ..Session::default() };
+        mirror().clocked = Clocked::new(session);
+        scene.with(show);
+        assert!(scene.given_after(0, "/audio/7", 2 * SECOND));
+        let given = scene.urls().pop().unwrap();
+        assert!(given.contains(&format!(", {from}, false,")) && given.contains("60, 90, true);"), "{at}: {given}");
+    }
+}
+
 /// The server's word of a dig says only what to come back to: this copy
 /// still has it.
 #[test]

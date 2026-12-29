@@ -1477,9 +1477,10 @@ async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
         mirror.until = until;
         (starts, until, mirror.session().part_at(row.index).is_some())
     };
-    // A part is heard from its start, however long its file took to come.
-    let exact = exact && start - starts < FROM_ITS_START;
-    let start = if exact { starts } else { start };
+    // A part is heard from its start, however long its file took to come, and
+    // again when it was over by then: never past its end.
+    let within = start - starts >= FROM_ITS_START && start < until - NEAR;
+    let start = if exact && !within { starts } else { start };
     if !autoplay {
         // Cued paused, as at startup: the next press of play is its own span.
         crate::timings::end("play-cued", "play", "");
