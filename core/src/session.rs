@@ -2539,6 +2539,10 @@ impl Session {
 
     /// The second of its track the row at `row` ends at, when it is known.
     pub fn ends_at(&self, row: usize) -> Option<f64> {
+        let last = self.set.as_ref().filter(|set| !set.ended).and_then(|set| set.closing);
+        if last.is_some() && last == self.queue.get(row).map(|track| track.id) {
+            return self.closing_length();
+        }
         self.part_at(row).map(|part| part.until).or_else(|| self.length(row))
     }
 
@@ -2796,6 +2800,33 @@ impl Session {
     /// and last tracks follow their plan whatever is either side of it.
     pub fn holds_mix(&self, row: usize) -> bool {
         !self.mixed && self.mixed(row).is_some()
+    }
+
+    /// `row_starts` as far as a night can be told ahead: in a mixed queue, a
+    /// row no stream has yet counts for as long as those that have one are
+    /// heard, on average, being cut into the next as they are. And whether any
+    /// was so counted.
+    pub fn night_starts(&self, position: f64) -> (Vec<f64>, bool) {
+        let laid: Vec<f64> = (0..self.queue.len()).filter_map(|row| Some(self.streamed(row)?.length())).collect();
+        if !self.mixed || laid.is_empty() {
+            return (self.row_starts(position), false);
+        }
+        let mean = laid.iter().sum::<f64>() / laid.len() as f64;
+        let mut guessed = false;
+        let mut start = -position;
+        let mut starts = vec![start];
+        for row in self.index..self.queue.len() {
+            start += match self.streamed(row) {
+                Some(streamed) => streamed.length(),
+                None if self.cuts.contains(&self.queue[row].id) || row == self.index => self.length(row).unwrap_or(mean),
+                None => {
+                    guessed = true;
+                    mean.min(self.length(row).unwrap_or(mean))
+                }
+            };
+            starts.push(start);
+        }
+        (starts, guessed)
     }
 
     /// How long the track the set is to end after plays: to its own end, not
@@ -6937,6 +6968,23 @@ mod tests {
     }
 
     #[test]
+    fn a_night_not_all_mixed_yet_is_counted_as_it_will_be() {
+        let mut session = loaded(&[1, 2, 3, 4, 5], 0);
+        session.queue.iter_mut().for_each(|track| track.duration = Some(240));
+        assert_eq!(session.night_starts(10.0), (session.row_starts(10.0), false), "played whole, and told so");
+        session.mixed = true;
+        let cue = |track_id: i64, enters: f64| MixCue { track_id, enters, leaves: enters + 110.0, transition: None, swap: None, own: None };
+        let mix = MixSegment { key: "run".into(), seconds: 200.0, cues: vec![cue(1, 0.0), cue(2, 100.0)], ways: vec![into(2, 90.0)], ..MixSegment::default() };
+        session.mixing = vec![mix];
+        let laid: Vec<f64> = [0, 1].map(|row| session.streamed(row).unwrap().length()).to_vec();
+        let mean = (laid[0] + laid[1]) / 2.0;
+        session.cuts = vec![3];
+        let (starts, guessed) = session.night_starts(0.0);
+        assert!(guessed);
+        assert_eq!(starts, vec![0.0, laid[0], laid[0] + laid[1], laid[0] + laid[1] + 240.0, laid[0] + laid[1] + 240.0 + mean, laid[0] + laid[1] + 240.0 + 2.0 * mean]);
+    }
+
+    #[test]
     fn a_night_ends_now_or_after_the_track_playing() {
         let doc = set_doc(&[1, 2, 3, 4, 5], &[]);
         let end = |when| Op::EndNight { when };
@@ -6952,9 +7000,16 @@ mod tests {
         assert_eq!((session.playing, set(&session).ended, session.index), (false, true, 1));
         assert_eq!(session.as_played().unwrap().1.tracks, vec![1, 2]);
 
-        // It stops when that track has ended, the rest of it still there.
+        // It stops when that track has ended, the rest of it still there: at
+        // its own end, not where its stream would have gone on.
         let mut session = night();
+        session.queue[1].duration = Some(2000);
+        if let GroupKind::Mix(mix) = &mut session.groups[0].kind {
+            mix.cues[1].own = Some((1790.0, 1.0));
+        }
+        let part = session.ends_at(1).unwrap();
         apply(&mut session, end(Ends::AfterThis));
+        assert!(session.ends_at(1).unwrap() > part + 100.0, "{part} {:?}", session.ends_at(1));
         assert_eq!((session.playing, set(&session).ended, set(&session).closing), (true, false, Some(2)));
         apply(&mut session, Op::Ended { index: 1 });
         assert_eq!((session.playing, set(&session).ended, session.index, session.queue.len()), (false, true, 1, 5));

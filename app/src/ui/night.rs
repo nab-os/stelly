@@ -178,7 +178,7 @@ fn request_at(session: &Session, position: f64, now: Option<f64>, at: usize) -> 
 /// is said.
 pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<(String, bool)> {
     let set = session.set.as_ref().filter(|set| !set.ended)?;
-    let starts = session.row_starts(position);
+    let (starts, guessed) = session.night_starts(position);
     let row = set.closing.and_then(|after| session.queue.iter().position(|track| track.id == after));
     let ends = match row {
         Some(row) => starts.get(row.checked_sub(session.index)?)? + session.closing_length()?,
@@ -187,8 +187,10 @@ pub fn ends_words(session: &Session, position: f64, now: Option<f64>) -> Option<
     let now = now?;
     let at = clock_at(now, ends);
     if row.is_some() {
-        return Some((format!("ends after this track, at {at}"), false));
+        return Some((format!("Ends after this track, at {at}"), false));
     }
+    // Not all of it mixed yet, it is a minute or two either way.
+    let at = if guessed { format!("about {at}") } else { at };
     let Some(slot) = &set.slot else { return Some((format!("ends {at}"), false)) };
     // The nearest the slot's end comes to it, over midnight or not.
     let off = (now + ends) / 60.0 - f64::from(slot.end);
@@ -247,7 +249,8 @@ pub fn Night() -> Element {
             div { class: "playing-from",
                 b { class: "ellipsis", "{set.name}" }
                 span { class: if late { "on-air" } else { "muted" }, role: "status",
-                    match ends { Some((words, _)) => format!("Live, {words}"), None => "Live".into() }
+                    if set.closing.is_none() { span { class: if ends.is_some() { "night-live" } else { "" }, "Live" } }
+                    if let Some((words, _)) = ends { "{words}" }
                 }
             }
             if let Some(now) = now() {
@@ -343,7 +346,7 @@ struct Star {
 /// each row's middle, those before the one playing as long as they were to
 /// play, and where the playhead is; and the seconds from now at each end.
 fn stars(session: &Session, position: f64, width: f64, energy: &HashMap<i64, f32>) -> (Vec<Star>, f64, (f64, f64)) {
-    let ahead = session.row_starts(position);
+    let (ahead, _) = session.night_starts(position);
     let mut starts: Vec<f64> = Vec::with_capacity(session.queue.len() + 1);
     let mut before = -position;
     for row in (0..session.index).rev() {
@@ -612,7 +615,7 @@ fn Controls() -> Element {
                         if playing { {icons::pause()} } else { {icons::play()} }
                     }
                     for next in std::iter::once(next) {
-                        MixNow { key: "{next}", from, off: closing.then_some("the night ends after this track") }
+                        MixNow { key: "{next}", from, off: closing }
                     }
                     RequestButton { waiting }
                 }
@@ -672,14 +675,16 @@ fn More() -> Element {
     let mut full_open = player.full_open;
     rsx! {
         Over { name: set.name.clone(), class: "night-more",
-            button {
-                onclick: {
-                    let id = track.id.to_string();
-                    move |_| toggle_like("track", id.clone(), liked, library, player.status)
-                },
-                {icons::heart(liked)}
-                span { class: "ellipsis", if liked { "“{track.title}” is liked" } else { "Like “{track.title}”" } }
-                span { onclick: move |event: Event<MouseData>| event.stop_propagation(), {menu_button(menu, MenuTarget::QueueEntry(session.index))} }
+            div { class: "night-more-track",
+                button {
+                    onclick: {
+                        let id = track.id.to_string();
+                        move |_| toggle_like("track", id.clone(), liked, library, player.status)
+                    },
+                    {icons::heart(liked)}
+                    span { class: "ellipsis", if liked { "“{track.title}” is liked" } else { "Like “{track.title}”" } }
+                }
+                {menu_button(menu, MenuTarget::QueueEntry(session.index))}
             }
             button { onclick: move |_| *WAVE.write() = !WAVE(), {icons::waveform()} if WAVE() { "Hide the waveform" } else { "Show the waveform and where it mixes" } }
             if !guest {
@@ -819,7 +824,7 @@ pub fn spot_words(spot: &Spot) -> (String, bool) {
     let at = |when: &Option<String>| when.as_ref().map(|at| format!(" at {at}")).unwrap_or_default();
     match spot {
         Spot::Mixes(level, when) => (format!("{}, would play{}", level_words(*level), at(when)), false),
-        Spot::Cuts(when) => (format!("mixes with nothing, would cut in{}", at(when)), true),
+        Spot::Cuts(when) => (format!("would cut in{}: mixes with nothing", at(when)), true),
         Spot::Coming(when) => (format!("coming up already{}", at(when)), false),
         Spot::Played => ("played already tonight".into(), false),
         Spot::Unknown => ("its place is found once it is put in".into(), false),
@@ -920,7 +925,10 @@ fn Asked(track: RemoteTrack, asking: Signal<Option<i64>>, #[props(default)] by: 
             if session.holds(id) {
                 return None;
             }
-            Some(weigh(&session, player.position.peek().0, id).await)
+            // Copied out: held through the question, the position could not
+            // move meanwhile.
+            let position = player.position.peek().0;
+            Some(weigh(&session, position, id).await)
         }
     });
     let session = player.session();
@@ -1200,7 +1208,7 @@ mod tests {
         assert_eq!(at(14.0, 120), ("ends 14:30".into(), false));
         let mut closing = night(120);
         closing.set.as_mut().unwrap().closing = Some(1);
-        assert_eq!(ends_words(&closing, 60.0, Some(3600.0)).unwrap().0, "ends after this track, at 01:04");
+        assert_eq!(ends_words(&closing, 60.0, Some(3600.0)).unwrap().0, "Ends after this track, at 01:04");
         assert_eq!(ends_words(&night(120), 0.0, None), None, "the clock is not known yet");
         assert_eq!(ends_words(&six(), 0.0, Some(0.0)), None, "no set");
     }
@@ -1221,7 +1229,7 @@ mod tests {
         let session = six();
         let words = |fits: &[(usize, f64)]| spot_words(&spot(&session, 0.0, Some(22.0 * 3600.0), fits));
         assert_eq!(words(&[(3, 0.5), (4, 0.8)]), ("smooth, would play at 22:20".into(), false));
-        assert_eq!(words(&[(3, 0.1)]), ("mixes with nothing, would cut in at 22:15".into(), true));
+        assert_eq!(words(&[(3, 0.1)]), ("would cut in at 22:15: mixes with nothing".into(), true));
         let there = |track| already(&session, 0.0, Some(0.0), track).map(|spot| spot_words(&spot).0);
         assert_eq!((there(3).unwrap().as_str(), there(1).unwrap().as_str(), there(9)), ("coming up already at 00:10", "played already tonight", None));
     }

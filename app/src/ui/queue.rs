@@ -345,7 +345,7 @@ pub struct NightRow {
 /// before too: they can be gone back to.
 pub fn night_rows(session: &Session, position: f64, now: Option<f64>) -> Vec<NightRow> {
     let asked = session.set.as_ref().map(|set| set.asked.as_slice()).unwrap_or_default();
-    let starts = session.row_starts(position);
+    let (starts, _) = session.night_starts(position);
     let rows = session.queue.iter().enumerate();
     rows.map(|(row, track)| {
         let start = row.checked_sub(session.index).and_then(|ahead| starts.get(ahead));

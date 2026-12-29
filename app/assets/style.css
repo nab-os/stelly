@@ -2088,7 +2088,8 @@ button.adding:disabled {
   .playing-body { grid-template-columns: minmax(0, 1fr); gap: 18px; margin: auto; padding: 8px 30px 24px; }
   .playing-now .playing-art { width: min(100%, 42dvh); justify-self: center; }
   /* With more under it, all of it still fits. */
-  .playing-body:has(.tuner, .night-over) .playing-art { width: min(100%, 28dvh); }
+  .playing-body:has(.tuner) .playing-art { width: min(100%, 28dvh); }
+  .playing-body:has(.night-over) .playing-art { width: min(100%, 18dvh); }
   .playing-body:has(.playing-dig) .playing-art { width: min(100%, 21dvh); }
   .playing-body:has(.playing-dig) { gap: 12px; margin-bottom: 0; padding-bottom: 12px; }
   .playing-body:has(.playing-dig) .playing-side { gap: 10px; }
@@ -2716,6 +2717,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-head .playing-from span { flex: none; font-size: 15px; }
 @media (min-width: 901px) { .night-head .icon-btn[aria-label="Queue"] { display: none; } }
 .night-head .icon-btn { font-size: 24px; color: var(--text); }
+.night-live::after { content: ", "; }
 .night-clock { font-size: 28px; font-weight: 700; color: var(--amber); font-variant-numeric: tabular-nums; }
 .night {
   flex: 1;
@@ -2821,7 +2823,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-mix:disabled { opacity: 1; }
 .night-mix:disabled > span:first-child { opacity: .5; }
 .night-why { max-width: 100%; font-size: 12px; font-weight: 400; color: var(--muted); }
-.night-closing .night-btn { flex: none; min-height: 52px; }
+.night-closing .night-btn { flex: none; min-height: 52px; background: var(--row-hover); }
 .live-trouble { padding: 10px 16px; border-radius: 10px; background: var(--row); color: var(--amber); }
 .live-trouble.silent { background: var(--danger-ground); color: var(--danger-soft); }
 .live-trouble p { margin: 0; }
@@ -2839,7 +2841,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .night-head .playing-from { flex-direction: column; gap: 0; }
   .night-head .playing-from b { font-size: 16px; }
   .night-head .playing-from span { font-size: 13px; }
-  .night-clock { display: none; }
+  .night-clock, .night-live { display: none; }
   .night { gap: clamp(6px, 1.2vh, 12px); padding: 0 16px 14px; }
   .night-now { flex-wrap: wrap; gap: 2px 14px; }
   .night-cover { width: 68px; height: 68px; }
@@ -2849,6 +2851,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .night-countdown-time { font-size: clamp(52px, 8.6vh, 76px); }
   .night-countdown-words { font-size: 17px; }
   .night-next { grid-template-columns: minmax(0, 1fr); align-content: space-evenly; padding: 10px 14px; }
+  .night-closing { align-content: center; gap: 20px; }
   .night-next-cover { width: 64px; height: 64px; }
   .night-next-title { font-size: clamp(20px, 3.1vh, 26px); }
   .night-next-artist { font-size: 16px; margin-top: 2px; }
@@ -2862,8 +2865,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .night-btn { padding: 0 10px; }
   .night-pause { flex: 0 0 56px; padding: 0; }
   .night-pause .icon { width: 24px; height: 24px; }
-  .night-mix { flex: 1 1 0; }
-  .night-acts .primary { flex: 1 0 auto; }
+  .night-mix { flex: 1 1 0; white-space: nowrap; }
+  .night-acts .primary { flex: 1.2 1 0; white-space: nowrap; }
 }
 /* A short screen, a phone with its keyboard up or lying down: what matters
    least goes first. */
@@ -2891,9 +2894,11 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .asked-text .title { font-size: 16px; font-weight: 600; }
 .asked-where.warns { color: var(--danger); }
 .asked .night-btn { flex: none; min-height: 48px; padding: 0 16px; font-size: 15px; }
-.night-more > button { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 0 14px; border-radius: 10px; background: var(--row); font-size: 16px; text-align: left; }
-.night-more > button > .ellipsis { flex: 1; min-width: 0; }
-.night-more > button.danger { color: var(--danger); }
+.night-more button:not(.more, .icon-btn) { display: flex; align-items: center; justify-content: flex-start; gap: 12px; min-height: 52px; padding: 0 14px; border-radius: 10px; background: var(--row); font-size: 16px; text-align: left; }
+.night-more-track { display: flex; align-items: center; gap: 6px; }
+.night-more-track > button:first-child { flex: 1; min-width: 0; }
+.night-more button > .ellipsis { flex: 1; min-width: 0; }
+.night-more button.danger { color: var(--danger); }
 .night-more .chip.more { visibility: visible; opacity: 1; color: var(--text); width: 44px; height: 44px; font-size: 18px; }
 .night-end .night-btn { flex: none; }
 @media (max-width: 900px) {

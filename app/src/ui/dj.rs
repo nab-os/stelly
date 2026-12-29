@@ -356,10 +356,11 @@ pub(super) fn NowWave(track_id: i64) -> Element {
 /// *Mix now*: the next track brought in at the soonest way out of the track
 /// playing that can still be rendered in time, see `mix_edit::mix_now`. Off,
 /// saying why under its name, when it cannot, reckoned as the position moves
-/// against the ways out weighed when it was drawn, or for the reason `off`.
+/// against the ways out weighed when it was drawn, or when it is `off`,
+/// which is said elsewhere.
 /// Keyed by the next track.
 #[component]
-pub(super) fn MixNow(from: i64, off: Option<&'static str>) -> Element {
+pub(super) fn MixNow(from: i64, off: bool) -> Element {
     let player = use_context::<Player>();
     let generator = use_context::<Generator>();
     let mut pressing = use_signal(|| false);
@@ -380,11 +381,11 @@ pub(super) fn MixNow(from: i64, off: Option<&'static str>) -> Element {
         _ => Ok(()),
     });
     let busy = *generator.busy.read() || pressing();
-    let why_not = off.map(str::to_string).or(mix_now_why(&verdict, busy));
+    let why_not = mix_now_why(&verdict, busy);
     rsx! {
         button {
             class: "night-btn night-mix",
-            disabled: why_not.is_some(),
+            disabled: off || why_not.is_some(),
             onclick: move |_| {
                 pressing.set(true);
                 spawn(async move {
@@ -395,7 +396,7 @@ pub(super) fn MixNow(from: i64, off: Option<&'static str>) -> Element {
                 });
             },
             span { "Mix now" }
-            if let Some(why) = &why_not {
+            if let Some(why) = why_not.clone().filter(|_| !off) {
                 span { class: "night-why ellipsis", "{why}" }
             }
         }
