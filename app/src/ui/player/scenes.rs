@@ -1504,3 +1504,70 @@ fn a_transition_out_of_a_track_that_ends_in_silence_is_heard_to_its_music_end() 
     let now = { let mirror = mirror(); (mirror.session().index, mirror.session().cue) };
     assert_eq!((now, scene.urls().len()), ((0, cue), 1), "sent nowhere before it is over");
 }
+
+/// How often the element was sent about in the stream it holds.
+fn sent_about(scene: &Scene) -> usize {
+    scene.told.0.borrow().iter().filter(|js| js.contains("stellySeekTo(")).count()
+}
+
+/// Of a render still under way, what is there from the top on is gone about in
+/// as if all were: the element keeps the stream it has fetched.
+#[test]
+fn next_within_what_is_rendered_keeps_the_stream() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(250.0), rendered(250.0));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.does(Op::Jump { index: 1 });
+    scene.waits(SECOND);
+    assert_eq!((scene.urls().len(), sent_about(&scene)), (1, 1));
+}
+
+/// The same once it was handed over to the render of a queue changed since,
+/// and not before that where the old one is not there.
+#[test]
+fn next_just_after_a_hand_over_keeps_the_stream() {
+    for taken in [true, false] {
+        let mut scene = Scene::new();
+        let base = scene.base.clone();
+        scene.answers(move |path| if path.starts_with("/api/mix/render") { json(200, rendered(90.0)) } else { Scene::given(&base, path, &[]) });
+        scene.plays((1..=3).map(track).collect(), vec![mix("a", &[1, 2, 3])], 0, 1.0);
+        assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+        scene.sounds(1.0);
+        mirror().clocked.session.mixing[0].key = "b".into();
+        scene.with(|player| hand_over(player, &MixRender { key: "b".into(), stream: "/stream/b".into(), ..rendered(250.0) }));
+        assert_eq!(handed(&scene), 1);
+        if taken {
+            scene.element(serde_json::json!({ "type": "handed", "begins": 0.0 }));
+        }
+        scene.does(Op::Jump { index: 1 });
+        scene.waits(SECOND);
+        assert_eq!((scene.urls().len(), sent_about(&scene)), if taken { (1, 1) } else { (2, 0) }, "{taken}");
+    }
+}
+
+/// The element's word comes late over the start of the next track, in the
+/// middle of the transition.
+#[test]
+fn a_word_late_over_the_next_track_keeps_the_stream() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(250.0), rendered(250.0));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(98.0);
+    scene.does(Op::At { index: 1, position: 2.0 });
+    scene.waits(SECOND);
+    assert_eq!(scene.urls().len(), 1);
+}
+
+/// With the server gone, what was fetched already is what there is to play.
+#[test]
+fn next_with_the_connection_lost_keeps_the_stream() {
+    let mut scene = Scene::new();
+    live_with(&mut scene, rendered(250.0), rendered(250.0));
+    assert!(scene.given_after(0, "/stream/a", 3 * SECOND));
+    scene.sounds(1.0);
+    scene.no_answer();
+    scene.does(Op::Jump { index: 1 });
+    scene.waits(SECOND);
+    assert_eq!((scene.urls().len(), sent_about(&scene)), (1, 1));
+}

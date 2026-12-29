@@ -337,8 +337,9 @@ struct Mirror {
     /// WebKitGTK gets to a place by reading all there is before it, which in
     /// a render begun elsewhere is not there.
     begins: f64,
-    /// The renders the server has said are there whole, by key.
-    whole: HashSet<String>,
+    /// How far each render can be sought in, by key: to the second it was last
+    /// said to be there with nothing missing before, or all of it.
+    reached: HashMap<String, f64>,
     /// Bumped each time the element is sent somewhere in a mix's stream. Its
     /// reports carry the one they were made under, so one from before a seek
     /// is not read as coming from after it.
@@ -436,7 +437,7 @@ impl Default for Mirror {
             loaded: None,
             streamed: 0.0,
             begins: 0.0,
-            whole: HashSet::new(),
+            reached: HashMap::new(),
             mark: 0,
             marks: 0,
             held: None,
@@ -612,7 +613,7 @@ impl Mirror {
     /// as it is. A rehearsal's is given the stream again from there, see
     /// `begins`, unless it is there already or that is a file of this device.
     /// The night after it is given it anew, all of it, even there. On a computer
-    /// a stream not known to be there whole is not sought in either, but
+    /// a stream is not sought in past what is known to be there either, but
     /// looked at again: see `as_read`.
     fn goes_on(&self) -> bool {
         if self.standing_in.is_some() || self.loaded.is_none_or(|loaded| loaded.mix.is_none()) {
@@ -622,8 +623,21 @@ impl Mirror {
             return false;
         }
         let Some((at, held)) = held_place(self, self.clocked.position()).zip(self.held.as_ref()) else { return !self.rehearsing() };
-        let sought = !self.rehearsing() && (cfg!(target_os = "android") || self.whole.contains(&held.key));
+        // Until a hand-over is done, it is the old stream that is sought in.
+        let there = || [Some(held), self.handed_from.as_ref()].into_iter().flatten().all(|held| self.is_there(&held.key, at));
+        let sought = !self.rehearsing() && (cfg!(target_os = "android") || there());
         sought || (at - self.streamed).abs() <= NEAR || is_here(&held.key)
+    }
+
+    /// Whether the render `key` is known to be there up to second `at`, and a
+    /// little past it.
+    fn is_there(&self, key: &str, at: f64) -> bool {
+        self.reached.get(key).is_some_and(|&reached| at + RENDER_MARGIN < reached)
+    }
+
+    /// Take in that `render` is there from its top on, as far as it says.
+    fn reaches(&mut self, render: &MixRender) {
+        self.reached.insert(render.key.clone(), if render.done { f64::INFINITY } else { render.rendered });
     }
 
     /// Whether sound is to come out here.
@@ -1644,9 +1658,7 @@ async fn load_mix(mut player: Player, row: &Row) -> Result<(), Fault> {
     };
     let mix = {
         let mut mirror = mirror();
-        if render.done {
-            mirror.whole.insert(render.key.clone());
-        }
+        mirror.reaches(&render);
         let mix = take_render(&mut mirror, &mix, &render);
         if row.is_now(&mirror) {
             mirror.held = Some(mix.clone());
@@ -1825,6 +1837,7 @@ fn stand_down(player: Player, render: &MixRender) {
         if render.failed.is_some() || !(render.done || render.rendered >= mirror.streamed + HANDOVER_AHEAD) {
             return;
         }
+        mirror.reaches(render);
         mirror.held = Some(wanted);
         let Some((_, (_, end))) = mirror.held.as_ref().zip(mirror.session().current()).and_then(|(held, track)| held.span_of(track.id)) else {
             return;
@@ -3278,10 +3291,13 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
         Some("heard") => crate::timings::end("play-heard", "play", ""),
         // The second element could not take over the stream in time.
         Some("handover-failed") => not_handed_over(player),
-        // The stream has taken over from the track playing itself.
+        // The stream has taken over, from the track playing itself with a
+        // mark, else from the render before it.
         Some("handed") => {
             if let Some(mark) = message.get("mark").and_then(|v| v.as_u64()) {
                 stood_down(player, mark, number("begins"));
+            } else {
+                mirror().handed_from = None;
             }
         }
         Some("loaded") => {
@@ -3652,9 +3668,6 @@ async fn watch_render(mut player: Player) {
             Some(render) => Ok(Some(render)),
             None => backend().mix_render_status(&key, listening.then_some(at)).await,
         };
-        if let Some(render) = status.as_ref().ok().and_then(Option::as_ref).filter(|render| render.done) {
-            mirror().whole.insert(render.key.clone());
-        }
         match status {
             Ok(Some(render)) if standing => {
                 let render = as_read(render).await;
@@ -3738,6 +3751,9 @@ fn hand_over(player: Player, render: &MixRender) {
             // Either stream's time means the same until then, so what the
             // element says from now on is read against the new one's.
             mirror.handed_from = mirror.held.replace(wanted);
+            // Up to there it is once the element has taken over, which it
+            // does only when nothing is missing before.
+            mirror.reaches(render);
         }
         seamless.then_some(until - HANDOVER_DEADLINE)
     };
@@ -3816,7 +3832,12 @@ fn seen_render(mut player: Player, render: &MixRender, at: Option<(f64, bool)>) 
     );
     let listening = at.is_some_and(|(_, listening)| listening);
     if listening {
-        mirror().rendering = behind;
+        let mut mirror = mirror();
+        mirror.rendering = behind;
+        // The element has got to where it is, so nothing before is missing.
+        if !behind && render.failed.is_none() {
+            mirror.reaches(render);
+        }
     }
     if behind && listening {
         // Of a rehearsal, the bar's own line says so.

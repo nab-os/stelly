@@ -299,10 +299,8 @@
         audio = next;
         wire(audio);
         endsAt = null;
-        if (mark !== undefined) {
-          marked = mark;
-          dioxus.send({ type: "handed", mark, begins });
-        }
+        if (mark !== undefined) marked = mark;
+        dioxus.send({ type: "handed", mark, begins });
       };
       send();
       next.play().then(moves, failed);
