@@ -2904,7 +2904,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-more .chip.more { visibility: visible; opacity: 1; color: var(--text); width: 44px; height: 44px; font-size: 18px; }
 .night-end .night-btn { flex: none; }
 @media (max-width: 900px) {
-  .sheet-over { place-items: end stretch; padding-bottom: var(--keyboard, 0px); }
+  .sheet-over { grid-template-columns: minmax(0, 1fr); place-items: end stretch; padding-bottom: var(--keyboard, 0px); }
   .sheet { width: 100%; max-height: 88dvh; padding: 12px 24px max(20px, env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; border-width: 1px 0 0; }
   .night-request { height: 88dvh; }
 }
