@@ -3,7 +3,7 @@
 //! contract, and `schema` its typed mirror; `stelly_core::db` reads it back
 //! when the space is loaded.
 
-use crate::schema::{albums, artists, blocked_artists, failures, features, frontier, layout, tracks};
+use crate::schema::{albums, artists, blocked_artists, failures, features, frontier, tracks};
 use anyhow::{Context, Result};
 use diesel::connection::SimpleConnection;
 use diesel::dsl::count;
@@ -541,6 +541,11 @@ pub fn resolve_artist(conn: &mut SqliteConnection, needle: &str) -> Result<Vec<A
         .load(conn)?)
 }
 
+/// What is known of a track, by its `track_id`: deleted before the track,
+/// which the database refuses to lose while some of them point at it.
+pub const TRACK_TABLES: [&str; 10] =
+    ["features", "layout", "failures", "lyrics", "mix", "mix_peaks", "mix_music", "mix_failures", "mix_queue", "dedupe_seen"];
+
 /// What `purge` removed.
 #[derive(Debug, Default)]
 pub struct Purged {
@@ -557,11 +562,15 @@ pub struct Purged {
 /// tracks that no longer exist.
 pub fn purge(conn: &mut SqliteConnection, artist_id: i64) -> Result<Purged> {
     conn.transaction(|conn| {
-        let owned = || tracks::table.filter(tracks::artist_id.eq(artist_id)).select(tracks::id);
-        let features =
-            diesel::delete(features::table.filter(features::track_id.eq_any(owned()))).execute(conn)?;
-        diesel::delete(layout::table.filter(layout::track_id.eq_any(owned()))).execute(conn)?;
-        diesel::delete(failures::table.filter(failures::track_id.eq_any(owned()))).execute(conn)?;
+        let features = features::table
+            .filter(features::track_id.eq_any(tracks::table.filter(tracks::artist_id.eq(artist_id)).select(tracks::id)))
+            .count()
+            .get_result::<i64>(conn)? as usize;
+        for table in TRACK_TABLES {
+            diesel::sql_query(format!("DELETE FROM {table} WHERE track_id IN (SELECT id FROM tracks WHERE artist_id = ?)"))
+                .bind::<BigInt, _>(artist_id)
+                .execute(conn)?;
+        }
         let tracks = diesel::delete(tracks::table.filter(tracks::artist_id.eq(artist_id))).execute(conn)?;
         let albums = diesel::delete(albums::table.filter(albums::artist_id.eq(artist_id))).execute(conn)?;
         diesel::delete(
@@ -619,6 +628,41 @@ mod tests {
     use super::*;
 
     static HEARD: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+    #[test]
+    fn a_purge_takes_all_that_is_known_of_a_track() {
+        let dir = std::env::temp_dir().join(format!("stelly-purge-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = &mut open_for_write(&dir.join("stelly.db")).unwrap();
+        conn.batch_execute(
+            "INSERT INTO artists (id, name) VALUES (7, 'Seven');
+             INSERT INTO tracks (id, title, artist_id, seed_distance) VALUES (1, 'One', 7, 0);
+             INSERT INTO features (track_id, extractor_version) VALUES (1, 'v');
+             INSERT INTO mix (track_id, version, entry_json, analysed_at) VALUES (1, 1, '{}', 'then');
+             INSERT INTO lyrics (track_id, status, checked_at) VALUES (1, 'none', 'then');",
+        )
+        .unwrap();
+        assert_eq!(purge(conn, 7).unwrap().tracks, 1);
+    }
+
+    #[test]
+    fn every_table_that_points_at_a_track_is_known() {
+        #[derive(QueryableByName)]
+        struct Name {
+            #[diesel(sql_type = diesel::sql_types::Text)]
+            name: String,
+        }
+        let dir = std::env::temp_dir().join(format!("stelly-tables-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let conn = &mut open_for_write(&dir.join("stelly.db")).unwrap();
+        let pointing = diesel::sql_query("SELECT DISTINCT m.name AS name FROM sqlite_master m, pragma_foreign_key_list(m.name) f WHERE m.type = 'table' AND f.\"table\" = 'tracks'")
+            .load::<Name>(conn)
+            .unwrap();
+        assert!(pointing.len() >= 4);
+        for table in pointing {
+            assert!(TRACK_TABLES.contains(&table.name.as_str()), "{} points at tracks: deleting one fails unless it is in TRACK_TABLES", table.name);
+        }
+    }
 
     #[test]
     fn a_long_hold_of_the_write_lock_is_named() {
