@@ -562,7 +562,7 @@ mod tests {
         let (doc, said) = edit_with_undo(&store, &mut undo, &super::super::tests::set(), vec![vibe_toggled(None, "deep")]).await;
         assert_eq!((doc.vibe.map(|vibe| vibe.words), said), (Some(vec!["deep".to_string()]), None));
         // No build holds by construction: Brief's vibe handlers call
-        // `prepping.edit` / `prepping.edits`, never `edit_then_draft`.
+        // `prepping.edit` / `prepping.edits`, never `draft`.
         assert_eq!(*store.asked.borrow(), ["edit at 5"], "no build");
         assert_eq!(undo.len(), 1);
     }

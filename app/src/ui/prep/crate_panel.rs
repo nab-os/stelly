@@ -209,8 +209,8 @@ pub fn anywhere_click(doc: &SetDoc, track: i64, at: bool) -> Vec<SetEdit> {
 }
 
 /// The edit that asks a track of mine to play about `minute` into the set:
-/// a crate entry is pinned there; a row not in the crate is moved, which
-/// the caller sends through `edit_then_draft`.
+/// a crate entry is pinned there; a row not in the crate is moved. In the set
+/// already, either is moved there at once, see `Prepping::move_to`.
 pub fn at_edit(doc: &SetDoc, track: i64, minute: u32) -> SetEdit {
     if in_crate(doc, track) {
         SetEdit::CratePin { track, anchor: Some(minute) }
@@ -562,7 +562,7 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
                                 Ok(minute) => {
                                     said.set(None);
                                     match at_edit(&doc, track, minute) {
-                                        edit @ SetEdit::Move { .. } => prepping.edit_then_draft(edit),
+                                        _ if doc.row_of(track).is_some() => prepping.move_to(track, minute),
                                         edit => prepping.edit(edit),
                                     }
                                 }

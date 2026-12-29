@@ -250,7 +250,6 @@ pub async fn move_to<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, 
 }
 
 impl Prepping {
-    #[allow(dead_code)]
     /// See `move_to`; what it changed is said as a build's is.
     pub fn move_to(self, track: i64, minute: u32) {
         let mut this = self;

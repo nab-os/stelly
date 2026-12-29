@@ -240,19 +240,6 @@ pub fn draftable(doc: &SetDoc) -> bool {
     doc.slot.is_some() && doc.curve.is_some()
 }
 
-/// Makes `edit` and, once it is saved, drafts the set again around it, as
-/// a track moved to a time asks; a set changed
-/// meanwhile is reloaded and not drafted, nor one with no slot to draft.
-pub async fn edit_then_draft<S: SetStore>(store: &S, doc: &SetDoc, edit: SetEdit) -> Result<(SetDoc, Option<&'static str>)> {
-    let (doc, said) = send(store, doc, edit).await?;
-    if said.is_none() && draftable(&doc) {
-        if let Some(current) = store.draft(doc.id, doc.revision).await? {
-            return Ok((current, Some(CHANGED_ELSEWHERE)));
-        }
-    }
-    Ok((doc, said))
-}
-
 /// Follows the set's draft until it ends, telling `progress` how far it
 /// has got, and `told` what the server could not follow: the set as
 /// drafted, or `None` when it was stopped.
@@ -473,27 +460,6 @@ impl Prepping {
                 keep_undo(doc.id, undo);
             }
             self.follow(doc, started).await;
-        });
-    }
-
-    /// Makes `edit` to the open set, then drafts it again around it, the
-    /// two one undo step: see `edit_then_draft`.
-    pub fn edit_then_draft(self, edit: SetEdit) {
-        let mut this = self;
-        spawn_forever(async move {
-            let saving = SAVING.lock().await;
-            let Some(doc) = this.doc.peek().clone() else { return };
-            let mut undo = undo_of(doc.id);
-            let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
-            keep_undo(doc.id, undo);
-            let redraft = said.is_none() && draftable(&now);
-            let (id, revision) = (now.id, now.revision);
-            this.settle(now, said);
-            drop(saving);
-            if redraft {
-                let started = backend().draft(id, revision).await;
-                this.follow(doc, started).await;
-            }
         });
     }
 
@@ -1134,24 +1100,6 @@ pub(super) mod tests {
         }
     }
 
-    /// A block dragged to a new time is an anchor there, and the night is
-    /// drafted again around it, so it moves rather than snapping back
-    /// with a cut either side.
-    #[tokio::test]
-    async fn moving_a_track_drafts_the_set_around_it() {
-        let tracks = (1..=3).map(|id| stelly_core::sets::SetTrack { id, open: true, ..Default::default() }).collect();
-        let doc = SetDoc { tracks, ..set() };
-        let store = Fake::new(doc.clone());
-        let (moved, said) = edit_then_draft(&store, &doc, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
-        assert_eq!((moved.revision, said), (6, None));
-        assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
-        // Without a slot there is nothing to draft towards.
-        let unslotted = SetDoc { slot: None, ..doc };
-        let store = Fake::new(unslotted.clone());
-        edit_then_draft(&store, &unslotted, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
-        assert_eq!(*store.asked.borrow(), ["edit at 5"]);
-    }
-
     #[tokio::test]
     async fn opening_a_set_tells_the_server() {
         let store = Fake::new(set());
@@ -1172,15 +1120,6 @@ pub(super) mod tests {
         assert_eq!(said, None);
         assert_eq!((doc.slot, doc.curve), (Some(slot), Some(Curve::preset(Shape::TwoPeaks))));
         assert!(draftable(&store.doc.borrow()));
-    }
-
-    #[tokio::test]
-    async fn a_move_on_a_set_changed_elsewhere_reloads_and_does_not_draft() {
-        let tracks = (1..=3).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect::<Vec<_>>();
-        let store = Fake::new(SetDoc { revision: 8, name: "Saturday, moved".into(), tracks: tracks.clone(), ..set() });
-        let (doc, said) = edit_then_draft(&store, &SetDoc { tracks, ..set() }, SetEdit::Move { track: 2, to_minute: 40 }).await.unwrap();
-        assert_eq!((doc.name.as_str(), doc.revision, said), ("Saturday, moved", 8, Some(CHANGED_ELSEWHERE)));
-        assert_eq!(*store.asked.borrow(), ["edit at 5"]);
     }
 
     #[tokio::test]
