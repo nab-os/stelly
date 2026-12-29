@@ -455,7 +455,7 @@ drawer; beside it on a wide screen, the queue stays.
 - **Timeline.** The track playing and the next twelve in queue order,
   which fold to three, and between each two how the one goes
   into the next: mixed, with the tempo change, the key steps, the score
-  and the way to hear (`mix_preview`); cut
+  and the way to hear (`rehearse`); cut
   where the mixed queue found no way; "mixing…" where it has not said; or
   played whole while the queue is not mixed. Each track still to come has
   *replace…* and a cross to drop it, each gap *insert…*, opening the picker

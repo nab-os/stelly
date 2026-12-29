@@ -1701,9 +1701,9 @@ pub fn MainScreen() -> Element {
                         {icons::back()}
                     }
                 }
-                // The Set screen is Live, or Prep while a set is open in it.
+                // The Set screen is Live, or a set's steps while one is open in it.
                 h2 { class: "ellipsis",
-                    if view == View::Dj && !super::dj::showing_live() { "Prep" } else { "{view.label()}" }
+                    if view == View::Dj && !super::dj::showing_live() { "Set" } else { "{view.label()}" }
                 }
                 span { class: "spacer" }
                 // The places are the sidebar's and, on a phone, the tab

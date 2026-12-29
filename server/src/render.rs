@@ -191,6 +191,11 @@ fn seconds_of(bytes: u64) -> f64 {
     (bytes / FRAME_BYTES * FRAME_SAMPLES) as f64 / RATE as f64
 }
 
+/// Where the frame holding second `at` of a stream starts in it.
+fn byte_at(at: f64) -> u64 {
+    samples(at) / FRAME_SAMPLES * FRAME_BYTES
+}
+
 /// The audio's bytes for a render of `samples`: every frame that holds any
 /// of it after LAME's delay, and one more for the decoder's.
 fn audio_bytes(samples: u64) -> u64 {
@@ -1051,6 +1056,17 @@ impl Live {
         self.heard.notify_all();
     }
 
+    /// The app says it is at second `at` of the stream, or about to be: a
+    /// place not rendered yet is rendered next. Which byte that is.
+    fn is_at(&self, at: f64) -> u64 {
+        let byte = byte_at(at).min(self.meta.audio_bytes);
+        self.serve(byte);
+        if self.progress.borrow().written_from(byte).is_none() {
+            self.want(byte, true);
+        }
+        byte
+    }
+
     /// A listener waits for `byte`, not rendered yet: a reader stuck there,
     /// or the app saying it is there, `at_once`.
     fn want(&self, byte: u64, at_once: bool) {
@@ -1460,8 +1476,32 @@ impl RenderService {
     /// disk, or a new one, which takes what it can from another's stream,
     /// see `Splice`, and keeps `AHEAD` of the listener. Blocking: it reads
     /// and writes the directory.
+    #[cfg(test)]
     pub fn start(&self, plan: Plan) -> Result<MixRender> {
-        self.begin(plan, Mode::Listened)
+        self.start_at(plan, None)
+    }
+
+    /// `start`, by a listener at second `at` of the stream, which is rendered
+    /// first, before its top.
+    pub fn start_at(&self, plan: Plan, at: Option<f64>) -> Result<MixRender> {
+        let key = plan.key.clone();
+        let started = self.begin(plan, Mode::Listened, at)?;
+        Ok(at.and_then(|_| self.status(&key, at)).unwrap_or(started))
+    }
+
+    /// Where each track of `plan` lies along its stream, and how far its
+    /// render has got, none being started: with no stream to play while there
+    /// is none.
+    pub fn look(&self, plan: &Plan) -> MixRender {
+        self.status(&plan.key, None).unwrap_or_else(|| MixRender {
+            key: plan.key.clone(),
+            stream: String::new(),
+            seconds: seconds_of(audio_bytes(samples(plan.timeline.end()))),
+            rendered: 0.0,
+            done: false,
+            failed: None,
+            tracks: plan.timeline.cues(&plan.ids),
+        })
     }
 
     /// The render of `plan` ahead of time, as `start`, but rendered to the
@@ -1469,10 +1509,10 @@ impl RenderService {
     /// for one, and not counted against `LIVE`: a set's, for the keeper of
     /// set renders.
     pub fn start_whole(&self, plan: Plan) -> Result<MixRender> {
-        self.begin(plan, Mode::Whole)
+        self.begin(plan, Mode::Whole, None)
     }
 
-    fn begin(&self, plan: Plan, mode: Mode) -> Result<MixRender> {
+    fn begin(&self, plan: Plan, mode: Mode, at: Option<f64>) -> Result<MixRender> {
         let key = plan.key.clone();
         let mut live = lock(&self.live);
         if let Some(job) = live.get(&key) {
@@ -1513,6 +1553,10 @@ impl RenderService {
         prepare(&file, meta.audio_bytes)?;
         write_meta(&self.meta_path(&key), &meta)?;
         let job = Arc::new(Live::new(key.clone(), meta, mode));
+        // Wanted before it begins, or its first track would be rendered first.
+        if let Some(at) = at {
+            job.is_at(at);
+        }
         live.insert(key.clone(), job.clone());
         make_room(&mut live, &key);
         drop(live);
@@ -1574,17 +1618,9 @@ impl RenderService {
     /// second the listener is at, keeps the render ahead of it.
     pub fn status(&self, key: &str, at: Option<f64>) -> Option<MixRender> {
         if let Some(job) = lock(&self.live).get(key).cloned() {
-            let byte = at.map(|at| (samples(at) / FRAME_SAMPLES * FRAME_BYTES).min(job.meta.audio_bytes));
-            match byte {
-                Some(byte) => {
-                    job.serve(byte);
-                    // Said by the app, which is there or about to be: a place
-                    // not rendered yet is rendered next.
-                    if job.progress.borrow().written_from(byte).is_none() {
-                        job.want(byte, true);
-                    }
-                }
-                None => job.touch(),
+            let byte = at.map(|at| job.is_at(at));
+            if byte.is_none() {
+                job.touch();
             }
             return Some(job.status(byte));
         }
@@ -1777,15 +1813,21 @@ fn wanted(range: Option<&str>, total: u64) -> Wanted {
 /// The stream, or the part of it a `Range` asks for. What is not rendered
 /// yet is sent as the render gets to it; the tag at the end is there from
 /// the start.
-pub async fn respond(opened: Opened, range: Option<&str>) -> Response {
-    let total = opened.meta.total();
-    let (status, from, to) = match wanted(range, total) {
+///
+/// With `at`, the stream is as if it began at that second of it, at the frame
+/// holding it. WebKitGTK gets to a place by reading all there is before it,
+/// which in a render begun elsewhere may never come.
+pub async fn respond(opened: Opened, range: Option<&str>, at: Option<f64>) -> Response {
+    let before = at.map_or(0, byte_at).min(opened.meta.audio_bytes);
+    let total = opened.meta.total() - before;
+    let (status, first, end) = match wanted(range, total) {
         Wanted::Whole => (StatusCode::OK, 0, total),
-        Wanted::Part(from, to) => (StatusCode::PARTIAL_CONTENT, from, to + 1),
+        Wanted::Part(first, last) => (StatusCode::PARTIAL_CONTENT, first, last + 1),
         Wanted::Unsatisfiable => {
             return (StatusCode::RANGE_NOT_SATISFIABLE, [(header::CONTENT_RANGE, format!("bytes */{total}"))]).into_response();
         }
     };
+    let (from, to) = (before + first, before + end);
     let file = if from < opened.meta.audio_bytes {
         let mut file = match tokio::fs::File::open(&opened.path).await {
             Ok(file) => file,
@@ -1820,7 +1862,7 @@ pub async fn respond(opened: Opened, range: Option<&str>) -> Response {
         .header(header::ACCEPT_RANGES, "bytes")
         .header(header::CONTENT_LENGTH, to - from);
     if status == StatusCode::PARTIAL_CONTENT {
-        response = response.header(header::CONTENT_RANGE, format!("bytes {from}-{}/{total}", to - 1));
+        response = response.header(header::CONTENT_RANGE, format!("bytes {first}-{}/{total}", end - 1));
     }
     response.body(Body::from_stream(body)).unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
@@ -2366,6 +2408,32 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(flavor = "multi_thread")]
+    async fn a_render_begins_where_its_listener_is_and_looking_starts_none() {
+        let (ids, tracks, ways, audio) = three();
+        let (dir, service) = service("begins", audio);
+        let plan = || Plan::new(ids.clone(), tracks.clone(), &ways, &HashMap::new()).unwrap();
+        let looked = service.look(&plan());
+        assert_eq!((looked.stream.as_str(), looked.rendered, looked.tracks.len()), ("", 0.0, 3));
+        assert!(service.status(&looked.key, None).is_none(), "nothing is rendered for it");
+        // In the last track: nothing before the ones around it.
+        let at = looked.seconds - 5.0;
+        service.start_at(plan(), Some(at)).unwrap();
+        let mut first = None;
+        for _ in 0..600 {
+            let written = lock(&service.live).get(&looked.key).map(|job| job.progress.borrow().written.clone()).unwrap_or_default();
+            if let Some(&(from, _)) = written.iter().find(|(from, to)| to > from) {
+                first = Some(from);
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert!(first.is_some_and(|from| from > 0), "{first:?}");
+        assert_eq!(service.look(&plan()).seconds, looked.seconds);
+        assert!(!service.look(&plan()).stream.is_empty(), "the one going on");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
     async fn a_render_is_served_as_it_goes_and_kept_once_done() {
         let (ids, tracks, ways, audio) = three();
         let (dir, service) = service("served", audio);
@@ -2379,18 +2447,28 @@ pub(crate) mod tests {
 
         // The tag at the end is there before the audio is.
         let opened = service.open(&key, &secret).unwrap();
-        let response = respond(opened, Some("bytes=-128")).await;
+        let response = respond(opened, Some("bytes=-128"), None).await;
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         assert_eq!(&body_of(response).await[..3], b"TAG");
 
         // The whole stream, read as it is rendered.
         let opened = service.open(&key, &secret).unwrap();
         let total = opened.meta.total();
-        let response = respond(opened, None).await;
+        let response = respond(opened, None, None).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_LENGTH], total.to_string().as_str());
         let whole = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
         assert_eq!(whole.len() as u64, total);
+
+        // From a second of it on: the same bytes, as a stream of their own.
+        let later = |range| respond(service.open(&key, &secret).unwrap(), range, Some(20.01));
+        let from = byte_at(20.01) as usize;
+        let response = later(None).await;
+        assert_eq!((response.status(), response.headers()[header::CONTENT_LENGTH].to_str().unwrap()), (StatusCode::OK, (whole.len() - from).to_string().as_str()));
+        assert!(body_of(response).await == whole[from..]);
+        let response = later(Some("bytes=100-199")).await;
+        assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes 100-199/{}", whole.len() - from).as_str());
+        assert!(body_of(response).await == whole[from + 100..from + 200]);
 
         // Done, and kept: asked again, it is the same render.
         let mut status = service.status(&key, None).unwrap();
@@ -2408,7 +2486,7 @@ pub(crate) mod tests {
         assert!(again.done);
 
         // A part, from the finished file.
-        let response = respond(service.open(&key, &secret).unwrap(), Some("bytes=1000-1999")).await;
+        let response = respond(service.open(&key, &secret).unwrap(), Some("bytes=1000-1999"), None).await;
         assert_eq!(response.headers()[header::CONTENT_RANGE], format!("bytes 1000-1999/{total}").as_str());
         assert_eq!(body_of(response).await, whole[1000..2000]);
 
@@ -2465,7 +2543,7 @@ pub(crate) mod tests {
         let byte = samples(past) / FRAME_SAMPLES * FRAME_BYTES;
         let secret = started.stream.rsplit('/').next().unwrap().to_string();
         let range = format!("bytes={byte}-{}", byte + 9999);
-        let response = respond(service.open(&key, &secret).unwrap(), Some(&range)).await;
+        let response = respond(service.open(&key, &secret).unwrap(), Some(&range), None).await;
         assert_eq!(response.status(), StatusCode::PARTIAL_CONTENT);
         let sought = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
         assert_eq!(sought.len(), 10_000);
@@ -2658,7 +2736,7 @@ pub(crate) mod tests {
         // Into the last track's own part, as a skip there seeks.
         let byte = last.bytes() + 100 * FRAME_BYTES;
         let range = format!("bytes={byte}-{}", byte + 9999);
-        let response = respond(renders.open(&key, &secret).unwrap(), Some(&range)).await;
+        let response = respond(renders.open(&key, &secret).unwrap(), Some(&range), None).await;
         let sought = tokio::time::timeout(Duration::from_secs(120), body_of(response)).await.expect("rendered in time");
         assert_eq!(sought.len(), 10_000);
         assert_eq!(sought[0], 0xff, "a frame starts there");
@@ -2895,7 +2973,7 @@ pub(crate) mod tests {
         let opened = skipped.open(&key, stream.rsplit('/').next().unwrap()).unwrap();
         let range = format!("bytes={}-{}", last.bytes() + 100 * FRAME_BYTES, last.bytes() + 100 * FRAME_BYTES + 9999);
         let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build().unwrap();
-        let sought = runtime.block_on(async { body_of(respond(opened, Some(&range)).await).await });
+        let sought = runtime.block_on(async { body_of(respond(opened, Some(&range), None).await).await });
         assert_eq!(sought.len(), 10_000);
         println!("a skip to the last of 9 tracks heard after: {:?}", started.elapsed());
         let _ = std::fs::remove_dir_all(&skip_dir);

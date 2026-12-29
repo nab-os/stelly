@@ -64,7 +64,7 @@ fn get(id: i64) {
         let got = async {
             let doc = backend().set(id).await?;
             // The whole set, whatever the clock says it has got to.
-            let pieces = super::sets::pieces_of(&doc, render_runs(&doc)).await;
+            let pieces = super::sets::pieces_of(&doc, render_runs(&doc), false).await?;
             offline::keep(Playing::of(&doc), doc, pieces, |share| {
                 // A hundredth at a time: each step redraws what shows it.
                 let moved = !matches!(DOING.peek().get(&id), Some(Doing::Getting(was)) if share - was < 0.01);
@@ -195,9 +195,9 @@ pub fn KeptSets() -> Element {
             for copy in kept {
                 li { key: "{copy.doc.id}", class: "set-item",
                     div { class: "row",
-                        div { class: "set-open",
+                        div { class: "set-text",
                             span { class: "title ellipsis", "{copy.doc.name}" }
-                            span { class: "muted set-size", "{copy_words(copy.holds())}" }
+                            span { class: "muted set-words", "{copy_words(copy.holds())}" }
                         }
                     }
                     div { class: "actions",

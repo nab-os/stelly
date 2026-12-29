@@ -21,13 +21,10 @@ pub mod checks;
 mod crate_panel;
 mod editor;
 pub mod layout;
-mod listen;
-mod listen_bar;
-mod listen_player;
 mod ready;
 pub mod steps;
 mod timeline;
-pub(crate) use timeline::NightStrip;
+pub(crate) use timeline::{note_marks, NightStrip, Press, Timeline};
 pub mod undo;
 
 use crate::ui::icons;
@@ -48,7 +45,8 @@ use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
 pub use steps::{Step, StepsBar, STEP};
 
-/// The set Prep shows, by its id; Library → Sets opens one here.
+/// The open set, by its id: the one Prep shows, and every + in the app adds
+/// to, see `working`. Kept from one start to the next.
 pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
 /// The set being built on the server, by name, and how far along, 0..1: for
@@ -124,6 +122,20 @@ pub fn reload_if_open(id: i64) {
     if *OPEN_SET.peek() == Some(id) {
         *RELOAD.write() += 1;
     }
+}
+
+/// Make `edit` to set `id`, which may be open or not, as Prep makes its own:
+/// after those on their way, and undone there.
+pub async fn edit_apart(id: i64, edit: SetEdit) -> Result<(), String> {
+    let _saving = SAVING.lock().await;
+    let doc = backend().set(id).await.map_err(|err| super::generate::failure(&err))?;
+    let mut undo = undo_of(id);
+    undo.read_at(doc.revision);
+    let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
+    undo.shown_at(now.revision);
+    keep_undo(id, undo);
+    reload_if_open(id);
+    said.map_or(Ok(()), Err)
 }
 
 /// Held while an edit is sent, so edits go one at a time, each against the
@@ -592,13 +604,17 @@ pub fn use_prepping() -> Prepping {
         // Nothing chosen on a set just opened, but what Live asked for.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
-        *CHOSEN.write() = asked;
-        *BLOCK.write() = None;
+        // Read again, it keeps what is chosen on it.
+        let another = prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id);
+        if another || asked.is_some() {
+            *CHOSEN.write() = asked;
+            *BLOCK.write() = None;
+        }
         if asked.is_some() {
             reveal();
         }
         // Another set: its summary is not in yet.
-        if prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id) {
+        if another {
             prepping.summary.set(None);
             prepping.summary_asked.set(0);
         }
@@ -625,6 +641,7 @@ pub fn use_prepping() -> Prepping {
         }
     });
     // The summary, asked again on every edit and every `SUMMARY_POLL`.
+    let working = use_context::<crate::ui::working::WorkingSet>();
     let mut polled = use_signal(|| 0u64);
     use_future(move || async move {
         loop {
@@ -644,6 +661,9 @@ pub fn use_prepping() -> Prepping {
                 // edit asks again.
                 let current = prepping.doc.peek().as_ref().map(|doc| (doc.id, doc.revision)) == Some((id, revision));
                 if let Some(asked) = asked.filter(|_| current) {
+                    // The side bar's card says the same.
+                    let mut card = working.summary;
+                    card.set(Some(asked.clone()));
                     prepping.summary.set(Some((revision, asked)));
                 }
                 *prepping.summary_asked.write() += 1;
@@ -665,7 +685,6 @@ pub fn use_prepping() -> Prepping {
             *STEP.write() = Some(step);
         }
     });
-    listen_player::use_listening();
     prepping
 }
 
@@ -741,7 +760,8 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
 /// its summary, the tracks that can't play, and a line at the clock time
 /// while it is the set playing.
 pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
-    let prepping = use_context::<Prepping>();
+    // None in the player, which has no set open to ask about.
+    let prepping = try_use_context::<Prepping>();
     let player = use_context::<Player>();
     // The clock, read now and every half minute after.
     let mut now = use_signal(|| None::<i64>);
@@ -780,7 +800,7 @@ pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
         }
     }));
 
-    let summary = prepping.summary_for(doc);
+    let summary = prepping.and_then(|prepping| prepping.summary_for(doc));
     let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
     let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
     let now_x = now_x_of(doc, &laid, now(), playing);
@@ -913,9 +933,9 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
     }));
 }
 
-/// The head of every step: the set's name, its checklist, see
-/// `checks::ChecklistRow`, what the step puts beside them, undo, then
-/// `end`; and under it what Prep last said.
+/// The head of every step: the set's name, what is done with it as a whole,
+/// see `sets::SetMenu`, its checklist, see `checks::ChecklistRow`, what the
+/// step puts beside them, undo, then `end`; and under it what Prep last said.
 #[component]
 pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
     let prepping = use_context::<Prepping>();
@@ -925,6 +945,7 @@ pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> 
     rsx! {
         div { class: "prep-head",
             h3 { class: "prep-name ellipsis", "{doc.name}" }
+            crate::ui::sets::SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
             if let Some(words) = slot_line(&doc, summary.as_ref()) {
                 span { class: "prep-slot", "{words}" }
             }

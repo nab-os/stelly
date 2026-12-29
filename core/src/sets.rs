@@ -829,7 +829,7 @@ impl SetDoc {
         self.slot.as_ref().map_or(played, |slot| played.max(slot.length() + ANCHOR_SLACK))
     }
 
-    fn row_of(&self, track: i64) -> Option<usize> {
+    pub fn row_of(&self, track: i64) -> Option<usize> {
         self.tracks.iter().position(|row| row.id == track)
     }
 
@@ -1119,7 +1119,8 @@ pub fn played_seconds(doc: &SetDoc) -> f64 {
 /// the set is over: a night may run one track over, as a build ends it.
 const OVER_AFTER: f64 = 60.0;
 
-/// How a set sits in its slot, in whole minutes.
+/// How a set sits in its slot, in whole minutes: what it plays less, or more,
+/// than the slot, over only past `OVER_AFTER`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Fit {
     pub short_by: Option<u32>,
@@ -1136,11 +1137,8 @@ pub fn fit(doc: &SetDoc) -> Fit {
     let slot_seconds = f64::from(slot.length()) * 60.0;
     let short = ((slot_seconds - played_seconds(doc)) / 60.0).round();
     let starts = starts(doc);
-    let over = match starts.len().checked_sub(2) {
-        Some(before_last) if starts[before_last] >= slot_seconds + OVER_AFTER => Some(((starts[before_last + 1] - slot_seconds) / 60.0).round() as u32),
-        _ => None,
-    };
-    Fit { short_by: (short >= 1.0).then_some(short as u32), over_by: over }
+    let over = starts.len().checked_sub(2).is_some_and(|before_last| starts[before_last] >= slot_seconds + OVER_AFTER);
+    Fit { short_by: (short >= 1.0).then_some(short as u32), over_by: over.then_some(-short as u32) }
 }
 
 /// The user's anchors the slot no longer holds, as `(track, minute)` by
@@ -1637,7 +1635,7 @@ mod tests {
         assert_eq!(fit(&timed(&[1195.0; 3], 22 * 60, 23 * 60)), Fit::default(), "under a minute short is not short");
         // The last may come in after the end, as a build ends a night.
         assert_eq!(fit(&timed(&[1500.0; 4], 22 * 60, 23 * 60)), Fit::default());
-        assert_eq!(fit(&timed(&[1500.0; 5], 22 * 60, 23 * 60)), Fit { short_by: None, over_by: Some(40) });
+        assert_eq!(fit(&timed(&[1500.0; 5], 22 * 60, 23 * 60)), Fit { short_by: None, over_by: Some(65) });
     }
 
     #[test]

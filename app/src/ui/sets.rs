@@ -16,7 +16,7 @@ use crate::backend::backend;
 use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use stelly_core::checklist::{all_done, cant_play, checklist, live_warnings, ready_to_start, Check, Mark};
+use stelly_core::checklist::{cant_play, live_warnings, ready_to_start};
 use stelly_core::api::{MixPlan, NewSet, SetEditRequest, SetSummary, Unavailable};
 use stelly_core::sets::{days_of, is_rendered, starting, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
@@ -45,45 +45,7 @@ pub(crate) fn slot_words(slot: &Slot, now: Option<i64>) -> String {
     }
 }
 
-/// The line under a set's name: its slot, its size, how many of its
-/// transitions are risky, how far it is rendered, and where it ends when it
-/// falls short of its slot. `now` is unix seconds, to call a slot that is on
-/// *tonight*. A former saved mix has no slot and reads as its size and
-/// length.
-pub fn summary_words(s: &SetSummary, now: Option<i64>) -> String {
-    let mut parts = Vec::new();
-    if let Some(slot) = &s.slot {
-        parts.push(slot_words(slot, now));
-    }
-    parts.push(match s.tracks {
-        0 if s.slot.is_some() => "no tracks yet".to_string(),
-        1 => "1 track".to_string(),
-        n => format!("{n} tracks"),
-    });
-    if s.slot.is_none() && s.seconds > 0.0 {
-        parts.push(length(s.seconds));
-    }
-    if s.risky > 0 {
-        parts.push(format!("{} risky", s.risky));
-    }
-    match s.render {
-        _ if s.tracks == 0 => {}
-        // Said on a line of its own, see `failure_line`.
-        _ if s.render_failed.is_some() || s.unplayable.is_some() => {}
-        Some(done) if done >= 1.0 => parts.push("rendered".into()),
-        Some(done) if done > 0.0 => parts.push(format!("rendered to {}", rendered_to(s, done))),
-        Some(_) => parts.push("waiting to render".into()),
-        None => {}
-    }
-    if let (Some(slot), Some(short)) = (&s.slot, s.short_by) {
-        parts.push(format!("ends {}", clock(i64::from(slot.end) - i64::from(short))));
-        parts.push(format!("{short} min short"));
-    }
-    parts.join(" · ")
-}
-
-/// What a row says under a set's name, for a phone to read: its size and
-/// length, "12 tracks · 54 min", or "no tracks yet".
+/// A set's size and length, on its steps: "12 tracks · 54 min", or "no tracks yet".
 pub fn size_words(s: &SetSummary) -> String {
     let tracks = match s.tracks {
         0 if s.yours > 0 => return format!("{} of yours, not built yet", s.yours),
@@ -98,41 +60,34 @@ pub fn size_words(s: &SetSummary) -> String {
     }
 }
 
-/// Whether a row shows set `s`'s checklist as dots: not for a set with no
-/// slot, a former saved mix most often, which says "no slot" once instead.
-pub fn shows_dots(s: &SetSummary) -> bool {
-    // A set with no tracks has nothing to check yet: its words say so.
-    s.slot.is_some() && s.tracks > 0
-}
-
-/// What a row says after its dots: the words of the first check of set
-/// `s` not done, a track that can't play by its title when `named` and
-/// the rendering by where it is ready to, "rendered to 23:10"; its open
-/// notes when all are done but those, "2 open notes"; "ready" when all are
-/// done and no note is open. Whether every track plays waits on the render,
-/// so is not what is said while it renders.
-pub fn left_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
-    let items = checklist(s);
-    if all_done(&items) {
-        return match s.open_notes {
-            0 => "ready".to_string(),
-            1 => "1 open note".to_string(),
-            n => format!("{n} open notes"),
-        };
+/// What a row of the list says of set `s`, in one line: what is in the way of
+/// its night, the worst first, a track that can't play by its title when `named`,
+/// or "ready".
+pub fn line_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
+    if s.tracks == 0 {
+        return size_words(s);
     }
-    let Some(item) = items.iter().find(|item| matches!(item.mark, Mark::Todo) || (item.mark == Mark::Waiting && item.check != Check::CantPlay)) else {
-        return items.iter().find(|item| item.mark != Mark::Done).map_or_else(String::new, |item| item.words.clone());
-    };
-    match (item.check, named, s.render) {
-        (Check::CantPlay, Some((title, _)), _) if cant_play(s) == 1 && s.unplayable.is_some() => format!("«{title}» can't play"),
-        (Check::Rendered, _, Some(done)) if item.mark == Mark::Waiting && (0.01..1.0).contains(&done) => format!("rendered to {}", rendered_to(s, done)),
-        _ => item.words.clone(),
+    match (cant_play(s), named) {
+        (0, _) => {}
+        (1, Some((title, _))) if s.unplayable.is_some() => return format!("«{title}» can't play"),
+        (1, _) => return "1 track can't play".into(),
+        (n, _) => return format!("{n} tracks can't play"),
     }
-}
-
-/// Why set `s` can't be started from its row, if it can't.
-pub fn start_refusal(s: &SetSummary) -> Option<&'static str> {
-    (s.tracks == 0).then_some("no tracks yet: build it in Prep first")
+    if s.render_failed.is_some() {
+        return "can't be rendered".into();
+    }
+    let warnings = live_warnings(s);
+    if !warnings.is_empty() {
+        return warnings.join(" · ");
+    }
+    match (s.open_notes, s.render) {
+        (_, Some(done)) if done < 1.0 => format!("rendering, {:.0}%", f64::from(done.max(0.0) * 100.0).floor()),
+        (1, _) => "1 note to look at".into(),
+        (n, _) if n > 1 => format!("{n} notes to look at"),
+        _ if s.slot.is_none() => "no slot".into(),
+        (_, None) => "not rendered yet".into(),
+        _ => "ready".into(),
+    }
 }
 
 /// How far into the night set `s` is ready, rendered `done` of it, as
@@ -156,7 +111,7 @@ pub fn start_label(s: &SetSummary, named: Option<&(String, String)>) -> String {
             Some((title, _)) => format!("«{title}»"),
             None => format!("track {}", unplayable.track),
         };
-        parts.push(format!("{track} can't play \u{2014} swap it in Prep"));
+        parts.push(format!("{track} can't play \u{2014} swap it in the set"));
     } else if s.render_failed.is_some() {
         parts.push("can't render".to_string());
     } else {
@@ -322,9 +277,9 @@ pub fn now_unix() -> i64 {
     std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64)
 }
 
-/// Open a set in Prep. `library` is taken by the component, as it is not
+/// Open a set, which every + adds to from then on. `library` is taken by the component, as it is not
 /// found from a spawned task or a handler outside its subtree.
-pub fn open_in_prep(library: Library, id: i64) {
+pub fn open_set(library: Library, id: i64) {
     *super::prep::OPEN_SET.write() = Some(id);
     *super::prep::STEP.write() = None;
     *super::dj::TAB.write() = super::dj::Tab::Prep;
@@ -370,7 +325,7 @@ async fn loaded_of(doc: &SetDoc) -> anyhow::Result<(Playing, Vec<SetPiece>, usiz
         anyhow::bail!("the set has no tracks yet");
     }
     let starting = starting(doc, now_unix());
-    Ok((Playing::of(doc), pieces_of(doc, starting.runs).await, starting.at, starting.locked))
+    Ok((Playing::of(doc), pieces_of(doc, starting.runs, false).await?, starting.at, starting.locked))
 }
 
 /// What starting the set `kept` on this device at the unix time `unix`
@@ -394,14 +349,26 @@ pub(super) fn copy_from(kept: &crate::offline::Kept, row: usize) -> (Vec<SetPiec
 }
 
 /// `runs` of the set `doc` as pieces, each rendered as a mix but a track that
-/// plays alone as it is.
-pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>) -> Vec<SetPiece> {
+/// plays alone as it is. Their renders are started, unless they are to be
+/// `rehearsed`: each is then once it is come to, so that the one waited for
+/// has the server to itself. An error when one of those can't be asked about:
+/// its transitions would be heard as the cuts they are not. For the night it
+/// plays as plain rows, rather than not at all.
+pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>, rehearsed: bool) -> anyhow::Result<Vec<SetPiece>> {
     let ids: Vec<i64> = runs.iter().flat_map(|run| run.tracks.iter().copied()).collect();
-    let mut rows = with_lengths(mix_rows(&ids, &[]).await, doc).into_iter();
+    let renders = futures_util::future::join_all(runs.iter().map(|run| async move {
+        Ok::<_, anyhow::Error>(match (is_rendered(doc, run), rehearsed) {
+            (false, _) => None,
+            (true, true) => Some(backend().mix_render_look(run).await?),
+            (true, false) => backend().mix_render(run).await.ok(),
+        })
+    }));
+    let (rows, renders) = futures_util::future::join(mix_rows(&ids, &[]), renders).await;
+    let mut rows = with_lengths(rows, doc).into_iter();
     let mut pieces = Vec::with_capacity(runs.len());
-    for run in runs {
+    for (run, render) in runs.into_iter().zip(renders) {
+        let render = render?;
         let tracks: Vec<_> = rows.by_ref().take(run.tracks.len()).collect();
-        let render = if is_rendered(doc, &run) { backend().mix_render(&run).await.ok() } else { None };
         let kind = render.map(|render| {
             GroupKind::Mix(MixSegment {
                 from: tracks.first().map(|track| track.title.clone()).unwrap_or_default(),
@@ -415,7 +382,7 @@ pub(super) async fn pieces_of(doc: &SetDoc, runs: Vec<MixPlan>) -> Vec<SetPiece>
         });
         pieces.push(SetPiece { tracks, kind });
     }
-    pieces
+    Ok(pieces)
 }
 
 /// `rows` with the length `doc` knows of each, where the row has none: a
@@ -458,23 +425,14 @@ pub type Note = (String, bool);
 /// set" above.
 #[component]
 pub fn SetsScreen() -> Element {
-    let mut list = use_resource(move || async move { backend().sets().await.map_err(|err| failure(&err)) });
+    let list = use_resource(move || async move { backend().sets().await.map_err(|err| failure(&err)) });
     let mut creating = use_signal(|| false);
-    let note = use_signal(|| None::<(i64, Note)>);
     let now = now_unix();
 
     rsx! {
         super::kept::KeptList {}
         div { class: "actions",
             button { class: if creating() { "on" } else { "" }, onclick: move |_| creating.toggle(), "New set" }
-            // What the marks after each set say, in the night's own marks.
-            span { class: "sets-legend muted",
-                span { class: "check-dot done" } "fits the slot"
-                span { class: "check-dot todo check-risky" } "risky"
-                span { class: "check-dot todo check-cant-play" } "can't play"
-                span { class: "check-dot waiting" } "rendering"
-                span { class: "check-dot na" } "no offline copy"
-            }
         }
         if creating() {
             NewSetForm { done: move |_| creating.set(false) }
@@ -492,7 +450,7 @@ pub fn SetsScreen() -> Element {
                 div { class: "shelf",
                     ul { class: "list",
                         for set in sets.clone() {
-                            SetRow { key: "{set.id}", set, now, note, changed: move |_| list.restart() }
+                            SetRow { key: "{set.id}", set, now }
                         }
                     }
                 }
@@ -501,7 +459,7 @@ pub fn SetsScreen() -> Element {
     }
 }
 
-/// What a row is asking before it does it.
+/// What a set's ⋯ is asking before it does it.
 #[derive(Clone, PartialEq)]
 enum Asking {
     Rename(String),
@@ -548,10 +506,9 @@ pub fn ReplaceAsk(name: String, start: EventHandler<()>, cancel: EventHandler<()
 /// *Start this set*, for set `id` named `name`, as Live and Prep's Ready
 /// offer it, see `start_noted`: asking first when it would replace a queue,
 /// then saying how starting went. Drawn as the one thing to do when
-/// `primary`, as a plain chip when `chip`, the sets list's; off, saying
-/// why, when `refused`.
+/// `primary`.
 #[component]
-pub fn StartButton(id: i64, name: String, primary: bool, #[props(default)] chip: bool, #[props(default)] refused: Option<String>) -> Element {
+pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
     let player = use_context::<Player>();
     let library = use_context::<Library>();
     let mut asking = use_signal(|| false);
@@ -561,8 +518,8 @@ pub fn StartButton(id: i64, name: String, primary: bool, #[props(default)] chip:
     let start = move || start_noted(player, library, id, note);
     rsx! {
         button {
-            class: if primary { "live-btn primary" } else if chip { "chip" } else { "live-btn" },
-            disabled: asking() || starting || refused.is_some(),
+            class: if primary { "live-btn primary" } else { "live-btn" },
+            disabled: asking() || starting,
             onclick: move |_| {
                 if asks_first(player) {
                     asking.set(true);
@@ -590,22 +547,12 @@ pub fn StartButton(id: i64, name: String, primary: bool, #[props(default)] chip:
     }
 }
 
-/// Rename a set: the edit is made against the revision it has now.
-async fn rename(id: i64, name: String) -> anyhow::Result<()> {
-    let doc = backend().set(id).await?;
-    backend().edit_set(id, &SetEditRequest { revision: doc.revision, edit: SetEdit::Rename { name } }).await?.done()?;
-    Ok(())
-}
-
+/// A set of the list: its name, when it is, and one line of words. Pressed,
+/// it opens; everything else that is done with it is in it.
 #[component]
-fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed: EventHandler<()>) -> Element {
+fn SetRow(set: SetSummary, now: i64) -> Element {
     let library = use_context::<Library>();
-    let provider_title = use_context::<super::Provider>().title();
-    let working = use_context::<super::working::WorkingSet>();
-    let working_on = *working.id.read() == Some(set.id);
-    let mut asking = use_signal(|| None::<Asking>);
-    let id = set.id;
-    let words = summary_words(&set, Some(now));
+    let open = super::prep::OPEN_SET() == Some(set.id);
     // The track that can't be fetched, by its title and artist once known.
     let unplayable = set.unplayable.map(|unplayable| unplayable.track);
     let named = use_resource(use_reactive!(|unplayable| async move {
@@ -613,197 +560,164 @@ fn SetRow(set: SetSummary, now: i64, note: Signal<Option<(i64, Note)>>, changed:
         let meta = backend().space_tracks(vec![track]).await.ok()?.into_iter().find(|meta| meta.track_id == track)?;
         Some((meta.title, meta.artist))
     }));
-    let named = named.read().clone().flatten();
-    let failed = failure_line(&set, named.as_ref());
-    let left = left_words(&set, named.as_ref());
-    let size = size_words(&set);
-    let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
-    let mut do_rename = {
-        move |to: String| {
-            let to = to.trim().to_string();
-            if to.is_empty() {
-                return;
-            }
-            asking.set(None);
-            let mut note = note;
-            spawn_forever(async move {
-                match rename(id, to).await {
-                    Ok(()) => changed.call(()),
-                    Err(err) => note.set(Some((id, (failure(&err), true)))),
+    let words = line_words(&set, named.read().clone().flatten().as_ref());
+    rsx! {
+        li { class: "set-item",
+            button {
+                class: if open { "set-open on" } else { "set-open" },
+                "aria-current": open.then_some("true"),
+                onclick: move |_| open_set(library, set.id),
+                span { class: "set-text",
+                    span { class: "title ellipsis", "{set.name}" }
+                    span { class: if words == "ready" { "set-words is-ready" } else { "set-words" }, "{words}" }
                 }
-            });
+                if let Some(slot) = &set.slot {
+                    span { class: "muted set-slot", "{slot_words(slot, Some(now))}" }
+                }
+            }
+        }
+    }
+}
+
+/// The open set's ⋯, on the head of its steps: starting it, and what is done
+/// with it as a whole.
+#[component]
+pub fn SetMenu(id: i64, name: String, empty: bool) -> Element {
+    let library = use_context::<Library>();
+    let player = use_context::<Player>();
+    let prepping = use_context::<super::prep::Prepping>();
+    let provider_title = use_context::<super::Provider>().title();
+    let mut more = use_signal(|| false);
+    let mut asking = use_signal(|| None::<Asking>);
+    let mut busy = use_signal(|| false);
+    // What came of it is said over the bar: the menu may be gone by then.
+    let say = move |words: String| super::place::say(player, words);
+    let mut do_rename = move |to: String| {
+        let to = to.trim().to_string();
+        if !to.is_empty() {
+            asking.set(None);
+            prepping.edit(SetEdit::Rename { name: to });
         }
     };
 
-    let mut more = use_signal(|| false);
-
     rsx! {
-        li { class: "set-item",
-            div { class: "row", 
-                // The name and what is under it open the set.
-                div {
-                    class: "set-open",
-                    role: "button",
-                    "aria-label": "{set.name}, {words}",
-                    tabindex: "0",
-                    onclick: move |_| open_in_prep(library, id),
-                    onkeydown: move |event: KeyboardEvent| {
-                        if event.key() == Key::Enter || event.key() == Key::Character(" ".into()) {
-                            // Space opens it rather than scrolling the list.
-                            event.prevent_default();
-                            open_in_prep(library, id);
+        button {
+            class: "icon-btn set-more-btn",
+            "aria-label": "More to do with this set",
+            "aria-expanded": more(),
+            onclick: move |_| {
+                asking.set(None);
+                more.toggle();
+            },
+            "\u{22ef}"
+        }
+        if more() {
+            div { class: "set-more",
+                if !empty {
+                    StartButton { id, name: name.clone(), primary: false }
+                }
+                button { onclick: { let name = name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "Rename" }
+                button {
+                    disabled: busy(),
+                    onclick: move |_| {
+                        busy.set(true);
+                        spawn_forever(async move {
+                            say(match backend().duplicate_set(id).await {
+                                Ok(made) => format!("Copied as “{}”, in your sets", made.name),
+                                Err(err) => failure(&err),
+                            });
+                            let _ = busy.try_write().map(|mut busy| *busy = false);
+                        });
+                    },
+                    "Duplicate"
+                }
+                button {
+                    disabled: busy() || empty,
+                    onclick: {
+                        let (name, title) = (name.clone(), provider_title.clone());
+                        move |_| {
+                            let (name, title) = (name.clone(), title.clone());
+                            busy.set(true);
+                            say(format!("Saving “{name}” to {title}…"));
+                            spawn_forever(async move {
+                                let done = async {
+                                    let tracks: Vec<i64> = backend().set(id).await?.tracks.iter().map(|track| track.id).collect();
+                                    backend().export_playlist(&name, &tracks).await
+                                };
+                                say(match done.await {
+                                    Ok(playlist) => format!("Saved to {title} as playlist {playlist}"),
+                                    Err(err) => failure(&err),
+                                });
+                                let _ = busy.try_write().map(|mut busy| *busy = false);
+                            });
                         }
                     },
-                    div { class: "set-name-line",
-                        span { class: "title ellipsis", "{set.name}" }
-                        if let Some(slot) = &set.slot {
-                            span { class: "muted set-slot", "{slot_words(slot, Some(now))}" }
-                        }
-                    }
-                    div { class: "muted set-size ellipsis", "{size}" }
+                    "Save to {provider_title}"
                 }
-                span { class: "set-checks",
-                    if shows_dots(&set) {
-                        super::prep::checks::Dots { summary: set.clone() }
-                    }
-                    span { class: if left == "ready" { "set-left ready" } else { "set-left" }, "{left}" }
-                }
-            }
-            if let Some(failed) = &failed {
-                div {
-                    class: "set-failed ellipsis",
-                    onclick: move |_| open_in_prep(library, id),
-                    "{failed}"
-                }
-            }
-            div { class: "actions",
-                button { class: "set-open-btn", onclick: move |_| open_in_prep(library, id), "Open" }
-                // The set every + in the app adds to.
-                if working_on {
-                    span { class: "working-mark", {super::icons::check()} "Working on" }
-                } else {
-                    button {
-                        onclick: move |_| working.pick(id),
-                        "Work on this"
-                    }
-                }
-                StartButton { id, name: set.name.clone(), primary: false, chip: false, refused: start_refusal(&set).map(String::from) }
-                button {
-                    class: "icon-btn",
-                    title: "rename, duplicate, delete, save, export",
-                    aria_expanded: more(),
-                    onclick: move |_| more.set(!more()),
-                    "\u{22ef}"
-                }
-            }
-            if more() {
-                div { class: "actions set-more",
-                    button { onclick: { let name = set.name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "Rename" }
-                    button {
-                        onclick: move |_| {
-                            let mut note = note;
-                            spawn_forever(async move {
-                                match backend().duplicate_set(id).await {
-                                    Ok(_) => changed.call(()),
-                                    Err(err) => note.set(Some((id, (failure(&err), true)))),
-                                }
-                            });
-                        },
-                        "Duplicate"
-                    }
-                    button { class: "danger", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
-                    button {
-                        onclick: {
-                            let (name, title) = (set.name.clone(), provider_title.clone());
-                            move |_| {
-                                let (name, title) = (name.clone(), title.clone());
-                                let mut note = note;
-                                note.set(Some((id, (format!("saving to {title}…"), false))));
-                                spawn_forever(async move {
-                                    let done = match backend().set(id).await {
-                                        Ok(doc) => {
-                                            let tracks: Vec<i64> = doc.tracks.iter().map(|t| t.id).collect();
-                                            backend().export_playlist(&name, &tracks).await
+                button { class: "danger", onclick: move |_| asking.set(Some(Asking::Delete)), "Delete" }
+                match asking() {
+                    Some(Asking::Rename(to)) => rsx! {
+                        div { class: "set-asks",
+                            input {
+                                class: "rename-input",
+                                r#type: "text",
+                                "aria-label": "Its name",
+                                value: "{to}",
+                                // Selected, so typing replaces it rather than
+                                // going in front of it.
+                                onmounted: move |_| {
+                                    document::eval("const input = document.querySelector('.rename-input'); if (input) { input.focus(); input.select(); }");
+                                },
+                                oninput: move |event| asking.set(Some(Asking::Rename(event.value()))),
+                                onkeydown: move |event: KeyboardEvent| match event.key() {
+                                    Key::Enter => {
+                                        // Taken before, so the read has ended when renaming clears it.
+                                        let asked = asking.peek().clone();
+                                        if let Some(Asking::Rename(name)) = asked {
+                                            do_rename(name);
                                         }
-                                        Err(err) => Err(err),
-                                    };
-                                    note.set(Some((id, match done {
-                                        Ok(playlist) => (format!("saved to {title} as playlist {playlist}"), false),
-                                        Err(err) => (failure(&err), true),
-                                    })));
-                                });
+                                    }
+                                    Key::Escape => asking.set(None),
+                                    _ => {}
+                                },
                             }
-                        },
-                        "Save to {provider_title}"
-                    }
-                    super::dj_export::DjExport { id }
+                            button { class: "primary", disabled: to.trim().is_empty(), onclick: move |_| do_rename(to.clone()), "Rename it" }
+                            button { onclick: move |_| asking.set(None), "Never mind" }
+                        }
+                    },
+                    Some(Asking::Delete) => rsx! {
+                        div { class: "set-asks",
+                            span { "Delete “{name}”? It can't be brought back." }
+                            button {
+                                class: "danger",
+                                disabled: busy(),
+                                onclick: {
+                                    let name = name.clone();
+                                    move |_| {
+                                    let name = name.clone();
+                                    busy.set(true);
+                                    spawn_forever(async move {
+                                        match backend().delete_set(id).await {
+                                            Ok(()) => {
+                                                say(format!("“{name}” is deleted"));
+                                                if *super::prep::OPEN_SET.peek() == Some(id) {
+                                                    *super::prep::OPEN_SET.write() = None;
+                                                    library.go(View::Sets);
+                                                }
+                                            }
+                                            Err(err) => say(failure(&err)),
+                                        }
+                                        let _ = busy.try_write().map(|mut busy| *busy = false);
+                                    });
+                                    }
+                                },
+                                "Delete it"
+                            }
+                            button { onclick: move |_| asking.set(None), "Never mind" }
+                        }
+                    },
+                    None => rsx! {},
                 }
-            }
-            match asking() {
-                Some(Asking::Rename(name)) => rsx! {
-                    div { class: "actions",
-                        input {
-                            class: "search rename-input",
-                            value: "{name}",
-                            autofocus: true,
-                            placeholder: "its name",
-                            // Opened with the name selected, so typing
-                            // replaces it rather than going in front of it.
-                            onmounted: move |_| {
-                                document::eval("const input = document.querySelector('.rename-input'); if (input) { input.focus(); input.select(); }");
-                            },
-                            oninput: move |event| asking.set(Some(Asking::Rename(event.value()))),
-                            onkeydown: move |event: KeyboardEvent| match event.key() {
-                                Key::Enter => {
-                                    // Taken before, so the read has ended when renaming clears it.
-                                    let asked = asking.peek().clone();
-                                    if let Some(Asking::Rename(name)) = asked {
-                                        do_rename(name);
-                                    }
-                                }
-                                Key::Escape => asking.set(None),
-                                _ => {}
-                            },
-                        }
-                        button {
-                            class: "chip",
-                            disabled: name.trim().is_empty(),
-                            onclick: move |_| {
-                                // Taken before, so the read has ended when renaming clears it.
-                                let asked = asking.peek().clone();
-                                if let Some(Asking::Rename(name)) = asked {
-                                    do_rename(name);
-                                }
-                            },
-                            "rename"
-                        }
-                        button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
-                    }
-                },
-                Some(Asking::Delete) => rsx! {
-                    div { class: "actions",
-                        span { class: "muted", "Delete “{set.name}”?" }
-                        button {
-                            class: "chip danger",
-                            onclick: move |_| {
-                                asking.set(None);
-                                let mut note = note;
-                                spawn_forever(async move {
-                                    match backend().delete_set(id).await {
-                                        Ok(()) => changed.call(()),
-                                        Err(err) => note.set(Some((id, (failure(&err), true)))),
-                                    }
-                                });
-                            },
-                            "delete"
-                        }
-                        button { class: "chip", onclick: move |_| asking.set(None), "never mind" }
-                    }
-                },
-                None => rsx! {},
-            }
-            if let Some((message, failed)) = said {
-                p { class: if failed { "error" } else { "muted" }, "{message}" }
             }
         }
     }
@@ -865,7 +779,7 @@ pub(super) fn NewSetForm(done: EventHandler<()>) -> Element {
             // The form may have been left meanwhile, and its signals with it.
             match made {
                 Ok(doc) => {
-                    open_in_prep(library, doc.id);
+                    open_set(library, doc.id);
                     done.call(());
                 }
                 Err(err) => {
@@ -1167,35 +1081,6 @@ mod tests {
         assert_eq!(stelly_core::sets::render_runs(&saved).iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), vec![vec![1, 2], vec![4]]);
     }
 
-    #[test]
-    fn a_set_reads_its_slot_size_and_readiness() {
-        let set = SetSummary {
-            slot: Some(slot(Some("2026-12-12"), "23:00", "02:00")),
-            tracks: 41,
-            risky: 2,
-            render: Some(0.4),
-            ..Default::default()
-        };
-        // 12 Dec 2026 is a Saturday.
-        // Rendered from the start, in the clock the night plays to, as Prep
-        // says it: 40% of 160 minutes is to 00:04.
-        let set = SetSummary { seconds: 160.0 * 60.0, ..set };
-        assert_eq!(summary_words(&set, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · rendered to 00:04");
-        let waiting = SetSummary { render: Some(0.0), ..set.clone() };
-        assert_eq!(summary_words(&waiting, None), "Sat 23:00–02:00 · 41 tracks · 2 risky · waiting to render");
-        let done = SetSummary { render: Some(1.0), risky: 0, tracks: 1, ..set.clone() };
-        assert_eq!(summary_words(&done, None), "Sat 23:00–02:00 · 1 track · rendered");
-        // Why it can't render is a line of its own, under the name and this.
-        let refused = SetSummary { render_failed: Some("track 7 has no mix analysis".into()), ..set.clone() };
-        assert_eq!(summary_words(&refused, None), "Sat 23:00–02:00 · 41 tracks · 2 risky");
-        assert_eq!(failure_line(&refused, None).as_deref(), Some("can't render: track 7 has no mix analysis"));
-        let nothing = SetSummary { tracks: 0, risky: 0, render: None, ..set.clone() };
-        assert_eq!(summary_words(&nothing, None), "Sat 23:00–02:00 · no tracks yet");
-        // An empty set has no render to speak of, whatever an older server says.
-        let empty = SetSummary { tracks: 0, risky: 0, render: Some(1.0), ..set };
-        assert_eq!(summary_words(&empty, None), "Sat 23:00–02:00 · no tracks yet");
-    }
-
     /// A track that can't be fetched is named, with why in a few words and
     /// what to do, not the provider's whole answer; by its id while its
     /// title is not known.
@@ -1209,7 +1094,6 @@ mod tests {
             unplayable: Some(Unplayable { track: 2369922, why: Unavailable::Gone }),
             ..Default::default()
         };
-        assert_eq!(summary_words(&set, None), "20 tracks");
         let named = ("Truthline, Pt. 3".to_string(), "Mappa".to_string());
         assert_eq!(failure_line(&set, Some(&named)).as_deref(), Some("can't render: «Truthline, Pt. 3» by Mappa is no longer available — swap it"));
         assert_eq!(failure_line(&set, None).as_deref(), Some("can't render: track 2369922 is no longer available — swap it"));
@@ -1252,8 +1136,8 @@ mod tests {
             ..partly.clone()
         };
         let named = ("Fascinating".to_string(), "Someone".to_string());
-        assert_eq!(start_label(&gone, Some(&named)), "«Fascinating» can't play \u{2014} swap it in Prep");
-        assert_eq!(start_label(&SetSummary { risky: 1, ..gone.clone() }, None), "track 7 can't play \u{2014} swap it in Prep · 1 risky");
+        assert_eq!(start_label(&gone, Some(&named)), "«Fascinating» can't play \u{2014} swap it in the set");
+        assert_eq!(start_label(&SetSummary { risky: 1, ..gone.clone() }, None), "track 7 can't play \u{2014} swap it in the set · 1 risky");
         let failed = SetSummary { render_failed: Some("track 7 can't be fetched".into()), unplayable: None, ..partly };
         assert_eq!(start_label(&failed, None), "can't render");
     }
@@ -1261,12 +1145,12 @@ mod tests {
     #[test]
     fn a_set_with_a_day_that_is_on_says_tonight() {
         // Sat 12 Dec 2026, 23:30 UTC, and half past midnight on the Sunday.
-        let set = SetSummary { slot: Some(slot(Some("2026-12-12"), "23:00", "02:00")), tracks: 3, ..Default::default() };
-        let at = |unix| summary_words(&set, Some(unix));
+        let slot = slot(Some("2026-12-12"), "23:00", "02:00");
+        let at = |unix| slot_words(&slot, Some(unix));
         let saturday_2330 = 1_797_118_200;
-        assert_eq!(at(saturday_2330), "Tonight 23:00–02:00 · 3 tracks");
-        assert_eq!(at(saturday_2330 + 3600), "Tonight 23:00–02:00 · 3 tracks");
-        assert_eq!(at(saturday_2330 - 86_400), "Sat 23:00–02:00 · 3 tracks");
+        assert_eq!(at(saturday_2330), "Tonight 23:00–02:00");
+        assert_eq!(at(saturday_2330 + 3600), "Tonight 23:00–02:00");
+        assert_eq!(at(saturday_2330 - 86_400), "Sat 23:00–02:00");
     }
 
     #[test]
@@ -1317,28 +1201,6 @@ mod tests {
         assert_eq!(refusal("Fri", "22:00", "02:00"), None);
     }
 
-    #[test]
-    fn a_short_set_says_how_short() {
-        let set = SetSummary {
-            slot: Some(slot(None, "23:00", "02:00")),
-            tracks: 20,
-            short_by: Some(40),
-            ..Default::default()
-        };
-        assert_eq!(summary_words(&set, None), "23:00–02:00 · 20 tracks · ends 01:20 · 40 min short");
-        // Past an hour, and short of a slot ending at midnight.
-        let late = SetSummary { slot: Some(slot(None, "20:00", "00:00")), short_by: Some(90), tracks: 5, ..set };
-        assert_eq!(summary_words(&late, None), "20:00–00:00 · 5 tracks · ends 22:30 · 90 min short");
-    }
-
-    #[test]
-    fn a_former_mix_reads_without_a_slot() {
-        let mix = SetSummary { tracks: 12, seconds: 54.0 * 60.0, ..Default::default() };
-        assert_eq!(summary_words(&mix, None), "12 tracks · 54 min");
-        let long = SetSummary { seconds: 72.0 * 60.0, ..mix };
-        assert_eq!(summary_words(&long, Some(0)), "12 tracks · 1 h 12 min");
-    }
-
     /// Under a set's name, its size and length, as a phone shows it.
     #[test]
     fn a_rows_size_reads_under_its_name() {
@@ -1349,36 +1211,26 @@ mod tests {
         assert_eq!(size_words(&SetSummary { tracks: 0, yours: 4, ..set }), "4 of yours, not built yet");
     }
 
-    /// After the dots, the words of the first check not done, or "ready";
-    /// a set with no slot says only that, once, with no dots.
     #[test]
-    fn a_row_says_what_is_left_after_its_dots() {
+    fn a_row_says_the_first_thing_in_the_way_of_its_night() {
         use stelly_core::api::Unplayable;
         let ready = SetSummary { slot: Some(slot(None, "23:00", "02:00")), tracks: 40, seconds: 3.0 * 3600.0, render: Some(1.0), ..Default::default() };
-        assert_eq!(left_words(&ready, None), "ready");
-        assert!(shows_dots(&ready));
-        assert_eq!(left_words(&SetSummary { open_notes: 1, ..ready.clone() }, None), "1 open note", "not ready while a note is open");
-        assert_eq!(left_words(&SetSummary { open_notes: 3, ..ready.clone() }, None), "3 open notes");
-        assert_eq!(left_words(&SetSummary { open_notes: 3, risky: 4, ..ready.clone() }, None), "4 risky", "the checklist first");
-        assert_eq!(start_label(&SetSummary { open_notes: 3, ..ready.clone() }, None), start_label(&ready, None), "Live's label as it was");
-        assert_eq!(left_words(&SetSummary { risky: 4, ..ready.clone() }, None), "4 risky");
-        let gone = SetSummary { unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }), ..ready.clone() };
-        let named = ("Fascinating".to_string(), "Someone".to_string());
-        assert_eq!(left_words(&gone, Some(&named)), "«Fascinating» can't play");
-        assert_eq!(left_words(&gone, None), "1 track can't play");
-        // Rendering: said as where it is ready to, not "known once rendered".
-        assert_eq!(left_words(&SetSummary { render: Some(1.0 / 18.0), ..ready.clone() }, None), "rendered to 23:10");
-        assert_eq!(left_words(&SetSummary { render: None, ..ready.clone() }, None), "not rendered ahead");
-        assert!(!shows_dots(&SetSummary { tracks: 0, ..ready.clone() }), "an empty set has nothing to check");
-        let mix = SetSummary { slot: None, risky: 2, render: None, ..ready };
-        assert_eq!(left_words(&mix, None), "no slot");
-        assert!(!shows_dots(&mix));
-    }
-
-    /// Start is off for a set with no tracks, saying why.
-    #[test]
-    fn a_set_with_no_tracks_cant_start() {
-        assert_eq!(start_refusal(&SetSummary { tracks: 0, ..Default::default() }), Some("no tracks yet: build it in Prep first"));
-        assert_eq!(start_refusal(&SetSummary { tracks: 3, ..Default::default() }), None);
+        let words = |set: SetSummary| line_words(&set, None);
+        assert_eq!(words(ready.clone()), "ready");
+        assert_eq!(words(SetSummary { risky: 2, over_by: Some(3), open_notes: 1, ..ready.clone() }), "2 risky · 3 min over");
+        assert_eq!(words(SetSummary { over_by: Some(3), ..ready.clone() }), "3 min over");
+        assert_eq!(words(SetSummary { short_by: Some(40), ..ready.clone() }), "40 min short");
+        assert_eq!(words(SetSummary { render: Some(0.4), open_notes: 1, ..ready.clone() }), "rendering, 40%");
+        assert_eq!(words(SetSummary { render: Some(0.999), ..ready.clone() }), "rendering, 99%", "never 100% before it is");
+        assert_eq!(words(SetSummary { open_notes: 1, ..ready.clone() }), "1 note to look at");
+        assert_eq!(words(SetSummary { open_notes: 3, ..ready.clone() }), "3 notes to look at");
+        assert_eq!(words(SetSummary { render: None, ..ready.clone() }), "not rendered yet");
+        assert_eq!(words(SetSummary { slot: None, render: None, ..ready.clone() }), "no slot");
+        assert_eq!(words(SetSummary { tracks: 0, yours: 4, ..ready.clone() }), "4 of yours, not built yet");
+        assert_eq!(words(SetSummary { tracks: 0, ..ready.clone() }), "no tracks yet");
+        assert_eq!(words(SetSummary { render_failed: Some("the disk is full".into()), ..ready.clone() }), "can't be rendered");
+        let gone = SetSummary { unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }), risky: 1, ..ready };
+        assert_eq!(line_words(&gone, Some(&("Fascinating".into(), "Someone".into()))), "«Fascinating» can't play");
+        assert_eq!(words(gone), "1 track can't play");
     }
 }

@@ -1,6 +1,5 @@
-//! A set's checklist where Prep and the sets list show it: on every step's
-//! head, a row of its items, each a button to the step where it is fixed;
-//! in the sets list, a dot per item. See `stelly_core::checklist`.
+//! A set's checklist on every step's head: a row of its items, each a button
+//! to the step where it is fixed. See `stelly_core::checklist`.
 
 use super::steps::{failed_track, Step, STEP};
 use crate::backend::backend;
@@ -84,19 +83,6 @@ pub fn use_failure(summary: Option<&SetSummary>) -> Option<String> {
     }));
     let named = named.read().clone().flatten();
     summary.and_then(|summary| failure_words(summary, named.as_ref()))
-}
-
-/// Set `summary`'s checklist as dots, one per item, each titled and
-/// labelled with its words.
-#[component]
-pub fn Dots(summary: SetSummary) -> Element {
-    rsx! {
-        span { class: "check-dots",
-            for item in with_copy(&summary) {
-                span { class: "check-dot {mark_class(item.mark)} {check_class(item.check)}", role: "img", title: "{item.words}", aria_label: "{item.words}" }
-            }
-        }
-    }
 }
 
 /// The open set's checklist on a step's head: each item's mark and words,

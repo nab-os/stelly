@@ -5,8 +5,9 @@
 //! a tap choosing it for the editor below; a dashed line where a long set
 //! splits into runs; the energy curve over it all with handles to drag,
 //! (while shaping) and releasing one saves the curve without drafting;
-//! while the set plays, a line at the clock time; and while it is listened
-//! to here, the playhead.
+//! while the set plays, a line at the clock time; and while it is rehearsed,
+//! the playhead. The player draws a set it rehearses with it too, to press
+//! anywhere on, see `Press`.
 //!
 //! A block dragged along the clock asks its track to play where it is let
 //! go, which makes it an anchor; clicked, it shows its card below. While a
@@ -17,7 +18,6 @@
 //! step with no editor of its own opens what a click chooses in Check
 //! (`checking`): Build's.
 
-use super::listen_bar::Playhead;
 use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, ENERGY_H, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
 use stelly_core::mixing::Level;
 use stelly_core::sets::SetDoc;
@@ -26,6 +26,7 @@ use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
 use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
 use crate::ui::mix_next::{level_class, level_words};
+use crate::session::Session;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::sets::{Curve, Note, SetEdit};
@@ -142,7 +143,7 @@ fn lane_piece((hit_x, hit_w): (f32, f32)) -> (f32, f32) {
 
 /// Where a transition answers a click or a tap, as x, y, width and height:
 /// its whole span, from under the blocks into the top of the clock's
-/// strip, down to where a click seeks while listening; the blocks keep
+/// strip, down to where a press rehearses from; the blocks keep
 /// every click above it.
 fn hit_rect((hit_x, hit_w): (f32, f32)) -> (f32, f32, f32, f32) {
     (hit_x, PLOT_H, hit_w, SEEK_Y - PLOT_H)
@@ -241,7 +242,7 @@ fn named(mine: bool, unplayable: bool, picked: bool, w: f32) -> bool {
 }
 
 #[component]
-pub(super) fn Timeline(
+pub(crate) fn Timeline(
     laid: Layout,
     names: HashMap<i64, String>,
     now_x: Option<f32>,
@@ -257,10 +258,10 @@ pub(super) fn Timeline(
     /// The set's notes, flagged at their minutes.
     #[props(default)]
     notes: Vec<NoteMark>,
-    /// The set whose playhead is drawn while it is listened to, see
-    /// `listen_bar::Playhead`, which alone redraws as it moves.
+    /// The set whose playhead is drawn while it is rehearsed, see
+    /// `Playhead`, which alone redraws as it moves.
     #[props(default)]
-    listening: Option<i64>,
+    rehearsed: Option<i64>,
     /// Whether the curve's handles are drawn to drag.
     #[props(default)]
     shaping: bool,
@@ -276,7 +277,8 @@ pub(super) fn Timeline(
     #[props(default)]
     checking: bool,
 ) -> Element {
-    let prepping = use_context::<Prepping>();
+    // None in the player, where the night is only drawn.
+    let prepping = try_use_context::<Prepping>();
     // The handle being dragged and the curve as it is dragged to, with
     // where the drawing's corner is on screen.
     let mut dragging = use_signal(|| None::<(usize, Curve)>);
@@ -297,7 +299,7 @@ pub(super) fn Timeline(
     // back to the set's own drawing once it is over, whatever it decided.
     let mut landing = use_signal(|| None::<Landing>);
     let mut landing_seen = use_signal(|| false);
-    let drafting_now = prepping.drafting.read().is_some();
+    let drafting_now = prepping.is_some_and(|prepping| prepping.drafting.read().is_some());
     use_effect(use_reactive!(|drafting_now| {
         if drafting_now {
             if landing.peek().is_some() {
@@ -349,7 +351,9 @@ pub(super) fn Timeline(
                 landing.set(Some(Landing { track, from_x: block.x, dx }));
                 landing_seen.set(false);
             }
-            prepping.edit_then_draft(moved(&dropping, track, block.x + dx));
+            if let Some(prepping) = prepping {
+                prepping.edit_then_draft(moved(&dropping, track, block.x + dx));
+            }
         }
     };
     // Letting go of a handle that was not moved changes nothing.
@@ -357,7 +361,7 @@ pub(super) fn Timeline(
     let mut release = move || {
         let Some((_, dragged)) = dragging.take() else { return };
         origin.set(None);
-        if moved() {
+        if let Some(prepping) = prepping.filter(|_| moved()) {
             prepping.edit(SetEdit::Curve { curve: Some(dragged) });
         }
     };
@@ -583,8 +587,8 @@ pub(super) fn Timeline(
                     title { "{note.title}" }
                 }
             }
-            // Where listening to the set is.
-            if let Some(set) = listening {
+            // Where rehearsing the set is.
+            if let Some(set) = rehearsed {
                 Playhead { set, laid: laid.clone() }
             }
             // The curve and its handles.
@@ -602,7 +606,7 @@ pub(super) fn Timeline(
                         onpointerdown: move |event| {
                             event.stop_propagation();
                             // A draft under way is left to finish first.
-                            if prepping.drafting.peek().is_some() {
+                            if prepping.is_some_and(|prepping| prepping.drafting.peek().is_some()) {
                                 return;
                             }
                             let Some(curve) = start.clone() else { return };
@@ -629,6 +633,53 @@ pub(super) fn Timeline(
     }
 }
 
+
+/// Half as wide as the playhead's top, which tells it from the plate's edge.
+const PLAYHEAD_W: f32 = 7.0;
+
+/// Where the night is heard now, on set `set`'s `laid` out, while it is
+/// rehearsed: on the track playing, as far along as it is. Its own component,
+/// so that only it is drawn again as it moves.
+#[component]
+fn Playhead(set: i64, laid: Layout) -> Element {
+    let player = use_context::<crate::ui::player::Player>();
+    let x = heard_x(&player.session(), player.position.read().0, set, &laid);
+    // Whole at the night's two ends too, where half of it would be cut off.
+    let x = x.map(|x| x.clamp(PLAYHEAD_W, (laid.width - PLAYHEAD_W).max(PLAYHEAD_W)));
+    rsx! {
+        if let Some(x) = x {
+            line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "4", y2: "{HEIGHT}" }
+            path { class: "prep-playhead-top", d: "M {x - PLAYHEAD_W} 3 h {PLAYHEAD_W * 2.0} l {-PLAYHEAD_W} 10 z" }
+        }
+    }
+}
+
+/// See `Playhead`. None for a track that is not on the night: taken out of it
+/// since, or put next by hand.
+fn heard_x(session: &Session, position: f64, set: i64, laid: &Layout) -> Option<f32> {
+    session.rehearsal.as_ref().filter(|rehearsal| rehearsal.set == Some(set))?;
+    let track = session.current()?.id;
+    let block = laid.blocks.iter().find(|block| block.track == track)?;
+    let along = session.length(session.index).filter(|length| *length > 0.0).map_or(0.0, |length| (position / length).clamp(0.0, 1.0) as f32);
+    Some(block.x + block.w * along)
+}
+
+/// Over a night `laid` out: pressed, `at` is given the second of it there. All
+/// of it when `whole`, else the strip of the clock, the rest being pressed for
+/// something else.
+#[component]
+pub fn Press(laid: Layout, #[props(default)] whole: bool, at: EventHandler<f64>) -> Element {
+    let top = if whole { 0.0 } else { SEEK_Y };
+    let per_second = f64::from(laid.per_second.max(f32::MIN_POSITIVE));
+    rsx! {
+        div {
+            class: if whole { "night-press" } else { "night-press strip" },
+            title: "Rehearse from here",
+            style: "top: {top}px; height: {HEIGHT - top}px; width: {laid.width}px",
+            onclick: move |event: Event<MouseData>| at.call(event.element_coordinates().x.max(0.0) / per_second),
+        }
+    }
+}
 
 /// How tall Live's strip of the night is drawn.
 const STRIP_H: f32 = 64.0;

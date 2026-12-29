@@ -36,9 +36,10 @@ const STEPS: &[Step] = &[
         targets: &[".side-nav", ".tab-bar"],
     },
     Step {
-        title: "A set to work on",
-        body: "Pick a set with Work on this, and each track gets a + that puts it there, in \
-               one click, with an Undo. With none picked, Keep puts a track in Kept, over your sets.",
+        title: "The open set",
+        body: "Open a set from Sets, and each track gets a + that puts it there, in one click, \
+               with an Undo. Rehearse plays it before the night. With none open, Keep puts a \
+               track in Kept, over your sets.",
         targets: &[".working-card", ".working-pill"],
     },
     Step {

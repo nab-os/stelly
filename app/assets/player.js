@@ -181,6 +181,11 @@
   // element need not be in to play. If it cannot be ready before `until`,
   // Rust is told, and sends the element to the new stream itself.
   const LEAD = 4;
+  // How far it has to move to be taken for sounding, how far behind it may be
+  // then, seconds, and how often it is sent on for that.
+  const MOVED = 0.05;
+  const BEHIND = 0.3;
+  const SENDS = 5;
   let handing = null;
   function dropHanding() {
     if (!handing) return;
@@ -194,7 +199,10 @@
   // not rendered there yet: its second `t` is then the stream's
   // `offset + t * rate`, which `until` and the takeover go by, and once the
   // stream has taken over Rust is told, with the `mark` its reports carry.
-  window.stellyHandOver = (url, until, offset, rate, mark) => {
+  //
+  // With `cut`, a rehearsal's, the server is asked for the stream from there
+  // on, whose own time begins there, see `Mirror::begins`.
+  window.stellyHandOver = (url, until, offset, rate, mark, cut) => {
     // The same file already.
     if (audio.src === url) return;
     dropHanding();
@@ -206,6 +214,7 @@
       dioxus.send({ type: "handover-failed" });
       return;
     }
+    const begins = cut ? target : 0;
     const swap = swaps;
     const next = document.createElement("audio");
     next.preload = "auto";
@@ -233,7 +242,7 @@
       const left = target - now;
       // Ready late, past where it waited: it takes over all the same when
       // it holds what is playing now.
-      if (now >= until || (left <= 0 && !holds(now))) {
+      if (now >= until || (left <= 0 && !holds(now - begins))) {
         failed();
         return;
       }
@@ -242,19 +251,44 @@
         return;
       }
       // Not seekable there yet, see `seekSoon`: a moment more.
-      if (!covers(next, there())) {
+      if (!covers(next, there() - begins)) {
         setTimeout(take, 50);
         return;
       }
-      // Into what it has fetched already, so at once, and as loud.
-      next.volume = audio.volume;
-      next.muted = audio.muted;
-      next.currentTime = there();
-      next.play().then(() => {
+      // Unheard until it moves: WebKitGTK says it plays before it has read its
+      // way there, seconds before it sounds, and what sounds goes on until
+      // then. Behind by then, it is sent on to where that is.
+      next.muted = true;
+      let from, sent = 0;
+      const send = () => {
+        next.currentTime = Math.max(0, there() - begins);
+        from = next.currentTime;
+        sent++;
+      };
+      const moves = () => {
         if (!mine()) {
           next.pause();
           return;
         }
+        if (there() >= until) {
+          failed();
+          return;
+        }
+        // Paused meanwhile: once it is played again.
+        if (audio.paused) {
+          next.pause();
+          setTimeout(take, 250);
+          return;
+        }
+        const moved = next.currentTime > from + MOVED;
+        const behind = moved && sent < SENDS && there() - begins - next.currentTime > BEHIND;
+        if (behind) send();
+        if (!moved || behind) {
+          setTimeout(moves, 30);
+          return;
+        }
+        next.volume = audio.volume;
+        next.muted = audio.muted;
         clearTimeout(handing.timer);
         handing = null;
         const old = audio;
@@ -265,15 +299,15 @@
         audio = next;
         wire(audio);
         endsAt = null;
-        if (mark !== undefined) {
-          marked = mark;
-          dioxus.send({ type: "handed", mark });
-        }
-      }, failed);
+        if (mark !== undefined) marked = mark;
+        dioxus.send({ type: "handed", mark, begins });
+      };
+      send();
+      next.play().then(moves, failed);
     };
     next.addEventListener("canplaythrough", take, { once: true });
-    next.src = url;
-    next.currentTime = target;
+    next.src = cut ? `${url}?at=${target.toFixed(3)}` : url;
+    if (!cut) next.currentTime = target;
   };
   // While the queue is mixed, what the element goes on to when it ends, a
   // plain track or another stream, which Rust sets up as soon as it knows:

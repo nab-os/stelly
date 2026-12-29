@@ -1,15 +1,16 @@
-//! The set being worked on: picked once, kept on this device, and the place
-//! every "+" in the app puts a track, as a crate track of that set ("My
-//! tracks" in Prep), with a line to undo it.
+//! The set being worked on, which is the one open, see `prep::OPEN_SET`: the
+//! place every "+" in the app puts a track, as a crate track of that set ("My
+//! tracks" on its steps), with a line to undo it. Kept on this device.
 //!
-//! What is in the set already, its tracks and its crate, is asked once per
-//! pick and kept up as tracks are added here, so a row can say "in the set"
+//! What is in the set already, its tracks and its crate, is asked as it opens
+//! and kept up as tracks are added here, so a row can say "in the set"
 //! instead of offering to add it again.
 
 use super::generate::failure;
 use super::icons;
 use super::library::{Library, View};
 use super::prefs;
+use super::prep::OPEN_SET;
 use crate::api::SetSummary;
 use crate::backend::backend;
 use dioxus::core::spawn_forever;
@@ -96,40 +97,45 @@ impl WorkingSet {
         }
     }
 
-    /// Work on set `id` from now on, here and in later sessions.
-    pub fn pick(self, id: i64) {
+    /// Work on `open`, the set that is, or on none.
+    fn follow(self, open: Option<i64>) {
         let mut this = self;
-        this.id.set(Some(id));
-        this.recent.set(Vec::new());
-        prefs::update(|prefs| prefs.working_set = Some(id));
-        this.refresh();
-    }
-
-    /// Work on none.
-    pub fn clear(self) {
-        let mut this = self;
-        this.id.set(None);
+        if *this.id.peek() == open {
+            return;
+        }
+        this.id.set(open);
         this.summary.set(None);
         this.holds.set(HashSet::new());
         this.sources.set(HashSet::new());
-        prefs::update(|prefs| prefs.working_set = None);
+        this.recent.set(Vec::new());
+        prefs::update(|prefs| prefs.working_set = open);
+        this.refresh();
     }
 
-    /// Ask again what the set is and holds. A set deleted since is let go.
+    /// Ask again what the set is and holds. A set deleted since is let go. An
+    /// answer that comes once another set is open is not about that one.
     pub fn refresh(self) {
         let Some(id) = *self.id.peek() else { return };
         let mut this = self;
         spawn_forever(async move {
-            if let Ok(sets) = backend().sets().await {
+            let sets = backend().sets().await;
+            if *this.id.peek() != Some(id) {
+                return;
+            }
+            if let Ok(sets) = sets {
                 match sets.into_iter().find(|set| set.id == id) {
                     Some(set) => this.summary.set(Some(set)),
                     None => {
-                        this.clear();
+                        close(id);
                         return;
                     }
                 }
             }
-            if let Ok(doc) = backend().set(id).await {
+            let doc = backend().set(id).await;
+            if *this.id.peek() != Some(id) {
+                return;
+            }
+            if let Ok(doc) = doc {
                 this.holds.set(held(&doc));
                 this.sources.set(doc.sources.iter().map(|source| (source.kind, source.id.clone())).collect());
             }
@@ -232,27 +238,43 @@ impl WorkingSet {
     }
 }
 
+/// Close set `id`, if it is the one open.
+fn close(id: i64) {
+    if *OPEN_SET.peek() == Some(id) {
+        *OPEN_SET.write() = None;
+    }
+}
+
+/// The set last open is open again, and what is worked on goes by the one open
+/// from then on. For as long as the app runs, whatever it shows.
+pub fn use_open_set() {
+    let working = use_context_provider(WorkingSet::new);
+    use_hook(|| *OPEN_SET.write() = *working.id.peek());
+    use_effect(move || working.follow(OPEN_SET()));
+}
+
 /// Every track a set holds: its tracks and its crate.
 fn held(doc: &SetDoc) -> HashSet<i64> {
     doc.tracks.iter().map(|track| track.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect()
 }
 
 /// How full the set is against its slot: "3 h 05 of 4 h · 55 min to fill",
-/// "4 h 07 of 4 h · 7 min over", or its length alone with no slot.
-pub fn fill_words(seconds: f64, slot_minutes: Option<u32>) -> String {
-    let have = (seconds.max(0.0) / 60.0).round() as i64;
-    let Some(slot) = slot_minutes.map(i64::from) else { return hours(have) };
-    let gap = slot - have;
-    let rest = match gap {
-        0 => "full".to_string(),
-        gap if gap > 0 => format!("{} to fill", hours(gap)),
-        gap => format!("{} over", hours(-gap)),
+/// "4 h 07 of 4 h · 7 min over", or its length alone with no slot. How far off
+/// is the set's own word, as everywhere: its last track may play past the end.
+pub fn fill_words(set: &SetSummary) -> String {
+    let have = hours((set.seconds.max(0.0) / 60.0).round() as u32);
+    let Some(slot) = &set.slot else { return have };
+    let rest = match (set.short_by, set.over_by) {
+        (Some(short), _) => format!("{} to fill", hours(short)),
+        (None, Some(over)) => format!("{} over", hours(over)),
+        (None, None) if set.tracks == 0 => "nothing in it yet".to_string(),
+        (None, None) => "fits".to_string(),
     };
-    format!("{} of {} · {rest}", hours(have), hours(slot))
+    format!("{have} of {} · {rest}", hours(slot.length()))
 }
 
 /// 185 as "3 h 05", 55 as "55 min", 240 as "4 h".
-fn hours(minutes: i64) -> String {
+fn hours(minutes: u32) -> String {
     match (minutes / 60, minutes % 60) {
         (0, m) => format!("{m} min"),
         (h, 0) => format!("{h} h"),
@@ -260,8 +282,8 @@ fn hours(minutes: i64) -> String {
     }
 }
 
-/// The card in the sidebar: the set worked on, how full it is, what was
-/// last put in it, and the way to Prep; with none picked, the way to pick.
+/// The card in the sidebar: the open set, how full it is, what was last put in
+/// it; pressed, it shows the set. With none open, the way to them.
 #[component]
 pub fn WorkingCard() -> Element {
     let working = use_context::<WorkingSet>();
@@ -277,12 +299,12 @@ pub fn WorkingCard() -> Element {
 
     let Some(id) = *working.id.read() else {
         return rsx! {
-            section { class: "working-card empty", "aria-label": "The set you are working on",
-                span { class: "working-label", "Working on" }
+            section { class: "working-card empty", "aria-label": "The open set",
+                span { class: "working-label", "No set open" }
                 p { class: "muted",
-                    if super::kept::offered() { "No set picked: Keep puts a track in Kept, over your sets. Pick one, and it goes there." } else { "No set picked. Pick one, and each track gets a + that puts it there." }
+                    if super::kept::offered() { "Keep puts a track in Kept, over your sets. Open a set, and it goes there." } else { "Open a set, and each track gets a + that puts it there." }
                 }
-                button { onclick: move |_| library.go(View::Sets), "Pick a set" }
+                button { onclick: move |_| library.go(View::Sets), "Open a set" }
             }
         };
     };
@@ -295,34 +317,31 @@ pub fn WorkingCard() -> Element {
             (
                 set.name.clone(),
                 set.slot.as_ref().map(|slot| super::sets::slot_words(slot, None)),
-                set.tracks,
-                fill_words(set.seconds, slot),
-                share,
+                super::sets::size_words(&SetSummary { seconds: 0.0, ..set.clone() }),
+                if set.tracks > 0 { fill_words(set) } else { String::new() },
+                share.filter(|_| set.tracks > 0),
             )
         }
-        None => ("…".to_string(), None, 0, String::new(), None),
+        None => ("…".to_string(), None, String::new(), String::new(), None),
     };
 
     rsx! {
-        section { class: "working-card", "aria-label": "The set you are working on",
+        section { class: "working-card", "aria-label": "The open set",
             div { class: "working-head",
-                span { class: "working-label", "Working on" }
-                button { class: "link", onclick: move |_| library.go(View::Sets), "Change" }
-                button { class: "link", onclick: move |_| working.clear(), "Close" }
+                span { class: "working-label", "Open set" }
+                button { class: "link", onclick: move |_| close(id), "Close" }
             }
-            div {
-                div { class: "working-name ellipsis", "{name}" }
-                div { class: "muted working-when",
+            button { class: "working-open", onclick: move |_| super::sets::open_set(library, id),
+                span { class: "working-name ellipsis", "{name}" }
+                span { class: "muted working-when",
                     if let Some(when) = when { "{when} · " }
-                    "{count} tracks"
+                    "{count}"
                 }
-            }
-            if !fill.is_empty() {
-                div {
+                if !fill.is_empty() {
                     if let Some(share) = share {
-                        div { class: "working-bar", div { style: "width: {share * 100.0:.0}%" } }
+                        span { class: "working-bar", span { style: "width: {share * 100.0:.0}%" } }
                     }
-                    div { class: "muted working-fill", "{fill}" }
+                    span { class: "muted working-fill", "{fill}" }
                 }
             }
             if !recent.is_empty() {
@@ -332,10 +351,6 @@ pub fn WorkingCard() -> Element {
                         span { key: "{track}", class: "ellipsis", "{title}" }
                     }
                 }
-            }
-            button {
-                onclick: move |_| super::sets::open_in_prep(library, id),
-                "Open in Prep"
             }
         }
     }
@@ -356,8 +371,8 @@ pub fn RowAdd(track: i64, title: String, #[props(default = true)] in_space: bool
 }
 
 /// The one-click add: "in the set" for a track it holds, else a "+" that
-/// puts it there, naming the set when `named`. With no set picked, it opens
-/// the list of sets to add to and pick from.
+/// puts it there, naming the set when `named`. With no set open, it opens
+/// the list of sets to add to.
 #[component]
 pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool) -> Element {
     let working = use_context::<WorkingSet>();
@@ -414,7 +429,7 @@ pub fn AddToWorking(track: i64, title: String, #[props(default)] named: bool) ->
 
 /// An artist's or album's way into the set worked on: the set then takes a
 /// few of its tracks, those that fit the night best. "in the set" once it
-/// does; with no set picked, the way to pick one.
+/// does; with none open, the way to them.
 #[component]
 pub fn AddSourceToWorking(kind: SourceKind, id: String, name: String) -> Element {
     let working = use_context::<WorkingSet>();
@@ -456,16 +471,16 @@ pub fn WorkingPill() -> Element {
     };
     let summary = working.summary.read().clone().filter(|set| set.id == id);
     let (name, fill) = match &summary {
-        Some(set) => (set.name.clone(), fill_words(set.seconds, set.slot.as_ref().map(|slot| slot.length()))),
+        Some(set) => (set.name.clone(), fill_words(set)),
         None => ("…".to_string(), String::new()),
     };
     rsx! {
         div { class: "working-pill phone-only",
-            button { class: "working-pill-text", onclick: move |_| library.go(View::Sets),
-                span { class: "working-label", "Working on" }
+            button { class: "working-pill-text", onclick: move |_| super::sets::open_set(library, id),
+                span { class: "working-label", "Open set" }
                 span { class: "ellipsis", b { "{name}" } if !fill.is_empty() { span { class: "muted", " · {fill}" } } }
             }
-            button { class: "link working-pill-change", onclick: move |_| working.clear(), "Close" }
+            button { class: "link working-pill-change", onclick: move |_| close(id), "Close" }
         }
     }
 }
@@ -498,13 +513,23 @@ pub fn AddedLine() -> Element {
 
 #[cfg(test)]
 mod tests {
-    use super::fill_words;
+    use super::{fill_words, SetSummary};
+    use stelly_core::sets::Slot;
 
     #[test]
     fn fill_is_said_against_the_slot() {
-        assert_eq!(fill_words(185.0 * 60.0, Some(240)), "3 h 05 of 4 h · 55 min to fill");
-        assert_eq!(fill_words(247.0 * 60.0, Some(240)), "4 h 07 of 4 h · 7 min over");
-        assert_eq!(fill_words(240.0 * 60.0, Some(240)), "4 h of 4 h · full");
-        assert_eq!(fill_words(31.0 * 60.0, None), "31 min");
+        let set = |minutes: f64, short_by, over_by| SetSummary {
+            slot: Some(Slot { start: 22 * 60, end: 2 * 60, ..Slot::default() }),
+            tracks: 60,
+            seconds: minutes * 60.0,
+            short_by,
+            over_by,
+            ..SetSummary::default()
+        };
+        assert_eq!(fill_words(&set(185.0, Some(55), None)), "3 h 05 of 4 h · 55 min to fill");
+        assert_eq!(fill_words(&set(247.0, None, Some(7))), "4 h 07 of 4 h · 7 min over");
+        assert_eq!(fill_words(&set(243.0, None, None)), "4 h 03 of 4 h · fits", "one track past the end is no fault");
+        assert_eq!(fill_words(&SetSummary { tracks: 0, ..set(0.0, None, None) }), "0 min of 4 h · nothing in it yet");
+        assert_eq!(fill_words(&SetSummary { slot: None, ..set(31.0, None, None) }), "31 min");
     }
 }

@@ -395,6 +395,13 @@ pub fn showing_live() -> bool {
 #[component]
 pub fn DjScreen() -> Element {
     super::prep::use_prepping();
+    let library = use_context::<Library>();
+    // The set shown was closed, or deleted from elsewhere.
+    use_effect(move || {
+        if TAB() == Tab::Prep && super::prep::OPEN_SET().is_none() {
+            library.go(super::View::Sets);
+        }
+    });
     let prep = TAB() == Tab::Prep && super::prep::OPEN_SET().is_some();
     rsx! {
         div { class: "set",

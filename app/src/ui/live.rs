@@ -123,6 +123,9 @@ pub fn trouble_words(trouble: &Trouble, here: bool) -> Option<(bool, String, &'s
         Trouble::Silent => (true, "No sound".into(), "The device that plays is still trying: it starts again by itself."),
         Trouble::NothingPlays => (true, "Nothing in the queue can play".into(), "Queue something else, or press play to try again."),
         Trouble::Skipped { titles } => (false, skipped_words(titles)?, ""),
+        Trouble::Rendering => (false, "Rendering this transition".into(), "It starts by itself."),
+        Trouble::Unmixed { failed: false } => (false, "Not mixed yet".into(), "The track plays as it is until then."),
+        Trouble::Unmixed { failed: true } => (false, "This mix could not be rendered".into(), "The track plays as it is."),
         Trouble::Other => return None,
     })
 }
@@ -404,7 +407,7 @@ fn StartHere(id: i64, idle: bool) -> Element {
     };
     let name = set.name.clone();
     let state = super::sets::start_label(&set, named.read().clone().flatten().as_ref());
-    let label = if idle { state } else { format!("open in Prep · {state}") };
+    let label = if idle { state } else { format!("the open set · {state}") };
     let ready = stelly_core::checklist::ready_to_start(&set);
 
     rsx! {
@@ -413,7 +416,7 @@ fn StartHere(id: i64, idle: bool) -> Element {
                 p { class: "muted", "Nothing is playing." }
             }
             if set.tracks == 0 {
-                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: build it in Prep, then start it here." }
+                p { class: "muted", "\u{201c}{name}\u{201d} has no tracks yet: build it, then start it here." }
             } else {
                 div { class: "live-start-row",
                     span { class: if ready { "card-label" } else { "card-label muted" }, "{label}" }

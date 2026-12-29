@@ -30,10 +30,10 @@ class Audio {
 async function started(t) {
   t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
   let now = 0;
-  const audio = new Audio(), sent = [], keys = {}, window = {};
+  const audio = new Audio(), others = [], sent = [], keys = {}, window = {};
   const globals = {
     window,
-    document: { getElementById: () => audio, createElement: () => new Audio() },
+    document: { getElementById: () => audio, createElement: () => others[others.push(new Audio()) - 1] },
     navigator: { mediaSession: { setActionHandler: (name, handler) => (keys[name] = handler), setPositionState: (state) => (window.state = state) } },
     dioxus: { send: (message) => sent.push(message) },
     performance: { now: () => now },
@@ -48,7 +48,7 @@ async function started(t) {
     }
   };
   const said = (type) => sent.filter((message) => message.type === type);
-  return { audio, window, keys, said, passes };
+  return { audio, others, window, keys, said, passes };
 }
 
 test("an element that stands still says so for as long as it does, paused or not, and whether more comes", async (t) => {
@@ -233,4 +233,81 @@ test("the system's controls have the part, and nothing around it", async (t) => 
   assert.equal(window.state, undefined);
   keys.seekto({ seekTime: 12 });
   assert.equal(said("transport").at(-1).position, 12);
+});
+
+// A place in a stream still being rendered is not come to by reading up to it:
+// the stream is asked for from there on.
+test("a track playing in place of a rehearsed stream gives way to the stream from there on", async (t) => {
+  const { audio, others, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/track", 10, true, 1, 1, undefined, undefined, true);
+  audio.ready(200);
+  await passes(1);
+  // The track's own second is the stream's 1000 more.
+  window.stellyHandOver("http://x/stream", 1190, 1000, 1, 2, true);
+  const [next] = others;
+  assert.equal(next.src, "http://x/stream?at=1014.000");
+  next.ready(500);
+  next.buffered = { length: 1, start: () => 0, end: () => 30 };
+  next.fire("canplaythrough");
+  audio.time = 14.2;
+  await passes(0.3);
+  assert.ok(Math.abs(next.time - 0.2) < 0.01, `${next.time}`);
+  next.time += 0.1;
+  await passes(1);
+  assert.deepEqual(said("handed"), [{ type: "handed", mark: 2, begins: 1014 }]);
+  assert.equal(audio.src, "");
+});
+
+// One that will not move is not given the sound, however it says it plays:
+// what sounds goes on, and one long to come is sent on to where that is by
+// then.
+test("a stream takes over once it moves, unheard until then, and where the other one is", async (t) => {
+  for (const comes of ["at once", "late", "never"]) {
+    const { audio, others, window, said, passes } = await started(t);
+    window.stellyPlayUrl("http://x/track", 0, true, 1, 1);
+    audio.ready(200);
+    window.stellyHandOver("http://x/stream", 100, 0, 1, 2);
+    const [next] = others;
+    next.ready(500);
+    next.buffered = { length: 1, start: () => 0, end: () => 300 };
+    next.fire("canplaythrough");
+    audio.time = 4.1;
+    await passes(0.3);
+    assert.deepEqual([next.muted, next.paused, audio.paused, said("handed").length], [true, false, false, 0], comes);
+    if (comes === "late") {
+      audio.time = 7.1;
+      next.time += 0.1;
+      await passes(0.1);
+      assert.deepEqual([said("handed").length, next.time], [0, 7.1], "3 seconds behind: sent on, still unheard");
+    }
+    if (comes === "never") audio.time = 100.1;
+    else next.time += 0.1;
+    await passes(1);
+    const [handed, failed] = [said("handed").length, said("handover-failed").length];
+    assert.deepEqual([handed, failed, audio.paused], comes === "never" ? [0, 1, false] : [1, 0, true], comes);
+    if (comes !== "never") assert.equal(next.muted, false);
+    t.mock.timers.reset();
+  }
+});
+
+test("a pause while a stream is about to take over stays a pause", async (t) => {
+  const { audio, others, window, said, passes } = await started(t);
+  window.stellyPlayUrl("http://x/track", 0, true, 1, 1);
+  audio.ready(200);
+  window.stellyHandOver("http://x/stream", 100, 0, 1, 2);
+  const [next] = others;
+  next.ready(500);
+  next.buffered = { length: 1, start: () => 0, end: () => 300 };
+  next.fire("canplaythrough");
+  audio.time = 4.1;
+  await passes(0.3);
+  audio.pause();
+  next.time += 0.1;
+  await passes(1);
+  assert.deepEqual([next.paused, said("handed").length], [true, 0]);
+  audio.play();
+  await passes(0.5);
+  next.time += 0.1;
+  await passes(1);
+  assert.equal(said("handed").length, 1);
 });

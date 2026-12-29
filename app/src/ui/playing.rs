@@ -9,7 +9,7 @@
 
 use super::live::{gap_level, trouble_words};
 use super::menu::{menu_button, ContextMenu, MenuTarget};
-use super::player::{clock, go_back, play_whole, step, toggle, turn_down, OutputPicker, Player, SeekLine, Times};
+use super::player::{clock, go_back, play_whole, step, toggle, turn_down, use_steps, OutputPicker, Player, SeekLine, Times};
 use super::queue::use_clock;
 use super::screens::toggle_like;
 use super::station::{dig_near, Tuner};
@@ -17,7 +17,7 @@ use super::{album_link, artist_link, icons, open_remote_track, Cover, Library, L
 use crate::api::{DigAnswer, Recipe};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{length_at, GroupKind, Kind, May, Playing, What};
+use crate::session::{length_at, GroupKind, Kind, May, Playing, Trouble, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::mixing::Level;
@@ -36,6 +36,7 @@ pub fn kind_words(what: &What, set: Option<&Playing>, endless: bool) -> String {
         Kind::Radio => "Radio".into(),
         Kind::Dig => "Dig, 30 seconds each".into(),
         Kind::Mix => "Mix".into(),
+        Kind::Rehearsal { .. } => "Rehearsing".into(),
         Kind::List => "Playing from".into(),
         Kind::Night { .. } => match set {
             Some(set) if set.ended => "This set is over".into(),
@@ -72,6 +73,21 @@ pub fn FromLine(artist: String) -> Element {
             rsx! { span { class: "now-from on-air", "{words}" } }
         }
         Kind::Track => rsx! { span { class: "now-from", "{artist}" } },
+        Kind::Rehearsal { .. } => {
+            // What is waited for, over the hour, which stands still then.
+            let trouble = player.trouble.read().clone();
+            let hour = session.rehearsal.as_ref().zip(session.night_second(player.position.read().0)).map(|(rehearsal, second)| format!(", {}", rehearsal.hour(second))).unwrap_or_default();
+            let hour = match trouble {
+                Some(Trouble::Rendering) => ", rendering…".to_string(),
+                Some(Trouble::Unmixed { .. }) => format!("{hour}, not mixed"),
+                _ => hour,
+            };
+            // Apart, so that a long name never hides the hour.
+            rsx! {
+                span { class: "now-rehearsed", "Rehearsing {what.name}" }
+                span { class: "now-from", "{hour}" }
+            }
+        }
         Kind::Dig => rsx! {
             span { class: "now-artist", "{artist}" }
             span { class: "now-from", "Dig: {what.name}" }
@@ -167,6 +183,7 @@ fn Shape() -> Element {
     let menu = use_context::<ContextMenu>().0;
     let (mut open, mut queue_open) = (player.full_open, player.queue_open);
     let seeking = use_signal(|| None::<f64>);
+    let steps = use_steps(player);
     library.ensure_liked_loaded();
 
     let session = player.session();
@@ -177,6 +194,12 @@ fn Shape() -> Element {
     let listed = length_at(&session.queue, &session.groups, &session.mixing, index).unwrap_or(0.0);
     let digging = what.kind == Kind::Dig;
     let part = session.part_at(index).cloned();
+    let (rehearsing, rehearsed) = match what.kind {
+        Kind::Rehearsal { set } => (true, set),
+        _ => (false, None),
+    };
+    // Gone through fast, by the arrows.
+    let fast = digging || rehearsing;
     let station = session.group_of(track.id).and_then(|group| match &group.kind {
         GroupKind::Generated { recipe: recipe @ Recipe::Station { .. } } if !digging => Some((group.id, recipe.clone())),
         _ => None,
@@ -184,7 +207,9 @@ fn Shape() -> Element {
     let live = session.set.as_ref().is_some_and(|set| !set.ended);
     let here = player.output.read().zip(*player.me.read()).is_none_or(|(output, me)| output == me);
     let cut_off = use_context::<super::Space>().offline.read().is_some();
-    let trouble = match player.trouble.read().as_ref().and_then(|trouble| trouble_words(trouble, here)) {
+    // Said over its night, when it has one.
+    let said = player.trouble.read().clone().filter(|trouble| rehearsed.is_none() || !super::rehearse::waits(trouble));
+    let trouble = match said.as_ref().and_then(|trouble| trouble_words(trouble, here)) {
         _ if cut_off && !here => Some((false, "The server doesn't answer".to_string(), "This device can't tell if it still plays.")),
         None if cut_off => Some((false, "The server doesn't answer".to_string(), "The music goes on for as long as this device holds it.")),
         said => said,
@@ -242,20 +267,23 @@ fn Shape() -> Element {
                 if let Some(why) = part.as_ref().map(|part| part.why.clone()).filter(|why| !why.is_empty()) {
                     p { class: "playing-why", "{why}" }
                 }
+                if let Some(set) = rehearsed {
+                    super::rehearse::Rehearsed { set }
+                }
                 div { class: "playing-seek",
                     SeekLine { seeking, listed, class: "seek-wide" }
                     Times { seeking, listed }
                 }
                 if !guest {
                     div { class: "playing-ctl",
-                        button { class: "icon-btn", "aria-label": "Previous", "data-key": digging.then_some("ArrowLeft"), disabled: index == 0, onclick: move |_| step(player, -1), {icons::previous()} }
+                        button { class: "icon-btn", "aria-label": "Previous", "data-key": fast.then_some("ArrowLeft"), disabled: !steps().0, onclick: move |_| step(player, -1), {icons::previous()} }
                         button {
                             class: "icon-btn play",
                             "aria-label": if playing { "Pause" } else { "Play" },
                             onclick: move |_| toggle(player),
                             if playing { {icons::pause()} } else { {icons::play()} }
                         }
-                        button { class: "icon-btn", "aria-label": "Next", "data-key": digging.then_some("ArrowRight"), disabled: index + 1 >= session.queue.len(), onclick: move |_| step(player, 1), {icons::next()} }
+                        button { class: "icon-btn", "aria-label": "Next", "data-key": fast.then_some("ArrowRight"), disabled: !steps().1, onclick: move |_| step(player, 1), {icons::next()} }
                     }
                 }
                 if let Some((group, recipe)) = station {
@@ -263,6 +291,9 @@ fn Shape() -> Element {
                 }
                 if live {
                     NextIn {}
+                }
+                if let Some(set) = rehearsed {
+                    super::rehearse::Does { set }
                 }
                 div { class: if digging { "playing-does playing-answers" } else { "playing-does" },
                     if digging && !guest {
@@ -280,16 +311,21 @@ fn Shape() -> Element {
                         if liked { "Liked" } else { "Like" }
                         if digging { KeyName { name: "L" } }
                     }
-                    super::kept::KeepButton { track: track.clone(), key_shown: digging }
+                    // Of a set, it is kept already.
+                    if rehearsed.is_none() {
+                        super::kept::KeepButton { track: track.clone(), key_shown: digging }
+                    }
                     if live {
                         button { onclick: move |_| { open.set(false); super::dj::open_dj(library, player) }, {icons::live()} "Steer in Live" }
                     }
-                    if !digging {
+                    if !fast {
                         OutputPicker { words: true }
                     }
                 }
                 if digging {
                     DigDoes { track: track.clone(), whole: part.is_none() }
+                }
+                if fast {
                     // The bar and what is over it are out of sight there.
                     div { class: "playing-foot phone-only", OutputPicker { words: true } BackTo {} }
                 }

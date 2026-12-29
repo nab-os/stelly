@@ -87,7 +87,8 @@ impl Moment {
         Moment {
             index: session.index,
             track: session.current().map(|t| (t.id, t.duration.filter(|&d| d > 0).map(|d| d as f64))),
-            sounding: session.playing && session.output.is_some(),
+            // Rehearsed, a track is worked on, not listened to.
+            sounding: session.playing && session.output.is_some() && session.rehearsal.is_none(),
             output: session.output,
             position: clocked.position(),
             part: session.part_at(session.index).is_some(),
@@ -150,7 +151,7 @@ impl Tracker {
             let starts_over = match op {
                 // A radio from the song playing, which plays on.
                 Op::Load { on: true, .. } if after.track_id() == Some(open.track_id) => after.position < before.position,
-                Op::Load { .. } | Op::Dig { .. } | Op::Whole | Op::Back | Op::Jump { .. } | Op::Clear => true,
+                Op::Load { .. } | Op::Dig { .. } | Op::Rehearse { .. } | Op::Whole | Op::Back | Op::Jump { .. } | Op::Clear => true,
                 Op::Step { .. } => after.index != before.index,
                 Op::Ended { index } => *index == before.index,
                 Op::Output { device_id: None } => before.output.is_some() && !open.away,
