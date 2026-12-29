@@ -924,13 +924,17 @@ const RELEASES: usize = 4;
 
 /// `found` in the order they are listed for what was typed: a title that is
 /// just that, then the liked ones, then as they came. The releases of one
-/// recording are one line, the liked ones first.
+/// recording are one line, the liked ones first: by its code, or by name where
+/// one has none.
 pub fn ordered(mut found: Vec<crate::api::TrackMeta>, typed: &str, liked: impl Fn(i64) -> bool) -> Vec<Vec<crate::api::TrackMeta>> {
     let typed = typed.trim().to_lowercase();
     found.sort_by_key(|meta| (meta.title.to_lowercase() != typed, !liked(meta.track_id)));
     let same = |a: &crate::api::TrackMeta, b: &crate::api::TrackMeta| {
         let named = a.title.to_lowercase() == b.title.to_lowercase() && a.artist.to_lowercase() == b.artist.to_lowercase();
-        named || a.isrc.is_some() && a.isrc == b.isrc
+        match (&a.isrc, &b.isrc) {
+            (Some(a), Some(b)) => a == b,
+            _ => named,
+        }
     };
     let mut lines: Vec<Vec<crate::api::TrackMeta>> = Vec::new();
     for meta in found {
@@ -1407,7 +1411,10 @@ mod tests {
         assert_eq!(ids(found.clone()), vec![vec![3], vec![2], vec![1]]);
         // Three releases of one recording are one line, the liked one first.
         let again = [found, vec![meta(4, "scars"), meta(5, "Scars")]].concat();
-        assert_eq!(ids(again), vec![vec![5, 3, 4], vec![2], vec![1]]);
+        assert_eq!(ids(again.clone()), vec![vec![5, 3, 4], vec![2], vec![1]]);
+        // By their codes, another recording of the same name is another line.
+        let coded = again.into_iter().zip(["a", "b", "c", "c", "d"]).map(|(meta, code)| crate::api::TrackMeta { isrc: Some(code.into()), ..meta }).collect();
+        assert_eq!(ids(coded), vec![vec![5], vec![3, 4], vec![2], vec![1]]);
     }
 
     #[test]
