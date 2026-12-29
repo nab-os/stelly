@@ -471,9 +471,8 @@ fn asks_before_starting(queued: usize) -> bool {
     queued > 0
 }
 
-/// What starting a set takes the place of, where it is started.
-fn replace_words(player: Player) -> String {
-    let session = player.session();
+/// What starting a set takes the place of in `session`, where it is started.
+fn replace_words(session: &crate::session::Session) -> String {
     match (session.set.as_ref().filter(|set| !set.ended), session.what_plays()) {
         (Some(set), _) => format!("“{}” is on: it would end, and what played of it is kept.", set.name),
         (None, Some(what)) => format!("It takes the place of “{}”.", what.name),
@@ -482,17 +481,29 @@ fn replace_words(player: Player) -> String {
 }
 
 /// A set asked to be started, until it is answered.
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub struct Starting {
     id: i64,
     name: String,
-    /// What was played on this device alone until now, see `player::rejoin`.
+    /// What plays is this device's alone, see `player::go_alone`: the set is
+    /// started where the others hear it.
     alone: bool,
     note: Signal<Option<(i64, Note)>>,
 }
 
 /// The one asked about.
 pub static STARTING: GlobalSignal<Option<Starting>> = Signal::global(|| None);
+
+/// What a set asked about would take the place of, as far as is known.
+#[derive(Clone, PartialEq)]
+enum Over {
+    Finding,
+    /// The server does not say.
+    Unknown,
+    Nobody(String),
+    /// A set that is on, which it would end.
+    Night(String),
+}
 
 /// Starts set `id` as *Start set* does, see `start_set`, saying on `note`
 /// "starting…", then why not when it can't.
@@ -501,11 +512,29 @@ pub fn start_noted(player: Player, id: i64, mut note: Signal<Option<(i64, Note)>
     start_set(player, id, move |failed| note.set(failed.map(|why| (id, (why, true)))));
 }
 
-/// What is asked before a set replaces what plays, over the page.
+/// What is asked before a set replaces what plays, over the page. Where the
+/// others hear it is not known to a device playing alone: found out first, and
+/// nothing is started until it is.
 #[component]
 pub fn StartAsk() -> Element {
     let player = use_context::<Player>();
+    let there = use_resource(move || async move {
+        if !STARTING.read().as_ref().is_some_and(|asked| asked.alone) {
+            return None;
+        }
+        Some(super::player::left_to_others(player).await)
+    });
     let Some(asked) = STARTING() else { return rsx! {} };
+    let known = |session: &crate::session::Session| if session.is_night() { Over::Night(replace_words(session)) } else { Over::Nobody(replace_words(session)) };
+    let over = if !asked.alone {
+        known(&player.session())
+    } else {
+        match there.read().as_ref().filter(|_| there.finished()) {
+            Some(Some(Ok(session))) => known(session),
+            Some(Some(Err(()))) => Over::Unknown,
+            _ => Over::Finding,
+        }
+    };
     let shut = move |_| *STARTING.write() = None;
     rsx! {
         div { class: "guard", onclick: shut,
@@ -516,31 +545,58 @@ pub fn StartAsk() -> Element {
                 "aria-label": "Start {asked.name}",
                 onclick: move |event| event.stop_propagation(),
                 h2 { "Start “{asked.name}”?" }
-                if asked.alone {
-                    p { "A night is everyone's: you are back from playing {super::place::ONLY_HERE.to_lowercase()}." }
+                match &over {
+                    Over::Finding => rsx! { p { "Finding out what plays…" } },
+                    Over::Unknown => rsx! { p { "The server does not say what plays for everyone: nothing can be started now." } },
+                    Over::Nobody(words) | Over::Night(words) => rsx! { p { "{words}" } },
                 }
-                p { "{replace_words(player)}" }
-                div { class: "guard-actions",
-                    button {
-                        class: "primary",
-                        onmounted: move |button| async move {
-                            let _ = button.set_focus(true).await;
-                        },
-                        onclick: move |_| {
-                            *STARTING.write() = None;
-                            let Starting { id, alone, note, .. } = asked;
-                            spawn_forever(async move {
-                                if alone {
-                                    super::player::joined().await;
-                                }
-                                start_noted(player, id, note);
-                            });
-                        },
-                        "Start it"
-                    }
-                    button { onclick: shut, "Not yet" }
+                if asked.alone {
+                    p { "A night is everyone's: starting it brings you back from playing {super::place::ONLY_HERE.to_lowercase()}." }
+                }
+                // Another for each, so that the focus goes where it is to be.
+                for over in std::iter::once(over) {
+                    StartAnswers { key: "{matches!(over, Over::Nobody(_))}", asked: asked.clone(), over }
                 }
             }
+        }
+    }
+}
+
+/// The answers to `StartAsk`. Enter starts it only where that ends no night.
+#[component]
+fn StartAnswers(asked: Starting, over: Over) -> Element {
+    let player = use_context::<Player>();
+    let free = matches!(over, Over::Nobody(_));
+    let focus = move |button: Event<MountedData>, first: bool| async move {
+        if first {
+            let _ = button.set_focus(true).await;
+        }
+    };
+    rsx! {
+        div { class: "guard-actions",
+            button {
+                class: "primary",
+                disabled: matches!(over, Over::Finding | Over::Unknown),
+                onmounted: move |button| focus(button, free),
+                onclick: move |_| {
+                    *STARTING.write() = None;
+                    let Starting { id, alone, mut note, .. } = asked;
+                    if !alone {
+                        return start_noted(player, id, note);
+                    }
+                    super::player::rejoin(player);
+                    note.set(Some((id, ("starting…".into(), false))));
+                    spawn_forever(async move {
+                        if super::player::joined().await {
+                            start_noted(player, id, note);
+                        } else {
+                            note.set(Some((id, ("the server does not answer: nothing was started".into(), true))));
+                        }
+                    });
+                },
+                "Start it"
+            }
+            button { onmounted: move |button| focus(button, !free), onclick: move |_| *STARTING.write() = None, "Not yet" }
         }
     }
 }
@@ -569,9 +625,6 @@ pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
             onclick: move |_| {
                 // It is started where the others hear it, over what plays there.
                 let alone = player.alone.peek().is_some();
-                if alone {
-                    super::player::rejoin(player);
-                }
                 if alone || asks_before_starting(player.queue.peek().len()) {
                     *STARTING.write() = Some(Starting { id, name: name.clone(), alone, note });
                 } else {

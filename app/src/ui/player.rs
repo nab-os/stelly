@@ -1029,15 +1029,27 @@ fn go_to(player: Player, whose: Whose, name: String) {
     STAY.send_modify(|stay| *stay += 1);
 }
 
-/// Until the session followed has said its first word, or will not soon: what
-/// is done before then is only done here.
-pub async fn joined() {
+/// Whether the session followed has said its first word, waited for a while:
+/// what is done before then is only done here.
+pub async fn joined() -> bool {
     for _ in 0..50 {
         if mirror().shared {
-            return;
+            return true;
         }
         tokio::time::sleep(Duration::from_millis(100)).await;
     }
+    false
+}
+
+/// How long the server is waited for to say what plays elsewhere.
+const SAYS_WITHIN: Duration = Duration::from_secs(5);
+
+/// The session a device playing alone left to the others, as the server has
+/// it now.
+pub async fn left_to_others(player: Player) -> Result<Session, ()> {
+    let room = player.alone.peek().as_ref().and_then(|alone| alone.room.as_ref().map(|(id, _)| *id));
+    let session = backend().session(room.map_or(Whose::Ours, Whose::Room));
+    tokio::time::timeout(SAYS_WITHIN, session).await.ok().and_then(Result::ok).ok_or(())
 }
 
 /// Whether this device may play something of its own beside what is on: it is
