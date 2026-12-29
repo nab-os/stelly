@@ -953,6 +953,10 @@ impl Playback {
         }
         inner.tracker.leaves();
         if inner.clocked.session.is_night() {
+            // The clock runs on, and nobody knows whether the song does.
+            let ago = inner.away.map_or(Duration::ZERO, |since| since.elapsed());
+            let position = inner.clocked.position() - ago.as_secs_f64();
+            inner.tracker.stops_at(position, Instant::now().checked_sub(ago).unwrap_or_else(Instant::now));
             return;
         }
         let queue_version = inner.clocked.session.queue_version;
@@ -1590,6 +1594,27 @@ mod tests {
         send(&playback, &laptop, resume()).unwrap();
         assert_eq!((playback.snapshot().playing, playback.snapshot().away_since), (true, None));
         drop(speaks);
+    }
+
+    #[tokio::test]
+    async fn a_song_cut_by_a_crash_is_not_heard_to_its_end() {
+        let (listens, mut heard) = tokio::sync::mpsc::unbounded_channel();
+        let playback = Playback::listened(Place::Person(1), Some(listens));
+        let (laptop, phone) = (device(1), device(2));
+        let (_, speaks) = playback.connect(&laptop);
+        let long: Vec<RemoteTrack> = tracks(1..7).into_iter().map(|track| RemoteTrack { duration: Some(200), ..track }).collect();
+        let pieces = vec![stelly_core::session::SetPiece { tracks: long, kind: None }];
+        send(&playback, &laptop, Op::StartSet { playing: Default::default(), pieces, at: 0, locked: vec![] }).unwrap();
+        send(&playback, &laptop, Op::Seek { position: 60.0 }).unwrap();
+        drop(speaks);
+        playback.release(1);
+        // The clock runs on, here to the song's end.
+        playback.inner.lock().unwrap().clocked.session.position = 200.0;
+        send(&playback, &phone, Op::Steer { steer: None }).unwrap();
+        send(&playback, &phone, Op::Step { delta: 1 }).unwrap();
+        let listen = heard.try_recv().unwrap();
+        assert_eq!((listen.track_id, listen.ended), (1, crate::listens::Ended::Stopped));
+        assert!(listen.listened_seconds < 1.0, "{}", listen.listened_seconds);
     }
 
     #[tokio::test]

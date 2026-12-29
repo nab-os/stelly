@@ -131,6 +131,17 @@ impl Tracker {
         }
     }
 
+    /// What was heard of it is counted to `position`, where the output was last
+    /// heard of, `at` that instant, and no further until it says otherwise.
+    pub fn stops_at(&mut self, position: f64, at: Instant) {
+        if let Some(open) = self.open.as_mut().filter(|open| open.sounding) {
+            let passed = at.saturating_duration_since(open.at).as_secs_f64();
+            open.listened += (position - open.position).clamp(0.0, passed + CLOCK_SLACK);
+            open.position = position.max(open.position);
+            (open.at, open.sounding) = (at.max(open.at), false);
+        }
+    }
+
     /// The session went from `before` to `after` by `op`, at `now`, `unix`
     /// in Unix seconds: the listen it ended, if it ended one.
     pub fn observe(&mut self, user_id: i64, op: &Op, before: &Moment, after: &Moment, now: Instant, unix: i64) -> Option<Listen> {
@@ -143,7 +154,14 @@ impl Tracker {
                 _ => before.position,
             };
             let back = open.away && matches!(op, Op::Resume { .. } | Op::Restore { .. }) && after.track_id() == Some(open.track_id);
-            let heard_to = if back { after.position } else { heard_to };
+            // Left in place, the session's clock says nothing of the song.
+            let told = matches!(op, Op::Report { .. } | Op::Resume { .. } | Op::Restore { .. });
+            let left = open.away && !open.sounding && !told && after.output.is_some() && after.output == open.device_id;
+            let heard_to = match () {
+                _ if back => after.position,
+                _ if left => open.position,
+                _ => heard_to,
+            };
             if open.sounding || back {
                 let passed = now.duration_since(open.at).as_secs_f64();
                 open.listened += (heard_to - open.position).clamp(0.0, passed + CLOCK_SLACK);
@@ -178,7 +196,7 @@ impl Tracker {
                     part: open.part,
                 });
                 self.open = None;
-            } else {
+            } else if !left {
                 open.part = after.part;
                 open.position = after.position;
                 open.at = now;
