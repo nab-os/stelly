@@ -336,7 +336,14 @@ pub fn Does(set: i64) -> Element {
     let building = BUILDING.read().is_some();
     // By the set as it is now, which the note goes in.
     let now = NOW.read().clone().filter(|doc| doc.id == set);
-    let held = now.as_ref().is_some_and(|doc| player.session().current().is_some_and(|track| doc.row_of(track.id).is_some()));
+    // None until it is read.
+    let holds = now.as_ref().map(|doc| player.session().current().is_some_and(|track| doc.row_of(track.id).is_some()));
+    let held = holds == Some(true);
+    let lacks = match holds {
+        Some(true) => "",
+        Some(false) => "This track is no longer in the set",
+        None => "The set has not been read yet",
+    };
     let hour = |second: f64| now.as_ref().map_or_else(|| rehearsal.hour(second), |doc| night_of(doc, false).hour(second));
     let mut keep = move || {
         let Some(second) = noting().filter(|_| !keeping() && BUILDING.peek().is_none()) else { return };
@@ -399,11 +406,7 @@ pub fn Does(set: i64) -> Element {
                 button {
                     "data-key": "n",
                     disabled: building || !held,
-                    title: match (building, held) {
-                        (true, _) => NOTE_STOPS_BUILD,
-                        (false, false) => "This track is no longer in the set",
-                        _ => "",
-                    },
+                    title: if building { NOTE_STOPS_BUILD } else { lacks },
                     onclick: move |_| {
                         text.set(String::new());
                         let now = NOW.peek().clone().filter(|doc| doc.id == set);
@@ -414,6 +417,7 @@ pub fn Does(set: i64) -> Element {
                 }
                 button {
                     disabled: !held,
+                    title: lacks,
                     onclick: move |_| {
                         let session = player.peek_session();
                         let into = session.transition_near(session.position).and_then(|row| session.queue.get(row));
