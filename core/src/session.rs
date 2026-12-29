@@ -1878,7 +1878,13 @@ impl Session {
                     if let Some(set) = self.set_on().filter(|set| closes || set.last.is_some() && set.last == ending) {
                         set.ended = true;
                     }
-                    if index + 1 < self.queue.len() && !closes {
+                    if closes {
+                        // Pressed again, it is heard from its start: past its
+                        // part of its stream, that is into the next one.
+                        self.playing = false;
+                        self.position = 0.0;
+                        self.cue += 1;
+                    } else if index + 1 < self.queue.len() {
                         self.jump(index + 1, from);
                         // Paused elsewhere as it ended, which it has not heard.
                         let asked = self.unheard.iter().rev().find_map(|(_, asked)| if let Asked::Playing(playing) = asked { Some(*playing) } else { None });
@@ -7012,7 +7018,7 @@ mod tests {
         assert!(session.ends_at(1).unwrap() > part + 100.0, "{part} {:?}", session.ends_at(1));
         assert_eq!((session.playing, set(&session).ended, set(&session).closing), (true, false, Some(2)));
         apply(&mut session, Op::Ended { index: 1 });
-        assert_eq!((session.playing, set(&session).ended, session.index, session.queue.len()), (false, true, 1, 5));
+        assert_eq!((session.playing, set(&session).ended, session.index, session.queue.len(), session.position), (false, true, 1, 5, 0.0));
 
         // Thought better of, it goes on.
         let mut session = night();

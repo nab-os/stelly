@@ -64,7 +64,7 @@ pub fn FromLine(artist: String) -> Element {
     match what.kind {
         Kind::Night { .. } if set.is_some_and(|set| set.ended) => rsx! { span { class: "now-from", "{what.name}, over" } },
         Kind::Night { .. } => {
-            let length = session.length(session.index);
+            let length = session.ends_at(session.index);
             let left = length.map(|length| format!(", {} left", clock((length - player.position.read().0).max(0.0))));
             let words = format!("Live, {}{}", what.name, left.unwrap_or_default());
             rsx! { span { class: "now-from on-air", "{words}" } }

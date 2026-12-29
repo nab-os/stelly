@@ -2818,6 +2818,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .night-btn.primary { background: var(--accent); color: var(--on-accent); }
 .night-btn.primary:hover:not(:disabled) { background: var(--accent-lit); }
 .night-btn.danger { color: var(--danger); }
+.night-btn.primary:disabled { opacity: .5; }
 .night-btn.quiet { background: transparent; color: var(--muted); }
 .night-mix { flex-direction: column; gap: 2px; }
 .night-mix:disabled { opacity: 1; }

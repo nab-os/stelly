@@ -347,7 +347,8 @@ struct Star {
     y: f64,
     r: f64,
     known: bool,
-    played: bool,
+    /// It has played, or will not.
+    dim: bool,
     /// The way into it is one to look at.
     risky: bool,
 }
@@ -370,6 +371,8 @@ fn stars(session: &Session, position: f64, width: f64, energy: &HashMap<i64, f32
     let known: Vec<f32> = session.queue.iter().filter_map(|track| energy.get(&track.id)).copied().collect();
     let low = known.iter().copied().fold(f32::INFINITY, f32::min);
     let high = known.iter().copied().fold(f32::NEG_INFINITY, f32::max);
+    let closing = session.set.as_ref().and_then(|set| set.closing);
+    let ends = session.queue.iter().position(|track| Some(track.id) == closing);
     // No larger than keeps each apart from the next.
     let room = (width / session.queue.len().max(1) as f64 * 0.7).clamp(1.2, 4.0);
     let stars = session.queue.iter().enumerate().map(|(row, track)| {
@@ -381,7 +384,7 @@ fn stars(session: &Session, position: f64, width: f64, energy: &HashMap<i64, f32
             y: STRIP_H - 24.0 - share * (STRIP_H - 34.0),
             r: room * (0.45 + 0.55 * share),
             known: energy.is_some(),
-            played: row < session.index,
+            dim: row < session.index || ends.is_some_and(|ends| row > ends),
             risky: way_in == Some(Level::Risky),
         }
     });
@@ -437,7 +440,7 @@ fn Strip() -> Element {
                         circle { class: "prep-ring", cx: "{star.x}", cy: "{star.y}", r: "6" }
                     }
                     circle {
-                        class: match (star.played, star.known) { (true, _) => "prep-star played", (_, true) => "prep-star", _ => "prep-star unknown" },
+                        class: match (star.dim, star.known) { (true, _) => "prep-star played", (_, true) => "prep-star", _ => "prep-star unknown" },
                         cx: "{star.x}", cy: "{star.y}", r: "{star.r}",
                     }
                 }
@@ -543,7 +546,11 @@ fn Next() -> Element {
                 ul { class: "night-coming",
                     for up in lines {
                         li { key: "{up.row}-{up.to.id}",
-                            span { class: "night-at", {now.zip(up.at).map(|(now, at)| clock_at(now, at)).unwrap_or_default()} }
+                            // An element of its own when it is known: a text
+                            // once empty stays so on the screen.
+                            if let Some(at) = now.zip(up.at).map(|(now, at)| clock_at(now, at)) {
+                                span { class: "night-at", "{at}" }
+                            }
                             span { class: "ellipsis night-coming-title", "{up.to.title}" }
                             if asked.contains(&up.to.id) { span { class: "night-asked", "request" } }
                             Way { level: up.level }
@@ -627,20 +634,21 @@ fn Controls() -> Element {
                     for next in std::iter::once(next) {
                         MixNow { key: "{next}", from, off: closing }
                     }
-                    RequestButton { waiting }
+                    RequestButton { waiting, off: closing }
                 }
             } else {
-                div { class: "night-acts", RequestButton { waiting } }
+                div { class: "night-acts", RequestButton { waiting, off: closing } }
             }
         }
     }
 }
 
 #[component]
-fn RequestButton(waiting: usize) -> Element {
+fn RequestButton(waiting: usize, off: bool) -> Element {
     rsx! {
         button {
             class: "night-btn primary",
+            disabled: off,
             onclick: move |_| *SHEET.write() = Some(Sheet::Request),
             {icons::plus()}
             if waiting > 0 { "Request, {waiting} waiting" } else { "Request" }
@@ -1262,7 +1270,7 @@ mod tests {
         let (stars, now, span) = stars(&session, 60.0, 180.0, &energy);
         assert_eq!((stars.len(), span), (6, (-660.0, 1140.0)));
         assert_eq!((now, stars[2].x), (66.0, 75.0));
-        assert!(stars[0].played && !stars[2].played && stars[0].y > stars[2].y && !stars[1].known);
+        assert!(stars[0].dim && !stars[2].dim && stars[0].y > stars[2].y && !stars[1].known);
         // Half an hour on 180 px: a mark each quarter of an hour.
         let marks = ticks(22.0 * 3600.0, span, 180.0);
         assert_eq!(marks, vec![(66.0, "22:00".to_string())], "one at 22:15 has no room for its words");
