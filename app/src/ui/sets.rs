@@ -13,7 +13,7 @@ use super::mixes::length;
 use super::player::Player;
 use super::prep::{shape_words, SHAPES};
 use crate::backend::backend;
-use crate::session::{GroupKind, MixSegment, Playing, SetPiece};
+use crate::session::{GroupKind, MixSegment, Playing, Session, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use stelly_core::checklist::{cant_play, live_warnings, ready_to_start};
@@ -472,7 +472,7 @@ fn asks_before_starting(queued: usize) -> bool {
 }
 
 /// What starting a set takes the place of in `session`, where it is started.
-fn replace_words(session: &crate::session::Session) -> String {
+fn replace_words(session: &Session) -> String {
     match (session.set.as_ref().filter(|set| !set.ended), session.what_plays()) {
         (Some(set), _) => format!("“{}” is on: it would end, and what played of it is kept.", set.name),
         (None, Some(what)) => format!("It takes the place of “{}”.", what.name),
@@ -501,8 +501,19 @@ enum Over {
     /// The server does not say.
     Unknown,
     Nobody(String),
-    /// A set that is on, which it would end.
-    Night(String),
+    /// This set is on, which it would end.
+    Night(i64, String),
+}
+
+/// The set that is on in `session`.
+fn night_on(session: &Session) -> Option<i64> {
+    session.set.as_ref().filter(|set| !set.ended).map(|set| set.id)
+}
+
+/// Whether what was `asked` said nothing of the set that is on by now: the
+/// question may have been left open for long.
+fn asks_again(session: &Session, asked: Option<i64>) -> bool {
+    night_on(session).is_some_and(|night| Some(night) != asked)
 }
 
 /// Starts set `id` as *Start set* does, see `start_set`, saying on `note`
@@ -525,7 +536,10 @@ pub fn StartAsk() -> Element {
         Some(super::player::left_to_others(player).await)
     });
     let Some(asked) = STARTING() else { return rsx! {} };
-    let known = |session: &crate::session::Session| if session.is_night() { Over::Night(replace_words(session)) } else { Over::Nobody(replace_words(session)) };
+    let known = |session: &Session| match night_on(session) {
+        Some(night) => Over::Night(night, replace_words(session)),
+        None => Over::Nobody(replace_words(session)),
+    };
     let over = if !asked.alone {
         known(&player.session())
     } else {
@@ -548,7 +562,7 @@ pub fn StartAsk() -> Element {
                 match &over {
                     Over::Finding => rsx! { p { "Finding out what plays…" } },
                     Over::Unknown => rsx! { p { "The server does not say what plays for everyone: nothing can be started now." } },
-                    Over::Nobody(words) | Over::Night(words) => rsx! { p { "{words}" } },
+                    Over::Nobody(words) | Over::Night(_, words) => rsx! { p { "{words}" } },
                 }
                 if asked.alone {
                     p { "A night is everyone's: starting it brings you back from playing {super::place::ONLY_HERE.to_lowercase()}." }
@@ -567,6 +581,7 @@ pub fn StartAsk() -> Element {
 fn StartAnswers(asked: Starting, over: Over) -> Element {
     let player = use_context::<Player>();
     let free = matches!(over, Over::Nobody(_));
+    let named = if let Over::Night(night, _) = over { Some(night) } else { None };
     let focus = move |button: Event<MountedData>, first: bool| async move {
         if first {
             let _ = button.set_focus(true).await;
@@ -580,17 +595,20 @@ fn StartAnswers(asked: Starting, over: Over) -> Element {
                 onmounted: move |button| focus(button, free),
                 onclick: move |_| {
                     *STARTING.write() = None;
-                    let Starting { id, alone, mut note, .. } = asked;
+                    let Starting { id, name, alone, mut note } = asked.clone();
                     if !alone {
                         return start_noted(player, id, note);
                     }
                     super::player::rejoin(player);
                     note.set(Some((id, ("starting…".into(), false))));
                     spawn_forever(async move {
-                        if super::player::joined().await {
-                            start_noted(player, id, note);
-                        } else {
+                        if !super::player::joined().await {
                             note.set(Some((id, ("the server does not answer: nothing was started".into(), true))));
+                        } else if asks_again(&player.peek_session(), named) {
+                            note.set(None);
+                            *STARTING.write() = Some(Starting { id, name, alone: false, note });
+                        } else {
+                            start_noted(player, id, note);
                         }
                     });
                 },
@@ -1251,6 +1269,10 @@ mod tests {
     fn starting_over_a_queue_asks_first() {
         assert!(!asks_before_starting(0));
         assert!(asks_before_starting(3));
+        // And again over a night the question did not name.
+        let on = |id, ended| Session { set: Some(Playing { id, ended, ..Playing::default() }), ..Session::default() };
+        assert!(asks_again(&on(5, false), None) && asks_again(&on(5, false), Some(4)));
+        assert!(!asks_again(&on(5, false), Some(5)) && !asks_again(&on(5, true), None) && !asks_again(&Session::default(), Some(5)));
     }
 
     #[cfg(unix)]
