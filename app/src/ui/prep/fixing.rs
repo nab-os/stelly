@@ -354,11 +354,11 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let (id, revision) = (doc.id, doc.revision);
     let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
     let fixing = (prepping.fixing)().is_some();
-    if !found.finished() {
-        return rsx! { p { class: "muted fix-said", role: "status", "Looking for a fix…" } };
-    }
-    let fixes = match &*found.read() {
-        Some(Ok(Answer::Found(fixes))) => fixes.clone(),
+    // Read first, or it is not drawn again once it is in.
+    let answer = found.read().clone().filter(|_| found.finished());
+    let fixes = match answer {
+        None => return rsx! { p { class: "muted fix-said", role: "status", "Looking for a fix…" } },
+        Some(Ok(Answer::Found(fixes))) => fixes,
         Some(Err(why)) => return rsx! { p { class: "muted fix-said", "{why}" } },
         // Changed meanwhile, it is read again; an older server has none.
         _ => return rsx! {},
