@@ -24,7 +24,7 @@ use super::screens::toggle_like;
 use super::{icons, place, Cover};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{request_spot, Command, Ends, Gap, May, Op, Session, Steer, Trouble};
+use crate::session::{request_spot, Command, Ends, Gap, May, Op, Playing, Session, Steer, Trouble};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashMap;
@@ -564,7 +564,11 @@ fn Next() -> Element {
     let session = player.session();
     let position = player.position.peek().0;
     let Some(next) = session.queue.get(session.index + 1).cloned() else {
-        return rsx! { section { class: "night-next", p { class: "night-last", "This is the last track. What played is kept as a set." } } };
+        return rsx! {
+            section { class: "night-next",
+                p { class: "night-last", "This is the last track." if session.set.as_ref().is_some_and(Playing::is_kept) { " What played is kept as a set." } }
+            }
+        };
     };
     let (level, why) = gap_level(session.gap(session.index));
     let asked = session.set.as_ref().map(|set| set.asked.clone()).unwrap_or_default();
@@ -786,7 +790,9 @@ fn EndIt() -> Element {
     };
     rsx! {
         Over { name: "End “{name}”", class: "night-end",
-            p { class: "muted", if nights { "What played is kept as a set." } else { "What played can be kept once it is over." } }
+            if session.set.as_ref().is_some_and(Playing::is_kept) {
+                p { class: "muted", if nights { "What played is kept as a set." } else { "What played can be kept once it is over." } }
+            }
             if nights && session.set.as_ref().is_some_and(|set| set.closing.is_none()) {
                 button { class: "night-btn", onclick: move |_| end(Ends::AfterThis), "After {after}" }
             }
@@ -825,7 +831,7 @@ pub fn AfterIt() -> Element {
             }));
         });
     };
-    if set.played.len() < 2 {
+    if !set.is_kept() {
         return rsx! {};
     }
     rsx! {

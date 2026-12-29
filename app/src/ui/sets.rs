@@ -474,7 +474,8 @@ fn asks_before_starting(queued: usize) -> bool {
 /// What starting a set takes the place of in `session`, where it is started.
 fn replace_words(session: &Session) -> String {
     match (session.set.as_ref().filter(|set| !set.ended), session.what_plays()) {
-        (Some(set), _) => format!("“{}” is on: it would end, and what played of it is kept.", set.name),
+        (Some(set), _) if set.is_kept() => format!("“{}” is on: it would end, and what played of it is kept.", set.name),
+        (Some(set), _) => format!("“{}” is on: it would end.", set.name),
         (None, Some(what)) => format!("It takes the place of “{}”.", what.name),
         (None, None) => "Nothing else plays.".into(),
     }

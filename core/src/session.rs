@@ -1623,6 +1623,13 @@ pub fn index_after_move(index: usize, from: usize, to: usize) -> usize {
     }
 }
 
+impl Playing {
+    /// Whether what played makes a set to keep: one track is none.
+    pub fn is_kept(&self) -> bool {
+        self.played.len() > 1
+    }
+}
+
 impl Session {
     pub fn current(&self) -> Option<&RemoteTrack> {
         self.queue.get(self.index)
