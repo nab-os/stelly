@@ -902,6 +902,18 @@ pub struct Fix {
     /// How much longer the set plays, seconds; less than 0, shorter.
     pub longer: f64,
     pub edits: Vec<crate::sets::SetEdit>,
+    /// Those of `out` that a few were asked for of, and nothing of the same
+    /// comes in for.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub asked: Vec<AskedOut>,
+}
+
+/// A track taken out though asked for, and the artist or album it was asked
+/// for from.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct AskedOut {
+    pub track: i64,
+    pub from: String,
 }
 
 /// A track a fix puts in.
@@ -938,6 +950,10 @@ pub enum Unfixed {
 #[serde(default)]
 pub struct Fixes {
     pub fixes: Vec<Fix>,
+    /// Those that take out a track asked for, after the others: the person's to
+    /// choose, and never made for them.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub costly: Vec<Fix>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub unfixed: Option<Unfixed>,
 }

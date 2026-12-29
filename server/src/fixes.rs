@@ -4,9 +4,9 @@
 //! when nothing goes there, one or two taken out.
 //!
 //! Only Stelly's own picks are touched: one in My tracks, put there by hand or
-//! locked stays, whatever stands beside it, and so does one of the few asked for
-//! of an artist or album. What goes in is what a build could
-//! have picked there. Every transition a fix makes is at least ok at the tempo
+//! locked stays, whatever stands beside it. One of the few asked for of an
+//! artist or album goes for another of theirs; else it is only offered to go,
+//! after all others. What goes in is what a build could have picked there. Every transition a fix makes is at least ok at the tempo
 //! of the run it is in, which is the one its first track sets, so what follows
 //! has to play at that tempo too.
 //!
@@ -15,7 +15,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use stelly_core::api::{FixAt, FixJoin, FixKind, MixWay, Unfixed, SET_STRETCH};
+use stelly_core::api::{AskedOut, FixAt, FixJoin, FixKind, MixWay, Unfixed, SET_STRETCH};
 use stelly_core::mixing::{LONGEST_PICK, RUN_UP_TO};
 use stelly_core::sets::{played_seconds, risky_transitions, starts, SetDoc, SetEdit};
 use stelly_mix::library::Track;
@@ -47,8 +47,8 @@ pub struct Library<'a> {
     pub artists: &'a HashMap<i64, i64>,
     /// The artists asked for, see `draft::Asked`.
     pub welcome: HashSet<i64>,
-    /// The tracks of the artists and albums a few are asked for of.
-    pub asked: HashSet<i64>,
+    /// The artists and albums a few are asked for of: their names, and tracks.
+    pub sources: Vec<(String, HashSet<i64>)>,
 }
 
 /// A fix, as it is found.
@@ -61,6 +61,25 @@ pub struct Found {
     /// How much longer the set plays, seconds.
     pub longer: f64,
     pub edits: Vec<SetEdit>,
+    /// Those of `out` asked for that go for nothing of the same.
+    pub asked: Vec<AskedOut>,
+}
+
+/// What a search came to: the fixes that keep what was asked for, those that
+/// don't, and why there is none of the first.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Search {
+    pub fixes: Vec<Found>,
+    pub costly: Vec<Found>,
+    pub unfixed: Option<Unfixed>,
+}
+
+/// How a search treats the tracks a few were asked for of, in the order tried.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Asked {
+    Stay,
+    ForTheSame,
+    Go,
 }
 
 /// The rows from `after` to before `before` are to go, `between` tracks to come
@@ -75,48 +94,93 @@ struct Try {
     cut: bool,
 }
 
+impl Try {
+    /// The rows it takes out, of `len`.
+    fn rows(&self, len: usize) -> std::ops::Range<usize> {
+        self.after.map_or(0, |row| row + 1)..self.before.unwrap_or(len)
+    }
+}
+
 /// The set and what is known of its rows.
 struct Place<'a> {
     doc: &'a SetDoc,
     library: &'a Library<'a>,
     starts: Vec<f64>,
-    /// What a risky place beside it is no reason to take out: a track of what a
-    /// few were asked for of, and both of a pair called fine as it is.
-    spared: HashSet<i64>,
+    /// Both of each pair called fine as it is, which a risky place beside it is
+    /// no reason to take out.
+    fine: HashSet<i64>,
 }
 
-/// The fixes of the place `at` of `doc`, the best first; or, with none, why.
-pub fn search(doc: &SetDoc, at: FixAt, library: &Library) -> Result<Vec<Found>, Unfixed> {
-    let spared = match at {
-        FixAt::Transition { .. } => library.asked.iter().copied().chain(doc.fine.iter().flat_map(|&(from, to)| [from, to])).collect(),
+/// The fixes of the place `at` of `doc`, the best first.
+pub fn search(doc: &SetDoc, at: FixAt, library: &Library) -> Search {
+    let fine = match at {
+        FixAt::Transition { .. } => doc.fine.iter().flat_map(|&(from, to)| [from, to]).collect(),
         // The track itself won't do.
         FixAt::Track { .. } => HashSet::new(),
     };
-    let place = Place { doc, library, starts: starts(doc), spared };
-    let tries = place.tries(at);
-    let mut found: Vec<Found> = Vec::new();
-    for wanted in tries {
-        // Taking out is for want of anything better.
-        if wanted.kind == FixKind::Remove && found.iter().any(|fix| fix.kind != FixKind::Remove) {
-            break;
-        }
-        if found.iter().filter(|fix| fix.kind == wanted.kind).count() >= OF_A_KIND {
-            continue;
-        }
-        for fix in place.made(wanted) {
-            if !found.iter().any(|held| (&held.out, &held.put) == (&fix.out, &fix.put)) {
-                found.push(fix);
-            }
-        }
-        if found.len() >= OFFERED {
-            break;
-        }
+    let place = Place { doc, library, starts: starts(doc), fine };
+    let mut fixes = place.found(at, Asked::Stay, OFFERED);
+    if !library.sources.is_empty() {
+        fixes.extend(place.found(at, Asked::ForTheSame, OFFERED - fixes.len()));
     }
-    found.truncate(OFFERED);
-    if found.is_empty() { Err(place.why(at)) } else { Ok(found) }
+    let costly = if library.sources.is_empty() { Vec::new() } else { place.found(at, Asked::Go, OFFERED - fixes.len()) };
+    let unfixed = fixes.is_empty().then(|| place.why(at));
+    Search { fixes, costly, unfixed }
 }
 
 impl Place<'_> {
+    /// Up to `most` fixes of `at`, by what may become of the tracks asked for:
+    /// what an earlier way finds is not found again.
+    fn found(&self, at: FixAt, asked: Asked, most: usize) -> Vec<Found> {
+        let mut found: Vec<Found> = Vec::new();
+        for wanted in self.tries(at) {
+            if found.len() >= most {
+                break;
+            }
+            // Taking out is for want of anything better.
+            if wanted.kind == FixKind::Remove && found.iter().any(|fix| fix.kind != FixKind::Remove) {
+                break;
+            }
+            if found.iter().filter(|fix| fix.kind == wanted.kind).count() >= OF_A_KIND {
+                continue;
+            }
+            let theirs: Vec<i64> = wanted.rows(self.doc.tracks.len()).map(|row| self.id(row)).filter(|id| self.source_of(*id).is_some()).collect();
+            if theirs.is_empty() != (asked == Asked::Stay) {
+                continue;
+            }
+            let pools = match asked {
+                Asked::Stay | Asked::Go => vec![self.library.pool.to_vec()],
+                Asked::ForTheSame => {
+                    let same: Vec<i64> = self.library.sources.iter().filter(|(_, ids)| theirs.iter().any(|id| ids.contains(id))).flat_map(|(_, ids)| ids.iter().copied()).collect();
+                    let with_others = same.iter().chain(self.library.pool).copied().collect();
+                    if wanted.between > 1 { vec![same, with_others] } else { vec![same] }
+                }
+            };
+            for fix in pools.iter().flat_map(|pool| self.made(wanted, pool)) {
+                let costs = !fix.asked.is_empty();
+                if costs == (asked == Asked::Go) && !found.iter().any(|held| (&held.out, &held.put) == (&fix.out, &fix.put)) {
+                    found.push(fix);
+                }
+            }
+        }
+        found.truncate(most);
+        found
+    }
+
+    /// The artist or album track `id` was asked for from.
+    fn source_of(&self, id: i64) -> Option<&str> {
+        self.library.sources.iter().find(|(_, ids)| ids.contains(&id)).map(|(name, _)| name.as_str())
+    }
+
+    /// Those of `out` asked for from somewhere that `put` has fewer of.
+    fn asked_out(&self, out: &[i64], put: &[i64]) -> Vec<AskedOut> {
+        let short: Vec<_> = self.library.sources.iter().filter(|(_, ids)| {
+            let of = |tracks: &[i64]| tracks.iter().filter(|id| ids.contains(id)).count();
+            of(put) < of(out)
+        }).collect();
+        out.iter().filter_map(|id| Some(AskedOut { track: *id, from: short.iter().find(|(_, ids)| ids.contains(id))?.0.clone() })).collect()
+    }
+
     fn id(&self, row: usize) -> i64 {
         self.doc.tracks[row].id
     }
@@ -127,7 +191,7 @@ impl Place<'_> {
 
     /// Whether Stelly may take row `row` out.
     fn may_go(&self, row: usize) -> bool {
-        self.doc.tracks.get(row).is_some_and(|it| !self.doc.is_mine(it.id) && it.asked_at.is_none() && !self.spared.contains(&it.id))
+        self.doc.tracks.get(row).is_some_and(|it| !self.doc.is_mine(it.id) && it.asked_at.is_none() && !self.fine.contains(&it.id))
     }
 
     fn mixed_into(&self, row: usize) -> bool {
@@ -184,9 +248,9 @@ impl Place<'_> {
 
     /// The fixes `wanted` comes to, none when a row of the DJ's is in the way,
     /// when nothing mixes there, or when what follows can't play at the tempo.
-    fn made(&self, wanted: Try) -> Vec<Found> {
+    fn made(&self, wanted: Try, pool: &[i64]) -> Vec<Found> {
         let Try { after, before, between, cut, .. } = wanted;
-        let rows = after.map_or(0, |row| row + 1)..before.unwrap_or(self.doc.tracks.len());
+        let rows = wanted.rows(self.doc.tracks.len());
         if (after.is_none() && before.is_none()) || !rows.clone().all(|row| self.may_go(row)) {
             return Vec::new();
         }
@@ -205,7 +269,7 @@ impl Place<'_> {
             (0, _) if rows.len() == 1 => vec![(Vec::new(), Vec::new())],
             (0, _) => Vec::new(),
             (1, (from, to)) => {
-                let pool = self.suiting(rows.start, tempo, &rows);
+                let pool = self.suiting(pool, rows.start, tempo, &rows);
                 let found = bridges::through(library.mix, library.scale, from, to, &pool, tempo);
                 let mut kept: Vec<bridges::Through> = Vec::new();
                 for one in found {
@@ -219,7 +283,7 @@ impl Place<'_> {
                 kept.into_iter().map(|one| (vec![one.track], [one.into, one.out].into_iter().flatten().collect())).collect()
             }
             (_, (Some(from), to)) => {
-                let pool = self.suiting(rows.start, tempo, &rows);
+                let pool = self.suiting(pool, rows.start, tempo, &rows);
                 // On from it one at a time, and the last two looked for from
                 // both ends.
                 let steps = if to.is_some() { between.saturating_sub(2) } else { between };
@@ -276,10 +340,10 @@ impl Place<'_> {
         ends - begins <= RUN_UP_TO + 2 && (to..ends).all(holds)
     }
 
-    /// The tracks that may go in where row `row` starts, in a run at `tempo`,
+    /// The tracks of `pool` that may go in where row `row` starts, in a run at `tempo`,
     /// once the rows `gone` are: near the curve, of no artist who has his share
     /// of the hour, and none that is in the night already.
-    fn suiting(&self, row: usize, tempo: f64, gone: &std::ops::Range<usize>) -> Vec<i64> {
+    fn suiting(&self, pool: &[i64], row: usize, tempo: f64, gone: &std::ops::Range<usize>) -> Vec<i64> {
         let library = self.library;
         let starts = self.starts.get(row).or(self.starts.last()).copied().unwrap_or(0.0);
         let length = self.doc.slot.as_ref().map_or(played_seconds(self.doc), |slot| f64::from(slot.length()) * 60.0).max(1.0);
@@ -288,9 +352,7 @@ impl Place<'_> {
         let crowded = crowding(playing, starts / 60.0, &library.welcome);
         let held: Vec<&Track> = self.doc.tracks.iter().filter_map(|row| library.mix.track(row.id)).collect();
         let near = |most: f32| -> Vec<i64> {
-            library
-                .pool
-                .iter()
+            pool.iter()
                 .copied()
                 .filter(|id| curve.is_none_or(|curve| (library.energy)(*id).is_some_and(|energy| (energy - curve).abs() <= most)))
                 .filter(|id| library.artists.get(id).is_none_or(|artist| !crowded.contains(artist)))
@@ -338,15 +400,17 @@ impl Place<'_> {
                 *length = self.library.mix.track(row.id).map(|track| track.analysis.seconds);
             }
         }
-        Some(Found { kind: wanted.kind, out, put, joins, longer: played_seconds(&after) - played_seconds(self.doc), edits })
+        let asked = self.asked_out(&out, &put);
+        Some(Found { asked, kind: wanted.kind, out, put, joins, longer: played_seconds(&after) - played_seconds(self.doc), edits })
     }
 
     /// Why nothing fixes `at`.
     fn why(&self, at: FixAt) -> Unfixed {
         let row = |id: i64| self.doc.tracks.iter().position(|row| row.id == id);
+        let stays = |row: usize| !self.may_go(row) || self.source_of(self.id(row)).is_some();
         match at {
             FixAt::Track { track } => match row(track) {
-                Some(at) if self.doc.is_mine(track) || !self.may_go(at) => Unfixed::Yours,
+                Some(at) if stays(at) => Unfixed::Yours,
                 _ => Unfixed::Nothing,
             },
             FixAt::Transition { from, to } => {
@@ -354,8 +418,8 @@ impl Place<'_> {
                 let run = self.doc.run_first(from).and_then(|id| self.library.mix.track(id)?.bpm());
                 let next = self.track(to).and_then(|track| track.bpm());
                 match run.zip(next).filter(|(run, next)| !reaches(*run, *next)) {
-                    Some((run, next)) => Unfixed::Tempo { from: run, to: next, yours: !self.may_go(from) || !self.may_go(to) },
-                    None if !self.may_go(from) && !self.may_go(to) => Unfixed::Yours,
+                    Some((run, next)) => Unfixed::Tempo { from: run, to: next, yours: stays(from) || stays(to) },
+                    None if stays(from) && stays(to) => Unfixed::Yours,
                     None => Unfixed::Nothing,
                 }
             }
@@ -407,8 +471,9 @@ mod tests {
 
     fn found(mix: &Mix, pool: &[i64], doc: &SetDoc, at: FixAt) -> Result<Vec<Found>, Unfixed> {
         let scale = bridges::Scales::default().of(mix);
-        let library = Library { mix, scale, energy: &|_| Some(0.5), pool, artists: &HashMap::new(), welcome: HashSet::new(), asked: HashSet::new() };
-        search(doc, at, &library)
+        let library = Library { mix, scale, energy: &|_| Some(0.5), pool, artists: &HashMap::new(), welcome: HashSet::new(), sources: vec![] };
+        let search = search(doc, at, &library);
+        search.unfixed.map_or(Ok(search.fixes), Err)
     }
 
     /// `fix` made to `doc`.
@@ -453,20 +518,35 @@ mod tests {
     }
 
     #[test]
-    fn a_risky_place_takes_out_none_of_the_few_asked_for_nor_of_a_fine_pair() {
-        let (mix, pool) = library(&[(1, 124.0), (2, 124.0), (3, 97.0), (4, 125.0), (5, 124.0)]);
+    fn what_was_asked_for_goes_last_and_only_when_chosen() {
+        let (mix, pool) = library(&[(1, 124.0), (2, 124.0), (3, 97.0), (4, 125.0), (5, 124.0), (30, 124.0), (31, 97.0)]);
         let scale = bridges::Scales::default().of(&mix);
         let doc = set(&mix, scale, &[1, 2, 3, 4, 5]);
-        let at = FixAt::Transition { from: 2, to: 3 };
-        let search_with = |doc: &SetDoc, asked: HashSet<i64>, at| {
-            search(doc, at, &Library { mix: &mix, scale, energy: &|_| Some(0.5), pool: &pool, artists: &HashMap::new(), welcome: HashSet::new(), asked })
+        let look = |doc: &SetDoc, of: &[i64], at| {
+            let sources = vec![("Mirage".to_string(), of.iter().copied().collect())];
+            search(doc, at, &Library { mix: &mix, scale, energy: &|_| Some(0.5), pool: &pool, artists: &HashMap::new(), welcome: HashSet::new(), sources })
         };
-        let takes_3 = |found: Result<Vec<Found>, Unfixed>| found.unwrap_or_default().iter().any(|fix| fix.out.contains(&3));
-        assert!(takes_3(search_with(&doc, HashSet::new(), at)));
-        assert!(!takes_3(search_with(&doc, HashSet::from([3]), at)));
-        assert!(takes_3(search_with(&doc, HashSet::from([3]), FixAt::Track { track: 3 })), "one that can't play is of no use");
+        for at in [FixAt::Transition { from: 2, to: 3 }, FixAt::Track { track: 3 }] {
+            // Nobody asked for 3: gone, as ever.
+            let free = look(&doc, &[], at);
+            assert!(free.fixes.iter().any(|fix| fix.out.contains(&3)) && free.costly.is_empty());
+            // Asked for, with nothing else of theirs that goes there: to choose.
+            let kept = look(&doc, &[3, 31], at);
+            assert!(!kept.fixes.iter().any(|fix| fix.out.contains(&3)));
+            assert_eq!(kept.unfixed.is_some(), kept.fixes.is_empty());
+            let best = &kept.costly[0];
+            assert_eq!((best.kind, &best.asked[..]), (FixKind::Swap, &[AskedOut { track: 3, from: "Mirage".into() }][..]));
+            assert!(risky_transitions(&made(&doc, best)).is_empty());
+            // Another of theirs does: what was asked for is still there.
+            let same = look(&doc, &[3, 30, 31], at);
+            assert_eq!((&same.fixes[0].out[..], &same.fixes[0].put[..]), (&[3][..], &[30][..]));
+            assert!(same.fixes[0].asked.is_empty() && same.unfixed.is_none());
+            assert!(same.costly.iter().all(|fix| !fix.asked.is_empty()));
+        }
+        // Both of a pair called fine stay, whatever is asked.
         let fine = SetDoc { fine: vec![(3, 4)], ..doc };
-        assert!(!takes_3(search_with(&fine, HashSet::new(), at)));
+        let look = look(&fine, &[], FixAt::Transition { from: 2, to: 3 });
+        assert!(!look.fixes.iter().any(|fix| fix.out.contains(&3)));
     }
 
     #[test]
@@ -533,8 +613,8 @@ mod tests {
         let doc = set(&mix, bridges::Scales::default().of(&mix), &[1, 2, 3, 4, 5]);
         // All but one are of an artist with three there already.
         let artists: HashMap<i64, i64> = pool.iter().filter(|id| **id != 1007).chain(&[1, 2, 4, 5]).map(|&id| (id, 9)).collect();
-        let library = Library { mix: &mix, scale: bridges::Scales::default().of(&mix), energy: &|_| Some(0.5), pool: &pool, artists: &artists, welcome: HashSet::new(), asked: HashSet::new() };
-        for fix in search(&doc, FixAt::Transition { from: 2, to: 3 }, &library).unwrap_or_default() {
+        let library = Library { mix: &mix, scale: bridges::Scales::default().of(&mix), energy: &|_| Some(0.5), pool: &pool, artists: &artists, welcome: HashSet::new(), sources: vec![] };
+        for fix in search(&doc, FixAt::Transition { from: 2, to: 3 }, &library).fixes {
             assert!(fix.put.iter().all(|id| *id == 1007), "{:?}", fix.put);
         }
     }

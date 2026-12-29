@@ -1917,6 +1917,7 @@ async fn set_fixes(
     Json(request): Json<stelly_core::api::FixRequest>,
 ) -> Result<Response, Failure> {
     use stelly_core::api::{Fix, FixTrack, Fixes, Unfixed};
+    use crate::fixes::Found;
     let user = device.user_id;
     let doc = state.hub.set(user, id).await?.ok_or_else(|| no_set(id))?;
     if doc.revision != request.revision {
@@ -1933,27 +1934,25 @@ async fn set_fixes(
     let found = tokio::task::spawn_blocking(move || {
         let wanted = stelly_core::styles::mask(&kept_to.styles);
         // The rest of theirs stays out, as in a build.
-        let asked: HashSet<i64> = sourced.into_iter().flat_map(|(_, ids)| ids).collect();
+        let asked: HashSet<i64> = sourced.iter().flat_map(|(_, ids)| ids.iter().copied()).collect();
+        let sources = sourced.into_iter().zip(&doc.sources).map(|((_, ids), source)| (source.name.clone(), ids.into_iter().collect())).collect();
         // From the person's tracks alone, Stelly has none to put in.
         let pool: Vec<i64> = space.into_iter().filter(|id| !doc.crate_only && !asked.contains(id) && (wanted == 0 || by_track.get(id).is_some_and(|styles| styles & wanted != 0))).collect();
         let energy = |track: i64| energies.get(&track).copied();
-        let library = crate::fixes::Library { mix: &of, scale: service.scale(&of), energy: &energy, pool: &pool, artists: &artists, welcome: artists_asked(&doc), asked };
+        let library = crate::fixes::Library { mix: &of, scale: service.scale(&of), energy: &energy, pool: &pool, artists: &artists, welcome: artists_asked(&doc), sources };
         crate::fixes::search(&doc, request.at, &library)
     })
     .await
     .map_err(anyhow::Error::from)?;
-    let found = match found {
-        Ok(found) => found,
-        Err(why) => return Ok(Json(Fixes { unfixed: Some(why), ..Fixes::default() }).into_response()),
-    };
-    let ids: Vec<i64> = found.iter().flat_map(|fix| fix.put.iter().copied()).collect();
+    let ids: Vec<i64> = found.fixes.iter().chain(&found.costly).flat_map(|fix| fix.put.iter().copied()).collect();
     let known = on_space(&state, move |space| space.tracks(&ids)).await?;
     let put = |id: i64| Some(FixTrack { track: known.iter().find(|track| track.track_id == id)?.clone(), seconds: mix.track(id).map(|track| track.analysis.seconds) });
-    let fixes = found.into_iter().filter_map(|fix| {
+    let told = |fix: Found| {
         let tracks = fix.put.iter().map(|&id| put(id)).collect::<Option<Vec<_>>>()?;
-        Some(Fix { kind: fix.kind, out: fix.out, put: tracks, joins: fix.joins, longer: fix.longer, edits: fix.edits })
-    });
-    Ok(Json(Fixes { fixes: fixes.collect(), unfixed: None }).into_response())
+        Some(Fix { kind: fix.kind, out: fix.out, put: tracks, joins: fix.joins, longer: fix.longer, edits: fix.edits, asked: fix.asked })
+    };
+    let all = |fixes: Vec<Found>| fixes.into_iter().filter_map(told).collect();
+    Ok(Json(Fixes { fixes: all(found.fixes), costly: all(found.costly), unfixed: found.unfixed }).into_response())
 }
 
 /// The most tracks one ask of a set's vibe may name.
