@@ -2842,6 +2842,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .night-head .playing-from { flex-direction: column; gap: 0; }
   .night-head .playing-from b { font-size: 16px; }
   .night-head .playing-from span { font-size: 13px; }
+  .night-head .playing-from > span { display: block; }
+  .night-head .playing-from > span::first-letter { text-transform: uppercase; }
   .night-clock, .night-live { display: none; }
   .night { gap: clamp(6px, 1.2vh, 12px); padding: 0 16px 14px; }
   .night-now { flex-wrap: wrap; gap: 2px 14px; }

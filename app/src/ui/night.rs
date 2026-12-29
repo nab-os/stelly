@@ -730,7 +730,7 @@ fn EndIt() -> Element {
     };
     rsx! {
         Over { name: "End “{name}”", class: "night-end",
-            p { class: "muted", if nights { "What played is kept as a set." } else { "The music stops." } }
+            p { class: "muted", if nights { "What played is kept as a set." } else { "What played can be kept once it is over." } }
             if nights && session.set.as_ref().is_some_and(|set| set.closing.is_none()) {
                 button { class: "night-btn", onclick: move |_| end(Ends::AfterThis), "After this track" }
             }
