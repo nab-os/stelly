@@ -1,21 +1,14 @@
-//! Check, the third step of a set: what is left to look at before it is
-//! ready. Beside the night, *To check* lists the risky transitions not
-//! called fine as is, the tracks that can't play and the tracks asked at a
-//! time outside the slot, see `steps::to_check`; clicking one goes to it:
-//! the transition, chosen on the timeline, the track that can't play or
-//! that the render failed on, chosen to swap it, Brief, to change the slot,
-//! or Ready, to see why a render failed naming no track. Under the night, the
-//! transition or track chosen, edited: a risky transition can be called
-//! fine as is there, and one of Stelly's picks made the person's.
+//! What is left to do in a set, a line each, and what is chosen edited under it.
 
 use super::editor::{at_words, ChosenEditor};
 use super::fixing::{place_of, FixAll, Suggested};
 use super::layout::{focus_on, silence_words, Bar, Focus, Zoom};
-use super::steps::{to_check, Step, ToCheck, STEP};
-use super::timeline::{note_marks, Press, Timeline};
-use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, Prepping, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
-use crate::api::TrackMeta;
+use super::left::ToCheck;
+use super::{go_to, Prepping, RiskyStepper, Tab, BLOCK, CHOSEN, TAB};
+use crate::api::{MixBrief, TrackMeta};
 use crate::backend::backend;
+use crate::ui::dj_export::DjExport;
+use crate::ui::offline_copy::CopyButton;
 use crate::ui::player::Player;
 use crate::ui::rehearse::{self, At};
 use dioxus::prelude::*;
@@ -59,6 +52,8 @@ pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackM
         ToCheck::Outside { track, minute } => format!("{} at {} is outside the slot", named(*track), at_words(doc, *minute)),
         ToCheck::CantRender { track, why } => format!("can't render: {}", why.replacen(&format!("track {track}"), &named(*track), 1)),
         ToCheck::RenderFailed { why } => format!("can't render: {why}"),
+        ToCheck::NoPlace { track } => format!("{} has no place yet", named(*track)),
+        ToCheck::Length { short, minutes } => format!("{minutes} min {}", if *short { "short" } else { "over" }),
         ToCheck::Note { minute, text, .. } => match text {
             Some(text) => format!("note at {} · {text}", at_words(doc, *minute)),
             None => format!("note at {}", at_words(doc, *minute)),
@@ -66,30 +61,9 @@ pub fn to_check_words(item: &ToCheck, doc: &SetDoc, titles: &HashMap<i64, TrackM
     }
 }
 
-/// Stelly's picks that sound far from the vibe, in row order; the person's
-/// tracks and tracks with no closeness are never marked.
-pub fn off_vibe(doc: &SetDoc, closeness: &HashMap<i64, f32>) -> Vec<i64> {
-    doc.tracks.iter().map(|row| row.id).filter(|id| !doc.is_mine(*id) && closeness.get(id).is_some_and(|c| *c < OFF_VIBE_BELOW)).collect()
-}
-
-/// How many of Stelly's picks are off-vibe, in words; nothing when none.
-pub fn off_vibe_words(count: usize) -> Option<String> {
-    match count {
-        0 => None,
-        1 => Some("1 of Stelly's picks is off-vibe".into()),
-        n => Some(format!("{n} of Stelly's picks are off-vibe")),
-    }
-}
-
-/// Check: the risky transitions to step through, the night, what is chosen
-/// on it under it, and what is left to check beside it.
-#[component]
-pub(super) fn CheckStep(doc: SetDoc) -> Element {
-    let night = use_night(&doc, false);
-    let prepping = use_context::<Prepping>();
-    let mut show_done = use_signal(|| false);
-    let zoom = night.zoom;
-    let laid = &night.laid;
+/// Stelly's picks of `doc` that are off the feel asked for, and what to say of
+/// it: how many, or that the server can't tell.
+pub(super) fn use_off_feel(doc: &SetDoc) -> (Vec<i64>, Option<String>) {
     let (id, revision, wanted) = (doc.id, doc.revision, doc.vibe.clone());
     let vibe = use_resource(use_reactive!(|id, revision, wanted| async move {
         let _ = revision;
@@ -99,150 +73,129 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
         backend().set_vibe(id, None).await.unwrap_or_default()
     }));
     let vibe = vibe.read().clone().unwrap_or_default();
-    let off = off_vibe(&doc, &vibe.closeness);
-    let vibe_note = vibe.said.clone().or_else(|| off_vibe_words(off.len()));
-    let left = to_check(&doc, night.summary.as_ref());
+    let off = off_vibe(doc, &vibe.closeness);
+    let said = vibe.said.clone().or_else(|| off_vibe_words(off.len()));
+    (off, said)
+}
+
+/// Stelly's picks that sound far from the vibe, in row order; the person's
+/// tracks and tracks with no closeness are never marked.
+pub fn off_vibe(doc: &SetDoc, closeness: &HashMap<i64, f32>) -> Vec<i64> {
+    doc.tracks.iter().map(|row| row.id).filter(|id| !doc.is_mine(*id) && closeness.get(id).is_some_and(|c| *c < OFF_VIBE_BELOW)).collect()
+}
+
+/// How many of Stelly's picks are off the feel, in words; nothing when none.
+pub fn off_vibe_words(count: usize) -> Option<String> {
+    match count {
+        0 => None,
+        1 => Some("1 of Stelly's picks is off the feel".into()),
+        n => Some(format!("{n} of Stelly's picks are off the feel")),
+    }
+}
+
+/// What is left to do, and under it what is chosen.
+#[component]
+pub(super) fn ToDo(doc: SetDoc, left: Vec<ToCheck>, bars: Vec<Bar>, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, briefs: Vec<MixBrief>, zoom: Signal<Zoom>, off_feel: Option<String>) -> Element {
+    let prepping = use_context::<Prepping>();
+    let mut show_done = use_signal(|| false);
+    let summary = prepping.summary_for(&doc);
     let came = prepping.came_of(&doc);
     let done_notes: Vec<Note> = doc.notes.iter().filter(|note| note.done).cloned().collect();
-    let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
-    let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
-    use_reveal(chosen.as_ref().map(|bar| bar.x));
     let player = use_context::<Player>();
     // Any edit would cancel a build running: notes wait for it, as the
     // bar's note button does.
     let building = prepping.building(doc.id).is_some();
-    let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
+    let hint = if doc.tracks.is_empty() { "Build the night first." } else { "Press a transition to edit how it goes, or a track for its card." };
     rsx! {
-        div { class: "prep",
-            PrepHead {
-                doc: doc.clone(),
-                end: rsx! {
-                    ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
-                },
-                RiskyStepper { bars: laid.bars.clone(), zoom, summary: night.summary.clone() }
-            }
-            rehearse::OnStep { doc: doc.clone() }
-            div { class: "prep-body check",
-                div { class: "prep-main",
-                    NightScroll { width: night.width, fit: zoom() == Zoom::Night,
-                        Timeline {
-                            laid: laid.clone(),
-                            names: night.names.clone(),
-                            now_x: night.now_x,
-                            chosen: chosen.as_ref().map(|bar| bar.to),
-                            picked,
-                            curve: doc.curve.clone(),
-                            unplayable: night.unplayable.clone(),
-                            off_vibe: off.clone(),
-                            notes: note_marks(&doc.notes, laid),
-                            rehearsed: Some(doc.id),
-                            shaping: false,
-                        }
-                        if *player.rehearses.read() {
-                            Press {
-                                laid: laid.clone(),
-                                at: {
-                                    let doc = doc.clone();
-                                    move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
+        aside { class: "to-check",
+            RiskyStepper { bars: bars.clone(), zoom, summary: summary.clone() }
+            FixAll { doc: doc.clone(), building }
+            if left.is_empty() {
+                p { class: "muted", "Nothing left to do" }
+            } else {
+                ul {
+                    for item in left {
+                        li { class: "to-check-item {mark_of(&item)}",
+                            button {
+                                class: "to-check-go",
+                                onclick: {
+                                    let (item, doc, bars, starts) = (item.clone(), doc.clone(), bars.clone(), starts.clone());
+                                    move |_| go_to_item(&item, &doc, zoom, &bars, &starts, player)
                                 },
-                            }
-                        }
-                    }
-                    ChosenEditor {
-                        doc: doc.clone(),
-                        bars: laid.bars.clone(),
-                        starts: night.starts.clone(),
-                        titles: night.titles.clone(),
-                        briefs: night.briefs.clone(),
-                        hint,
-                    }
-                }
-                aside { class: "to-check",
-                    h4 { "To check" }
-                    FixAll { doc: doc.clone(), building }
-                    if left.is_empty() {
-                        p { class: "muted", "Nothing left to check." }
-                    } else {
-                        ul {
-                            for item in left {
-                                li { class: "to-check-item {mark_of(&item)}",
-                                    button {
-                                        class: "to-check-go",
-                                        onclick: {
-                                            let (item, doc, bars, starts) = (item.clone(), doc.clone(), laid.bars.clone(), night.starts.clone());
-                                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts, player)
-                                        },
-                                        "{to_check_words(&item, &doc, &night.titles)}"
-                                        // Looked at, its fix says it.
-                                        if let Some(left) = came.as_ref().filter(|_| !is_looked_at(&item)).and_then(|came| came.left_at(place_of(&item, &doc)?)) {
-                                            span { class: "to-check-why", "{left.why}" }
-                                        }
-                                    }
-                                    if let ToCheck::Note { id, .. } = &item {
-                                        {
-                                            let id = *id;
-                                            rsx! {
-                                                button {
-                                                    class: "to-check-note",
-                                                    disabled: building,
-                                                    onclick: move |_| prepping.edit(SetEdit::NoteDone { id, done: true }),
-                                                    "done"
-                                                }
-                                                button {
-                                                    class: "to-check-note",
-                                                    disabled: building,
-                                                    title: if building { BUILDING } else { "remove this note" },
-                                                    onclick: move |_| prepping.edit(SetEdit::NoteRemove { id }),
-                                                    "×"
-                                                }
-                                            }
-                                        }
-                                    }
-                                    if let Some(place) = place_of(&item, &doc).filter(|_| is_looked_at(&item)) {
-                                        div { class: "to-check-fix",
-                                            Suggested { key: "{place:?}", place, doc: doc.clone(), titles: night.titles.clone(), building }
-                                        }
-                                    }
+                                "{to_check_words(&item, &doc, &titles)}"
+                                // Looked at, its fix says it.
+                                if let Some(left) = came.as_ref().filter(|_| !is_looked_at(&item)).and_then(|came| came.left_at(place_of(&item, &doc)?)) {
+                                    span { class: "to-check-why", "{left.why}" }
                                 }
                             }
-                        }
-                    }
-                    if !done_notes.is_empty() {
-                        button {
-                            class: "to-check-note to-check-done",
-                            onclick: move |_| show_done.set(!show_done()),
-                            {format!("{} {} done · {}", done_notes.len(), if done_notes.len() == 1 { "note" } else { "notes" }, if show_done() { "hide" } else { "show" })}
-                        }
-                        if show_done() {
-                            ul {
-                                for note in done_notes {
-                                    li { key: "{note.id}", class: "to-check-item to-check-done-item",
-                                        span { class: "to-check-go",
-                                            {to_check_words(&ToCheck::Note { id: note.id, minute: note.minute, text: note.text.clone() }, &doc, &night.titles)}
-                                        }
+                            if let ToCheck::Note { id, .. } = &item {
+                                {
+                                    let id = *id;
+                                    rsx! {
                                         button {
                                             class: "to-check-note",
                                             disabled: building,
-                                            onclick: move |_| prepping.edit(SetEdit::NoteDone { id: note.id, done: false }),
-                                            "reopen"
+                                            onclick: move |_| prepping.edit(SetEdit::NoteDone { id, done: true }),
+                                            "done"
                                         }
                                         button {
                                             class: "to-check-note",
                                             disabled: building,
                                             title: if building { BUILDING } else { "remove this note" },
-                                            onclick: move |_| prepping.edit(SetEdit::NoteRemove { id: note.id }),
+                                            onclick: move |_| prepping.edit(SetEdit::NoteRemove { id }),
                                             "×"
                                         }
                                     }
                                 }
                             }
+                            if let Some(place) = place_of(&item, &doc).filter(|_| is_looked_at(&item)) {
+                                div { class: "to-check-fix",
+                                    Suggested { key: "{place:?}", place, doc: doc.clone(), titles: titles.clone(), building }
+                                }
+                            }
                         }
-                    }
-                    if let Some(note) = vibe_note {
-                        p { class: "muted vibe-note", "{note}" }
                     }
                 }
             }
+            if !done_notes.is_empty() {
+                button {
+                    class: "to-check-note to-check-done",
+                    onclick: move |_| show_done.set(!show_done()),
+                    {format!("{} {} done · {}", done_notes.len(), if done_notes.len() == 1 { "note" } else { "notes" }, if show_done() { "hide" } else { "show" })}
+                }
+                if show_done() {
+                    ul {
+                        for note in done_notes {
+                            li { key: "{note.id}", class: "to-check-item to-check-done-item",
+                                span { class: "to-check-go",
+                                    {to_check_words(&ToCheck::Note { id: note.id, minute: note.minute, text: note.text.clone() }, &doc, &titles)}
+                                }
+                                button {
+                                    class: "to-check-note",
+                                    disabled: building,
+                                    onclick: move |_| prepping.edit(SetEdit::NoteDone { id: note.id, done: false }),
+                                    "reopen"
+                                }
+                                button {
+                                    class: "to-check-note",
+                                    disabled: building,
+                                    title: if building { BUILDING } else { "remove this note" },
+                                    onclick: move |_| prepping.edit(SetEdit::NoteRemove { id: note.id }),
+                                    "×"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(note) = off_feel {
+                p { class: "muted vibe-note", "{note}" }
+            }
+        }
+        ChosenEditor { doc: doc.clone(), bars, starts, titles, briefs, hint }
+        div { class: "actions",
+            CopyButton { id: doc.id, rendered: summary.as_ref().is_some_and(|summary| summary.render.is_some_and(|done| done >= 1.0)) }
+            DjExport { id: doc.id }
         }
     }
 }
@@ -272,11 +225,16 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], st
         ToCheck::CantPlay(unplayable) => unplayable.track,
         ToCheck::CantRender { track, .. } => *track,
         ToCheck::Outside { .. } => {
-            *STEP.write() = Some(Step::Brief);
+            *TAB.write() = Some(Tab::Plan);
             return;
         }
-        ToCheck::RenderFailed { .. } => {
-            *STEP.write() = Some(Step::Ready);
+        ToCheck::RenderFailed { .. } => return,
+        ToCheck::Length { .. } => {
+            *TAB.write() = Some(Tab::Plan);
+            return;
+        }
+        ToCheck::NoPlace { .. } => {
+            *TAB.write() = Some(Tab::Mine);
             return;
         }
         ToCheck::Note { minute, .. } => {
@@ -307,7 +265,7 @@ fn mark_of(item: &ToCheck) -> &'static str {
         ToCheck::Risky { .. } | ToCheck::Silence { .. } => "mark-risky",
         ToCheck::CantPlay(_) | ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. } => "mark-gone",
         ToCheck::Note { .. } => "mark-note",
-        ToCheck::Outside { .. } => "mark-other",
+        ToCheck::Outside { .. } | ToCheck::NoPlace { .. } | ToCheck::Length { .. } => "mark-other",
     }
 }
 
@@ -338,10 +296,10 @@ mod tests {
         assert_eq!(off_vibe(&doc, &closeness), vec![1]);
         assert!(off_vibe(&doc, &HashMap::new()).is_empty(), "no vector: no mark");
         assert_eq!(off_vibe_words(0), None);
-        assert_eq!(off_vibe_words(1).as_deref(), Some("1 of Stelly's picks is off-vibe"));
-        assert_eq!(off_vibe_words(3).as_deref(), Some("3 of Stelly's picks are off-vibe"));
+        assert_eq!(off_vibe_words(1).as_deref(), Some("1 of Stelly's picks is off the feel"));
+        assert_eq!(off_vibe_words(3).as_deref(), Some("3 of Stelly's picks are off the feel"));
         let vibed = SetDoc { vibe: Some(Vibe { words: vec!["dark".into()], strength: 1.0 }), ..doc.clone() };
-        assert_eq!(to_check(&vibed, None), to_check(&doc, None), "never a thing to check");
+        assert_eq!(super::super::left::to_check(&vibed, None), super::super::left::to_check(&doc, None), "never a thing to check");
     }
 
     #[test]

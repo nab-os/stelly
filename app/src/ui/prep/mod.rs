@@ -1,10 +1,7 @@
-//! Prep, the Set screen's planning, at the step chosen on the steps bar,
-//! see `steps`: Brief, Build, Check and Ready, each a view of its own, see
-//! `brief`, `build`, `check` and `ready`, under a head with the set's name
-//! and its checklist, see `checks`. The steps that show the set's night lay
-//! it out against the clock, see `timeline`. A set without a slot, a former
-//! saved mix, counts from 0:00 and has no curve to draft to until it is
-//! given one.
+//! The open set's page, see `page`: its night on top, laid out against the
+//! clock by `timeline`, and under it what is left to do, My tracks and Plan.
+//! A set without a slot, a former saved mix, counts from 0:00 and has no
+//! curve to draft to until it is given one.
 //!
 //! Prep edits the saved set, never what is playing: every change is one
 //! `SetEdit` sent with the revision the set was read at, and a set changed
@@ -17,13 +14,12 @@
 mod brief;
 mod build;
 mod check;
-pub mod checks;
 mod crate_panel;
 mod editor;
 mod fixing;
 pub mod layout;
-mod ready;
-pub mod steps;
+mod left;
+mod page;
 mod timeline;
 pub(crate) use timeline::{note_marks, Press, Timeline};
 pub mod undo;
@@ -37,14 +33,14 @@ use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
-use layout::{first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
+use layout::{layout, step_risky, Bar, Zoom, BARS_APART};
 use std::collections::HashMap;
 use stelly_core::api::{FixAt, FixRequest, SetSummary};
 use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
-pub use steps::{Step, StepsBar, STEP};
+pub use page::{Tab, TAB};
 
 /// The open set, by its id: the one Prep shows, and every + in the app adds
 /// to, see `working`. Kept from one start to the next.
@@ -93,10 +89,10 @@ fn choose(to: i64) {
 /// goes into.
 static CHOOSE_ON_OPEN: GlobalSignal<Option<(i64, i64)>> = Signal::global(|| None);
 
-/// Opens set `set` in Check with the transition into `to` chosen on its
+/// Opens set `set` with the transition into `to` chosen on its
 /// night.
 pub fn check_transition(set: i64, to: i64) {
-    *STEP.write() = Some(Step::Check);
+    *TAB.write() = Some(Tab::Todo);
     if *OPEN_SET.peek() == Some(set) {
         choose(to);
     } else {
@@ -340,9 +336,6 @@ pub struct Prepping {
     /// The open set's summary, as last asked of the server, with the
     /// revision of the set it was asked at; read through `summary_for`.
     pub summary: Signal<Option<(u64, SetSummary)>>,
-    /// How many times the open set's summary has been asked for since it
-    /// was opened, answered or not.
-    pub summary_asked: Signal<u32>,
     /// The last draft that ended with the set drafted, and what it changed.
     pub built: Signal<Option<build::Built>>,
     /// How far *Fix all I can* is, while it runs, and what the last came to.
@@ -382,7 +375,6 @@ impl Prepping {
             said: Signal::new_in_scope(None, ScopeId::ROOT),
             drafting: Signal::new_in_scope(HashMap::new(), ScopeId::ROOT),
             summary: Signal::new_in_scope(None, ScopeId::ROOT),
-            summary_asked: Signal::new_in_scope(0, ScopeId::ROOT),
             built: Signal::new_in_scope(None, ScopeId::ROOT),
             fixing: Signal::new_in_scope(None, ScopeId::ROOT),
             came: Signal::new_in_scope(None, ScopeId::ROOT),
@@ -405,7 +397,6 @@ impl Prepping {
         }
         self.doc.set(None);
         self.summary.set(None);
-        self.summary_asked.set(0);
     }
 
     /// Its page left, or another set opened: what was said there was read.
@@ -756,10 +747,8 @@ pub async fn summary_of(id: i64) -> Option<SetSummary> {
 }
 
 /// The open set, read whenever another is opened or it changed elsewhere,
-/// and its summary, asked again on every edit and every `SUMMARY_POLL`;
-/// once both are in, with no step chosen, Prep lands on the step with
-/// something to do, see `steps::lands_on`. Provided to the Set screen, so the steps bar, Prep and
-/// its parts share it.
+/// and its summary, asked again on every edit and every `SUMMARY_POLL`.
+/// Provided to the Set screen, so all its parts share it.
 pub fn use_prepping() -> Prepping {
     let prepping = use_context_provider(|| {
         let prepping = Prepping::of_app();
@@ -767,7 +756,7 @@ pub fn use_prepping() -> Prepping {
         prepping
     });
     use_drop(move || prepping.left());
-    let Prepping { doc, summary, summary_asked, .. } = prepping;
+    let Prepping { doc, .. } = prepping;
     use_effect(move || {
         let Some(id) = OPEN_SET() else { return };
         let _ = RELOAD();
@@ -788,7 +777,6 @@ pub fn use_prepping() -> Prepping {
         // Another set: its summary is not in yet.
         if another {
             prepping.summary.set(None);
-            prepping.summary_asked.set(0);
         }
         spawn(async move {
             match open_set(backend(), id).await {
@@ -847,48 +835,26 @@ pub fn use_prepping() -> Prepping {
                     card.set(Some(asked.clone()));
                     prepping.summary.set(Some((revision, asked)));
                 }
-                *prepping.summary_asked.write() += 1;
             }
         });
     });
-    // Once the open set and its summary are in, with no step chosen, land
-    // where there is something to do, see `steps::lands_on`.
+    // Kept while the set stays open, see `page::lands_on`.
     use_effect(move || {
-        if STEP().is_some() {
-            return;
-        }
-        let asked = summary_asked();
         let open = OPEN_SET();
-        let doc = doc.read();
-        let Some(doc) = doc.as_ref().filter(|doc| Some(doc.id) == open) else { return };
-        let summary = summary_at(summary.read().as_ref(), doc);
-        if let Some(step) = steps::lands_on(doc, summary.as_ref(), asked) {
-            *STEP.write() = Some(step);
+        if let Some(doc) = doc.read().as_ref().filter(|doc| Some(doc.id) == open && TAB().is_none()) {
+            *TAB.write() = Some(page::lands_on(doc));
         }
     });
     prepping
 }
 
-/// Prep: the open set at the step chosen, each step's own view, see
-/// `brief`, `build`, `check` and `ready`; "Loading…" until it lands on one.
-/// Shown only with a set open, see `dj::DjScreen`.
+/// The open set's page. Shown only with a set open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
     let Prepping { doc, said, .. } = use_context::<Prepping>();
     let open = OPEN_SET();
     match doc() {
-        Some(doc) if Some(doc.id) == open => match STEP() {
-            Some(Step::Brief) => rsx! { brief::BriefStep { doc } },
-            Some(Step::Build) => rsx! { build::BuildStep { doc } },
-            Some(Step::Check) => rsx! { check::CheckStep { doc } },
-            Some(Step::Ready) => rsx! { ready::ReadyStep { doc } },
-            // Not landed yet: waiting on the summary.
-            None => rsx! {
-                div { class: "prep",
-                    p { class: "muted prep-empty", "Loading…" }
-                }
-            },
-        },
+        Some(doc) if Some(doc.id) == open => rsx! { page::SetPage { doc } },
         _ => rsx! {
             div { class: "prep",
                 if let Some(said) = said() {
@@ -901,7 +867,7 @@ pub fn Prep() -> Element {
     }
 }
 
-/// What a step showing the open set's night works from, see `use_night`.
+/// What the open set's night is drawn from, see `use_night`.
 pub(crate) struct NightData {
     /// The energy and key of the set's tracks and its crate's.
     pub briefs: Vec<MixBrief>,
@@ -913,8 +879,6 @@ pub(crate) struct NightData {
     pub starts: Vec<f64>,
     pub laid: layout::Layout,
     pub zoom: Signal<Zoom>,
-    /// Whether the person has chosen a zoom, which Prep then keeps.
-    pub zoom_chosen: Signal<bool>,
     /// The timeline's width, measured by `NightScroll`.
     pub width: Signal<f32>,
     /// The set's summary, when the one asked is this set's.
@@ -933,14 +897,11 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
     Some(laid.x_at(f64::from(minute) * 60.0))
 }
 
-/// The open set `doc`'s night, for any step that shows it: its tracks'
-/// energy, key and titles, asked for, when each starts, and the night laid
-/// out at the zoom chosen and the width measured, which on a phone, for a
-/// night whose bars would run together, opens an hour at a time until a
-/// zoom is chosen, unless the step keeps the `whole_night` in view; with
-/// its summary, the tracks that can't play, and a line at the clock time
-/// while it is the set playing.
-pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
+/// The open set `doc`'s night: its tracks' energy, key and titles, asked for,
+/// when each starts, and the night laid out at the zoom chosen and the width
+/// measured; with its summary, the tracks that can't play, and a line at the
+/// clock time while it is the set playing.
+pub(crate) fn use_night(doc: &SetDoc) -> NightData {
     // None in the player, which has no set open to ask about.
     let prepping = try_use_context::<Prepping>();
     let player = use_context::<Player>();
@@ -952,8 +913,7 @@ pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
-    let mut zoom = use_signal(|| Zoom::Night);
-    let zoom_chosen = use_signal(|| false);
+    let zoom = use_signal(|| Zoom::Night);
     let width = use_signal(|| FIRST_WIDTH);
 
     let mut ids: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
@@ -970,33 +930,11 @@ pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
     let starts = starts(doc);
     let energy = |id: i64| briefs.iter().find(|brief| brief.track_id == id).and_then(|brief| brief.energy);
     let laid = layout(doc, &starts, &energy, zoom(), width());
-    // On a phone, a night whose bars would run together opens an hour at
-    // a time, once the timeline's width is known, until a zoom is chosen.
-    let opening = opens_on(whole_night, zoom(), width(), &laid.bars);
-    use_effect(use_reactive!(|opening| {
-        if let Some(first) = opening {
-            if !*zoom_chosen.peek() {
-                zoom.set(first);
-            }
-        }
-    }));
-
     let summary = prepping.and_then(|prepping| prepping.summary_for(doc));
-    let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
+    let unplayable = left::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
     let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
     let now_x = now_x_of(doc, &laid, now(), playing);
-    NightData { briefs, titles, names, starts, laid, zoom, zoom_chosen, width, summary, unplayable, now_x }
-}
-
-/// The zoom a night at `zoom`, its bars laid out as `bars` at a measured
-/// `width`, opens on instead: on a phone, a night whose bars would run
-/// together an hour at a time; never for a step that keeps the
-/// `whole_night` in view. `None` to stay.
-fn opens_on(whole_night: bool, zoom: Zoom, width: f32, bars: &[Bar]) -> Option<Zoom> {
-    if whole_night || zoom != Zoom::Night || width == FIRST_WIDTH {
-        return None;
-    }
-    Some(first_zoom(bars, width)).filter(|first| *first != Zoom::Night)
+    NightData { briefs, titles, names, starts, laid, zoom, width, summary, unplayable, now_x }
 }
 
 /// The timeline's scroller, which measures the width the night is laid out
@@ -1019,20 +957,16 @@ pub(crate) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> E
     }
 }
 
-/// The zooms of a step's night, `zoom`; choosing one is kept, see
-/// `use_night`.
+/// The zooms of the night, `zoom`.
 #[component]
-pub(super) fn ZoomPicker(zoom: Signal<Zoom>, zoom_chosen: Signal<bool>) -> Element {
-    let (mut zoom, mut zoom_chosen) = (zoom, zoom_chosen);
+pub(super) fn ZoomPicker(zoom: Signal<Zoom>) -> Element {
+    let mut zoom = zoom;
     rsx! {
         div { class: "segmented prep-zoom",
             for (each, name) in ZOOMS {
                 button {
                     class: if zoom() == each { "active" } else { "" },
-                    onclick: move |_| {
-                        zoom_chosen.set(true);
-                        zoom.set(each);
-                    },
+                    onclick: move |_| zoom.set(each),
                     "{name}"
                 }
             }
@@ -1112,50 +1046,6 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
             document::eval(&format!("const s = document.querySelector('.prep-scroll'); if (s) s.scrollTo({{ left: {x} - s.clientWidth / 2, behavior: 'smooth' }});"));
         }
     }));
-}
-
-/// The head of every step: the set's name, what is done with it as a whole,
-/// see `sets::SetMenu`, its checklist, see `checks::ChecklistRow`, what the
-/// step puts beside them, undo, then `end`; and under it what Prep last said.
-#[component]
-pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
-    let prepping = use_context::<Prepping>();
-    let drafting = prepping.building(doc.id).is_some();
-    let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
-    let summary = prepping.summary_for(&doc);
-    rsx! {
-        div { class: "prep-head",
-            h3 { class: "prep-name ellipsis", "{doc.name}" }
-            crate::ui::sets::SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
-            if let Some(words) = slot_line(&doc, summary.as_ref()) {
-                span { class: "prep-slot", "{words}" }
-            }
-            checks::ChecklistRow { summary }
-            {children}
-            button {
-                class: "chip prep-undo",
-                disabled: !undoable || drafting,
-                onclick: move |_| prepping.undo(),
-                "undo"
-            }
-            {end}
-        }
-        if let Some(said) = (prepping.said)() {
-            p { class: "section-status muted", "{said}" }
-        }
-    }
-}
-
-/// The line beside the set's name: its slot and, once known, its size and
-/// length, "21:00–23:00 · 49 tracks · 2 h 05 min".
-fn slot_line(doc: &SetDoc, summary: Option<&SetSummary>) -> Option<String> {
-    let slot = doc.slot.as_ref().map(|slot| crate::ui::sets::slot_words(slot, None));
-    let size = summary.map(crate::ui::sets::size_words);
-    match (slot, size) {
-        (None, None) => None,
-        (Some(one), None) | (None, Some(one)) => Some(one),
-        (Some(slot), Some(size)) => Some(format!("{slot} · {size}")),
-    }
 }
 
 #[cfg(test)]
@@ -1595,19 +1485,6 @@ pub(super) mod tests {
         assert_eq!(drop_edit(&doc, 3, 3), None);
         // A track from outside goes in at the gap.
         assert_eq!(dropped(2, 9), vec![1, 2, 9, 3, 4, 5]);
-    }
-
-    /// A crowded night on a phone opens an hour at a time, except on
-    /// Brief, which keeps the whole night in view to shape it.
-    #[test]
-    fn brief_keeps_the_whole_night_in_view() {
-        let bar = |x| Bar { from: 1, to: 2, x, level: Level::Ok, why: None, seam: false, fine: false };
-        let crowded = [bar(0.0), bar(3.0)];
-        assert_eq!(opens_on(false, Zoom::Night, 360.0, &crowded), Some(Zoom::Minutes(60)));
-        assert_eq!(opens_on(true, Zoom::Night, 360.0, &crowded), None);
-        assert_eq!(opens_on(false, Zoom::Night, FIRST_WIDTH, &crowded), None, "not measured yet");
-        assert_eq!(opens_on(false, Zoom::Minutes(20), 360.0, &crowded), None, "a zoom already taken");
-        assert_eq!(opens_on(false, Zoom::Night, 360.0, &[bar(0.0), bar(300.0)]), None);
     }
 
     /// The risky transitions are counted on Check's head, to step through;

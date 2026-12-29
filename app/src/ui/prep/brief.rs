@@ -1,18 +1,12 @@
-//! Brief, the first step of a set: its slot, its energy and My tracks.
-//!
-//! The slot shows in fields to change; a change that would leave tracks
-//! the person set at a time outside it says which before it is made, and
-//! is made anyway if asked, the tracks staying where they are asked for
-//! and Check listing them. A set with no slot, a former mix, is given one.
-//! The energy is a preset or the curve drawn on the night; changing it only
-//! saves it, and Build rebuilds the night to follow it. The vibe is chips
-//! and the person's own words, and how much it counts; it only saves too.
+//! Plan: when the night is, its energy, the styles and the feel Stelly's
+//! picks keep to. All of it is saved as it is changed, and only a build
+//! follows it. A slot that would leave tracks the person set at a time outside
+//! it says which before it is made, and is made anyway if asked.
 
-use super::crate_panel::MyTracks;
 use super::editor::at_words;
 use super::layout::{clock, shape_of};
 use super::timeline::Timeline;
-use super::{shape_words, slot_edits, use_night, NightScroll, PrepHead, Prepping, SHAPES};
+use super::{shape_words, slot_edits, use_night, NightScroll, Prepping, SHAPES};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::sets::{slot_from_form, DayField, SlotForm};
@@ -180,149 +174,140 @@ pub fn strength_words(strength: f32) -> &'static str {
     }
 }
 
-/// Brief: the set's slot, its energy over the night, and My tracks.
+/// When the night is, its energy over it, and what Stelly picks by.
 #[component]
-pub(super) fn BriefStep(doc: SetDoc) -> Element {
+pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>) -> Element {
     let prepping = use_context::<Prepping>();
-    // Brief keeps the whole night in view, to shape it.
-    let night = use_night(&doc, true);
+    let night = use_night(&doc);
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
     rsx! {
-        div { class: "prep",
-            PrepHead { doc: doc.clone() }
-            div { class: "brief",
-                div { class: "brief-main",
-                    section { class: "brief-part",
-                        h4 { class: "muted", "Slot" }
-                        if let Some(slot) = doc.slot.clone() {
-                            SlotChange { key: "{slot.date:?}-{slot.start}-{slot.end}", slot, doc: doc.clone(), titles: night.titles.clone() }
-                        } else if giving() {
-                            SlotForm {
-                                chosen: move |(slot, shape): (Slot, Shape)| {
-                                    giving.set(false);
-                                    prepping.edits(slot_edits(slot, shape));
+        div { class: "brief-main",
+            section { class: "brief-part",
+                h4 { class: "muted", "Slot" }
+                if let Some(slot) = doc.slot.clone() {
+                    SlotChange { key: "{slot.date:?}-{slot.start}-{slot.end}", slot, doc: doc.clone(), titles: titles.clone() }
+                } else if giving() {
+                    SlotForm {
+                        chosen: move |(slot, shape): (Slot, Shape)| {
+                            giving.set(false);
+                            prepping.edits(slot_edits(slot, shape));
+                        },
+                        close: move |_| giving.set(false),
+                    }
+                } else {
+                    p { class: "muted", "No slot yet: give it one to build the set." }
+                    button { class: "chip", onclick: move |_| giving.set(true), "Give it a slot" }
+                }
+            }
+            section { class: "brief-part",
+                h4 { class: "muted", "Energy" }
+                if doc.slot.is_some() {
+                    div { class: "brief-shapes",
+                        for each in SHAPES {
+                            button {
+                                class: if shape == Some(each) { "chip active" } else { "chip" },
+                                aria_pressed: shape == Some(each),
+                                onclick: move |_| {
+                                    if shape != Some(each) {
+                                        prepping.edit(preset_edit(each));
+                                    }
                                 },
-                                close: move |_| giving.set(false),
+                                "{shape_words(each)}"
                             }
-                        } else {
-                            p { class: "muted", "No slot yet: give it one to build the set." }
-                            button { class: "chip", onclick: move |_| giving.set(true), "Give it a slot" }
                         }
                     }
-                    section { class: "brief-part",
-                        h4 { class: "muted", "Energy" }
-                        if doc.slot.is_some() {
-                            div { class: "brief-shapes",
-                                for each in SHAPES {
-                                    button {
-                                        class: if shape == Some(each) { "chip active" } else { "chip" },
-                                        aria_pressed: shape == Some(each),
-                                        onclick: move |_| {
-                                            if shape != Some(each) {
-                                                prepping.edit(preset_edit(each));
-                                            }
-                                        },
-                                        "{shape_words(each)}"
-                                    }
-                                }
-                            }
-                            if shape.is_none() && doc.curve.is_some() {
-                                p { class: "muted", "Drawn by hand: drag the handles on the night, or pick a preset." }
-                            }
-                        }
-                        NightScroll { width: night.width, fit: true,
-                            Timeline {
-                                laid: night.laid.clone(),
-                                names: night.names.clone(),
-                                now_x: None,
-                                chosen: None,
-                                picked: None,
-                                curve: doc.curve.clone(),
-                                unplayable: night.unplayable.clone(),
-                                shaping: true,
-                                moving: false,
-                                choosing: false,
-                            }
-                        }
-                        p { class: "muted brief-hint", "{ENERGY_HINT}" }
+                    if shape.is_none() && doc.curve.is_some() {
+                        p { class: "muted", "Drawn by hand: drag the handles on the night, or pick a preset." }
                     }
-                    if !doc.crate_only {
-                        StylePart { doc: doc.clone() }
+                }
+                NightScroll { width: night.width, fit: true,
+                    Timeline {
+                        laid: night.laid.clone(),
+                        names: night.names.clone(),
+                        now_x: None,
+                        chosen: None,
+                        picked: None,
+                        curve: doc.curve.clone(),
+                        unplayable: night.unplayable.clone(),
+                        shaping: true,
+                        moving: false,
+                        choosing: false,
                     }
-                    section { class: "brief-part brief-vibe",
-                        h4 { class: "muted", "Vibe" }
-                        div { class: "brief-shapes",
-                            for word in VIBE_SUGGESTIONS {
-                                {
-                                    let on = doc.vibe.as_ref().is_some_and(|vibe| vibe.words.iter().any(|each| each.eq_ignore_ascii_case(word)));
-                                    rsx! {
-                                        button {
-                                            class: if on { "chip active" } else { "chip" },
-                                            aria_pressed: on,
-                                            // Made from the set as it is when sent, so quick edits keep each other.
-                                            onclick: move |_| prepping.edit_with(move |doc| chip_edit(doc, word)),
-                                            "{word}"
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                }
+                p { class: "muted brief-hint", "{ENERGY_HINT}" }
+            }
+            if !doc.crate_only {
+                StylePart { doc: doc.clone() }
+            }
+            section { class: "brief-part brief-vibe",
+                h4 { class: "muted", "Vibe" }
+                div { class: "brief-shapes",
+                    for word in VIBE_SUGGESTIONS {
                         {
-                            let typed = typed_words(doc.vibe.as_ref());
+                            let on = doc.vibe.as_ref().is_some_and(|vibe| vibe.words.iter().any(|each| each.eq_ignore_ascii_case(word)));
                             rsx! {
-                                input {
-                                    // Remade only when the saved words change, not at each
-                                    // revision, so a draft landing keeps what is being typed.
-                                    key: "{typed}",
-                                    class: "brief-vibe-words",
-                                    r#type: "text",
-                                    placeholder: "or your own words, comma-separated: 90s French house",
-                                    value: "{typed}",
-                                    onchange: move |event: Event<FormData>| {
-                                        let asked = event.value();
-                                        prepping.edit_with(move |doc| typed_edit(doc, &asked));
-                                    },
+                                button {
+                                    class: if on { "chip active" } else { "chip" },
+                                    aria_pressed: on,
+                                    // Made from the set as it is when sent, so quick edits keep each other.
+                                    onclick: move |_| prepping.edit_with(move |doc| chip_edit(doc, word)),
+                                    "{word}"
                                 }
                             }
                         }
-                        if let Some(vibe) = doc.vibe.clone() {
-                            div { class: "brief-vibe-strength",
-                                label { class: "muted", r#for: "brief-vibe-strength", "how much it counts" }
-                                input {
-                                    key: "{vibe.strength}",
-                                    id: "brief-vibe-strength",
-                                    aria_valuetext: "{strength_words(vibe.strength)}",
-                                    r#type: "range",
-                                    min: "0.25",
-                                    max: "1",
-                                    step: "0.25",
-                                    value: "{vibe.strength}",
-                                    // On release only, so a drag is one undo step.
-                                    onchange: move |event: Event<FormData>| {
-                                        if let Ok(asked) = event.value().parse::<f32>() {
-                                            prepping.edit_with(move |doc| strength_edit(doc, asked));
-                                        }
-                                    },
-                                }
-                                span { "{strength_words(vibe.strength)}" }
-                            }
-                        }
-                        p { class: "muted brief-hint", "{VIBE_HINT}" }
-                        label { class: "prep-crate-only brief-lyrics",
-                            input {
-                                r#type: "checkbox",
-                                checked: doc.no_lyrics,
-                                onchange: move |event: Event<FormData>| prepping.edit(SetEdit::NoLyrics { on: event.checked() }),
-                            }
-                            "Skip tracks with lyrics"
-                        }
-                        p { class: "muted brief-hint", "Stelly won't pick a track known to have lyrics. Yours stay, so do albums you added, and tracks it knows nothing of yet." }
                     }
                 }
-                aside { class: "prep-crate brief-mine",
-                    MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone() }
+                {
+                    let typed = typed_words(doc.vibe.as_ref());
+                    rsx! {
+                        input {
+                            // Remade only when the saved words change, not at each
+                            // revision, so a draft landing keeps what is being typed.
+                            key: "{typed}",
+                            class: "brief-vibe-words",
+                            r#type: "text",
+                            placeholder: "or your own words, comma-separated: 90s French house",
+                            value: "{typed}",
+                            onchange: move |event: Event<FormData>| {
+                                let asked = event.value();
+                                prepping.edit_with(move |doc| typed_edit(doc, &asked));
+                            },
+                        }
+                    }
                 }
+                if let Some(vibe) = doc.vibe.clone() {
+                    div { class: "brief-vibe-strength",
+                        label { class: "muted", r#for: "brief-vibe-strength", "how much it counts" }
+                        input {
+                            key: "{vibe.strength}",
+                            id: "brief-vibe-strength",
+                            aria_valuetext: "{strength_words(vibe.strength)}",
+                            r#type: "range",
+                            min: "0.25",
+                            max: "1",
+                            step: "0.25",
+                            value: "{vibe.strength}",
+                            // On release only, so a drag is one undo step.
+                            onchange: move |event: Event<FormData>| {
+                                if let Ok(asked) = event.value().parse::<f32>() {
+                                    prepping.edit_with(move |doc| strength_edit(doc, asked));
+                                }
+                            },
+                        }
+                        span { "{strength_words(vibe.strength)}" }
+                    }
+                }
+                p { class: "muted brief-hint", "{VIBE_HINT}" }
+                label { class: "prep-crate-only brief-lyrics",
+                    input {
+                        r#type: "checkbox",
+                        checked: doc.no_lyrics,
+                        onchange: move |event: Event<FormData>| prepping.edit(SetEdit::NoLyrics { on: event.checked() }),
+                    }
+                    "Skip tracks with lyrics"
+                }
+                p { class: "muted brief-hint", "Stelly won't pick a track known to have lyrics. Yours stay, so do albums you added, and tracks it knows nothing of yet." }
             }
         }
     }

@@ -1,17 +1,7 @@
-//! Build, the second step of a set: one button builds the night from the
-//! person's tracks and the space, following the curve, or rebuilds it,
-//! saying when the curve or vibe was changed since the last build. Once a build is
-//! done, what it kept, picked and took out, with undo. The night is shown
-//! under it with My tracks beside it, to drag onto it; a block dragged to
-//! a new time is asked to play there, and the night is built again around
-//! it. A click on a block or a transition opens it in Check.
+//! Building the night: the words around it, see `BuildBar`, and what a build
+//! kept, picked and took out.
 
-use super::crate_panel::MyTracks;
-use super::layout::Zoom;
-use super::timeline::{note_marks, Press, Timeline};
-use super::{draftable, use_night, NightScroll, PrepHead, Prepping, ZoomPicker};
-use crate::ui::player::Player;
-use crate::ui::rehearse::{self, At};
+use super::{draftable, Prepping};
 use dioxus::prelude::*;
 use std::collections::HashSet;
 use stelly_core::sets::SetDoc;
@@ -111,95 +101,51 @@ fn CancelBuild() -> Element {
     }
 }
 
-/// Build: the build button, what the last build changed, and the night
-/// with My tracks beside it.
+/// The build button, and what the last build changed.
 #[component]
-pub(super) fn BuildStep(doc: SetDoc) -> Element {
+pub(super) fn BuildBar(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
-    let night = use_night(&doc, false);
-    let zoom = night.zoom;
     let drafting = prepping.building(doc.id);
     let can_build = draftable(&doc);
     // What the last build changed, while the set is as it left it.
     let built = (prepping.built)().filter(|built| built.id == doc.id && built.revision == doc.revision);
-    let player = use_context::<Player>();
     // What the server is still getting ready, its mix library on a start:
     // a build asked for meanwhile waits for it, and says so.
     let starting = use_context::<crate::ui::pipeline::Pipeline>().status.read().starting.clone();
     rsx! {
-        div { class: "prep",
-            PrepHead {
-                doc: doc.clone(),
-                end: rsx! {
-                    ZoomPicker { zoom, zoom_chosen: night.zoom_chosen }
-                },
-            }
-            rehearse::OnStep { doc: doc.clone() }
-            div { class: "prep-body",
-                div { class: "prep-main",
-                    div { class: "build-bar",
-                        button {
-                            class: "chip primary build-button",
-                            disabled: !can_build || drafting.is_some(),
-                            onclick: move |_| prepping.draft(),
-                            match drafting {
-                                Some(done) if done <= 0.0 && starting.is_some() => "waiting for the server…".to_string(),
-                                Some(done) => format!("building {}%", (done * 100.0).round() as u32),
-                                None if !can_build => "give it a slot in Brief, then build".to_string(),
-                                None => build_label(&doc).to_string(),
-                            }
-                        }
-                        if drafting.is_some() {
-                            CancelBuild {}
-                        }
-                        if !can_build {
-                            span { class: "muted", "Give the set a slot in Brief to build it." }
-                        } else if let Some(starting) = starting.as_ref() {
-                            span { class: "build-waiting", role: "status",
-                                span { class: "activity-dot" }
-                                "The server is still starting ({starting}). A build pressed now waits for it, then runs."
-                            }
-                        } else if let Some(since) = since_words(&doc) {
-                            span { class: "muted build-hint", "{since}" }
-                        }
-                    }
-                    if let Some(built) = built {
-                        div { class: "build-changed",
-                            span { "{changed_words(&built.changed)}" }
-                            button {
-                                disabled: drafting.is_some(),
-                                onclick: move |_| prepping.undo(),
-                                "Undo"
-                            }
-                        }
-                    }
-                    NightScroll { width: night.width, fit: zoom() == Zoom::Night,
-                        Timeline {
-                            laid: night.laid.clone(),
-                            names: night.names.clone(),
-                            now_x: night.now_x,
-                            chosen: None,
-                            picked: None,
-                            curve: doc.curve.clone(),
-                            unplayable: night.unplayable.clone(),
-                            notes: note_marks(&doc.notes, &night.laid),
-                            rehearsed: Some(doc.id),
-                            shaping: false,
-                            checking: true,
-                        }
-                        if *player.rehearses.read() {
-                            Press {
-                                laid: night.laid.clone(),
-                                at: {
-                                    let doc = doc.clone();
-                                    move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
-                                },
-                            }
-                        }
-                    }
+        div { class: "build-bar",
+            button {
+                class: "chip primary build-button",
+                disabled: !can_build || drafting.is_some(),
+                onclick: move |_| prepping.draft(),
+                match drafting {
+                    Some(done) if done <= 0.0 && starting.is_some() => "waiting for the server…".to_string(),
+                    Some(done) => format!("building {}%", (done * 100.0).round() as u32),
+                    None if !can_build => "give the night a time first".to_string(),
+                    None => build_label(&doc).to_string(),
                 }
-                aside { class: "prep-crate",
-                    MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone() }
+            }
+            if drafting.is_some() {
+                CancelBuild {}
+            }
+            if !can_build {
+                span { class: "muted", "Give the night a time first." }
+            } else if let Some(starting) = starting.as_ref() {
+                span { class: "build-waiting", role: "status",
+                    span { class: "activity-dot" }
+                    "The server is still starting ({starting}). A build pressed now waits for it, then runs."
+                }
+            } else if let Some(since) = since_words(&doc) {
+                span { class: "muted build-hint", "{since}" }
+            }
+        }
+        if let Some(built) = built {
+            div { class: "build-changed",
+                span { "{changed_words(&built.changed)}" }
+                button {
+                    disabled: drafting.is_some(),
+                    onclick: move |_| prepping.undo(),
+                    "Undo"
                 }
             }
         }

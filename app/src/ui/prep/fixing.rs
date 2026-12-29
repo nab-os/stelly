@@ -5,7 +5,7 @@
 //! says of the rest why they need the person. And a track moved to another
 //! time, which leaves the others where they are.
 
-use super::steps::{to_check, Step, ToCheck, STEP};
+use super::left::{to_check, ToCheck};
 use super::undo::{edit_with_undo, Made, PrepUndo, HALFWAY};
 use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
@@ -31,7 +31,7 @@ pub enum Answer {
 }
 
 /// The place `item` of `doc` is at, for a fix; none for what a fix is not for:
-/// a time outside the slot, a render that failed of itself.
+/// a time outside the slot, a render that failed of itself, the whole set.
 pub fn place_of(item: &ToCheck, doc: &SetDoc) -> Option<FixAt> {
     match item {
         ToCheck::Risky { from, to } | ToCheck::Silence { from, to, .. } => Some(FixAt::Transition { from: *from, to: *to }),
@@ -41,7 +41,7 @@ pub fn place_of(item: &ToCheck, doc: &SetDoc) -> Option<FixAt> {
             let row = super::check::row_at(&starts(doc), f64::from(*minute) * 60.0)?;
             Some(FixAt::Track { track: doc.tracks.get(row)?.id })
         }
-        ToCheck::Outside { .. } | ToCheck::RenderFailed { .. } => None,
+        ToCheck::Outside { .. } | ToCheck::RenderFailed { .. } | ToCheck::NoPlace { .. } | ToCheck::Length { .. } => None,
     }
 }
 
@@ -437,11 +437,7 @@ pub(super) fn FixAll(doc: SetDoc, building: bool) -> Element {
                         p { class: "muted", "Most are tempo jumps. A rebuild around your tracks can take them out." }
                         button {
                             disabled: building,
-                            // Where it is followed, and undone.
-                            onclick: move |_| {
-                                *STEP.write() = Some(Step::Build);
-                                prepping.draft();
-                            },
+                            onclick: move |_| prepping.draft(),
                             "Rebuild"
                         }
                     }

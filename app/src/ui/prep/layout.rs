@@ -86,18 +86,6 @@ pub const BARS_APART: f32 = 8.0;
 /// A timeline narrower than this is a phone's.
 pub const NARROW: f32 = 640.0;
 
-/// The zoom Prep opens on for a night whose bars, laid out whole at
-/// `width`, are `bars`: on a narrow screen, an hour at a time when any two
-/// would run together, else the whole night.
-pub fn first_zoom(bars: &[Bar], width: f32) -> Zoom {
-    let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
-    if crowded && width < NARROW {
-        Zoom::Minutes(60)
-    } else {
-        Zoom::Night
-    }
-}
-
 /// The track the next risky transition after the one into `from` goes
 /// into, `forward` or back, round from the last to the first; from none,
 /// the first, or back, the last; one called fine is stepped over. `None`
@@ -357,20 +345,6 @@ pub fn shape_of(curve: &Curve) -> Option<Shape> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// On a narrow screen, a night whose transition bars would crowd
-    /// together opens an hour at a time; a wide one, or a short night,
-    /// opens whole.
-    #[test]
-    fn a_crowded_narrow_night_opens_an_hour_at_a_time() {
-        let bars = |xs: &[f32]| -> Vec<Bar> { xs.iter().map(|&x| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false, fine: false }).collect() };
-        let crowded = bars(&[10.0, 16.0, 30.0]);
-        let spaced = bars(&[10.0, 30.0, 50.0]);
-        assert_eq!(first_zoom(&crowded, 360.0), Zoom::Minutes(60));
-        assert_eq!(first_zoom(&spaced, 360.0), Zoom::Night);
-        assert_eq!(first_zoom(&crowded, 1000.0), Zoom::Night, "not on a wide screen");
-        assert_eq!(first_zoom(&[], 360.0), Zoom::Night);
-    }
 
     fn levelled(levels: &[Level]) -> Vec<Bar> {
         levels.iter().enumerate().map(|(i, &level)| Bar { from: i as i64, to: i as i64 + 1, x: i as f32 * 20.0, level, why: None, seam: false, fine: false }).collect()

@@ -1737,6 +1737,27 @@ mod tests {
         assert!(!serde_json::to_string(&five()).unwrap().contains("music"));
     }
 
+    /// A slow fade counts as silence from where the server says the music ends.
+    /// Cut out of there it is left out; what is still heard of it is counted
+    /// only at a cut, and only of a track that can't be rendered.
+    #[test]
+    fn a_slow_fade_before_a_cut_is_left_out_or_counted_as_silence() {
+        let mut doc = five();
+        doc.plan.ways.remove(2);
+        // Five seconds of fade, too quiet to be music.
+        let faded = |whole| vec![Music { track: 3, starts: 0.0, ends: 195.0, whole }];
+        doc.music = faded(false);
+        assert_eq!((silences(&doc), part(&doc, 2)), (vec![], (0.0, 195.3)));
+        doc.music = faded(true);
+        assert_eq!(silences(&doc), vec![(3, 4, 5.0)]);
+        // Not measured, nothing is known of it: it is heard, and not counted.
+        doc.music = vec![];
+        assert_eq!((silences(&doc), part(&doc, 2)), (vec![], (0.0, 200.0)));
+        // Nor is one under a way, which plays the track until it is out.
+        let doc = SetDoc { music: faded(true), ..five() };
+        assert_eq!(silences(&doc), vec![]);
+    }
+
     #[test]
     fn a_gone_track_splits_its_run() {
         let with = |gone: &[i64]| SetDoc { gone: gone.to_vec(), ..five() };

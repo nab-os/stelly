@@ -74,18 +74,23 @@ pub fn line_words(s: &SetSummary, named: Option<&(String, String)>) -> String {
         (n, _) => return format!("{n} tracks can't play"),
     }
     if s.render_failed.is_some() {
-        return "can't be rendered".into();
+        return "can't be mixed".into();
+    }
+    match s.outside {
+        0 => {}
+        1 => return "1 track outside the slot".into(),
+        n => return format!("{n} tracks outside the slot"),
     }
     let warnings = live_warnings(s);
     if !warnings.is_empty() {
         return warnings.join(" · ");
     }
     match (s.open_notes, s.render) {
-        (_, Some(done)) if done < 1.0 => format!("rendering, {:.0}%", f64::from(done.max(0.0) * 100.0).floor()),
+        (_, Some(done)) if done < 1.0 => format!("mixing, {:.0}%", f64::from(done.max(0.0) * 100.0).floor()),
         (1, _) => "1 note to look at".into(),
         (n, _) if n > 1 => format!("{n} notes to look at"),
-        _ if s.slot.is_none() => "no slot".into(),
-        (_, None) => "not rendered yet".into(),
+        _ if s.slot.is_none() => "no times yet".into(),
+        (_, None) => "not mixed yet".into(),
         _ => "ready".into(),
     }
 }
@@ -125,25 +130,6 @@ pub fn start_label(s: &SetSummary, named: Option<&(String, String)>) -> String {
     }
     parts.extend(live_warnings(s));
     parts.join(" · ")
-}
-
-/// Why the set can't be rendered, in a line of its own: the track that
-/// can't be fetched named, by `named` (its title and artist) when known,
-/// with why and what to do, "can't render: «Title» by Artist is no longer
-/// available — swap it"; else what the server says. None when it renders.
-pub fn failure_line(s: &SetSummary, named: Option<&(String, String)>) -> Option<String> {
-    if s.tracks == 0 {
-        return None;
-    }
-    if let Some(unplayable) = s.unplayable.filter(|unplayable| unplayable.why != Unavailable::Unknown) {
-        let track = match named {
-            Some((title, artist)) if !artist.is_empty() => format!("«{title}» by {artist}"),
-            Some((title, _)) => format!("«{title}»"),
-            None => format!("track {}", unplayable.track),
-        };
-        return Some(format!("can't render: {track} {} — swap it", unplayable.why.words()));
-    }
-    s.render_failed.as_ref().map(|why| format!("can't render: {why}"))
 }
 
 /// Minutes of the day in "HH:MM", as a time input gives it.
@@ -281,7 +267,7 @@ pub fn now_unix() -> i64 {
 /// found from a spawned task or a handler outside its subtree.
 pub fn open_set(library: Library, id: i64) {
     *super::prep::OPEN_SET.write() = Some(id);
-    *super::prep::STEP.write() = None;
+    *super::prep::TAB.write() = None;
     library.go(View::Dj);
 }
 
@@ -620,11 +606,11 @@ fn StartAnswers(asked: Starting, over: Over) -> Element {
     }
 }
 
-/// *Start this set*, for set `id` named `name`, as Ready offers it, see
+/// *Start this set*, for set `id` named `name`, as its page offers it, see
 /// `start_noted`: asking first when it would replace a queue, see `StartAsk`,
 /// then saying how starting went. Drawn as the one thing to do when `primary`.
 #[component]
-pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
+pub fn StartButton(id: i64, name: String, primary: bool, #[props(default)] short: bool) -> Element {
     let player = use_context::<Player>();
     let note = use_signal(|| None::<(i64, Note)>);
     let said = note.read().clone().filter(|(of, _)| *of == id).map(|(_, said)| said);
@@ -650,7 +636,7 @@ pub fn StartButton(id: i64, name: String, primary: bool) -> Element {
                     start();
                 }
             },
-            "Start this set"
+            if short { "Start" } else { "Start this set" }
         }
         match said {
             Some((words, true)) => rsx! { p { class: "live-said error", "{words}" } },
@@ -692,8 +678,7 @@ fn SetRow(set: SetSummary, now: i64) -> Element {
     }
 }
 
-/// The open set's ⋯, on the head of its steps: starting it, and what is done
-/// with it as a whole.
+/// The open set's ⋯, on the head of its page: what is done with it as a whole.
 #[component]
 pub fn SetMenu(id: i64, name: String, empty: bool) -> Element {
     let library = use_context::<Library>();
@@ -726,9 +711,6 @@ pub fn SetMenu(id: i64, name: String, empty: bool) -> Element {
         }
         if more() {
             div { class: "set-more",
-                if !empty {
-                    StartButton { id, name: name.clone(), primary: false }
-                }
                 button { onclick: { let name = name.clone(); move |_| asking.set(Some(Asking::Rename(name.clone()))) }, "Rename" }
                 button {
                     disabled: busy(),
@@ -1194,37 +1176,6 @@ mod tests {
         assert_eq!(stelly_core::sets::render_runs(&saved).iter().map(|run| run.tracks.clone()).collect::<Vec<_>>(), vec![vec![1, 2], vec![4]]);
     }
 
-    /// A track that can't be fetched is named, with why in a few words and
-    /// what to do, not the provider's whole answer; by its id while its
-    /// title is not known.
-    #[test]
-    fn a_set_names_the_track_it_cant_fetch() {
-        use stelly_core::api::{Unavailable, Unplayable};
-        let set = SetSummary {
-            tracks: 20,
-            render: Some(0.3),
-            render_failed: Some("track 2369922 is no longer available".into()),
-            unplayable: Some(Unplayable { track: 2369922, why: Unavailable::Gone }),
-            ..Default::default()
-        };
-        let named = ("Truthline, Pt. 3".to_string(), "Mappa".to_string());
-        assert_eq!(failure_line(&set, Some(&named)).as_deref(), Some("can't render: «Truthline, Pt. 3» by Mappa is no longer available — swap it"));
-        assert_eq!(failure_line(&set, None).as_deref(), Some("can't render: track 2369922 is no longer available — swap it"));
-        let nowhere = SetSummary { unplayable: Some(Unplayable { track: 5, why: Unavailable::NoProvider }), ..set.clone() };
-        let untitled = ("Song".to_string(), String::new());
-        assert_eq!(failure_line(&nowhere, Some(&untitled)).as_deref(), Some("can't render: «Song» isn't on any music provider right now — swap it"));
-        // Failing otherwise, a timeout say, it may fetch next time: no
-        // swap asked for, from a server that still said it.
-        let failed = SetSummary {
-            render_failed: Some("track 5 can't be fetched".into()),
-            unplayable: Some(Unplayable { track: 5, why: Unavailable::Unknown }),
-            ..set.clone()
-        };
-        assert_eq!(failure_line(&failed, Some(&untitled)).as_deref(), Some("can't render: track 5 can't be fetched"));
-        assert_eq!(failure_line(&SetSummary { tracks: 0, ..set.clone() }, None), None);
-        assert_eq!(failure_line(&SetSummary { unplayable: None, render_failed: None, ..set }, None), None);
-    }
-
     /// Live calls a set ready to start only when it is rendered whole with
     /// nothing in it that can't play; else it says what is not so.
     #[test]
@@ -1336,15 +1287,15 @@ mod tests {
         assert_eq!(words(SetSummary { risky: 2, over_by: Some(3), open_notes: 1, ..ready.clone() }), "2 risky · 3 min over");
         assert_eq!(words(SetSummary { over_by: Some(3), ..ready.clone() }), "3 min over");
         assert_eq!(words(SetSummary { short_by: Some(40), ..ready.clone() }), "40 min short");
-        assert_eq!(words(SetSummary { render: Some(0.4), open_notes: 1, ..ready.clone() }), "rendering, 40%");
-        assert_eq!(words(SetSummary { render: Some(0.999), ..ready.clone() }), "rendering, 99%", "never 100% before it is");
+        assert_eq!(words(SetSummary { render: Some(0.4), open_notes: 1, ..ready.clone() }), "mixing, 40%");
+        assert_eq!(words(SetSummary { render: Some(0.999), ..ready.clone() }), "mixing, 99%", "never 100% before it is");
         assert_eq!(words(SetSummary { open_notes: 1, ..ready.clone() }), "1 note to look at");
         assert_eq!(words(SetSummary { open_notes: 3, ..ready.clone() }), "3 notes to look at");
-        assert_eq!(words(SetSummary { render: None, ..ready.clone() }), "not rendered yet");
-        assert_eq!(words(SetSummary { slot: None, render: None, ..ready.clone() }), "no slot");
+        assert_eq!(words(SetSummary { render: None, ..ready.clone() }), "not mixed yet");
+        assert_eq!(words(SetSummary { slot: None, render: None, ..ready.clone() }), "no times yet");
         assert_eq!(words(SetSummary { tracks: 0, yours: 4, ..ready.clone() }), "4 of yours, not built yet");
         assert_eq!(words(SetSummary { tracks: 0, ..ready.clone() }), "no tracks yet");
-        assert_eq!(words(SetSummary { render_failed: Some("the disk is full".into()), ..ready.clone() }), "can't be rendered");
+        assert_eq!(words(SetSummary { render_failed: Some("the disk is full".into()), ..ready.clone() }), "can't be mixed");
         let gone = SetSummary { unplayable: Some(Unplayable { track: 7, why: Unavailable::Gone }), risky: 1, ..ready };
         assert_eq!(line_words(&gone, Some(&("Fascinating".into(), "Someone".into()))), "«Fascinating» can't play");
         assert_eq!(words(gone), "1 track can't play");

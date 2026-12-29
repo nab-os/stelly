@@ -414,7 +414,7 @@ pub fn Does(set: i64) -> Element {
             match kept {
                 Ok(()) => {
                     let _ = noting.try_write().map(|mut noting| *noting = None);
-                    say(player, "Noted, in the set's Check");
+                    say(player, "Noted, in the set's To do");
                 }
                 Err(why) => say(player, format!("The note could not be kept: {why}")),
             }
@@ -511,7 +511,7 @@ pub fn Rehearsed(set: i64) -> Element {
 fn WholeNight(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
     use_effect(use_reactive!(|doc| read_now(&doc)));
-    let night = use_night(&doc, true);
+    let night = use_night(&doc);
     let guest = *player.may.read() == May::Request;
     let only = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.only);
     rsx! {

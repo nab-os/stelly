@@ -2302,18 +2302,27 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .mix-wave-legend i.mix-out { height: 8px; background: color-mix(in srgb, var(--accent) 50%, transparent); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
-/* A set's page: its steps over it. */
+/* A set's page. Its head and its night stay in view while what is under them
+   scrolls. */
 .set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.set-tabs { display: flex; gap: 4px; }
-.set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
-/* The tab chosen stays lit under the pointer too: `button:hover` would
-   otherwise grey it, the pointer still over it from the click. */
-.set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
-.set-tab .step-name { margin-left: 6px; }
-/* No room lost to the side: the bar fits a 360 px phone. */
-.set-tabs { min-width: 0; }
-.set-tab { min-width: 0; white-space: nowrap; }
-.set-tab .step-done { margin-left: 4px; }
+.set-top { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; background: var(--panel); }
+.set-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.set-head > button { flex: none; min-height: 36px; }
+.set-head > button.on { color: var(--accent); }
+.set-head .live-btn { width: auto; min-height: 36px; padding: 6px 16px; }
+.set-head .live-said { flex-basis: 100%; order: 2; }
+.set-line { order: 1; flex-basis: 100%; margin: 0; font-size: 13px; }
+.set-line .is-ready { color: var(--path-a); }
+.set-head.wide .set-line { order: 0; flex: 1 1 0; }
+.set-under-night { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.set-under-night .prep-zoom { margin-left: auto; }
+.set-tabs button { flex: 1; min-height: 40px; white-space: nowrap; }
+.set-count { font-weight: 400; opacity: .75; }
+.set-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; align-items: start; }
+.set-part-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; }
+.set-part-head h3 { margin: 0; font-size: 16px; }
+/* A phone lying on its side has no room for both. */
+@media (max-height: 600px) { .set-top { position: static; } }
 
 /* An action, or a choice among actions. */
 .live-btn {
@@ -2327,17 +2336,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-said { margin: 0; }
 @media (max-width: 900px) {
   .live-btn { min-height: 48px; width: 100%; border-radius: 12px; }
-  .set-tab { min-height: 44px; flex: 1; }
-}
-
-/* A phone's width: less padding and gap, Live a compact button, so the
-   four steps and Live fit across 360 px with nothing clipped. */
-@media (max-width: 480px) {
-  .set-tabs { gap: 2px; }
-  .set-tab { padding: 6px 6px; }
-  .set-tab .step-name { margin-left: 4px; }
-  .set-tabs-gap { margin: 4px 2px; }
-  .set-tab.set-live { flex: none; padding: 6px 10px; }
+  .set-head > button, .set-head .live-btn, .set-tabs button { min-height: 44px; }
 }
 
 /* Prep: a set's night against the clock. The header sums it up; under it
@@ -2347,8 +2346,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    being scrolled to. */
 .prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 84px; min-width: 0; }
 .prep-empty { margin: 12px 0; }
-.prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
-.prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
+.prep-name { margin: 0; font-weight: 600; }
+.set-head:not(.wide) .prep-name { flex: 1 1 0; min-width: 0; }
+.set-head.wide .prep-name { max-width: 34%; }
 .prep-risky { display: inline-flex; align-items: center; gap: 2px; }
 .prep-risky .chip { padding: 2px 8px; }
 .prep-risky .prep-risky-count { color: var(--danger); }
@@ -2356,10 +2356,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-shape { width: auto; }
 .prep-zoom { margin-left: auto; }
 .prep .section-status { margin: 0; border-radius: 8px; }
-/* The night across the whole width, the work on it under it: My tracks
-   on Build, To check on Check, each in columns as wide as fit. */
-.prep-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
-.prep-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
 .prep-scroll.fit { overflow-x: hidden; }
 /* Zoomed in, it scrolls: room under the clock for the scrollbar, which
@@ -2433,11 +2429,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-found .prep-energy-bar { width: 40px; height: 4px; }
 .prep-crate-search .icon { width: 14px; height: 14px; }
 .prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
-.prep-undo { margin-left: auto; }
 
-/* Brief: the slot and the energy over the night, My tracks beside them;
-   one column on a narrow screen, see the `@media` block. */
-.brief { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 10px; align-items: start; }
 .brief-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
 .brief-part { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
 .brief-part h4 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -2458,7 +2450,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .build-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .build-hint { font-size: 12px; }
 .build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
-.prep-undo + .prep-zoom { margin-left: 0; }
 
 /* Check: what is left to check beside the night, each a line to click to
    go to it, with room under it for a suggested fix. */
@@ -2512,33 +2503,15 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-gap.drop-gap.target { transform: none; }
 .prep-gap.target rect { fill-opacity: 0.85; }
 
-/* A set's checklist: a dot per item, on every step's head as a row of
-   buttons to where each is fixed, and in full on Ready. */
+/* The mark of what stands how: a dot. */
 .check-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
 .check-dot.done { background: var(--path-a); }
 .check-dot.todo { background: var(--danger); }
 .check-dot.waiting { background: var(--amber); }
 .check-dot.na { background: var(--row-hover); }
-.checklist-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
-.checklist-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
-.checklist-item.todo { color: var(--text); }
-.checklist-item:disabled { cursor: default; opacity: 1; }
-.ready { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.ready-heading { margin: 0; color: var(--path-a); font-size: 17px; }
-.ready p { margin: 0; }
-.ready-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.ready-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; border-bottom: 1px solid var(--row); }
-.ready-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ready-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ready-start > .actions, .ready-start > .live-said { flex-basis: 100%; }
 
 @media (max-width: 900px) {
-  .brief { grid-template-columns: minmax(0, 1fr); }
-  .checklist-row { flex-basis: 100%; order: 1; }
-  .checklist-item { min-height: 36px; }
-  .ready-item { min-height: 44px; }
-  .prep-name { max-width: 100%; }
-  .prep-zoom { margin-left: 0; }
+        .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
   .prep-card { flex-wrap: wrap; }
   .to-check-go { min-height: 44px; }
@@ -2658,15 +2631,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-bar-line.high { fill: var(--star); opacity: .55; }
 .prep-now { stroke: var(--text); stroke-width: 1.5; }
 
-/* Check: the night across the top, then the chosen transition and To check
-   side by side, To check an index of what needs the eye, each entry wearing
-   the night's own mark. */
-.prep-body.check { grid-template-columns: minmax(0, 1fr) 400px; gap: 12px 16px; }
-.prep-body.check > .prep-main { display: contents; }
-.prep-body.check > .prep-main > * { grid-column: 1; }
-.prep-body.check > .prep-main > .prep-scroll { grid-column: 1 / -1; }
-.prep-body.check > .to-check { grid-column: 2; grid-row: 2; }
-.prep-body.check .to-check ul { display: block; }
 .to-check-item { display: flex; align-items: center; gap: 4px; }
 .to-check-item::before { content: ""; flex: none; width: 12px; height: 12px; margin-left: 6px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; }
 .to-check-item.mark-risky::before { border-color: var(--danger); }
@@ -2697,11 +2661,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
   .fix-all > button, .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
 }
 .to-check-item .to-check-go { flex: 1; }
-.prep-head .prep-name, .prep-name { font-size: 20px; letter-spacing: 0.005em; }
-@media (max-width: 900px) {
-  .prep-body.check { grid-template-columns: minmax(0, 1fr); }
-  .prep-body.check > .to-check { grid-column: 1; grid-row: auto; }
-}
+.prep-name { font-size: 20px; letter-spacing: 0.005em; }
 /* The transition editor: the blend a segmented choice, the rest actions,
    rectangles; a toggled action lit with the accent ring. */
 .prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
@@ -2713,27 +2673,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    night's marks; the slot beside the set's name; icons, not glyphs. */
 .prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, var(--glow) 0%, var(--sky) 75%); border: 1px solid var(--neatline); }
 .prep-ring { fill: var(--glow); }
-.check-dot.todo.check-risky, .checklist-item.check-risky.todo .check-dot { background: none; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.checklist-item.todo.check-cant-play .check-dot { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
+.check-dot.todo.check-risky, .prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
 .chev { display: inline-flex; }
 .chev .icon { width: 14px; height: 14px; }
 .chev-left .icon { transform: rotate(90deg); }
 .chev-right .icon { transform: rotate(-90deg); }
-.step-done { display: inline-flex; }
-.step-done .icon { width: 14px; height: 14px; }
 @media (max-width: 900px) {
-  .prep-body.check > .prep-main > .prep-scroll { order: 0; }
-  .prep-body.check > .to-check { order: 1; }
-  .prep-body.check > .prep-main > :not(.prep-scroll) { order: 2; }
   .prep { padding-bottom: 72px; }
-  .set-tab .step-name { font-size: 12px; }
-}
-/* Can't render: a broken ring, apart from can't play's crosshair. */
-.checklist-item.todo.check-rendered .check-dot { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-@media (max-width: 900px) {
-  .set-tab { padding-left: 8px; padding-right: 8px; gap: 2px; }
-  .set-tab .step-done { margin-right: 2px; }
 }
 
 /* --------------------------------------------------------------- the night

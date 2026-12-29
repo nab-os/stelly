@@ -243,7 +243,6 @@ pub fn DjScreen() -> Element {
     });
     rsx! {
         div { class: "set",
-            super::prep::StepsBar {}
             if super::prep::OPEN_SET().is_some() {
                 super::prep::Prep {}
             }

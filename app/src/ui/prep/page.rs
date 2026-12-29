@@ -1,0 +1,392 @@
+//! A set's page: its head, one line that says how it stands, the night, and
+//! under it what is left to do, My tracks and Plan. The three are tabs, but
+//! where there is room for two side by side: there *To do* and *My tracks*
+//! are beside each other and *Plan* opens over the second.
+
+use super::brief::Plan;
+use super::build::BuildBar;
+use super::check::{use_off_feel, ToDo};
+use super::crate_panel::{my_tracks, MyTracks};
+use super::layout::Zoom;
+use super::left::{ready_done, to_check, ToCheck};
+use super::timeline::{note_marks, Press, Timeline};
+use super::undo::UNDO;
+use super::{use_night, use_reveal, NightScroll, Prepping, ZoomPicker, BLOCK, CHOSEN};
+use crate::ui::icons;
+use crate::ui::library::{Library, View};
+use crate::ui::player::Player;
+use crate::ui::rehearse::{self, At};
+use crate::ui::sets::{slot_words, SetMenu, StartButton};
+use dioxus::prelude::*;
+use stelly_core::api::SetSummary;
+use stelly_core::sets::SetDoc;
+
+/// What shows under the night.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Todo,
+    Mine,
+    Plan,
+}
+
+/// The one open; none until the open set is in, see `lands_on`.
+pub static TAB: GlobalSignal<Option<Tab>> = Signal::global(|| None);
+
+/// Two columns of 360 px and what is between them.
+const TWO_COLUMNS: f64 = 740.0;
+
+/// Where opening set `doc` lands.
+pub fn lands_on(doc: &SetDoc) -> Tab {
+    if doc.tracks.is_empty() {
+        Tab::Plan
+    } else {
+        Tab::Todo
+    }
+}
+
+/// The one thing that matters most about set `doc`, with what is `left` to do
+/// in it: "9 risky", "5 min short", "mixing 40%", "ready".
+pub fn state_words(doc: &SetDoc, summary: Option<&SetSummary>, left: &[ToCheck]) -> String {
+    if doc.tracks.is_empty() {
+        return "no tracks yet".into();
+    }
+    let Some(summary) = summary else { return "checking…".into() };
+    let count = |of: fn(&ToCheck) -> bool| left.iter().filter(|item| of(item)).count();
+    if count(|item| matches!(item, ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. })) > 0 {
+        return "can't mix".into();
+    }
+    let cant_play = count(|item| matches!(item, ToCheck::CantPlay(_)));
+    if cant_play > 0 {
+        return format!("{cant_play} can't play");
+    }
+    if let Some(ToCheck::Length { short, minutes }) = left.iter().find(|item| matches!(item, ToCheck::Length { .. })) {
+        return format!("{minutes} min {}", if *short { "short" } else { "over" });
+    }
+    let risky = count(|item| matches!(item, ToCheck::Risky { .. } | ToCheck::Silence { .. }));
+    if risky > 0 {
+        return format!("{risky} risky");
+    }
+    if !left.is_empty() {
+        return format!("{} to do", left.len());
+    }
+    match summary.render {
+        Some(done) if done < 1.0 => format!("mixing {:.0}%", (done.max(0.0) * 100.0).floor()),
+        None => "not mixed yet".into(),
+        _ if ready_done(Some(summary), left) => "ready".into(),
+        _ => "no times yet".into(),
+    }
+}
+
+fn tracks_words(doc: &SetDoc) -> Option<String> {
+    match doc.tracks.len() {
+        0 => None,
+        1 => Some("1 track".into()),
+        n => Some(format!("{n} tracks")),
+    }
+}
+
+#[component]
+pub(super) fn SetPage(doc: SetDoc) -> Element {
+    let prepping = use_context::<Prepping>();
+    let player = use_context::<Player>();
+    let mut width = use_signal(|| None::<f64>);
+    let wide = width().is_some_and(|width| width >= TWO_COLUMNS);
+    let night = use_night(&doc);
+    let zoom = night.zoom;
+    // Nothing to zoom back out with where there is no room for the zooms.
+    use_effect(use_reactive!(|wide| {
+        let mut zoom = zoom;
+        if !wide && *zoom.peek() != Zoom::Night {
+            zoom.set(Zoom::Night);
+        }
+    }));
+    let laid = &night.laid;
+    let left = to_check(&doc, night.summary.as_ref());
+    let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
+    let picked = BLOCK().filter(|id| doc.row_of(*id).is_some());
+    use_reveal(chosen.as_ref().map(|bar| bar.x));
+    let (off, off_feel) = use_off_feel(&doc);
+    let tab = TAB().unwrap_or_else(|| lands_on(&doc));
+    let mine = my_tracks(&doc, &night.starts).len();
+    let rehearsed = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.set == Some(doc.id));
+    let todo = rsx! {
+        ToDo {
+            doc: doc.clone(),
+            left: left.clone(),
+            bars: laid.bars.clone(),
+            starts: night.starts.clone(),
+            titles: night.titles.clone(),
+            briefs: night.briefs.clone(),
+            zoom,
+            off_feel,
+        }
+    };
+    let my_tracks = rsx! {
+        section { class: "prep-crate",
+            MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone() }
+        }
+    };
+    let plan = rsx! { Plan { doc: doc.clone(), titles: night.titles.clone() } };
+    rsx! {
+        div {
+            class: "prep",
+            onresize: move |event| {
+                if let Ok(size) = event.get_content_box_size() {
+                    // Only when it goes over the line: a page draws a lot.
+                    if size.width > 0.0 && width.peek().is_none_or(|was| (was >= TWO_COLUMNS) != (size.width >= TWO_COLUMNS)) {
+                        width.set(Some(size.width));
+                    }
+                }
+            },
+            div { class: "set-top",
+                Head { doc: doc.clone(), summary: night.summary.clone(), left: left.clone(), wide }
+                if let Some(said) = (prepping.said)() {
+                    p { class: "section-status muted", role: "status", "{said}" }
+                }
+                NightScroll { width: night.width, fit: zoom() == Zoom::Night,
+                    Timeline {
+                        laid: laid.clone(),
+                        names: night.names.clone(),
+                        now_x: night.now_x,
+                        chosen: chosen.as_ref().map(|bar| bar.to),
+                        picked,
+                        curve: doc.curve.clone(),
+                        unplayable: night.unplayable.clone(),
+                        off_vibe: off,
+                        notes: note_marks(&doc.notes, laid),
+                        rehearsed: Some(doc.id),
+                        shaping: false,
+                    }
+                    if rehearsed {
+                        Press {
+                            laid: laid.clone(),
+                            whole: true,
+                            at: {
+                                let doc = doc.clone();
+                                move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
+                            },
+                        }
+                    }
+                }
+            }
+            div { class: "set-under-night",
+                rehearse::OnStep { doc: doc.clone() }
+                if rehearsed {
+                    span { class: "muted", "Press anywhere on the night to hear it from there." }
+                }
+                if wide {
+                    ZoomPicker { zoom }
+                }
+            }
+            BuildBar { doc: doc.clone() }
+            if wide {
+                div { class: "set-cols",
+                    section {
+                        Titled { name: "To do", count: left.len() }
+                        {todo}
+                    }
+                    if tab == Tab::Plan {
+                        section {
+                            div { class: "set-part-head",
+                                h3 { "Plan" }
+                                button { class: "icon-btn", "aria-label": "Close the plan", onclick: move |_| *TAB.write() = Some(Tab::Todo), {icons::close()} }
+                            }
+                            {plan}
+                        }
+                    } else {
+                        section {
+                            Titled { name: "My tracks", count: mine }
+                            {my_tracks}
+                        }
+                    }
+                }
+            } else {
+                div { class: "segmented set-tabs", role: "tablist",
+                    for (each, name, count) in [(Tab::Todo, "To do", left.len()), (Tab::Mine, "My tracks", mine), (Tab::Plan, "Plan", 0)] {
+                        button {
+                            class: if tab == each { "active" } else { "" },
+                            role: "tab",
+                            "aria-selected": tab == each,
+                            onclick: move |_| *TAB.write() = Some(each),
+                            "{name}"
+                            if count > 0 { span { class: "set-count", " {count}" } }
+                        }
+                    }
+                }
+                match tab {
+                    Tab::Todo => todo,
+                    Tab::Mine => my_tracks,
+                    Tab::Plan => plan,
+                }
+            }
+        }
+    }
+}
+
+#[component]
+fn Titled(name: &'static str, count: usize) -> Element {
+    rsx! {
+        div { class: "set-part-head",
+            h3 { "{name}" if count > 0 { span { class: "set-count", " {count}" } } }
+        }
+    }
+}
+
+/// Back, the name, ⋯, Undo and Start, and the line that says how it stands.
+#[component]
+fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool) -> Element {
+    let prepping = use_context::<Prepping>();
+    let library = use_context::<Library>();
+    let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
+    let building = prepping.building(doc.id).is_some();
+    let ready = ready_done(summary.as_ref(), &left);
+    let state = state_words(&doc, summary.as_ref(), &left);
+    let slot = doc.slot.as_ref().map(|slot| slot_words(slot, None));
+    let planning = TAB() == Some(Tab::Plan);
+    rsx! {
+        header { class: if wide { "set-head wide" } else { "set-head" },
+            button {
+                class: "icon-btn",
+                title: "back",
+                onclick: move |_| if library.history.peek().is_empty() { library.go(View::Sets) } else { library.back() },
+                {icons::back()}
+            }
+            h2 { class: "prep-name ellipsis", "{doc.name}" }
+            SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
+            p { class: "set-line ellipsis",
+                if let Some(slot) = slot { span { class: "prep-slot", "{slot}" } " · " }
+                if let Some(tracks) = tracks_words(&doc) { "{tracks} · " }
+                span { class: if state == "ready" { "is-ready" } else { "" }, "{state}" }
+            }
+            if wide {
+                button {
+                    class: if planning { "on" } else { "" },
+                    "aria-expanded": planning,
+                    onclick: move |_| *TAB.write() = Some(if planning { Tab::Todo } else { Tab::Plan }),
+                    "Plan"
+                }
+            }
+            if wide || undoable {
+                button { class: "set-undo", disabled: !undoable || building, onclick: move |_| prepping.undo(), "Undo" }
+            }
+            if doc.tracks.is_empty() {
+                button { class: "live-btn", disabled: true, if wide { "Start this set" } else { "Start" } }
+            } else {
+                StartButton { id: doc.id, name: doc.name.clone(), primary: ready, short: !wide }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::set;
+    use super::*;
+    use stelly_core::api::{MixPlan, MixWay, Unavailable, Unplayable};
+    use stelly_core::sets::{fit, open_notes, outside_the_slot, risky_transitions, CrateEntry, Note, SetTrack, Slot};
+
+    /// A night of one hour that fits its slot, each track of twenty minutes
+    /// mixed into the next as `scores` say.
+    fn night(scores: [f64; 2]) -> SetDoc {
+        let ways = [2, 3].into_iter().zip(scores).map(|(to, score)| MixWay { to, score, ratio: 1.0, out_at: (1200.0, 1200.0), ..MixWay::default() }).collect();
+        SetDoc {
+            tracks: (1..=3).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect(),
+            lengths: vec![Some(1200.0); 3],
+            plan: MixPlan { tracks: vec![1, 2, 3], ways, ..MixPlan::default() },
+            slot: Some(Slot { end: 0, ..set().slot.unwrap() }),
+            ..set()
+        }
+    }
+
+    /// Its summary as the server works it out, mixed as far as `render`.
+    fn summary(doc: &SetDoc, render: Option<f32>) -> SetSummary {
+        let risky = risky_transitions(doc);
+        let accepted = risky.iter().filter(|(from, to)| doc.is_fine(*from, *to)).count();
+        SetSummary {
+            id: doc.id,
+            slot: doc.slot.clone(),
+            tracks: doc.tracks.len(),
+            seconds: 3600.0,
+            risky: risky.len() - accepted,
+            accepted,
+            render,
+            short_by: fit(doc).short_by,
+            over_by: fit(doc).over_by,
+            outside: outside_the_slot(doc).len(),
+            open_notes: open_notes(doc).len(),
+            ..SetSummary::default()
+        }
+    }
+
+    #[test]
+    fn a_set_opens_on_its_plan_until_it_has_tracks() {
+        assert_eq!(lands_on(&set()), Tab::Plan);
+        assert_eq!(lands_on(&night([0.8, 0.8])), Tab::Todo);
+    }
+
+    #[test]
+    fn the_line_says_what_matters_most() {
+        let said = |doc: &SetDoc, summary: Option<&SetSummary>| state_words(doc, summary, &to_check(doc, summary));
+        let good = night([0.8, 0.8]);
+        let whole = summary(&good, Some(1.0));
+        assert_eq!(said(&set(), None), "no tracks yet");
+        assert_eq!(said(&good, None), "checking…");
+        assert_eq!(said(&good, Some(&whole)), "ready");
+        assert_eq!(said(&good, Some(&SetSummary { render: Some(0.405), ..whole.clone() })), "mixing 40%");
+        assert_eq!(said(&good, Some(&SetSummary { render: None, ..whole.clone() })), "not mixed yet");
+        let risky = night([0.1, 0.1]);
+        let mixing = summary(&risky, Some(0.4));
+        assert_eq!(said(&risky, Some(&mixing)), "2 risky");
+        let short = SetSummary { short_by: Some(5), ..mixing };
+        assert_eq!(said(&risky, Some(&short)), "5 min short");
+        assert_eq!(said(&risky, Some(&SetSummary { short_by: None, over_by: Some(9), ..short.clone() })), "9 min over");
+        let gone = SetSummary { unplayables: vec![Unplayable { track: 2, why: Unavailable::Gone }], ..short };
+        assert_eq!(said(&risky, Some(&gone)), "1 can't play");
+        assert_eq!(said(&risky, Some(&SetSummary { render_failed: Some("the disk is full".into()), ..gone })), "can't mix");
+        let noted = SetDoc { notes: vec![Note { id: 1, minute: 5, ..Note::default() }], ..good.clone() };
+        assert_eq!(said(&noted, Some(&summary(&noted, Some(1.0)))), "1 to do");
+        let timeless = SetDoc { slot: None, ..good };
+        assert_eq!(said(&timeless, Some(&summary(&timeless, Some(1.0)))), "no times yet");
+    }
+
+    /// "Ready" is the same thing in the count of To do, on Start, on the line
+    /// and in the list of sets.
+    #[test]
+    fn everything_that_says_ready_says_it_together() {
+        let good = night([0.8, 0.8]);
+        let docs = [
+            good.clone(),
+            night([0.1, 0.8]),
+            SetDoc { fine: vec![(1, 2)], ..night([0.1, 0.8]) },
+            SetDoc { notes: vec![Note { id: 1, minute: 5, ..Note::default() }], ..good.clone() },
+            SetDoc { crate_tracks: vec![CrateEntry { track: 2, anchor: Some(900) }], ..good.clone() },
+            SetDoc { slot: None, ..good.clone() },
+            SetDoc { slot: set().slot, ..good.clone() },
+            SetDoc { slot: Some(Slot { end: 23 * 60 + 15, ..set().slot.unwrap() }), ..good },
+        ];
+        let mut ready_ones = 0;
+        for doc in docs {
+            for render in [None, Some(0.0), Some(0.4), Some(1.0)] {
+                for failed in [None, Some("the disk is full".to_string())] {
+                    let summary = SetSummary { render_failed: failed, ..summary(&doc, render) };
+                    let left = to_check(&doc, Some(&summary));
+                    let ready = ready_done(Some(&summary), &left);
+                    ready_ones += usize::from(ready);
+                    assert!(!ready || left.is_empty());
+                    assert_eq!(ready, state_words(&doc, Some(&summary), &left) == "ready", "{summary:?}");
+                    assert_eq!(ready, crate::ui::sets::line_words(&summary, None) == "ready", "{summary:?}");
+                }
+            }
+        }
+        assert_eq!(ready_ones, 2, "the good one and the one called fine");
+    }
+
+    #[test]
+    fn a_set_short_of_its_slot_is_not_ready() {
+        let doc = SetDoc { slot: set().slot, ..night([0.8, 0.8]) };
+        let summary = summary(&doc, Some(1.0));
+        let left = to_check(&doc, Some(&summary));
+        assert_eq!(left, [ToCheck::Length { short: true, minutes: 120 }]);
+        assert!(!ready_done(Some(&summary), &left));
+    }
+}

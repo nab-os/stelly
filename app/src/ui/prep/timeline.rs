@@ -13,14 +13,12 @@
 //! go, which makes it an anchor; clicked, it shows its card below. While a
 //! track is dragged from the crate or anywhere else, each gap between two
 //! blocks glows by how well the track goes in there, see `mix_drag`, and
-//! let go on one it goes in there. A step can keep its night from being
-//! moved or clicked into (`moving`, `choosing`): Brief's only shapes. A
-//! step with no editor of its own opens what a click chooses in Check
-//! (`checking`): Build's.
+//! let go on one it goes in there. A night can be kept from being
+//! moved or clicked into (`moving`, `choosing`): Plan's is only for shaping.
 
 use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, ENERGY_H, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
 use stelly_core::mixing::Level;
-use super::{Prepping, Step, BLOCK, CHOSEN, STEP, SWAPPED};
+use super::{Prepping, Tab, BLOCK, CHOSEN, SWAPPED, TAB};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
 use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
@@ -71,8 +69,8 @@ pub enum LetGo {
 }
 
 /// What letting go of a block dragged `dx` pixels does: shows its card,
-/// for a click, where the step is `choosing`; moves the track to where it
-/// was let go, where the step lets blocks be `moving`.
+/// for a click, where the night is `choosing`; moves the track to where it
+/// was let go, where it lets blocks be `moving`.
 pub fn let_go_as(dx: f32, moving: bool, choosing: bool) -> LetGo {
     match (dx.abs() < MOVE_SLOP, moving, choosing) {
         (true, _, true) => LetGo::Card,
@@ -265,10 +263,6 @@ pub(crate) fn Timeline(
     /// Whether a click chooses a transition or a block's card.
     #[props(default = true)]
     choosing: bool,
-    /// Whether what a click chooses opens in Check, from a step with no
-    /// editor of its own (Build).
-    #[props(default)]
-    checking: bool,
 ) -> Element {
     // None in the player, where the night is only drawn.
     let prepping = try_use_context::<Prepping>();
@@ -332,9 +326,7 @@ pub(crate) fn Timeline(
             LetGo::Card => {
                 *BLOCK.write() = Some(track);
                 *CHOSEN.write() = None;
-                if checking {
-                    *STEP.write() = Some(Step::Check);
-                }
+                *TAB.write() = Some(Tab::Todo);
                 return;
             }
             LetGo::Move => {}
@@ -474,7 +466,7 @@ pub(crate) fn Timeline(
                                         names.get(&block.track).map(String::as_str).unwrap_or("…"),
                                         if gone { " · can't be fetched to render: swap it" } else { "" },
                                         if block.mine { " · yours" } else { " · Stelly's pick" },
-                                        if off_vibe.contains(&block.track) { " · off-vibe" } else { "" },
+                                        if off_vibe.contains(&block.track) { " · off the feel" } else { "" },
                                         match (can_move, choosing) {
                                             (true, true) => " · drag to move it, click for its card",
                                             (true, false) => " · drag to move it",
@@ -548,10 +540,7 @@ pub(crate) fn Timeline(
                             *CHOSEN.write() = Some(to);
                             *BLOCK.write() = None;
                             *SWAPPED.write() = None;
-                            if checking {
-                                *STEP.write() = Some(Step::Check);
-                                super::reveal();
-                            }
+                            *TAB.write() = Some(Tab::Todo);
                         }
                     },
                     title {
