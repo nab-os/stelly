@@ -234,7 +234,7 @@ fn Shape() -> Element {
             }
         }
         // The bar, which says it, is out of sight on a phone.
-        div { class: "phone-only", super::place::AloneLine {} }
+        div { class: "phone-only alone-line", super::place::AloneLine {} }
         div { class: "playing-body",
             // In a list of one, so that another track's is another element.
             for url in std::iter::once(track.image.clone()) {

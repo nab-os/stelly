@@ -531,7 +531,7 @@ pub fn AloneLine() -> Element {
     rsx! {
         div { class: "room-line alone", role: "status",
             span { "{ONLY_HERE}" }
-            button { class: "link", onclick: move |_| super::player::rejoin(player), "Back to {alone.night}" }
+            button { onclick: move |_| super::player::rejoin(player), {super::icons::back()} span { class: "ellipsis", "Back to {alone.night}" } }
         }
     }
 }
