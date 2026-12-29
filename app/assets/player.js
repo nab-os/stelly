@@ -23,8 +23,12 @@
   // and before it plays. Given what it says it has already, it counts as not
   // given, so it goes there from beside it.
   let level = window.stellyLevel ?? null;
+  // When it was last given: for a moment after, and for as long as it is
+  // paused, WebKitGTK says the level before instead.
+  let levelGiven = -Infinity;
   function keepLevel(element) {
     if (level === null) return;
+    levelGiven = performance.now();
     if (element.volume === level) element.volume = level > 0 ? level * 0.999 : 1e-6;
     element.volume = level;
   }
@@ -401,6 +405,7 @@
   }
   window.stellyVolume = (value) => {
     level = Math.max(0, Math.min(1, value));
+    levelGiven = performance.now();
     audio.volume = level;
     // Said again when nothing moved: the slider let go where it was.
     volume();
@@ -408,7 +413,8 @@
   // Whatever moves it, this page or the system's mixer, which WebKitGTK
   // passes on to the element, a hair off what it was given.
   const volume = () => {
-    if (level === null || Math.abs(audio.volume - level) >= 0.005) level = audio.volume;
+    const heard = !audio.paused && performance.now() - levelGiven > 1000;
+    if (level === null || (heard && Math.abs(audio.volume - level) >= 0.005)) level = audio.volume;
     dioxus.send({ type: "volume", level });
   };
   // Once now, for the slider's starting point, when it is known.

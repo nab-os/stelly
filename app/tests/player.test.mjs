@@ -393,6 +393,38 @@ test("with no level left from before, it is the first sound's, and holds from th
   await passes(1);
 });
 
+test("turned while paused, it is that loud at once and when it plays on, whatever the element says", async (t) => {
+  const { audio, window, said, passes } = await started(t, 0.5);
+  window.stellyPlayUrl("http://x/a", 0, true, 1);
+  audio.sounds(0.5);
+  audio.ready(100);
+  await passes(2);
+  // Paused, WebKitGTK takes a level and says the one before it.
+  let given = 0.5, says = 0.5;
+  Object.defineProperty(audio, "volume", {
+    get: () => says,
+    set: (level) => {
+      [says, given] = [given, level];
+      audio.fire("volumechange");
+    },
+  });
+  window.stellyPause();
+  for (const level of [0, 0.28, 0]) {
+    window.stellyVolume(level);
+    await passes(2);
+    audio.fire("volumechange");
+    assert.equal(said("volume").at(-1).level, level);
+  }
+  window.stellyResume();
+  audio.fire("volumechange");
+  assert.deepEqual([given, said("volume").at(-1).level], [0, 0]);
+  // Turned in the system's mixer once it sounds, that is what holds.
+  await passes(2);
+  says = 0.7;
+  audio.fire("volumechange");
+  assert.equal(said("volume").at(-1).level, 0.7);
+});
+
 test("a first sound the system has at full says so too", async (t) => {
   const { audio, window, said, passes } = await started(t);
   window.stellyPlayUrl("http://x/a", 0, true, 1);
