@@ -10,8 +10,9 @@ use super::layout::Zoom;
 use super::left::{ready_done, to_check, ToCheck};
 use super::timeline::{note_marks, Press, Timeline};
 use super::todo::{use_off_feel, ToDo};
+use super::place_sheet::{looked_now, shown_on_night, shut, x_of, Looked, PlaceSheet, LOOKED};
 use super::undo::UNDO;
-use super::{use_night, use_reveal, NightScroll, Prepping, ZoomPicker, BLOCK, CHOSEN};
+use super::{reveal, use_night, use_reveal, NightScroll, Prepping, ZoomPicker};
 use crate::ui::icons;
 use crate::ui::library::{Library, View};
 use crate::ui::player::Player;
@@ -93,18 +94,36 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
     let wide = width().is_some_and(|width| width >= TWO_COLUMNS);
     let night = use_night(&doc);
     let zoom = night.zoom;
-    // Nothing to zoom back out with where there is no room for the zooms.
-    use_effect(use_reactive!(|wide| {
-        let mut zoom = zoom;
-        if !wide && *zoom.peek() != Zoom::Night {
-            zoom.set(Zoom::Night);
+    let laid = &night.laid;
+    let left = to_check(&doc, prepping.last_summary(&doc).as_ref());
+    let mut was_at = use_signal(|| 0);
+    let looked = LOOKED().and_then(|was| looked_now(&was, *was_at.peek(), &left, &doc));
+    let at = left.iter().position(|item| matches!(&looked, Some(Looked::Place(place)) if place.same(item)));
+    use_effect(use_reactive!(|looked, at| {
+        if *LOOKED.peek() != looked {
+            *LOOKED.write() = looked;
+        }
+        if let Some(at) = at {
+            was_at.set(at);
         }
     }));
-    let laid = &night.laid;
-    let left = to_check(&doc, night.summary.as_ref());
-    let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
-    let picked = BLOCK().filter(|id| doc.row_of(*id).is_some());
-    use_reveal(chosen.as_ref().map(|bar| bar.x));
+    // A phone has no room for the zooms: what is looked at is seen close, and
+    // the whole night otherwise.
+    let narrow = width().is_some() && !wide;
+    use_effect(use_reactive!(|narrow, looked| {
+        let mut zoom = zoom;
+        if !narrow {
+            return;
+        }
+        zoom.set(if looked.is_some() { Zoom::Minutes(20) } else { Zoom::Night });
+        if looked.is_some() {
+            reveal();
+        }
+    }));
+    let (chosen, picked) = looked.as_ref().map_or((None, None), |looked| shown_on_night(looked, &doc, &night.starts));
+    use_reveal(looked.as_ref().and_then(|looked| x_of(looked, &doc, laid, &night.starts)));
+    let mut top = use_signal(|| 0.0);
+    let busy = prepping.building(doc.id).is_some() || (prepping.fixing)().is_some_and(|under| under.id == doc.id) || (prepping.moving)();
     let (off, off_feel) = use_off_feel(&doc);
     let tab = TAB().unwrap_or_else(|| lands_on(&doc));
     let mine = my_tracks(&doc, &night.starts).len();
@@ -116,9 +135,9 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             bars: laid.bars.clone(),
             starts: night.starts.clone(),
             titles: night.titles.clone(),
-            briefs: night.briefs.clone(),
             zoom,
             off_feel,
+            busy,
             wide,
         }
     };
@@ -127,6 +146,22 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone() }
         }
     };
+    let place = looked.map(|looked| {
+        rsx! {
+            PlaceSheet {
+                doc: doc.clone(),
+                left: left.clone(),
+                looked,
+                bars: laid.bars.clone(),
+                starts: night.starts.clone(),
+                titles: night.titles.clone(),
+                briefs: night.briefs.clone(),
+                zoom,
+                off: busy,
+                wide,
+            }
+        }
+    });
     let plan = rsx! { Plan { doc: doc.clone(), titles: night.titles.clone() } };
     rsx! {
         div {
@@ -139,7 +174,13 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                     }
                 }
             },
-            div { class: "set-top",
+            div {
+                class: "set-top",
+                onresize: move |event| {
+                    if let Ok(size) = event.get_border_box_size() {
+                        top.set(size.height);
+                    }
+                },
                 Head { doc: doc.clone(), summary: night.summary.clone(), left: left.clone(), wide }
                 if let Some(said) = (prepping.said)() {
                     p { class: "section-status muted", role: "status", "{said}" }
@@ -149,7 +190,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                         laid: laid.clone(),
                         names: night.names.clone(),
                         now_x: night.now_x,
-                        chosen: chosen.as_ref().map(|bar| bar.to),
+                        chosen,
                         picked,
                         curve: doc.curve.clone(),
                         unplayable: night.unplayable.clone(),
@@ -183,7 +224,9 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             if wide {
                 div { class: "set-cols",
                     section { {todo} }
-                    if tab == Tab::Plan {
+                    if let Some(place) = place {
+                        div { class: "place-beside", style: "--set-top: {top}px", {place} }
+                    } else if tab == Tab::Plan {
                         section {
                             div { class: "set-part-head",
                                 h3 { "Plan" }
@@ -207,7 +250,10 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                             class: if tab == each { "active" } else { "" },
                             role: "tab",
                             "aria-selected": tab == each,
-                            onclick: move |_| *TAB.write() = Some(each),
+                            onclick: move |_| {
+                                shut();
+                                *TAB.write() = Some(each);
+                            },
                             "{name}"
                             if count > 0 { span { class: "set-count", " {count}" } }
                         }
@@ -218,6 +264,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                     Tab::Mine => my_tracks,
                     Tab::Plan => plan,
                 }
+                {place}
             }
         }
     }
@@ -233,7 +280,7 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
     let ready = ready_done(summary.as_ref(), &left);
     let state = state_words(&doc, summary.as_ref(), &left);
     let slot = doc.slot.as_ref().map(|slot| slot_words(slot, None));
-    let planning = TAB() == Some(Tab::Plan);
+    let planning = TAB() == Some(Tab::Plan) && LOOKED().is_none();
     rsx! {
         header { class: if wide { "set-head wide" } else { "set-head" },
             button {
@@ -253,7 +300,10 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
                 button {
                     class: if planning { "on" } else { "" },
                     "aria-expanded": planning,
-                    onclick: move |_| *TAB.write() = Some(if planning { Tab::Todo } else { Tab::Plan }),
+                    onclick: move |_| {
+                        shut();
+                        *TAB.write() = Some(if planning { Tab::Todo } else { Tab::Plan });
+                    },
                     "Plan"
                 }
             }

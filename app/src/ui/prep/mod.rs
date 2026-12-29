@@ -19,6 +19,7 @@ mod fixing;
 pub mod layout;
 mod left;
 mod page;
+mod place_sheet;
 mod timeline;
 mod todo;
 pub(crate) use timeline::{note_marks, Press, Timeline};
@@ -39,6 +40,7 @@ use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
 pub use page::{Tab, TAB};
+pub use place_sheet::{shut, Looked, LOOKED};
 
 /// The open set, by its id: the one Prep shows, and every + in the app adds
 /// to, see `working`. Kept from one start to the next.
@@ -48,60 +50,38 @@ pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 /// the activity list, which is beside every screen, not only Prep's.
 pub static BUILDING: GlobalSignal<Option<(String, f32)>> = Signal::global(|| None);
 
-/// The transition chosen on the timeline, by the track it goes into; the
-/// editor under the timeline works on it.
-pub static CHOSEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
-
-/// The track a swap just put in, while the transition into it is the one
-/// chosen: the editor says what came of the swap.
-pub static SWAPPED: GlobalSignal<Option<i64>> = Signal::global(|| None);
-
-/// Counted up to have the timeline scrolled to the chosen transition once
-/// it is laid out, when stepping to it or swapping a track; `REVEALED` is
+/// Counted up to have the timeline scrolled to what is looked at once it is
+/// laid out; `REVEALED` is
 /// the count last tried, so each ask is tried once, shown or not.
 static REVEAL: GlobalSignal<u64> = Signal::global(|| 0);
 static REVEALED: GlobalSignal<u64> = Signal::global(|| 0);
 
-/// Has the timeline scrolled to the chosen transition.
+/// Has the timeline scrolled to what is looked at.
 pub fn reveal() {
     *REVEAL.write() += 1;
 }
 
-/// Where to scroll the timeline to, the chosen transition at `x` when laid
+/// Where to scroll the timeline to, what is looked at being at `x` when laid
 /// out, with reveals `asked` and `tried` so far: only when one is asked
 /// that was not tried.
 fn to_reveal(x: Option<f32>, asked: u64, tried: u64) -> Option<f32> {
     x.filter(|_| asked != tried)
 }
 
-/// Chooses the transition into `to` from elsewhere than the timeline, and
-/// has the timeline show it.
-fn choose(to: i64) {
-    *CHOSEN.write() = Some(to);
-    *BLOCK.write() = None;
-    *SWAPPED.write() = None;
-    reveal();
-}
-
 /// A transition to choose once a set is open, by the set and the track it
 /// goes into.
 static CHOOSE_ON_OPEN: GlobalSignal<Option<(i64, i64)>> = Signal::global(|| None);
 
-/// Opens set `set` with the transition into `to` chosen on its
-/// night.
+/// Opens set `set` on the transition into `to`.
 pub fn check_transition(set: i64, to: i64) {
     *TAB.write() = Some(Tab::Todo);
-    if *OPEN_SET.peek() == Some(set) {
-        choose(to);
-    } else {
-        // Chosen once it is open, see `use_prepping`.
-        *CHOOSE_ON_OPEN.write() = Some((set, to));
+    *CHOOSE_ON_OPEN.write() = Some((set, to));
+    if *OPEN_SET.peek() != Some(set) {
         *OPEN_SET.write() = Some(set);
     }
+    // Open already, it is read again, which chooses it.
+    *RELOAD.write() += 1;
 }
-
-/// The track whose card shows under the timeline, clicked on it.
-pub static BLOCK: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
 /// A track dragged from a list and let go on a gap of the timeline: the
 /// track, and the row it goes in before. Prep puts it there.
@@ -388,6 +368,7 @@ impl Prepping {
         self.said.set(None);
         self.built.set(None);
         self.came.set(None);
+        shut();
     }
 }
 
@@ -434,6 +415,13 @@ impl Prepping {
     /// `summary_at`.
     pub fn summary_for(&self, doc: &SetDoc) -> Option<SetSummary> {
         summary_at(self.summary.read().as_ref(), doc)
+    }
+
+    /// Set `doc`'s summary as last asked, maybe before its last edits: which of
+    /// its tracks can't play is still so, and a list drawn without it would
+    /// lose them for as long as it is asked again.
+    pub fn last_summary(&self, doc: &SetDoc) -> Option<SetSummary> {
+        self.summary.read().as_ref().filter(|(_, summary)| summary.id == doc.id).map(|(_, summary)| summary.clone())
     }
 
     /// Set `id`'s summary when Prep holds that set, see `held_for`.
@@ -743,18 +731,20 @@ pub fn use_prepping() -> Prepping {
     use_drop(move || prepping.left());
     let Prepping { doc, .. } = prepping;
     use_effect(move || {
-        let Some(id) = OPEN_SET() else { return };
+        let Some(id) = OPEN_SET() else {
+            shut();
+            return;
+        };
         let _ = RELOAD();
         let mut prepping = prepping;
         let again = prepping.doc.peek().is_some();
-        // Nothing chosen on a set just opened, but what was asked for from elsewhere.
+        // Nothing looked at in a set just opened, but what was asked for from elsewhere.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
-        // Read again, it keeps what is chosen on it.
+        // Read again, it keeps what is looked at.
         let another = prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id);
         if another || asked.is_some() {
-            *CHOSEN.write() = asked;
-            *BLOCK.write() = None;
+            *LOOKED.write() = asked.map(Looked::Between);
         }
         if asked.is_some() {
             reveal();
@@ -959,18 +949,19 @@ pub(super) fn ZoomPicker(zoom: Signal<Zoom>) -> Element {
     }
 }
 
-/// Chooses the transition into `to` from elsewhere than the timeline, as
-/// `choose` does; on a night at `zoom` whose transitions `bars` run
-/// together, an hour at a time first, so it can be told apart.
-pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], to: i64) {
+/// Looks at `looked` from elsewhere than the timeline, and has the timeline
+/// show it; on a night at `zoom` whose transitions `bars` run together, an hour
+/// at a time first, so it can be told apart.
+pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], looked: Looked) {
     let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
     if *zoom.peek() == Zoom::Night && crowded {
         zoom.set(Zoom::Minutes(60));
     }
-    choose(to);
+    *LOOKED.write() = Some(looked);
+    reveal();
 }
 
-/// Once the chosen transition is laid out at `chosen_x` where it is asked
+/// Once what is looked at is laid out at `chosen_x` where it is asked
 /// to be shown, see `reveal`, scrolls the timeline to have it in the
 /// middle, once an ask.
 pub(super) fn use_reveal(chosen_x: Option<f32>) {

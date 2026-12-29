@@ -2,7 +2,7 @@
 //! as blocks against the clock, as tall as their energy, the person's in the
 //! accent and Stelly's plain; between each two a
 //! thin bar coloured by how well they mix, the reason on hover, a click or
-//! a tap choosing it for the editor below; a dashed line where a long set
+//! a tap opening it, see `place_sheet`; a dashed line where a long set
 //! splits into runs; the energy curve over it all with handles to drag,
 //! (while shaping) and releasing one saves the curve without drafting;
 //! while the set plays, a line at the clock time; and while it is rehearsed,
@@ -10,7 +10,7 @@
 //! anywhere on, see `Press`.
 //!
 //! A block dragged along the clock asks its track to play where it is let
-//! go, which makes it an anchor; clicked, it shows its card below. While a
+//! go, which makes it an anchor; clicked, it shows its card. While a
 //! track is dragged from the crate or anywhere else, each gap between two
 //! blocks glows by how well the track goes in there, see `mix_drag`, and
 //! let go on one it goes in there. A night can be kept from being
@@ -18,7 +18,7 @@
 
 use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, ENERGY_H, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
 use stelly_core::mixing::Level;
-use super::{Prepping, Tab, BLOCK, CHOSEN, SWAPPED, TAB};
+use super::{Looked, Prepping, Tab, LOOKED, TAB};
 use crate::api::{MixBridge, MixSpot};
 use crate::backend::backend;
 use crate::ui::mix_drag::{marker, Drag, Fits, Marker, DRAG};
@@ -324,8 +324,7 @@ pub(crate) fn Timeline(
         match let_go_as(dx, can_move, choosing) {
             LetGo::Nothing => return,
             LetGo::Card => {
-                *BLOCK.write() = Some(track);
-                *CHOSEN.write() = None;
+                *LOOKED.write() = Some(Looked::Track(track));
                 *TAB.write() = Some(Tab::Todo);
                 return;
             }
@@ -537,9 +536,7 @@ pub(crate) fn Timeline(
                             if !choosing {
                                 return;
                             }
-                            *CHOSEN.write() = Some(to);
-                            *BLOCK.write() = None;
-                            *SWAPPED.write() = None;
+                            *LOOKED.write() = Some(Looked::Between(to));
                             *TAB.write() = Some(Tab::Todo);
                         }
                     },

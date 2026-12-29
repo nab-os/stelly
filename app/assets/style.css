@@ -2322,8 +2322,38 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; align-items: start; }
 .set-part-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; }
 .set-part-head h3 { margin: 0; font-size: 16px; }
+/* What is looked at: from the bottom of a phone, the night still in view, or
+   beside what is left to do. */
+.place-sheet { position: fixed; inset: auto 0 0; z-index: 29; display: flex; flex-direction: column; gap: 10px; max-height: 56dvh; overflow-y: auto; box-sizing: border-box; padding: 0 16px max(16px, env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; border-top: 1px solid var(--tray-edge); background: var(--panel); box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45); }
+.place-sheet.grown { max-height: none; height: calc(100dvh - 24px); }
+.app:has(.playing-now) .place-sheet { z-index: 26; }
+.app:has(.place-sheet:not(.wide)) .added-line { z-index: 45; }
+.place-sheet.wide { position: static; max-height: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
+.place-beside { position: sticky; top: calc(var(--set-top) + 8px); max-height: calc(100vh - var(--set-top) - 150px); min-height: 260px; overflow-y: auto; min-width: 0; }
+.place-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; min-height: 48px; background: var(--panel); }
+.place-head > span { flex: 1; min-width: 0; font-size: 13px; }
+.place-head .icon-btn { width: 44px; height: 44px; flex: none; }
+.place-sheet h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.place-sheet h3 .prep-dot { display: inline-block; margin-right: 8px; vertical-align: middle; }
+.place-sheet p { margin: 0; }
+.place-words { font-size: 14px; line-height: 1.4; }
+.place-does { display: flex; flex-wrap: wrap; gap: 8px; }
+.place-does > button { flex: 1 1 auto; min-height: 40px; }
+.place-does > button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.place-does > .place-leave { flex-basis: 100%; }
+.asked-time { flex: none; min-height: 36px; padding: 0 10px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.asked-time.at { color: var(--amber); }
+.asked-time-set { display: flex; align-items: center; gap: 6px; flex: none; }
+.asked-time-set input { width: 96px; min-height: 36px; box-sizing: border-box; padding: 2px 6px; font-size: 13px; }
+@media (max-width: 900px) {
+  .place-does > button, .asked-time, .asked-time-set > * { min-height: 44px; }
+}
 /* A phone lying on its side has no room for both. */
-@media (max-height: 600px) { .set-top { position: static; } }
+@media (max-height: 600px) {
+  .set-top { position: static; }
+  .place-sheet:not(.wide) { max-height: 88dvh; }
+  .place-beside { position: static; max-height: none; }
+}
 
 /* An action, or a choice among actions. */
 .live-btn {
@@ -2350,7 +2380,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-name { margin: 0; font-weight: 600; }
 .set-head:not(.wide) .prep-name { flex: 1 1 0; min-width: 0; }
 .set-head.wide .prep-name { max-width: 34%; }
-.prep-swapped { font-size: 12px; color: var(--accent); }
 .prep-shape { width: auto; }
 .prep-zoom { margin-left: auto; }
 .prep .section-status { margin: 0; border-radius: 8px; }
@@ -2394,9 +2423,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-now { stroke: var(--accent); stroke-width: 2; }
 
 /* Under the timeline, the transition chosen; beside it, the crate. */
-.prep-editor { padding: 10px 12px; border-radius: 10px; background: var(--panel); }
-.prep-editor p { margin: 0; }
-.prep-editor-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .prep-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
 .prep-crate { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
 .prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
@@ -2420,7 +2446,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-source-count span { min-width: 1.5em; text-align: center; }
 .brief-lyrics { margin-top: 14px; font-size: 13px; }
 .prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
-.prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
 .prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 420px; }
 .prep-crate .prep-crate-found { margin-bottom: 10px; }
 .prep-crate-found .prep-energy { margin-left: 6px; }
@@ -2449,16 +2474,13 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .build-hint { font-size: 12px; }
 .build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
 
-.prep-card-yours { font-size: 12px; align-self: center; }
 
 /* The transition editor: the two waveforms with the ways as mix points on
    them, a colour a way, the chosen one bolder; the blend, hearing, swapping
    and locking under them. */
-.prep-editor { display: flex; flex-direction: column; gap: 8px; }
 .prep-editor-note { font-size: 12px; }
 .prep-waves .mix-wave { height: 72px; }
 .prep-waves .mix-wave-in { height: 40px; }
-.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mix-wave .mix-point { cursor: pointer; }
 .mix-wave .mix-point-hit { fill: transparent; stroke: none; pointer-events: all; }
 .mix-wave .mix-point line { stroke-width: 2; stroke-opacity: 0.75; pointer-events: none; }
@@ -2473,7 +2495,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .prep-card-cover { flex: none; width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
 .prep-card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; }
-.prep-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .prep-energy { display: inline-flex; align-items: center; gap: 6px; }
 .prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
 .prep-energy-bar span { display: block; height: 100%; background: var(--amber); }
@@ -2642,15 +2663,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .fix-does button { min-height: 32px; }
 .fix-does button:not(.primary) { background: var(--row-hover); }
 .fix-does .hear-named { min-width: 112px; }
-.fix-more { justify-self: start; }
 @media (max-width: 900px) {
-  .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
+  .fix-came > button, .fix-does button { min-height: 44px; }
 }
 .prep-name { font-size: 20px; letter-spacing: 0.005em; }
 /* The transition editor: the blend a segmented choice, the rest actions,
    rectangles; a toggled action lit with the accent ring. */
-.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.prep-editor-actions > button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .prep-blend button:disabled { opacity: .45; }
 
 /* Finish review: the sky plate drawn as a plate, its edge a neatline over

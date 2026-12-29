@@ -408,7 +408,7 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
         }
         ul { class: "prep-crate-list",
             for (mine, said) in rows {
-                MyRow { key: "{mine.track}", offered: time_offered(&doc, &starts, &mine), mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
+                MyRow { key: "{mine.track}", starts: starts.clone(), mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
             }
         }
         if !doc.sources.is_empty() {
@@ -501,20 +501,72 @@ pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, String> {
     }
 }
 
-/// One of my tracks: its cover, title and where it is in the night, with
-/// an anywhere | at switch, and a way to take it out. It drags onto the
-/// timeline.
+/// When `mine` is asked for, or "anywhere": pressed, to ask for another time or
+/// none.
 #[component]
-fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, doc: SetDoc) -> Element {
+pub(super) fn AskedTime(mine: MyTrack, doc: SetDoc, starts: Vec<f64>, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let mut timing = use_signal(|| false);
+    let track = mine.track;
+    let at = mine.at.is_some();
+    let offered = time_offered(&doc, &starts, &mine);
+    let anywhere = anywhere_click(&doc, track, at);
+    rsx! {
+        if timing() {
+            span { class: "asked-time-set",
+                input {
+                    r#type: "time",
+                    "aria-label": "When it plays",
+                    value: "{offered}",
+                    onchange: move |event: Event<FormData>| {
+                        timing.set(false);
+                        // What an earlier try said is over, either way.
+                        let mut said = prepping.said;
+                        match pin_minute(&doc, &event.value()) {
+                            Ok(minute) => {
+                                said.set(None);
+                                match at_edit(&doc, track, minute) {
+                                    _ if doc.row_of(track).is_some() => prepping.move_to(track, minute),
+                                    edit => prepping.edit(edit),
+                                }
+                            }
+                            Err(why) => said.set(Some(why)),
+                        }
+                    },
+                }
+                button {
+                    onclick: move |_| {
+                        timing.set(false);
+                        if !anywhere.is_empty() {
+                            prepping.edits(anywhere.clone());
+                        }
+                    },
+                    "Anywhere"
+                }
+            }
+        } else {
+            button {
+                class: if at { "asked-time at" } else { "asked-time" },
+                title: "Change when it plays",
+                disabled: off,
+                onclick: move |_| timing.set(true),
+                {mine.at.map_or_else(|| "anywhere".to_string(), |minute| at_words(&doc, minute))}
+            }
+        }
+    }
+}
+
+/// One of my tracks: its cover, title and where it is in the night, when it is
+/// asked for, and a way to take it out. It drags onto the timeline.
+#[component]
+fn MyRow(mine: MyTrack, said: String, starts: Vec<f64>, meta: Option<TrackMeta>, doc: SetDoc) -> Element {
+    let prepping = use_context::<Prepping>();
     let track = mine.track;
     let (title, image) = match &meta {
         Some(meta) => (meta.title.clone(), meta.image.clone()),
         None => ("…".to_string(), None),
     };
     let doesnt = said == "doesn't fit";
-    let at = mine.at.is_some();
     let (take_out, taken) = if mine.in_crate { ("take it out of my tracks", SetEdit::CrateRemove { track }) } else { ("take it out of the set", SetEdit::Remove { track }) };
     rsx! {
         li { class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track}",
@@ -523,60 +575,7 @@ fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, 
                 span { class: "title ellipsis", "{title}" }
                 span { class: if doesnt { "prep-crate-where risky" } else { "prep-crate-where muted" }, "{said}" }
             }
-            div { class: "segmented", role: "radiogroup",
-                button {
-                    role: "radio",
-                    aria_checked: !at && !timing(),
-                    class: if !at && !timing() { "active" } else { "" },
-                    onclick: {
-                        let doc = doc.clone();
-                        move |_| {
-                            timing.set(false);
-                            let edits = anywhere_click(&doc, track, at);
-                            if !edits.is_empty() {
-                                prepping.edits(edits);
-                            }
-                        }
-                    },
-                    "anywhere"
-                }
-                button {
-                    role: "radio",
-                    aria_checked: at || timing(),
-                    class: if at || timing() { "active" } else { "" },
-                    onclick: move |_| {
-                        let mut said = prepping.said;
-                        said.set(None);
-                        timing.set(true);
-                    },
-                    "at"
-                }
-            }
-            if timing() {
-                input {
-                    r#type: "time",
-                    class: "prep-crate-time",
-                    value: "{offered}",
-                    onchange: {
-                        let doc = doc.clone();
-                        move |event: Event<FormData>| {
-                            timing.set(false);
-                            // What an earlier try said is over, either way.
-                            let mut said = prepping.said;
-                            match pin_minute(&doc, &event.value()) {
-                                Ok(minute) => {
-                                    said.set(None);
-                                    match at_edit(&doc, track, minute) {
-                                        _ if doc.row_of(track).is_some() => prepping.move_to(track, minute),
-                                        edit => prepping.edit(edit),
-                                    }
-                                }
-                                Err(why) => said.set(Some(why)),
-                            }
-                        }
-                    },
-                }
-            }
+            AskedTime { mine, doc, starts, off: false }
             button { class: "icon-btn", title: take_out, onclick: move |_| prepping.edit(taken.clone()), {icons::close()} }
         }
     }

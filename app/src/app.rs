@@ -733,6 +733,7 @@ fn Shell() -> Element {
             || *player.queue_open.read()
             || *player.full_open.read()
             || map_open()
+            || crate::ui::prep::LOOKED.read().is_some()
             || !library.history.read().is_empty()
     };
     let arm_back = |want: bool| {
@@ -777,11 +778,9 @@ fn Shell() -> Element {
                     } else if *map_open.peek() {
                         undone.push(Undone::Map { route: *map_route.peek() });
                         map.close();
-                    } else {
-                        if !library.history.peek().is_empty() {
-                            library.back();
-                            undone.push(Undone::Page);
-                        }
+                    } else if !crate::ui::prep::shut() && !library.history.peek().is_empty() {
+                        library.back();
+                        undone.push(Undone::Page);
                     }
                 }
                 Some("forward") => match undone.pop() {

@@ -2,12 +2,12 @@
 //! the night, with the fix that is one press away; under them what was left as
 //! it is, and once nothing is left, what a ready set has.
 
-use super::editor::{at_words, ChosenEditor};
-use super::fixing::{fix_words, longer_words, place_of, places, use_suggestions, FixButton, FixCame, Suggest, Suggested};
-use super::layout::{focus_on, silence_words, Bar, Focus, Zoom};
+use super::editor::at_words;
+use super::fixing::{fix_words, longer_words, place_of, places, use_suggestions, FixButton, FixCame, Suggest};
+use super::layout::{silence_words, Bar, Zoom};
 use super::left::ToCheck;
-use super::{go_to, Prepping, Tab, BLOCK, CHOSEN, TAB};
-use crate::api::{MixBrief, TrackMeta};
+use super::{go_to, Looked, Prepping, Tab, TAB};
+use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::dj_export::DjExport;
 use crate::ui::icons;
@@ -69,7 +69,7 @@ pub fn title_of(id: i64, titles: &HashMap<i64, TrackMeta>) -> String {
     titles.get(&id).map_or_else(|| format!("track {id}"), |meta| meta.title.clone())
 }
 
-fn capital(words: &str) -> String {
+pub(super) fn capital(words: &str) -> String {
     let mut chars = words.chars();
     chars.next().map(|first| first.to_uppercase().chain(chars).collect()).unwrap_or_default()
 }
@@ -169,17 +169,17 @@ pub(super) fn ToDo(
     bars: Vec<Bar>,
     starts: Vec<f64>,
     titles: HashMap<i64, TrackMeta>,
-    briefs: Vec<MixBrief>,
     zoom: Signal<Zoom>,
     off_feel: Option<String>,
+    /// The set is being changed: nothing else is to change it.
+    busy: bool,
     /// Beside My tracks, under a heading of its own.
     wide: bool,
 ) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let summary = prepping.summary_for(&doc);
-    let busy = prepping.building(doc.id).is_some() || (prepping.fixing)().is_some_and(|under| under.id == doc.id) || (prepping.moving)();
-    let known = use_suggestions(&doc, places(&doc, summary.as_ref()), busy);
+    let known = use_suggestions(&doc, places(&doc, prepping.last_summary(&doc).as_ref()), busy);
     let lines: Vec<Line> = left.iter().map(|item| line_of(item, &doc, &starts, &titles, place_of(item, &doc).and_then(|at| known.get(&at)))).collect();
     let keeps = keeps(&lines);
     let rehearsed = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.set == Some(doc.id));
@@ -224,8 +224,13 @@ pub(super) fn ToDo(
                         key: "{line.item:?}",
                         off: busy,
                         open: {
-                            let (item, doc, bars, starts) = (line.item.clone(), doc.clone(), bars.clone(), starts.clone());
-                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts, player)
+                            let (item, doc, bars) = (line.item.clone(), doc.clone(), bars.clone());
+                            move |_| {
+                                if let (ToCheck::Note { minute, .. }, true) = (&item, rehearsed) {
+                                    rehearse::set(player, doc.clone(), At::Second(note_from(*minute)), None);
+                                }
+                                go_to(zoom, &bars, Looked::Place(item.clone()));
+                            }
                         },
                         line,
                         doc: doc.clone(),
@@ -237,10 +242,6 @@ pub(super) fn ToDo(
         if let Some(said) = off_feel {
             p { class: "muted", "{said}" }
         }
-        if let Some(place) = left.iter().filter(|item| matches!(item, ToCheck::Risky { to, .. } | ToCheck::Silence { to, .. } if CHOSEN() == Some(*to))).find_map(|item| place_of(item, &doc)) {
-            Suggested { key: "{place:?}", place, doc: doc.clone(), titles: titles.clone(), building: busy }
-        }
-        ChosenEditor { doc, bars, starts, titles, briefs }
     }
 }
 
@@ -311,50 +312,6 @@ fn LeftAlone(doc: SetDoc, titles: HashMap<i64, TrackMeta>, off: bool) -> Element
                 }
             }
         }
-    }
-}
-
-/// Goes to what is left to check, `item` of `doc`: a risky transition,
-/// chosen; a track that can't play or can't render, chosen to swap it, see `focus_on`; a
-/// track outside the slot, to Brief; a render that failed naming no track,
-/// to Ready, which says why; a note, to the track playing at its minute,
-/// by the night's row `starts`, its card shown, and, while the set is
-/// rehearsed, heard from `NOTE_LEAD` before it.
-fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64], player: Player) {
-    let track = match item {
-        ToCheck::Risky { to, .. } | ToCheck::Silence { to, .. } => return go_to(zoom, bars, *to),
-        ToCheck::CantPlay(unplayable) => unplayable.track,
-        ToCheck::CantRender { track, .. } => *track,
-        ToCheck::Outside { .. } => {
-            *TAB.write() = Some(Tab::Plan);
-            return;
-        }
-        ToCheck::RenderFailed { .. } => return,
-        ToCheck::Length { .. } => {
-            *TAB.write() = Some(Tab::Plan);
-            return;
-        }
-        ToCheck::NoPlace { .. } => {
-            *TAB.write() = Some(Tab::Mine);
-            return;
-        }
-        ToCheck::Note { minute, .. } => {
-            let Some(row) = row_at(starts, f64::from(*minute) * 60.0).and_then(|at| doc.tracks.get(at)) else { return };
-            *BLOCK.write() = Some(row.id);
-            *CHOSEN.write() = None;
-            if player.rehearsal.peek().as_ref().is_some_and(|rehearsal| rehearsal.set == Some(doc.id)) {
-                rehearse::set(player, doc.clone(), At::Second(note_from(*minute)), None);
-            }
-            return;
-        }
-    };
-    match focus_on(doc, track) {
-        Focus::Transition(to) => go_to(zoom, bars, to),
-        Focus::Card(track) => {
-            *BLOCK.write() = Some(track);
-            *CHOSEN.write() = None;
-        }
-        Focus::Nothing => {}
     }
 }
 

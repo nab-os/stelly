@@ -7,7 +7,7 @@
 
 use super::left::{to_check, ToCheck};
 use super::undo::{edit_with_undo, Made, PrepUndo, HALFWAY};
-use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, CHOSEN, OPEN_SET, SAVING};
+use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::mix_next::level_words;
@@ -507,15 +507,13 @@ pub(super) fn FixCame(doc: SetDoc, off: bool) -> Element {
     }
 }
 
-/// The best fix of `place` of `doc`, to hear and to keep, and the others; or
-/// why there is none. Nothing against a server that knows none.
+/// The best fix of `place` of `doc`, to hear and to keep, with the others when
+/// `more`; or why there is none. Nothing against a server that knows none. Kept,
+/// it goes on from `was`, the thing left to do and where it was listed.
 #[component]
-pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMeta>, building: bool) -> Element {
-    let prepping = use_context::<Prepping>();
-    let mut more = use_signal(|| false);
+pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMeta>, off: bool, more: bool, was: Option<(ToCheck, usize)>) -> Element {
     let (id, revision) = (doc.id, doc.revision);
     let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
-    let fixing = (prepping.fixing)().is_some_and(|under| under.id == id) || (prepping.moving)();
     // Read first, or it is not drawn again once it is in.
     let answer = found.read().clone().filter(|_| found.finished());
     let fixes = match answer {
@@ -533,13 +531,10 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let others: Vec<Fix> = fixes_left.collect();
     rsx! {
         div { class: "fixes",
-            Suggestion { fix: best, doc: doc.clone(), titles: titles.clone(), first: true, off: building || fixing }
-            if !others.is_empty() {
-                button { class: "fix-more", "aria-expanded": "{more()}", onclick: move |_| more.toggle(), if more() { "Fewer" } else { "Other fixes" } }
-                if more() {
-                    for fix in others {
-                        Suggestion { fix, doc: doc.clone(), titles: titles.clone(), first: false, off: building || fixing }
-                    }
+            Suggestion { fix: best, doc: doc.clone(), titles: titles.clone(), first: true, off, was: was.clone() }
+            if more {
+                for fix in others {
+                    Suggestion { fix, doc: doc.clone(), titles: titles.clone(), first: false, off, was: was.clone() }
                 }
             }
         }
@@ -547,13 +542,12 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
 }
 
 #[component]
-fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: bool, off: bool) -> Element {
+fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: bool, off: bool, was: Option<(ToCheck, usize)>) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let named = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| format!("track {id}"));
     let details = fix_details(&fix);
     let edits = fix.edits.clone();
-    let shows = fix.joins.first().map(|join| join.to);
     let on = doc.clone();
     rsx! {
         div { class: "fix",
@@ -563,12 +557,10 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
                 button {
                     class: if first { "primary" } else { "" },
                     disabled: off,
-                    onclick: move |_| prepping.edits_on(&on, edits.clone(), move |now| {
-                        // What it made, if it was made.
-                        if shows.is_some_and(|to| now.row_of(to).is_some()) {
-                            *CHOSEN.write() = shows;
-                        }
-                    }),
+                    onclick: move |_| {
+                        let was = was.clone();
+                        prepping.edits_on(&on, edits.clone(), move |now| if let Some((was, at)) = &was { super::place_sheet::go_on(prepping, now, was, *at) });
+                    },
                     "Keep it"
                 }
                 if !fix.joins.is_empty() && *player.rehearses.read() {

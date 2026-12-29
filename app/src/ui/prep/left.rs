@@ -31,6 +31,32 @@ pub enum ToCheck {
 }
 
 impl ToCheck {
+    /// Whether it is the same thing to do as `other`, whatever has come to be
+    /// known of it.
+    pub fn same(&self, other: &ToCheck) -> bool {
+        match (self, other) {
+            (ToCheck::Note { id, .. }, ToCheck::Note { id: other, .. }) => id == other,
+            _ if self.pair().is_some() => self.pair() == other.pair(),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other) && self.track() == other.track(),
+        }
+    }
+
+    /// The two tracks of the mix it is about.
+    pub fn pair(&self) -> Option<(i64, i64)> {
+        match self {
+            ToCheck::Risky { from, to } | ToCheck::Silence { from, to, .. } => Some((*from, *to)),
+            _ => None,
+        }
+    }
+
+    /// The one track it is about.
+    pub fn track(&self) -> Option<i64> {
+        match self {
+            ToCheck::CantPlay(Unplayable { track, .. }) | ToCheck::CantRender { track, .. } | ToCheck::Outside { track, .. } | ToCheck::NoPlace { track } => Some(*track),
+            _ => None,
+        }
+    }
+
     /// The second of the night it is at, `starts` being where each row starts;
     /// none for what is of the whole set or not in it.
     pub fn second(&self, doc: &SetDoc, starts: &[f64]) -> Option<f64> {
