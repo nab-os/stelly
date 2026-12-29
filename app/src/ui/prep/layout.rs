@@ -20,7 +20,7 @@ pub const LANE_H: f32 = 8.0;
 /// The clock's strip under the transitions: where it starts, how tall.
 pub const AXIS_Y: f32 = LANE_Y + LANE_H + 4.0;
 pub const AXIS_H: f32 = 22.0;
-/// Where a click on the clock's strip seeks while listening: under the
+/// Where a press on the clock's strip rehearses from: under the
 /// transitions' reach, so a click that just misses a transition does not
 /// move the playhead.
 pub const SEEK_Y: f32 = AXIS_Y + 8.0;

@@ -18,17 +18,14 @@
 //! energy and when it plays, to remove it or make it the person's.
 
 use super::layout::{clock, Bar};
-use super::listen::blocked;
-use super::listen_bar::play_here;
-use super::listen_player::Listening;
 use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
 use crate::api::{Blend, MixBrief, MixState, MixWay, TrackMeta};
 use crate::ui::dj_ways::ranked;
 use crate::ui::mix_edit::Opening;
 use crate::ui::mix_next::{level_class, level_words};
 use crate::ui::mix_pick::{Picked, SetPick};
-use crate::ui::mix_preview::{use_previews, Hear, HearLine};
 use crate::ui::player::Player;
+use crate::ui::rehearse::{self, At, Hear};
 use crate::ui::screens::use_mix_state;
 use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
 use crate::ui::Cover;
@@ -217,7 +214,7 @@ pub fn swap_note(title: &str, bars: &[Bar], track: i64) -> String {
 #[component]
 pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String, next_title: Option<String>, swapped: Option<String>) -> Element {
     let prepping = use_context::<Prepping>();
-    use_previews();
+    let player = use_context::<Player>();
     let Bar { from, to, level, .. } = bar;
     let why = bar.why.clone();
     let row = doc.tracks.iter().position(|row| row.id == from).unwrap_or(0);
@@ -285,7 +282,16 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
             }
             }
             if let Some(way) = chosen.clone() {
-                span { class: "prep-hear", Hear { from, way } "hear 30 s" }
+                Hear { from, way, named: true }
+            }
+            if *player.rehearses.read() {
+                button {
+                    onclick: {
+                        let doc = doc.clone();
+                        move |_| rehearse::set(player, doc.clone(), At::Into(to), Some(false))
+                    },
+                    "Rehearse the night from here"
+                }
             }
             button {
                 class: match (swapping(), level == Level::Risky) {
@@ -310,7 +316,6 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                 }
             }
         }
-        HearLine { to }
         if swapping() {
             SetPick {
                 opened,
@@ -385,9 +390,7 @@ fn Waves(from: i64, to: i64, points: Vec<Point>) -> Element {
 #[component]
 pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
     let prepping = use_context::<Prepping>();
-    let listening = use_context::<Listening>();
-    // Listening is off while a set is live: nothing to play from here.
-    let blocked = blocked(use_context::<Player>().set.read().as_ref()).is_some();
+    let player = use_context::<Player>();
     let (title, artist, image) = match &meta {
         Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
         None => ("…".to_string(), String::new(), None),
@@ -411,16 +414,15 @@ pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Op
                 }
             }
             div { class: "prep-card-actions",
-                if !blocked {
+                if *player.rehearses.read() {
                     button {
-                        class: "chip",
                         onclick: move |_| {
                             let doc = prepping.doc.peek().clone();
                             if let Some(doc) = doc {
-                                play_here(listening, &doc, start);
+                                rehearse::set(player, doc, At::Second(start), Some(false));
                             }
                         },
-                        "play from here"
+                        "Rehearse the night from here"
                     }
                 }
                 if mine {

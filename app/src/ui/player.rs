@@ -2215,12 +2215,6 @@ impl Signed {
 /// Said each time a presign is done, for a load waiting on it.
 static SIGNED_NOW: tokio::sync::Notify = tokio::sync::Notify::const_new();
 
-/// Where track `id` streams from, at the quality this device plays at.
-pub(super) async fn stream_of(player: Player, id: i64) -> anyhow::Result<String> {
-    let quality = *player.quality.peek();
-    stream_url(id, quality).await
-}
-
 async fn stream_url(track_id: i64, quality: Quality) -> anyhow::Result<String> {
     if let Some(url) = crate::offline::url(&crate::offline::What::Track(track_id)) {
         return Ok(url);
@@ -2853,6 +2847,22 @@ fn use_playing_highlight(player: Player) {
     });
 }
 
+/// Whether previous and next go anywhere from where it plays, see
+/// `Session::step_to`.
+pub fn use_steps(player: Player) -> Memo<(bool, bool)> {
+    use_memo(move || {
+        // By the position only where they go by it, or it would be asked twice
+        // a second for nothing.
+        if player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.only) {
+            let position = player.position.read().0;
+            let session = player.session();
+            return (session.step_to(-1, position).is_some(), session.step_to(1, position).is_some());
+        }
+        let index = *player.index.read();
+        (index > 0, index + 1 < player.queue.read().len())
+    })
+}
+
 /// The bar along the bottom of the window, the full width of it, under the
 /// main area and the generate panel alike.
 ///
@@ -2870,6 +2880,7 @@ pub fn PlayerBar() -> Element {
 
     let current = player.current();
     let queue_length = player.queue.read().len();
+    let steps = use_steps(player);
     let index = *player.index.read();
     let playing = *player.playing.read();
     let volume = *player.volume.read();
@@ -2939,7 +2950,7 @@ pub fn PlayerBar() -> Element {
                 button {
                     class: "icon-btn previous",
                     title: "previous",
-                    disabled: index == 0 || queue_length == 0,
+                    disabled: !steps().0,
                     onclick: move |_| step(player, -1),
                     {icons::previous()}
                 }
@@ -2953,7 +2964,7 @@ pub fn PlayerBar() -> Element {
                 button {
                     class: "icon-btn",
                     title: "next",
-                    disabled: index + 1 >= queue_length,
+                    disabled: !steps().1,
                     onclick: move |_| step(player, 1),
                     {icons::next()}
                 }

@@ -4,9 +4,8 @@
 //! is put in a set from here but by a press.
 
 use super::generate::failure;
-use super::player::{stream_of, Player};
 use super::{icons, Cover, Library};
-use crate::api::{Offer, SetAlert};
+use crate::api::SetAlert;
 use crate::backend::{backend, is_no_route};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
@@ -127,34 +126,11 @@ pub fn GoneSheet() -> Element {
     }
 }
 
-/// What stops a part being heard, and gives the music back.
-const HUSH: &str = "window.stellyPreview && window.stellyPreview.stop('left');";
-
-/// Play `track` from second `from` of it to `until`, beside the player and on
-/// this device alone, until it is over or something else takes its place.
-async fn hear(player: Player, track: i64, from: f64, until: f64) {
-    let Ok(url) = stream_of(player, track).await else { return };
-    let url = serde_json::to_string(&url).unwrap_or_else(|_| "''".into());
-    let mut eval = document::eval(&format!("{}({url}, {from}, {until}, 'gone-{track}', false);", include_str!("../../assets/preview.js").trim_end()));
-    while let Ok(message) = eval.recv::<serde_json::Value>().await {
-        if message["type"] == "over" {
-            return;
-        }
-    }
-}
-
 #[component]
 fn Alert(alert: SetAlert) -> Element {
     let library = use_context::<Library>();
-    let player = use_context::<Player>();
     let mut busy = use_signal(|| false);
     let mut failed = use_signal(|| None::<String>);
-    // The offer heard now, and its playing.
-    let mut heard = use_signal(|| None::<i64>);
-    let mut playing = use_signal(|| None::<dioxus::core::Task>);
-    use_drop(|| {
-        document::eval(HUSH);
-    });
     let (set, track) = (alert.set, alert.track.track_id);
     let mut answer = move |said: serde_json::Value| {
         if busy() {
@@ -162,7 +138,6 @@ fn Alert(alert: SetAlert) -> Element {
         }
         busy.set(true);
         failed.set(None);
-        document::eval(HUSH);
         // Not tied to the sheet: shut meanwhile, the answer still stands.
         spawn_forever(async move {
             match backend().answer_gone(set, track, &said).await {
@@ -174,26 +149,6 @@ fn Alert(alert: SetAlert) -> Element {
             }
             busy.set(false);
         });
-    };
-    let mut listen = move |offer: Offer| {
-        let id = offer.track.track_id;
-        // Whichever was, still on its way or not.
-        if let Some(before) = playing.take() {
-            before.cancel();
-            document::eval(HUSH);
-        }
-        if heard() == Some(id) {
-            heard.set(None);
-            return;
-        }
-        heard.set(Some(id));
-        let task = spawn(async move {
-            hear(player, id, offer.from, offer.until).await;
-            if heard() == Some(id) {
-                heard.set(None);
-            }
-        });
-        playing.set(Some(task));
     };
     // Its offers are listed: the line says what happened, not the best one.
     let words = match (&alert.swapped, alert.offers.as_deref()) {
@@ -211,16 +166,7 @@ fn Alert(alert: SetAlert) -> Element {
                         span { class: "muted ellipsis", "{offer.track.artist}" }
                         span { "{offer.words()}" }
                     }
-                    button {
-                        class: "icon-btn",
-                        title: if heard() == Some(offer.track.track_id) { "stop" } else { "hear 30 seconds of it" },
-                        "aria-label": "hear {offer.track.title}",
-                        onclick: {
-                            let offer = offer.clone();
-                            move |_| listen(offer.clone())
-                        },
-                        if heard() == Some(offer.track.track_id) { {icons::pause()} } else { {icons::play()} }
-                    }
+                    super::rehearse::HearOffer { offer: offer.clone(), set: alert.name.clone() }
                     button {
                         class: "gone-swap",
                         disabled: busy(),
@@ -243,7 +189,7 @@ fn Alert(alert: SetAlert) -> Element {
                             *OPEN.write() = false;
                             super::sets::open_in_prep(library, set);
                         },
-                        "Choose in Prep"
+                        "Choose in the set"
                     }
                     button { class: "link", disabled: busy(), onclick: move |_| answer(serde_json::json!({ "do": "leave" })), "Leave the hole" }
                 }
@@ -310,6 +256,7 @@ pub fn Notices() -> Element {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::api::Offer;
     use crate::api::TrackMeta;
 
     fn alert(swapped: bool, offers: Option<Vec<Offer>>) -> SetAlert {

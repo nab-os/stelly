@@ -8,7 +8,7 @@
 //! artist, how its tempo and key move on the way in and the way out, each
 //! weighed at the tempo of the run it would play in and rated as the
 //! timeline rates it once the track is in, the track rated by the weaker,
-//! and the way in to hear, see `mix_preview`. Under them, a search over the space by title, each track
+//! and the way in to hear, see `rehearse`. Under them, a search over the space by title, each track
 //! found weighed there too, or said not to mix there. In a mix, choosing one
 //! puts it in by its two ways, the rest of the mix as it was, rendered and
 //! landed as every edit of a mix is, see `mix_edit::fill`. Anywhere else the
@@ -28,7 +28,7 @@ use super::generate::Generator;
 use super::dj_ways::tempo_track;
 use super::mix_edit::{fill, opening, place, Opening, Spot};
 use super::mix_next::{drops_note, key_move, level_class, level_words, tempo_change};
-use super::mix_preview::{use_previews, Hear, HearLine};
+use super::rehearse::Hear;
 use super::onward::{onward_words, use_onward_at};
 use super::player::Player;
 use super::{icons, Cover};
@@ -171,7 +171,6 @@ pub fn SetPick(
 #[component]
 fn PickBody(opened: Opening, heading: String, place: String, anchor: Option<i64>, curve: Option<f32>, #[props(default)] vibe_of: Option<i64>, put: Put, close: EventHandler<()>) -> Element {
     let generator = use_context::<Generator>();
-    use_previews();
     let mut query = use_signal(String::new);
 
     let asked = opened.clone();
@@ -367,9 +366,6 @@ fn CandidateRow(put: Put, opened: Opening, ends: Ends, candidate: Candidate, bus
                     if lost {
                         span { class: "mix-pick-detail mix-next-drop lost", "mixes over a drop" }
                     }
-                }
-                if into.is_some() {
-                    HearLine { to: id }
                 }
             }
             if fits {

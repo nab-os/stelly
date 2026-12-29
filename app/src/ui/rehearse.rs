@@ -6,14 +6,15 @@
 use super::generate::{as_remote, failure, mix_rows};
 use super::place::{say, Since};
 use super::player::{hear_only, rehearse, rehearse_to, toggle, Player};
+use super::prep::{check_transition, edit_apart, note_marks, use_night, NightScroll, Press, Timeline, BUILDING, RELOAD};
 use super::sets::pieces_of;
-use super::icons;
+use super::{icons, Library, View};
 use crate::api::{MixPlan, MixWay, Offer};
 use crate::backend::backend;
-use crate::session::{GroupKind, MixSegment, Op, Part, Rehearsal, Session, SetPiece};
+use crate::session::{GroupKind, May, MixSegment, Op, Part, Rehearsal, Session, SetPiece};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
-use stelly_core::sets::{last_plays_for, render_runs, starts, SetDoc};
+use stelly_core::sets::{last_plays_for, render_runs, starts, SetDoc, SetEdit};
 
 /// What an older server is said to lack, where a rehearsal is offered.
 pub const OLD_SERVER: &str = "Update the server to rehearse here.";
@@ -32,7 +33,6 @@ pub enum At {
 pub enum Asked {
     Set(i64),
     Pair(i64, MixWay),
-    Part(i64),
 }
 
 static ASKED: GlobalSignal<Option<Asked>> = Signal::global(|| None);
@@ -95,11 +95,12 @@ fn pair(player: Player, from: i64, way: MixWay) {
     });
 }
 
-/// Hear the part of `offer` that would take a gone track's place.
-pub fn part(player: Player, offer: &Offer) {
+/// Hear the part of `offer` that is to tell whether it takes a gone track's
+/// place in the set called `set`.
+fn part(player: Player, offer: &Offer, set: &str) {
     let track = as_remote(&offer.track);
     let parts = vec![Part { track: track.id, from: offer.from, until: offer.until, why: offer.words() }];
-    let name = track.title.clone();
+    let name = format!("{}, for {set}", track.title);
     rehearse(player, Op::Rehearse { rehearsal: Rehearsal::default(), name, pieces: vec![SetPiece { tracks: vec![track], kind: None }], parts, second: 0.0, into: None });
 }
 
@@ -119,6 +120,30 @@ fn ask(player: Player, it: Asked, finding: impl std::future::Future<Output = Res
             _ => {}
         }
     });
+}
+
+/// Rehearse 30 seconds of `offer`, for the set called `set`; pause them while
+/// they play.
+#[component]
+pub fn HearOffer(offer: Offer, set: String) -> Element {
+    let player = use_context::<Player>();
+    let session = player.session();
+    let alone = session.rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.set.is_none());
+    let here = alone && session.queue.len() == 1 && session.part_at(0).is_some_and(|part| part.track == offer.track.track_id);
+    let playing = here && *player.playing.read();
+    if !*player.rehearses.read() {
+        return rsx! {};
+    }
+    let words = if playing { "Pause".to_string() } else { format!("Rehearse 30 seconds of {}", offer.track.title) };
+    rsx! {
+        button {
+            class: "icon-btn",
+            "aria-label": "{words}",
+            title: "{words}",
+            onclick: move |_| if here { toggle(player) } else { part(player, &offer, &set) },
+            if playing { {icons::pause()} } else { {icons::play()} }
+        }
+    }
 }
 
 /// Whether what is rehearsed is `way` out of `from` by itself.
@@ -159,5 +184,304 @@ pub fn Hear(from: i64, way: MixWay, #[props(default)] named: bool) -> Element {
             if playing { {icons::pause()} } else { {icons::play()} }
             if named { if coming { "Getting it ready…" } else { "{words}" } }
         }
+    }
+}
+
+/// Whether the server is from before rehearsals, once it is known.
+fn old_server(player: Player) -> bool {
+    player.me.read().is_some() && !*player.rehearses.read()
+}
+
+/// The hour of the night it is where the rehearsal plays, `before` and `after`
+/// it; nothing on a track that is not of it. Its own component, as it is drawn
+/// again with every move of the position.
+#[component]
+fn Hour(before: String, #[props(default)] after: String) -> Element {
+    let player = use_context::<Player>();
+    let second = player.session().night_second(player.position.read().0);
+    let hour = player.rehearsal.read().as_ref().zip(second).map(|(rehearsal, second)| rehearsal.hour(second));
+    rsx! {
+        if let Some(hour) = hour { span { class: "rehearse-hour", "{before}{hour}{after}" } }
+    }
+}
+
+/// Over the steps of set `doc` that show its night: what puts it on, and while
+/// it is rehearsed where it is and what is done with it.
+#[component]
+pub fn OnStep(doc: SetDoc) -> Element {
+    let player = use_context::<Player>();
+    if doc.tracks.is_empty() {
+        return rsx! {};
+    }
+    if old_server(player) {
+        return rsx! { p { class: "muted rehearse-bar", "{OLD_SERVER}" } };
+    }
+    let session = player.session();
+    let coming = on_its_way(&Asked::Set(doc.id));
+    if session.rehearsal.as_ref().is_none_or(|rehearsal| rehearsal.set != Some(doc.id)) {
+        return rsx! {
+            div { class: "rehearse-bar",
+                button {
+                    disabled: coming,
+                    onclick: {
+                        let doc = doc.clone();
+                        move |_| set(player, doc.clone(), At::Second(0.0), Some(false))
+                    },
+                    {icons::play()}
+                    if coming { "Getting it ready…" } else { "Rehearse" }
+                }
+                button {
+                    disabled: coming,
+                    onclick: {
+                        let doc = doc.clone();
+                        move |_| set(player, doc.clone(), At::Second(0.0), Some(true))
+                    },
+                    "Rehearse the transitions only"
+                }
+            }
+        };
+    }
+    rsx! {
+        div { class: "rehearse-bar",
+            Hour { before: "Rehearsing, " }
+            Does { set: doc.id }
+            if !is_as_now(&session, &doc) {
+                Changed { doc }
+            }
+        }
+    }
+}
+
+/// The set was changed since it was put on: what is heard is not it any more.
+#[component]
+fn Changed(doc: SetDoc) -> Element {
+    let player = use_context::<Player>();
+    let coming = on_its_way(&Asked::Set(doc.id));
+    rsx! {
+        div { class: "rehearse-changed",
+            span { "You hear it as it was before your last change." }
+            button {
+                disabled: coming,
+                onclick: move |_| {
+                    let second = player.peek_session().night_second(player.position.peek().0).unwrap_or(0.0);
+                    set(player, doc.clone(), At::Second(second), None);
+                },
+                if coming { "Getting it ready…" } else { "Rehearse it as it is now" }
+            }
+        }
+    }
+}
+
+/// What is done with set `set` while it is rehearsed: all of it or only its
+/// transitions, a note where it is, and the transition there to fix.
+#[component]
+pub fn Does(set: i64) -> Element {
+    let player = use_context::<Player>();
+    let library = use_context::<Library>();
+    let mut text = use_signal(String::new);
+    // The second of the night a note is being written for.
+    let mut noting = use_signal(|| None::<f64>);
+    let mut keeping = use_signal(|| false);
+    let Some(rehearsal) = player.rehearsal.read().clone().filter(|rehearsal| rehearsal.set == Some(set)) else { return rsx! {} };
+    if *player.may.read() == May::Request {
+        return rsx! {};
+    }
+    let building = BUILDING.read().is_some();
+    let mut keep = move || {
+        let Some(second) = noting().filter(|_| !keeping()) else { return };
+        keeping.set(true);
+        let (said, minute) = (text.peek().trim().to_string(), (second / 60.0) as u32);
+        // Not tied to what is on screen: the player may be shut meanwhile.
+        spawn_forever(async move {
+            let kept = edit_apart(set, SetEdit::NoteAdd { minute, text: Some(said).filter(|said| !said.is_empty()) }).await;
+            let _ = keeping.try_write().map(|mut keeping| *keeping = false);
+            match kept {
+                Ok(()) => {
+                    let _ = noting.try_write().map(|mut noting| *noting = None);
+                    say(player, "Noted, in the set's Check");
+                }
+                Err(why) => say(player, format!("The note could not be kept: {why}")),
+            }
+        });
+    };
+    rsx! {
+        div { class: "rehearse-does",
+            div { class: "segmented",
+                for (only, name) in [(false, "Whole night"), (true, "Transitions only")] {
+                    button {
+                        class: if rehearsal.only == only { "active" } else { "" },
+                        "aria-pressed": "{rehearsal.only == only}",
+                        onclick: move |_| hear_only(player, only),
+                        "{name}"
+                    }
+                }
+            }
+            if let Some(second) = noting() {
+                input {
+                    class: "rehearse-note",
+                    r#type: "text",
+                    placeholder: "What is there at {rehearsal.hour(second)}?",
+                    "aria-label": "What is there at {rehearsal.hour(second)}?",
+                    maxlength: "200",
+                    autofocus: true,
+                    onmounted: move |field| async move {
+                        let _ = field.set_focus(true).await;
+                    },
+                    // Not bound to it: drawn again meanwhile, a value written
+                    // back while typing loses keys.
+                    oninput: move |event| text.set(event.value()),
+                    onkeydown: move |event: KeyboardEvent| match event.key() {
+                        Key::Enter => keep(),
+                        Key::Escape => noting.set(None),
+                        _ => {}
+                    },
+                }
+                button { class: "primary", disabled: keeping(), onclick: move |_| keep(), "Keep the note" }
+                button { disabled: keeping(), onclick: move |_| noting.set(None), "Never mind" }
+            } else {
+                button {
+                    "data-key": "n",
+                    disabled: building,
+                    title: if building { "A build is running: it would be stopped by a note" } else { "" },
+                    onclick: move |_| {
+                        text.set(String::new());
+                        noting.set(player.peek_session().night_second(player.position.peek().0));
+                    },
+                    "Note this moment"
+                    super::playing::KeyName { name: "N" }
+                }
+                button {
+                    onclick: move |_| {
+                        let session = player.peek_session();
+                        let into = session.transition_near(session.position).and_then(|row| session.queue.get(row));
+                        if let Some(track) = into {
+                            check_transition(set, track.id);
+                            library.go(View::Dj);
+                        }
+                    },
+                    "Fix this transition"
+                }
+            }
+        }
+    }
+}
+
+/// In the player: the night of set `set`, to press anywhere on.
+#[component]
+pub fn Rehearsed(set: i64) -> Element {
+    let doc = use_resource(use_reactive!(|set| {
+        let _ = RELOAD();
+        async move { backend().set(set).await.map_err(|err| failure(&err)) }
+    }));
+    rsx! {
+        match doc.read().clone() {
+            Some(Ok(doc)) => rsx! { WholeNight { doc } },
+            Some(Err(why)) => rsx! { p { class: "muted", "Its night can't be drawn: {why}" } },
+            None => rsx! { div { class: "playing-night" } },
+        }
+    }
+}
+
+#[component]
+fn WholeNight(doc: SetDoc) -> Element {
+    let player = use_context::<Player>();
+    let night = use_night(&doc, true);
+    let guest = *player.may.read() == May::Request;
+    let only = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.only);
+    rsx! {
+        div { class: "playing-night",
+            NightScroll { width: night.width, fit: true,
+                Timeline {
+                    laid: night.laid.clone(),
+                    names: night.names.clone(),
+                    now_x: None,
+                    chosen: None,
+                    picked: None,
+                    curve: doc.curve.clone(),
+                    notes: note_marks(&doc.notes, &night.laid),
+                    rehearsed: Some(doc.id),
+                    moving: false,
+                    choosing: false,
+                }
+                if !guest {
+                    Press {
+                        laid: night.laid.clone(),
+                        whole: true,
+                        at: {
+                            let doc = doc.clone();
+                            move |second| set(player, doc.clone(), At::Second(second), None)
+                        },
+                    }
+                }
+            }
+        }
+        if !is_as_now(&player.session(), &doc) {
+            Changed { doc }
+        }
+        p { class: "muted rehearse-words",
+            Hour { before: "It is ", after: " in your night. " }
+            if only { "Next goes to the next transition." } else { "Next goes to the next track." }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::catalogue::RemoteTrack;
+    use stelly_core::sets::{SetTrack, Slot};
+
+    fn set_of(ids: &[i64], out: f64) -> SetDoc {
+        let ways = ids[1..].iter().map(|&to| MixWay { to, out_at: (out, out + 20.0), ..MixWay::default() }).collect();
+        SetDoc {
+            id: 5,
+            slot: Some(Slot { start: 23 * 60, end: 60, ..Slot::default() }),
+            tracks: ids.iter().map(|&id| SetTrack { id, ..SetTrack::default() }).collect(),
+            lengths: vec![Some(300.0); ids.len()],
+            plan: MixPlan { tracks: ids.to_vec(), ways, ..MixPlan::default() },
+            ..SetDoc::default()
+        }
+    }
+
+    fn rehearsing(doc: &SetDoc) -> Session {
+        let mut session = Session::default();
+        let pieces = render_runs(doc)
+            .into_iter()
+            .map(|run| {
+                let cues = run.tracks.iter().map(|&track_id| crate::api::MixCue { track_id, enters: 0.0, leaves: 0.0, transition: None, swap: None, own: None }).collect();
+                SetPiece { tracks: run.tracks.iter().map(|&id| RemoteTrack { id, title: format!("t{id}"), ..Default::default() }).collect(), kind: Some(GroupKind::Mix(MixSegment { cues, ways: run.ways, ..MixSegment::default() })) }
+            })
+            .collect();
+        session.apply(Op::Rehearse { rehearsal: night_of(doc, false), name: "Saturday".into(), pieces, parts: vec![], second: 0.0, into: None }, 0, 1).unwrap();
+        session
+    }
+
+    #[test]
+    fn a_set_changed_since_is_not_what_is_heard() {
+        let doc = set_of(&[1, 2, 3], 200.0);
+        let session = rehearsing(&doc);
+        assert!(is_as_now(&session, &doc));
+        assert!(is_as_now(&session, &SetDoc { name: "Friday".into(), revision: 9, notes: vec![Default::default()], ..doc.clone() }), "nothing one hears");
+        assert!(!is_as_now(&session, &set_of(&[1, 2, 3], 180.0)), "another way");
+        assert!(!is_as_now(&session, &set_of(&[1, 3, 2], 200.0)));
+        assert!(!is_as_now(&session, &SetDoc { id: 6, ..doc.clone() }));
+        assert!(!is_as_now(&Session::default(), &doc));
+    }
+
+    #[test]
+    fn the_night_is_told_by_its_slot() {
+        let night = night_of(&set_of(&[1, 2], 200.0), true);
+        assert_eq!((night.set, night.from, night.only), (Some(5), Some(23 * 60), true));
+        assert_eq!(night.starts, [(1, 0.0), (2, 210.0)]);
+        assert_eq!(night.ends, 510.0);
+    }
+
+    #[test]
+    fn a_pair_is_known_by_its_way() {
+        let way = |out: f64| MixWay { to: 2, out_at: (out, out + 20.0), ..MixWay::default() };
+        let mut session = rehearsing(&set_of(&[1, 2], 200.0));
+        assert!(!is_pair(&session, 1, &way(200.0)), "a set of two is a set");
+        session.rehearsal.as_mut().unwrap().set = None;
+        assert!(is_pair(&session, 1, &way(200.0)) && !is_pair(&session, 1, &way(100.0)) && !is_pair(&session, 3, &way(200.0)));
     }
 }

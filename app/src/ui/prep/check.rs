@@ -10,19 +10,23 @@
 
 use super::editor::{at_words, ChosenEditor};
 use super::layout::{focus_on, silence_words, Bar, Focus, Zoom};
-use super::listen_bar::{listening_to, play_here, use_heard, with_skipped, ListenBar, ListenScrub, BUILDING};
-use super::listen_player::Listening;
 use super::steps::{to_check, Step, ToCheck, STEP};
-use super::timeline::{note_marks, Timeline};
+use super::timeline::{note_marks, Press, Timeline};
 use super::{go_to, use_night, use_reveal, NightScroll, PrepHead, Prepping, RiskyStepper, ZoomPicker, BLOCK, CHOSEN};
 use crate::api::TrackMeta;
 use crate::backend::backend;
+use crate::ui::player::Player;
+use crate::ui::rehearse::{self, At};
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::api::SetVibe;
 use stelly_core::sets::{Note, SetDoc, SetEdit, OFF_VIBE_BELOW};
 
-/// How long before a note, in seconds, listening to it starts from.
+/// Why notes can't be done or removed: a build is running, which any edit
+/// would stop.
+const BUILDING: &str = "a build is running: notes wait for it";
+
+/// How long before a note, in seconds, rehearsing from it starts.
 pub const NOTE_LEAD: f64 = 10.0;
 
 /// The row of a night starting at `starts` that plays at `second`: the
@@ -35,7 +39,7 @@ pub fn row_at(starts: &[f64], second: f64) -> Option<usize> {
     Some(starts.iter().rposition(|start| *start <= second).unwrap_or(0))
 }
 
-/// The second of the set listening to a note at `minute` plays from:
+/// The second of the night rehearsing from a note at `minute` starts at:
 /// `NOTE_LEAD` before it, never before the top.
 pub fn note_from(minute: u32) -> f64 {
     (f64::from(minute) * 60.0 - NOTE_LEAD).max(0.0)
@@ -101,16 +105,14 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
     let chosen = CHOSEN().and_then(|to| laid.bars.iter().find(|bar| bar.to == to).cloned());
     let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
     use_reveal(chosen.as_ref().map(|bar| bar.x));
-    let listening = use_context::<Listening>();
-    let (listened, skipped) = use_heard(doc.id)();
-    let unplayable = with_skipped(&night.unplayable, &skipped);
+    let player = use_context::<Player>();
     // Any edit would cancel a build running: notes wait for it, as the
     // bar's note button does.
     let building = (prepping.drafting)().is_some();
     let hint = if doc.tracks.is_empty() { "No tracks yet: build the night in Build." } else { "Click a transition to edit how it goes, or a track for its card." };
     rsx! {
         div { class: "prep",
-            ListenBar { doc: doc.clone(), titles: night.titles.clone() }
+            rehearse::OnStep { doc: doc.clone() }
             PrepHead {
                 doc: doc.clone(),
                 end: rsx! {
@@ -128,14 +130,18 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                             chosen: chosen.as_ref().map(|bar| bar.to),
                             picked,
                             curve: doc.curve.clone(),
-                            unplayable,
+                            unplayable: night.unplayable.clone(),
                             off_vibe: off.clone(),
                             notes: note_marks(&doc.notes, laid),
-                            listening: Some(doc.id),
+                            rehearsed: Some(doc.id),
                             shaping: false,
                         }
-                        if listened {
-                            ListenScrub { width: laid.width, per_second: laid.per_second }
+                        Press {
+                            laid: laid.clone(),
+                            at: {
+                                let doc = doc.clone();
+                                move |second| rehearse::set(player, doc.clone(), At::Second(second), None)
+                            },
                         }
                     }
                     ChosenEditor {
@@ -159,7 +165,7 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
                                         class: "to-check-go",
                                         onclick: {
                                             let (item, doc, bars, starts) = (item.clone(), doc.clone(), laid.bars.clone(), night.starts.clone());
-                                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts, listening)
+                                            move |_| go_to_item(&item, &doc, zoom, &bars, &starts, player)
                                         },
                                         "{to_check_words(&item, &doc, &night.titles)}"
                                     }
@@ -234,8 +240,8 @@ pub(super) fn CheckStep(doc: SetDoc) -> Element {
 /// track outside the slot, to Brief; a render that failed naming no track,
 /// to Ready, which says why; a note, to the track playing at its minute,
 /// by the night's row `starts`, its card shown, and, while the set is
-/// being listened to, played from `NOTE_LEAD` before it.
-fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64], listening: Listening) {
+/// rehearsed, heard from `NOTE_LEAD` before it.
+fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], starts: &[f64], player: Player) {
     let track = match item {
         ToCheck::Risky { to, .. } | ToCheck::Silence { to, .. } => return go_to(zoom, bars, *to),
         ToCheck::CantPlay(unplayable) => unplayable.track,
@@ -252,8 +258,8 @@ fn go_to_item(item: &ToCheck, doc: &SetDoc, zoom: Signal<Zoom>, bars: &[Bar], st
             let Some(row) = row_at(starts, f64::from(*minute) * 60.0).and_then(|at| doc.tracks.get(at)) else { return };
             *BLOCK.write() = Some(row.id);
             *CHOSEN.write() = None;
-            if listening_to(listening.listen.peek().as_ref(), doc.id) {
-                play_here(listening, doc, note_from(*minute));
+            if player.rehearsal.peek().as_ref().is_some_and(|rehearsal| rehearsal.set == Some(doc.id)) {
+                rehearse::set(player, doc.clone(), At::Second(note_from(*minute)), None);
             }
             return;
         }

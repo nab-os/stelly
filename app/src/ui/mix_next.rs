@@ -3,12 +3,12 @@
 //! to mix into, each with where the mix leaves this one and enters the next,
 //! how far the next one's tempo moves to meet it, how far the key moves, the
 //! step in loudness, and whether a drop is lost in it. Each can be heard,
-//! see `mix_preview`.
+//! see `rehearse`.
 
 use super::icons;
 use stelly_core::mixing::{level_of_score, Level};
 use super::library::Library;
-use super::mix_preview::{use_previews, Hear, HearLine};
+use super::rehearse::Hear;
 use super::generate::Generator;
 use super::place::play_next;
 use super::player::Player;
@@ -35,7 +35,6 @@ struct Next {
 #[component]
 pub fn MixNext(track_id: i64, camelot: Option<String>) -> Element {
     let next = use_resource(move || async move { ways_out(track_id).await });
-    use_previews();
 
     rsx! {
         div { class: "mix-next",
@@ -90,7 +89,7 @@ fn joined(ways: Vec<MixWay>, rows: Vec<TrackMeta>, briefs: Vec<MixBrief>) -> Vec
 }
 
 /// One way out of `track_id` as a row: the track, clickable to its page, the
-/// transition in a line under it, how hearing it is going, its score, and
+/// transition in a line under it, its score, and
 /// what can be done with it.
 #[component]
 fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
@@ -133,7 +132,6 @@ fn WayOut(track_id: i64, from: Option<String>, next: Next) -> Element {
                         span { class: if lost { "mix-next-drop lost" } else { "mix-next-drop" }, "{note}" }
                     }
                 }
-                HearLine { to: id }
             }
             // Outside a set nothing is risky: the best are named, and come first.
             if level_of_score(way.score) != Level::Risky {

@@ -21,13 +21,10 @@ pub mod checks;
 mod crate_panel;
 mod editor;
 pub mod layout;
-mod listen;
-mod listen_bar;
-mod listen_player;
 mod ready;
 pub mod steps;
 mod timeline;
-pub(crate) use timeline::NightStrip;
+pub(crate) use timeline::{note_marks, NightStrip, Press, Timeline};
 pub mod undo;
 
 use crate::ui::icons;
@@ -124,6 +121,20 @@ pub fn reload_if_open(id: i64) {
     if *OPEN_SET.peek() == Some(id) {
         *RELOAD.write() += 1;
     }
+}
+
+/// Make `edit` to set `id`, which may be open or not, as Prep makes its own:
+/// after those on their way, and undone there.
+pub async fn edit_apart(id: i64, edit: SetEdit) -> Result<(), String> {
+    let _saving = SAVING.lock().await;
+    let doc = backend().set(id).await.map_err(|err| super::generate::failure(&err))?;
+    let mut undo = undo_of(id);
+    undo.read_at(doc.revision);
+    let (now, said) = edit_with_undo(backend(), &mut undo, &doc, vec![edit]).await;
+    undo.shown_at(now.revision);
+    keep_undo(id, undo);
+    reload_if_open(id);
+    said.map_or(Ok(()), Err)
 }
 
 /// Held while an edit is sent, so edits go one at a time, each against the
@@ -665,7 +676,6 @@ pub fn use_prepping() -> Prepping {
             *STEP.write() = Some(step);
         }
     });
-    listen_player::use_listening();
     prepping
 }
 
@@ -741,7 +751,8 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
 /// its summary, the tracks that can't play, and a line at the clock time
 /// while it is the set playing.
 pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
-    let prepping = use_context::<Prepping>();
+    // None in the player, which has no set open to ask about.
+    let prepping = try_use_context::<Prepping>();
     let player = use_context::<Player>();
     // The clock, read now and every half minute after.
     let mut now = use_signal(|| None::<i64>);
@@ -780,7 +791,7 @@ pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
         }
     }));
 
-    let summary = prepping.summary_for(doc);
+    let summary = prepping.and_then(|prepping| prepping.summary_for(doc));
     let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
     let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
     let now_x = now_x_of(doc, &laid, now(), playing);

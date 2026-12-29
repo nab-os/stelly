@@ -4,7 +4,8 @@
 //! Anything but a set is what plays, then what was put next by hand, in the
 //! order it was put in, then the rest of what was put on, see `Everyday`. A
 //! set is the whole night as one list with its times, opened at what plays,
-//! see `Night`. A tap plays a row, but not on a night: its menu does.
+//! see `Night`. A tap plays a row, but not on a night, unless it is only
+//! rehearsed: its menu does.
 //!
 //! Rows reorder by dragging (after a long press, on a touch screen), and leave
 //! by a swipe or the cross. The gestures live in `queue-drag.js`. A track
@@ -21,7 +22,7 @@ use super::mix_pick::PickUnder;
 use super::player::{move_to, play_at, Player};
 use super::{icons, row_keys, Cover};
 use crate::catalogue::RemoteTrack;
-use crate::session::{mixed_at, GroupKind, Kind, May, Session};
+use crate::session::{mixed_at, GroupKind, Kind, May, Session, What};
 use dioxus::core::Task;
 use dioxus::prelude::*;
 use std::ops::Range;
@@ -130,10 +131,11 @@ pub fn QueueView() -> Element {
                     Some((what, night)) => rsx! {
                         div { class: "queue-title",
                             span { class: "muted",
-                                match night {
-                                    Some(false) => "The night",
-                                    Some(true) => "This set is over",
-                                    None => "Playing from",
+                                match (night, &what.kind) {
+                                    (Some(false), _) => "The night",
+                                    (Some(true), _) => "This set is over",
+                                    (None, Kind::Rehearsal { .. }) => "Rehearsing",
+                                    (None, _) => "Playing from",
                                 }
                             }
                             h2 { class: "ellipsis", "{what.name}" }
@@ -149,7 +151,7 @@ pub fn QueueView() -> Element {
             if shown {
                 match what() {
                     None => rsx! { p { class: "muted", "Nothing plays. Pick something to hear." } },
-                    Some((_, Some(_))) => rsx! { Night {} },
+                    Some((_, Some(_)) | (What { kind: Kind::Rehearsal { set: Some(_) }, .. }, None)) => rsx! { Night {} },
                     Some((what, None)) => rsx! {
                         if what.kind == Kind::Mix {
                             SaveMix {}
@@ -339,15 +341,19 @@ pub struct NightRow {
 }
 
 /// The night's rows, `position` seconds into the one playing, at `now`
-/// seconds since midnight.
+/// seconds since midnight. Rehearsed, each at its hour of that night, those
+/// before too: they can be gone back to.
 pub fn night_rows(session: &Session, position: f64, now: Option<f64>) -> Vec<NightRow> {
     let asked = session.set.as_ref().map(|set| set.asked.as_slice()).unwrap_or_default();
     let starts = session.row_starts(position);
     let rows = session.queue.iter().enumerate();
     rows.map(|(row, track)| {
         let start = row.checked_sub(session.index).and_then(|ahead| starts.get(ahead));
-        let at = now.zip(start).map(|(now, start)| super::dj::clock_at((now + start).rem_euclid(86_400.0), 0.0));
-        let way_in = row.checked_sub(1).filter(|_| row > session.index).and_then(|before| gap_level(session.gap(before)).0);
+        let at = match &session.rehearsal {
+            Some(rehearsal) => rehearsal.starts.iter().find(|(id, _)| *id == track.id).map(|(_, second)| rehearsal.hour(*second)),
+            None => now.zip(start).map(|(now, start)| super::dj::clock_at((now + start).rem_euclid(86_400.0), 0.0)),
+        };
+        let way_in = row.checked_sub(1).filter(|_| row > session.index || session.rehearsal.is_some()).and_then(|before| gap_level(session.gap(before)).0);
         NightRow { track: track.clone(), at, risky: way_in == Some(Level::Risky), asked: asked.contains(&track.id) }
     })
     .collect()
@@ -361,6 +367,7 @@ fn Night() -> Element {
     let now = use_clock();
     let session = player.session();
     let index = session.index;
+    let rehearsed = session.rehearsal.is_some();
     let rows = night_rows(&session, player.position.peek().0, now());
     let keys = row_keys(rows.iter().map(|row| row.track.id));
     rsx! {
@@ -377,7 +384,13 @@ fn Night() -> Element {
                         "data-row": "{row}",
                         "data-menu": MenuTarget::QueueEntry(row).tag(),
                         // Not played out of turn by a tap: the menu says so.
-                        onclick: move |event: Event<MouseData>| open_menu(&mut menu, &event, MenuTarget::QueueEntry(row)),
+                        onclick: move |event: Event<MouseData>| {
+                            if rehearsed {
+                                play_at(player, row);
+                            } else {
+                                open_menu(&mut menu, &event, MenuTarget::QueueEntry(row));
+                            }
+                        },
                         oncontextmenu: move |event: Event<MouseData>| {
                             event.prevent_default();
                             open_menu(&mut menu, &event, MenuTarget::QueueEntry(row));

@@ -1,6 +1,6 @@
 // The keyboard, app-wide: Escape shuts what is open over the page, and space
 // plays and pauses, wherever nothing else has a use for the key. Installed
-// once; what a screen handles itself (Prep's own player, a dialog, a field)
+// once; what a screen handles itself (a dialog, a field)
 // comes first and marks the event as handled.
 (() => {
   if (window.stellyKeys) return;
@@ -40,8 +40,8 @@
     open.click();
   }, { capture: true });
 
-  // The player's buttons have keys of their own while it is open: each
-  // carries its own, and is pressed by it.
+  // The player's buttons have keys of their own while it is open, and a set's
+  // steps while it is rehearsed: each carries its own, and is pressed by it.
   window.addEventListener("keydown", (event) => {
     if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
     const at = event.target;
@@ -50,15 +50,14 @@
     // Space has a use everywhere, below.
     if (event.key === " ") return;
     const key = event.key.length === 1 ? event.key.toLowerCase() : event.key;
-    const button = [...document.querySelectorAll(".playing-now [data-key]")].find((each) => each.dataset.key.split(" ").includes(key));
+    const button = [...document.querySelectorAll(document.querySelector(".playing-now") ? ".playing-now [data-key]" : ".rehearse-bar [data-key]")].find((each) => each.dataset.key.split(" ").includes(key));
     if (!button || button.disabled) return;
     event.preventDefault();
     // Once per press, however long.
     if (!event.repeat) button.click();
   });
 
-  // On the window, after the document's own listeners, so that Prep, which
-  // plays the set it has open with space, has had it.
+  // On the window, after the document's own listeners.
   window.addEventListener("keydown", (event) => {
     if (event.key !== " " || event.defaultPrevented) return;
     if (event.ctrlKey || event.metaKey || event.altKey) return;
