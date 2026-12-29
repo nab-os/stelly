@@ -14,7 +14,7 @@ use super::player::{go, request, send_output, Player};
 use crate::api::{Room, RoomEdit, RoomNow, Scope};
 use crate::backend::backend;
 use crate::catalogue::RemoteTrack;
-use crate::session::{InRoom, May};
+use crate::session::{InRoom, May, What};
 use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::rc::Rc;
@@ -73,14 +73,24 @@ fn said_for(words: String, undo: Option<TakeBack>, time: Duration) {
 /// How many things slow to come were asked for, to know the last.
 static WISHES: AtomicU64 = AtomicU64::new(0);
 
-/// The queue as it was when something slow to come was asked for, to take its
-/// place: here, it is played only if nothing was put on or changed since, here
-/// or in the room gone to, and nothing else was asked for.
-#[derive(Clone, Copy, Debug)]
+/// What was on when something slow to come was asked for, to take its place:
+/// here, it is played only if nothing else was put on since, here or in the
+/// room gone to, nor asked for.
+#[derive(Clone, Debug)]
 pub struct Since {
     wish: u64,
+    on: PutOn,
+}
+
+/// What was put on, and in which room. Not the queue as it is: the server adds
+/// to one that goes on by itself.
+#[derive(Clone, Debug, PartialEq)]
+struct PutOn {
     room: Option<i64>,
-    queue: u64,
+    set: Option<i64>,
+    what: Option<What>,
+    /// The first of its tracks: the same radio put on again is another.
+    first: Option<i64>,
 }
 
 /// Something was asked for: whatever slow was, before, is not wanted any more.
@@ -88,28 +98,34 @@ pub fn wish() -> u64 {
     WISHES.fetch_add(1, Relaxed) + 1
 }
 
+impl PutOn {
+    fn now(player: Player) -> Self {
+        PutOn {
+            room: player.room.peek().as_ref().map(|room| room.id),
+            set: player.set.peek().as_ref().map(|set| set.id),
+            what: player.what.peek().clone(),
+            first: player.queue.peek().first().map(|track| track.id),
+        }
+    }
+}
+
 impl Since {
     pub fn now(player: Player) -> Self {
-        let (room, queue) = Self::place(player);
-        Since { wish: wish(), room, queue }
-    }
-
-    fn place(player: Player) -> (Option<i64>, u64) {
-        (player.room.peek().as_ref().map(|room| room.id), player.laid.peek().0)
+        Since { wish: wish(), on: PutOn::now(player) }
     }
 
     /// Whether it is the last thing asked for.
-    pub fn wanted(self) -> bool {
+    pub fn wanted(&self) -> bool {
         self.wish == WISHES.load(Relaxed)
     }
 
-    /// Whether it may be played. Says so when the queue is another, but not
+    /// Whether it may be played. Says so when something else is on, but not
     /// when something else was asked for, which will be seen to come.
-    pub fn holds(self, player: Player) -> bool {
+    pub fn holds(&self, player: Player) -> bool {
         if !self.wanted() {
             return false;
         }
-        let holds = (self.room, self.queue) == Self::place(player);
+        let holds = self.on == PutOn::now(player);
         if !holds {
             say(player, "The queue changed meanwhile, so it was left as it is");
         }

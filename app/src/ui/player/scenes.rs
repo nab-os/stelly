@@ -957,6 +957,28 @@ fn a_volume_heard_before_the_server_answers_leaves_the_last_queue_in_view() {
     });
 }
 
+/// The server brings more of what plays while something is on its way: what
+/// was put on is still that.
+#[test]
+fn more_of_what_plays_does_not_send_away_what_is_on_its_way() {
+    let radio = |ids: std::ops::Range<i64>| Op::Load { tracks: ids.map(track).collect(), index: 0, group: None, what: Some(crate::session::What::new(crate::session::Kind::Radio, "Lone radio")), on: false };
+    for start in [dig(&[7, 8]), radio(7..9)] {
+        let scene = Scene::new();
+        scene.serves(&[]);
+        scene.plays(vec![track(1)], vec![], 0, 0.0);
+        scene.does(start);
+        let since = scene.with(Since::now);
+        let (server, _sent) = scene.joins();
+        let queue = server.queue.iter().cloned().chain((20..25).map(track)).collect();
+        scene.pushes(&Session { version: 60, queue_version: server.queue_version + 1, queue, ..server });
+        assert!(scene.with(|player| since.holds(player)));
+        // Something else put on by another device is not that.
+        let since = scene.with(Since::now);
+        scene.does(radio(30..32));
+        assert!(!scene.with(|player| since.holds(player)));
+    }
+}
+
 fn dig(ids: &[i64]) -> Op {
     let part = |&track: &i64| Part { track, from: 60.0, until: 90.0, why: String::new() };
     Op::Dig { tracks: ids.iter().map(|&id| track(id)).collect(), parts: ids.iter().map(part).collect(), name: "New to you".into(), recipe: crate::api::Recipe::Other }

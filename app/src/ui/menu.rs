@@ -408,8 +408,8 @@ fn ShelfAlbumItems(index: usize) -> Element {
         let since = replaces.then(|| super::place::Since::now(player));
         spawn_forever(async move {
             match backend().album_tracks(&album.id).await {
-                Ok(tracks) if since.is_none_or(|since| since.holds(player)) => then(player, tracks, group),
-                Err(err) if since.is_none_or(|since| since.wanted()) => super::place::say(player, super::generate::failure(&err)),
+                Ok(tracks) if since.as_ref().is_none_or(|since| since.holds(player)) => then(player, tracks, group),
+                Err(err) if since.as_ref().is_none_or(|since| since.wanted()) => super::place::say(player, super::generate::failure(&err)),
                 _ => {}
             }
         });
