@@ -316,6 +316,9 @@ fn Changed(doc: SetDoc) -> Element {
     }
 }
 
+/// Why no note is kept while the set is being built.
+const NOTE_STOPS_BUILD: &str = "A build is running: it would be stopped by a note";
+
 /// What is done with set `set` while it is rehearsed: all of it or only its
 /// transitions, a note where it is, and the transition there to fix.
 #[component]
@@ -336,7 +339,7 @@ pub fn Does(set: i64) -> Element {
     let held = now.as_ref().is_some_and(|doc| player.session().current().is_some_and(|track| doc.row_of(track.id).is_some()));
     let hour = |second: f64| now.as_ref().map_or_else(|| rehearsal.hour(second), |doc| night_of(doc, false).hour(second));
     let mut keep = move || {
-        let Some(second) = noting().filter(|_| !keeping()) else { return };
+        let Some(second) = noting().filter(|_| !keeping() && BUILDING.peek().is_none()) else { return };
         keeping.set(true);
         let (said, minute) = (text.peek().trim().to_string(), (second / 60.0) as u32);
         // Not tied to what is on screen: the player may be shut meanwhile.
@@ -384,14 +387,20 @@ pub fn Does(set: i64) -> Element {
                         _ => {}
                     },
                 }
-                button { class: "primary", disabled: keeping(), onclick: move |_| keep(), "Keep the note" }
+                button {
+                    class: "primary",
+                    disabled: keeping() || building,
+                    title: if building { NOTE_STOPS_BUILD } else { "" },
+                    onclick: move |_| keep(),
+                    "Keep the note"
+                }
                 button { disabled: keeping(), onclick: move |_| noting.set(None), "Never mind" }
             } else {
                 button {
                     "data-key": "n",
                     disabled: building || !held,
                     title: match (building, held) {
-                        (true, _) => "A build is running: it would be stopped by a note",
+                        (true, _) => NOTE_STOPS_BUILD,
                         (false, false) => "This track is no longer in the set",
                         _ => "",
                     },

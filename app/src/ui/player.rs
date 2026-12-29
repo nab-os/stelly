@@ -3565,10 +3565,6 @@ pub fn use_session(player: Player) {
     use_future(move || trouble::stay_here(player));
 }
 
-/// How often the render of the mix playing is asked about, telling the
-/// server where the listener is: often enough that it keeps rendering ahead
-/// even when the element has fetched far past where it plays, as WebKitGTK's
-/// GStreamer may fetch a whole file.
 /// With only the transitions rehearsed, go on to the next once the one heard
 /// is over at `position`, or stop after the last. Whether it was.
 fn goes_on_from(player: Player, position: f64) -> bool {
@@ -3585,6 +3581,10 @@ fn goes_on_from(player: Player, position: f64) -> bool {
     heard.is_some()
 }
 
+/// How often the render of the mix playing is asked about, telling the
+/// server where the listener is: often enough that it keeps rendering ahead
+/// even when the element has fetched far past where it plays, as WebKitGTK's
+/// GStreamer may fetch a whole file.
 const RENDER_EVERY: Duration = Duration::from_secs(30);
 /// How often while the listener waits for the render.
 const RENDER_BEHIND_EVERY: Duration = Duration::from_secs(3);
