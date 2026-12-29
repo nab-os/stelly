@@ -351,6 +351,9 @@ struct Mirror {
     held: Option<MixSegment>,
     /// The second of the track it stops at, 0 at its end, see `played_part`.
     until: f64,
+    /// How much earlier in its track's file the element is than the session
+    /// says, see `Mirror::shifted`.
+    shift: f64,
     /// The track the screens were last told the place of.
     shown: Option<i64>,
     /// The one it is being handed over from, for as long as that may fail.
@@ -438,6 +441,7 @@ impl Default for Mirror {
             marks: 0,
             held: None,
             until: 0.0,
+            shift: 0.0,
             shown: None,
             handed_from: None,
             queued: None,
@@ -580,6 +584,17 @@ impl Mirror {
         session.position = position;
         self.clocked = Clocked::new(session);
         self.heard = position;
+    }
+
+    /// Where in its file the element plays second `position` of the track from,
+    /// that being heard up to `until`. With only the transitions rehearsed,
+    /// what is heard before a cut is counted back from the end of the music,
+    /// not of the file, and is that much earlier until the track is over.
+    fn shifted(&mut self, position: f64, until: f64) -> f64 {
+        let only = self.session().rehearsal.as_ref().is_some_and(|rehearsal| rehearsal.only);
+        let from = if only && until > 0.0 { position.min((until - LEAD).max(0.0)) } else { position };
+        self.shift = position - from;
+        from
     }
 
     /// How far the stream the element holds has to be rendered for it to play
@@ -1284,6 +1299,7 @@ fn follow(player: Player) {
             if mirror.loading.is_none() && loaded.cue != cue {
                 mirror.loaded = Some(Loaded { cue, ..loaded });
                 let position = mirror.clocked.position();
+                let position = mirror.shifted(position, until);
                 document::eval(&format!(
                     "window.stellySeekTo && window.stellySeekTo({position});"
                 ));
@@ -1299,6 +1315,7 @@ fn follow(player: Player) {
             mirror.mark = taken.mark;
             mirror.streamed = taken.start;
             mirror.until = if mix.is_none() { played_part(&mirror, track.id).1 } else { 0.0 };
+            mirror.shift = 0.0;
             mirror.loading = None;
             mirror.standing_in = None;
             describe_now(&track);
@@ -1559,21 +1576,20 @@ async fn load(mut player: Player, row: &Row) -> Result<(), Fault> {
         mirror.until = until;
         (starts, until, mirror.session().part_at(row.index).is_some(), mirror.session().rehearsal.clone())
     };
-    // Rehearsed, it is heard from where it was asked for. Up to a cut, that is
-    // counted from the end of its music, not of its file.
-    let start = match &rehearsed {
-        Some(rehearsal) if rehearsal.only && until > 0.0 => row.position.min(until - LEAD).max(starts),
-        Some(_) => row.position,
-        None => start,
-    };
+    // Rehearsed, it is heard from where it was asked for.
+    let start = if rehearsed.is_some() { row.position } else { start };
     // A part is heard from its start, however long its file took to come, and
     // again when it was over by then: never past its end.
     let within = start - starts >= FROM_ITS_START && start < until - NEAR;
     let start = if part && !within { starts } else { start };
     let exact = part || rehearsed.is_some();
-    if rehearsed.is_some() {
-        mirror().stands_at(start);
-    }
+    let start = {
+        let mut mirror = mirror();
+        if rehearsed.is_some() {
+            mirror.stands_at(start);
+        }
+        mirror.shifted(start, until)
+    };
     if !autoplay {
         // Cued paused, as at startup: the next press of play is its own span.
         crate::timings::end("play-cued", "play", "");
@@ -3218,6 +3234,7 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
                     return;
                 }
                 if !streaming {
+                    position += mirror.shift;
                     mirror.heard = position;
                 }
                 mirror.sounding
@@ -3252,7 +3269,7 @@ fn element_says(mut player: Player, message: &serde_json::Value) {
                         held.place(current, stream_time(&mirror, at)).map_or(mirror.heard, |placed| placed.position)
                     }
                     (Some(_), _, _) => mirror.heard,
-                    _ => at,
+                    _ => at + mirror.shift,
                 }
             };
             sounding(player, ticket, playing, position);

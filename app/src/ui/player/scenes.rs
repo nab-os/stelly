@@ -1482,3 +1482,25 @@ fn a_track_that_cannot_play_does_not_hold_up_the_transitions() {
     assert_eq!((scene.row(), scene.position().round()), (1, 0.0));
     assert!(mirror().said < 20, "{} commands", mirror().said);
 }
+
+/// A track whose file ends in silence is heard up to where its music does,
+/// as long as another, and the cut comes then.
+#[test]
+fn a_transition_out_of_a_track_that_ends_in_silence_is_heard_to_its_music_end() {
+    let mut scene = Scene::new();
+    scene.serves(&[]);
+    let pieces = [1, 2].map(|id| SetPiece { tracks: vec![track(id)], kind: None }).to_vec();
+    let rehearsal = Rehearsal { set: Some(5), starts: vec![(1, 0.0), (2, 200.0)], ends: 400.0, only: true, ..Rehearsal::default() };
+    signed().heard.insert(1, (0.0, 180.0));
+    let base = scene.base.clone();
+    signed().keep((1, *scene.player.quality.peek()), (format!("{base}/audio/1"), Some((0.0, 180.0))));
+    scene.does(Op::Rehearse { rehearsal, name: "Saturday".into(), pieces, parts: vec![], second: 0.0, into: None });
+    assert!(scene.given_after(0, "/audio/1\", 172", 3 * SECOND), "{:?}", scene.urls());
+    scene.sounds(172.0);
+    let cue = mirror().session().cue;
+    for at in [172.5, 176.0, 179.5] {
+        scene.moves(at);
+    }
+    let now = { let mirror = mirror(); (mirror.session().index, mirror.session().cue) };
+    assert_eq!((now, scene.urls().len()), ((0, cue), 1), "sent nowhere before it is over");
+}
