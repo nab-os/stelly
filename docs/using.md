@@ -95,7 +95,8 @@ and *Back to* its name brings it back.
 
 When the device that plays the night is closed, asleep or off the network, the others
 say so and offer *Play on this phone*: the night goes on from there, and the first one
-stops as soon as it is back.
+stops as soon as it is back. Nobody pressing it, that device plays on when it is back
+within ten minutes, and stays paused after.
 
 ## When a track disappears
 
