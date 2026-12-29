@@ -18,7 +18,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use stelly_core::api::{MixFillRequest, MixPlan, MixWay, SET_STRETCH, VIBE_UNAVAILABLE};
 use stelly_core::mixing::{level_of_score, LONGEST_PICK, OK_FROM, RUN_UP_TO, SMOOTH_FROM, UNKNOWN_LENGTH};
-use stelly_core::sets::{starts, Curve, SetDoc, SetTrack};
+use stelly_core::sets::{played_seconds, starts, Curve, SetDoc, SetTrack};
 use stelly_core::styles::{groups, mask, Mask, Style};
 use stelly_mix::library::Track;
 use stelly_mix::mix::Mix;
@@ -203,6 +203,15 @@ pub fn missed_words(missed: &[(String, usize, usize)]) -> Option<String> {
     let words = each.collect::<Vec<_>>().join("; ");
     let mut letters = words.chars();
     Some(letters.next()?.to_uppercase().chain(letters).collect())
+}
+
+/// What is said of a night that goes on past its end because the person's own
+/// tracks do.
+pub fn over_words(doc: &SetDoc) -> Option<String> {
+    let (last, end) = (doc.tracks.last()?, f64::from(doc.slot.as_ref()?.length()) * 60.0);
+    let theirs = doc.is_mine(last.id) || last.asked_at.is_some();
+    let over = ((played_seconds(doc) - end) / 60.0).round();
+    (theirs && *starts(doc).last()? >= end).then(|| format!("Your tracks go on for {over} min past the end of the night"))
 }
 
 /// How many tracks of an artist nobody asked for play within `ARTIST_WITHIN`
@@ -1140,7 +1149,7 @@ impl Drafter<'_> {
                 self.rows.splice(at..until, rows);
                 self.lengths.splice(at..until, lengths);
                 placed.insert(track);
-                self.count_again();
+                self.count_again(&placed);
                 went += 1;
             }
             counts.push(went);
@@ -1151,8 +1160,13 @@ impl Drafter<'_> {
     /// Whether row `at` is Stelly's to change, mixed into, and none of the
     /// sources' `placed`.
     fn may_change(&self, at: usize, placed: &HashSet<i64>) -> bool {
-        let Some(row) = self.rows.get(at) else { return false };
-        at > 0 && self.ways[at].is_some() && row.open && !row.mine && row.asked_at.is_none() && !placed.contains(&row.id)
+        at > 0 && at < self.rows.len() && self.ways[at].is_some() && self.is_stellys(at, placed)
+    }
+
+    /// Whether row `at` is Stelly's own pick: not the person's, not asked for.
+    fn is_stellys(&self, at: usize, placed: &HashSet<i64>) -> bool {
+        let row = &self.rows[at];
+        row.open && !row.mine && row.asked_at.is_none() && !placed.contains(&row.id)
     }
 
     /// The tempo the run row `at` is in plays at.
@@ -1267,8 +1281,9 @@ impl Drafter<'_> {
     }
 
     /// When each row starts, counted again after one was changed; the night
-    /// cut back to the first to start past its end.
-    fn count_again(&mut self) {
+    /// cut back to the first to start past its end, or to the last that is not
+    /// Stelly's to take out.
+    fn count_again(&mut self, placed: &HashSet<i64>) {
         let mut clock = 0.0;
         self.starts.resize(self.rows.len(), 0.0);
         for row in 0..self.rows.len() {
@@ -1278,7 +1293,7 @@ impl Drafter<'_> {
             self.starts[row] = clock / 60.0;
         }
         self.clock = clock;
-        while self.rows.len() > 2 && self.starts[self.rows.len() - 2] >= self.minutes {
+        while self.rows.len() > 2 && self.starts[self.rows.len() - 2] >= self.minutes && self.is_stellys(self.rows.len() - 1, placed) {
             let rows = self.rows.len() - 1;
             self.back_to(rows, self.starts[rows - 1] * 60.0);
         }
@@ -2782,6 +2797,34 @@ mod tests {
 
     fn source() -> Source {
         Source { kind: stelly_core::sets::SourceKind::Album, id: "1".into(), name: String::new(), count: 2 }
+    }
+
+    /// What the person put past the end of the night stays when a source's
+    /// tracks go in, and is said.
+    #[test]
+    fn a_source_costs_the_person_none_of_their_own_past_the_end() {
+        let (mix, ids) = library(3000);
+        let doc = set(60, Shape::Steady);
+        let near: Vec<i64> = drafted(&mix, &ids, &doc).tracks.iter().skip(1).step_by(2).map(|row| row.id).collect();
+        let mut own: Vec<i64> = Vec::new();
+        for _ in 0..4 {
+            let not: Vec<i64> = near.iter().chain(&own).copied().collect();
+            own.push(middling(&mix, &ids, &not));
+        }
+        let mut pinned = doc.clone();
+        pinned.crate_tracks = own.iter().zip([50, 55, 61, 70]).map(|(&track, anchor)| CrateEntry { track, anchor: Some(anchor) }).collect();
+        let mut locked = doc.clone();
+        locked.tracks = own.iter().zip([50, 55, 61, 70]).map(|(&id, at)| SetTrack { id, open: false, asked_at: Some(at), ..SetTrack::default() }).collect();
+        locked.lengths = vec![Some(240.0); 4];
+        let sources = vec![(2u8, near)];
+        for doc in [pinned, locked] {
+            let asked = Asked { sources: &sources, ..Asked::default() };
+            let out = draft(&mix, &energy, &ids, &doc, None, None, &asked, &Keeping::none(), &AtomicBool::new(false), &|_| {}).unwrap();
+            let there = own.iter().filter(|&&id| out.tracks.iter().any(|row| row.id == id)).count();
+            assert_eq!(there, 4, "{:?}", out.tracks);
+            assert!(over_words(&out).is_some_and(|words| words.starts_with("Your tracks go on for ")), "{:?}", over_words(&out));
+        }
+        assert_eq!(over_words(&drafted(&mix, &ids, &doc)), None);
     }
 
     /// Of an artist's tracks, the draft takes as many as the set asks and no
