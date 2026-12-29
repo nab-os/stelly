@@ -227,11 +227,15 @@ pub fn merge(conn: &mut SqliteConnection, from: i64, into: i64, similarity: f32)
         .bind::<BigInt, _>(into)
         .bind::<BigInt, _>(from)
         .execute(conn)?;
-    // Who refused it, or heard it in Dig, did `into`. Only the server's own
-    // database keeps that.
-    let kept = diesel::sql_query("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = 'dug'").get_result::<Count>(conn)?;
-    if kept.n > 0 {
+    // Who refused it, heard it in Dig or kept it, did `into`. Only the
+    // server's own database keeps that.
+    let mut has = |table: &str| diesel::sql_query("SELECT COUNT(*) AS n FROM sqlite_master WHERE type = 'table' AND name = ?").bind::<Text, _>(table).get_result::<Count>(conn).map(|found| found.n > 0);
+    let (dug, kept) = (has("dug")?, has("kept")?);
+    if dug {
         crate::taste::merged(conn, from, into)?;
+    }
+    if kept {
+        crate::kept::merged(conn, from, into)?;
     }
     // Why it was waiting for its mix analysis is `into`'s now, the more
     // urgent reason of the two when both were.

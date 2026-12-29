@@ -54,6 +54,19 @@ pub fn drop(conn: &mut SqliteConnection, user: i64, track: i64) -> Result<()> {
     Ok(())
 }
 
+/// `from` is now `into`, the same recording: whoever kept it kept that.
+pub fn merged(conn: &mut SqliteConnection, from: i64, into: i64) -> Result<()> {
+    let rows: Vec<(i64, i64, String, String)> = kept::table.filter(kept::track_id.eq(from)).select((kept::user_id, kept::at, kept::origin, kept::track_json)).load(conn)?;
+    for (user, at, origin, track) in rows {
+        if let Ok(track) = serde_json::from_str::<stelly_core::catalogue::RemoteTrack>(&track) {
+            // Kept already, it stays as it was.
+            keep(conn, user, &Kept { track: stelly_core::catalogue::RemoteTrack { id: into, ..track }, at, from: origin })?;
+        }
+    }
+    diesel::delete(kept::table.filter(kept::track_id.eq(from))).execute(conn)?;
+    Ok(())
+}
+
 pub fn forget(conn: &mut SqliteConnection, user: i64) -> Result<()> {
     diesel::delete(kept::table.filter(kept::user_id.eq(user))).execute(conn)?;
     Ok(())
@@ -74,9 +87,13 @@ mod tests {
         keep(&mut conn, 1, &new(7, 30, "Bepolar")).unwrap();
         keep(&mut conn, 2, &new(7, 5, "")).unwrap();
         assert_eq!(list(&mut conn, 1).unwrap(), [new(8, 20, ""), new(7, 10, "New to you")]);
+        // The same recording as one kept already, and as one that is not.
+        merged(&mut conn, 7, 8).unwrap();
+        assert_eq!((list(&mut conn, 1).unwrap(), list(&mut conn, 2).unwrap()[0].track.id), (vec![new(8, 20, "")], 8));
+        merged(&mut conn, 8, 7).unwrap();
         drop(&mut conn, 1, 7).unwrap();
-        assert_eq!((list(&mut conn, 1).unwrap().len(), list(&mut conn, 2).unwrap().len()), (1, 1));
-        forget(&mut conn, 1).unwrap();
-        assert!(list(&mut conn, 1).unwrap().is_empty());
+        assert_eq!((list(&mut conn, 1).unwrap().len(), list(&mut conn, 2).unwrap().len()), (0, 1));
+        forget(&mut conn, 2).unwrap();
+        assert!(list(&mut conn, 2).unwrap().is_empty());
     }
 }
