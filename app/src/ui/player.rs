@@ -3763,7 +3763,8 @@ fn seen_render(mut player: Player, render: &MixRender, at: Option<(f64, bool)>) 
         mirror().rendering = behind;
     }
     if behind && listening {
-        if player.status.peek().is_none() {
+        // Of a rehearsal, the bar's own line says so.
+        if player.status.peek().is_none() && player.rehearsal.peek().is_none() {
             player.status.set(Some(RENDERING.into()));
         }
     } else {
