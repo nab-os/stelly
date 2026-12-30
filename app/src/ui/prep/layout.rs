@@ -8,31 +8,27 @@
 use stelly_core::mixing::{level, level_why, CutWhy, Level};
 use stelly_core::sets::{last_plays_for, silences, Curve, SetDoc, Shape};
 
-/// Where the blocks stand, the night's floor.
+/// Where the blocks stand, the night's floor; on a phone, whose night leaves
+/// room for what is under it, 200 px in all with its border.
 pub const PLOT_H: f32 = 200.0;
+pub const LOW_PLOT_H: f32 = 198.0 - UNDER_H;
 /// Room kept over the highest energy, so its star and title stay inside.
 const TOP_PAD: f32 = 22.0;
-/// How tall a block of the highest energy is.
-pub const ENERGY_H: f32 = PLOT_H - TOP_PAD;
-/// The transitions' row under the blocks: where it starts, and how tall.
-pub const LANE_Y: f32 = PLOT_H + 4.0;
+/// How tall the transitions' row under the blocks is.
 pub const LANE_H: f32 = 8.0;
-/// The clock's strip under the transitions: where it starts, how tall.
-pub const AXIS_Y: f32 = LANE_Y + LANE_H + 4.0;
+/// How tall the clock's strip is.
 pub const AXIS_H: f32 = 22.0;
-/// Where a press on the clock's strip rehearses from: under the
-/// transitions' reach, so a click that just misses a transition does not
-/// move the playhead.
-pub const SEEK_Y: f32 = AXIS_Y + 8.0;
+/// All that is under the floor.
+const UNDER_H: f32 = 4.0 + LANE_H + 4.0 + AXIS_H;
 /// The whole drawing's height.
-pub const HEIGHT: f32 = AXIS_Y + AXIS_H;
+pub const HEIGHT: f32 = PLOT_H + UNDER_H;
 /// How wide a transition's bar is drawn, whatever the zoom.
 pub const BAR_W: f32 = 6.0;
 /// How far apart the clock's labels are at least.
 const TICK_APART: f32 = 64.0;
 /// The tick steps offered, in minutes.
 const TICK_STEPS: [u32; 9] = [1, 2, 5, 10, 15, 30, 60, 120, 240];
-/// How tall a block whose energy is not known yet is drawn.
+/// The energy a block is drawn at while its own is not known.
 const UNKNOWN_ENERGY: f32 = 0.15;
 /// How many points the curve is drawn through.
 const CURVE_SAMPLES: usize = 96;
@@ -52,8 +48,8 @@ pub struct Block {
     pub track: i64,
     pub x: f32,
     pub w: f32,
-    /// As tall as its energy, out of `ENERGY_H`.
-    pub h: f32,
+    /// Its energy, 0..1, which is how high it stands.
+    pub energy: f32,
     /// The person's own, in the accent; Stelly's are plain.
     pub mine: bool,
     /// A new draft may swap it.
@@ -122,6 +118,8 @@ pub struct Tick {
 pub struct Layout {
     /// How wide the drawing is: the width given at the whole-night zoom.
     pub width: f32,
+    /// Where the blocks stand, its floor.
+    pub plot_h: f32,
     /// Pixels a second of the night takes.
     pub per_second: f32,
     /// The slot's length in seconds, when the set has one.
@@ -136,6 +134,33 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Where the transitions' row starts.
+    pub fn lane_y(&self) -> f32 {
+        self.plot_h + 4.0
+    }
+
+    /// Where the clock's strip starts, under the transitions.
+    pub fn axis_y(&self) -> f32 {
+        self.lane_y() + LANE_H + 4.0
+    }
+
+    /// Where a press on the clock's strip rehearses from: under the
+    /// transitions' reach, so a click that just misses a transition does not
+    /// move the playhead.
+    pub fn seek_y(&self) -> f32 {
+        self.axis_y() + 8.0
+    }
+
+    /// The whole drawing's height.
+    pub fn height(&self) -> f32 {
+        self.axis_y() + AXIS_H
+    }
+
+    /// Where `energy`, 0..1, is drawn.
+    pub fn y_at(&self, energy: f32) -> f32 {
+        y_at(energy, self.plot_h)
+    }
+
     /// Where `seconds` into the set is drawn.
     pub fn x_at(&self, seconds: f64) -> f32 {
         (seconds * f64::from(self.per_second)) as f32
@@ -162,18 +187,24 @@ impl Layout {
     pub fn curve_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let slot = self.slot_seconds?;
         let along = f64::from(x) / f64::from(self.per_second) / slot;
-        Some(((along as f32).clamp(0.0, 1.0), ((PLOT_H - y) / ENERGY_H).clamp(0.0, 1.0)))
+        Some(((along as f32).clamp(0.0, 1.0), ((self.plot_h - y) / (self.plot_h - TOP_PAD)).clamp(0.0, 1.0)))
     }
 }
 
+fn y_at(energy: f32, plot_h: f32) -> f32 {
+    plot_h - energy.clamp(0.0, 1.0) * (plot_h - TOP_PAD)
+}
+
 /// Lays the set out: `starts` from `sets::starts`, `energy` each
-/// track's, when known, across `width` pixels at the whole-night zoom.
+/// track's, when known, across `width` pixels at the whole-night zoom, on a
+/// floor at `plot_h`.
 pub fn layout(
     doc: &SetDoc,
     starts: &[f64],
     energy: &dyn Fn(i64) -> Option<f32>,
     zoom: Zoom,
     width: f32,
+    plot_h: f32,
 ) -> Layout {
     let count = doc.tracks.len().min(starts.len());
     let end_of = |i: usize| starts.get(i + 1).copied().unwrap_or_else(|| starts[i] + last_plays_for(doc));
@@ -198,7 +229,7 @@ pub fn layout(
                 track: row.id,
                 x: x(starts[i]),
                 w: (x(end_of(i)) - x(starts[i]) - 1.0).max(1.0),
-                h: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0) * ENERGY_H,
+                energy: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0),
                 mine: doc.is_mine(row.id),
                 open: row.open,
                 known: known.is_some(),
@@ -230,12 +261,13 @@ pub fn layout(
         .collect();
 
     let (handles, curve) = match (slot_seconds, &doc.curve) {
-        (Some(slot), Some(curve)) => curve_marks(curve, slot, per_second as f32),
+        (Some(slot), Some(curve)) => curve_marks(curve, slot, per_second as f32, plot_h),
         _ => (Vec::new(), String::new()),
     };
 
     Layout {
         width: x(night),
+        plot_h,
         per_second: per_second as f32,
         slot_seconds,
         blocks,
@@ -252,10 +284,10 @@ pub fn silence_words(seconds: f64) -> String {
 }
 
 /// A curve's handles and its line as an SVG path, over a slot of
-/// `slot` seconds at `per_second` pixels a second.
-pub fn curve_marks(curve: &Curve, slot: f64, per_second: f32) -> (Vec<Handle>, String) {
+/// `slot` seconds at `per_second` pixels a second, on a floor at `plot_h`.
+pub fn curve_marks(curve: &Curve, slot: f64, per_second: f32, plot_h: f32) -> (Vec<Handle>, String) {
     let x = |along: f32| (f64::from(along) * slot * f64::from(per_second)) as f32;
-    let y = |energy: f32| PLOT_H - energy.clamp(0.0, 1.0) * ENERGY_H;
+    let y = |energy: f32| y_at(energy, plot_h);
     let handles = curve.points.iter().enumerate().map(|(i, &(along, energy))| Handle { i, x: x(along), y: y(energy) }).collect();
     let path = (0..=CURVE_SAMPLES)
         .map(|step| {
@@ -306,6 +338,20 @@ pub fn shape_of(curve: &Curve) -> Option<Shape> {
 mod tests {
     use super::*;
 
+    /// A phone's night is 200 px high in all, its energies still inside it and
+    /// read back as they are drawn.
+    #[test]
+    fn a_phones_night_leaves_room_under_it() {
+        let doc = set(4, night());
+        let low = layout(&doc, &starts(&doc), &|_| Some(1.0), Zoom::Night, 360.0, LOW_PLOT_H);
+        assert_eq!(low.height() + 2.0, 200.0);
+        assert_eq!(low.y_at(1.0), TOP_PAD);
+        for handle in &low.handles {
+            let (_, energy) = low.curve_point(handle.x, handle.y).unwrap();
+            assert!((energy - doc.curve.as_ref().unwrap().points[handle.i].1).abs() < 0.001);
+        }
+    }
+
     /// A transition answers a click to halfway to the next, wider than it
     /// is drawn but never over its neighbour's.
     #[test]
@@ -350,7 +396,7 @@ mod tests {
     }
 
     fn laid(doc: &SetDoc, zoom: Zoom, width: f32) -> Layout {
-        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), zoom, width)
+        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), zoom, width, PLOT_H)
     }
 
     #[test]
@@ -375,14 +421,13 @@ mod tests {
     }
 
     #[test]
-    fn block_height_follows_energy_and_mine_is_solid() {
+    fn a_block_has_its_energy_and_mine_is_solid() {
         let doc = set(4, night());
-        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), Zoom::Night, 1600.0);
+        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), Zoom::Night, 1600.0, PLOT_H);
         let [one, two, three, four] = &night.blocks[..] else { panic!("four blocks") };
-        assert!((one.h - ENERGY_H / 4.0).abs() < 0.01);
-        assert!((four.h - ENERGY_H).abs() < 0.01);
-        assert!(two.h < four.h);
-        assert!(!three.known && three.h < one.h, "an unknown energy is drawn low");
+        assert_eq!((one.energy, four.energy), (0.25, 1.0));
+        assert!(two.energy < four.energy);
+        assert!(!three.known && three.energy < one.energy, "an unknown energy is drawn low");
         assert!(two.mine && !one.mine);
         assert!(one.open && !two.open);
         // A wider block plays longer.

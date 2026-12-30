@@ -2320,7 +2320,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-under-night .prep-zoom { margin-left: auto; }
 .set-tabs button { flex: 1; min-height: 40px; white-space: nowrap; }
 .set-count { font-weight: 400; opacity: .75; }
-.set-cols > section { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.set-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .set-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; align-items: start; }
 .set-part-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; }
 .set-part-head h3 { margin: 0; font-size: 16px; }
@@ -2352,7 +2352,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 }
 /* A phone lying on its side has no room for both. */
 @media (max-height: 600px) {
-  .set-top { position: static; }
+  .set-top, .plan-build { position: static; }
   .place-sheet:not(.wide) { max-height: 88dvh; }
   .place-beside { position: static; max-height: none; }
 }
@@ -2419,6 +2419,8 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-bar:hover .prep-bar-line, .prep-bar.chosen .prep-bar-line { stroke: var(--text); stroke-width: 1.5; }
 .prep-bar.fine .prep-bar-line { opacity: 0.45; }
 .prep-curve { fill: none; stroke: var(--amber); stroke-width: 2; pointer-events: none; }
+/* A finger that shapes it scrolls nothing. */
+.prep-night.shaping { touch-action: none; }
 .prep-handle { fill: var(--amber); stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
 .prep-handle:hover { stroke: var(--text); }
 .prep-now { stroke: var(--accent); stroke-width: 2; }
@@ -2451,26 +2453,26 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate-search input { flex: 1; min-width: 0; min-height: 40px; box-sizing: border-box; padding: 3px 10px; font-size: 14px; user-select: text; -webkit-user-select: text; }
 
 
-/* Build: the build button with what it says beside it, and what the last
-   build changed, with undo. */
 .my-tracks-wait { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; font-size: 13px; }
 /* Plan. */
 .plan { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
 .plan-part { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .plan h4 { margin: 0; font-size: 14px; font-weight: 600; }
 .plan p { margin: 0; }
-.plan-slot { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
-.plan-slot > label, .plan-slot .new-set-day { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; font-size: 13px; }
+.plan-slot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 12px; }
+.plan-slot > label, .plan-slot .new-set-day { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; }
 .plan-slot input { min-height: 40px; box-sizing: border-box; }
 .plan-chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .plan-split { flex: 0 0 1px; align-self: stretch; margin: 2px 4px; background: var(--row); }
-.plan .prep-scroll { background: var(--row); }
 .plan-hint { font-size: 13px; }
 .plan-words { width: 100%; min-height: 40px; box-sizing: border-box; }
 .plan-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .plan-strength input { flex: 1 1 120px; min-width: 0; }
 .plan-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
 .plan-warning p { flex-basis: 100%; color: var(--amber); font-size: 13px; }
+.plan-build { position: sticky; bottom: 0; z-index: 2; padding: 10px 0; border-top: 1px solid var(--row); background: var(--panel); }
+/* The padding under the page would leave it short of the bottom. */
+.screen-body:has(.prep .plan), .prep:has(.plan) { padding-bottom: 0; }
 .plan-build .primary { min-height: 48px; }
 .plan-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--amber); vertical-align: middle; }
 @media (max-width: 900px) {
@@ -2484,6 +2486,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-wait { display: flex; flex-direction: column; gap: 10px; }
 .set-wait-night, .set-wait-line { border-radius: 10px; background: var(--row); }
 .set-wait-line { height: 48px; }
+@media (max-width: 900px) { .set-wait-night { max-height: 200px; } }
 @media (max-width: 900px) { .build-bar button { min-height: 44px; } }
 
 
@@ -2516,7 +2519,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block-g { cursor: grab; }
 .prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
 .prep-block-g.landing { opacity: 0.6; }
-/* Where blocks don't move and nothing is chosen by a click (Brief). */
+/* Where blocks don't move and nothing is chosen by a click. */
 .prep-night.fixed .prep-block-g { cursor: default; }
 .prep-night.unchosen .prep-bar { cursor: default; }
 .prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }

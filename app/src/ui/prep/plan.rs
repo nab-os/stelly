@@ -6,8 +6,7 @@
 
 use super::editor::at_words;
 use super::layout::{clock, shape_of};
-use super::timeline::Timeline;
-use super::{draftable, shape_words, slot_edits, use_night, NightScroll, OfSet, Prepping, SHAPES};
+use super::{draftable, shape_words, slot_edits, OfSet, Prepping, SHAPES};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::sets::{slot_from_form, DayField, SlotForm};
@@ -221,7 +220,6 @@ pub fn since_words(doc: &SetDoc) -> Option<String> {
 #[component]
 pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
-    let night = use_night(&doc);
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
     // Times typed but not saved yet, which a build now would miss.
@@ -263,21 +261,8 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
                         }
                     }
                 }
-                NightScroll { width: night.width, fit: true,
-                    Timeline {
-                        laid: night.laid.clone(),
-                        names: HashMap::new(),
-                        now_x: None,
-                        chosen: None,
-                        picked: None,
-                        curve: doc.curve.clone(),
-                        shaping: true,
-                        moving: false,
-                        choosing: false,
-                    }
-                }
-                if doc.curve.is_some() {
-                    p { class: "muted plan-hint", "Drag the handles to draw your own." }
+                if doc.slot.is_some() && doc.curve.is_some() {
+                    p { class: "muted plan-hint", "Or drag the handles on the night." }
                 }
             }
             section { class: "plan-part",

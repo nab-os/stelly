@@ -35,11 +35,11 @@ It fails if a fix touches one of the person's tracks unasked, if Start looks rea
 
 **Line.** Slot, tracks, then the one thing that matters most: "mixing 40%", "9 risky", "5 min short", "ready". It replaces the row of checks.
 
-**The night.** Today's chart. On the phone the whole night always fits; a place that opens zooms in around itself. The computer keeps its zoom buttons. It stays put while the list under it scrolls. On a phone lying on its side it scrolls away with the rest, as there is no room for both.
+**The night.** Today's chart. On the phone the whole night always fits, 200 px high at most; a place that opens zooms in around itself. The computer keeps its zoom buttons. It stays put while the list under it scrolls, and with it the bar that says what goes on and, on the phone, the tabs. The page goes back to its top when a build starts and when the tab changes. On a phone lying on its side it scrolls away with the rest, as there is no room for both.
 
 **Pressing the night.** A red ring or a gap opens that place. A track opens its card. While the set is rehearsed, a press plays from there instead, as today, and the page says so. Dragging a track along the clock moves it, as today.
 
-**Tabs on the phone.** To do (with its count), My tracks (with its count), Plan. **On the computer** To do and My tracks sit side by side and Plan is a panel opened by a button. Between the two, a narrow window gets the tabs.
+**Tabs on the phone.** To do (with its count), My tracks (with its count), Plan. **On the computer** To do and My tracks sit side by side and Plan is a panel opened by a button. With no tracks yet, Plan is on the left in place of To do, beside My tracks. Between the two, a narrow window gets the tabs.
 
 **What opens.** Plan for a set with no tracks. To do for any other. A set opened from elsewhere on a place opens that place. The tab is kept while the set stays open.
 
@@ -95,7 +95,8 @@ The night of, from, to. Energy: the shapes and the handles. Feel: the words, you
 - One button: **Build the night**, or **Rebuild the night**. Above it, what will happen: "Your 8 tracks stay. Stelly picks the others again, and you can undo it."
 - Something changed since the last build puts a dot on the Plan tab and says what under the button: "energy and feel changed since".
 - Without a slot, the button is off and says "Give the night a time first".
-- On the phone the energy handles are on their own small drawing in the tab, as the night on top is not for shaping.
+- While Plan is open the energy handles are on the night on top, the whole of it in view, on the phone and the computer. Outside Plan the night has none.
+- The button and the sentence over it stay in view at the bottom while the rest scrolls.
 
 ## While something runs
 
@@ -112,7 +113,7 @@ The night of, from, to. Energy: the shapes and the handles. Feel: the words, you
 | Offline, no copy | last known | why, Try again |
 | Playing now | line at the clock | Start reads "Open the night". Edits as today |
 | Rehearsing | playhead | the rehearsal's controls take the place of Fix and Rehearse |
-| Empty | the energy asked for, as a line | Plan open. To do says "Build the night first" |
+| Empty | the energy asked for, as a line | Plan open, in place of To do on the computer. On the phone To do says "Build the night first" |
 | Nothing in My tracks | as it is | "Stelly picks everything. Add what you want to hear for sure." |
 
 A build, a fix or a move never runs over another: the second waits for the first rather than being refused. That mends two known faults, Rebuild pressed during a move and a build failing unseen.

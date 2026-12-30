@@ -7,7 +7,7 @@ use super::night::trouble_words;
 use super::generate::{as_remote, failure, mix_rows};
 use super::place::{say, Since};
 use super::player::{hear_only, rehearse, rehearse_to, toggle, Player};
-use super::prep::layout::NARROW;
+use super::prep::layout::{NARROW, PLOT_H};
 use super::prep::{check_transition, edit_apart, note_marks, use_night, NightScroll, Press, Timeline, BUILDING, RELOAD};
 use super::sets::pieces_of;
 use super::{icons, Library, View};
@@ -511,7 +511,7 @@ pub fn Rehearsed(set: i64) -> Element {
 fn WholeNight(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
     use_effect(use_reactive!(|doc| read_now(&doc)));
-    let night = use_night(&doc);
+    let night = use_night(&doc, PLOT_H);
     let guest = *player.may.read() == May::Request;
     let only = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.only);
     rsx! {

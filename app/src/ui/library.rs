@@ -1338,7 +1338,7 @@ fn leaving(kind: &str, scroll: f64) -> Left {
 /// when this lands, too short to scroll that far until its fetch fills it.
 /// Given up as soon as the wheel, a finger or a key moves it instead, or a
 /// later page asks for a scroll of its own.
-fn scroll_to(top: f64) {
+pub(super) fn scroll_to(top: f64) {
     document::eval(&format!(
         r#"(() => {{
             const el = document.querySelector('.screen-body');

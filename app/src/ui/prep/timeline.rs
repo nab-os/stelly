@@ -14,9 +14,10 @@
 //! track is dragged from the crate or anywhere else, each gap between two
 //! blocks glows by how well the track goes in there, see `mix_drag`, and
 //! let go on one it goes in there. A night can be kept from being
-//! moved or clicked into (`moving`, `choosing`): Plan's is only for shaping.
+//! moved or clicked into (`moving`, `choosing`), and while Plan is open its
+//! curve is shaped (`shaping`) rather than its blocks moved.
 
-use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, ENERGY_H, AXIS_H, AXIS_Y, BAR_W, HEIGHT, LANE_H, LANE_Y, PLOT_H, SEEK_Y};
+use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, AXIS_H, BAR_W, LANE_H};
 use stelly_core::mixing::Level;
 use super::{Looked, Prepping, Tab, LOOKED, TAB};
 use crate::api::{MixBridge, MixSpot};
@@ -136,8 +137,8 @@ fn lane_piece((hit_x, hit_w): (f32, f32)) -> (f32, f32) {
 /// its whole span, from under the blocks into the top of the clock's
 /// strip, down to where a press rehearses from; the blocks keep
 /// every click above it.
-fn hit_rect((hit_x, hit_w): (f32, f32)) -> (f32, f32, f32, f32) {
-    (hit_x, PLOT_H, hit_w, SEEK_Y - PLOT_H)
+fn hit_rect((hit_x, hit_w): (f32, f32), laid: &Layout) -> (f32, f32, f32, f32) {
+    (hit_x, laid.plot_h, hit_w, laid.seek_y() - laid.plot_h)
 }
 /// The narrowest block a title is written in.
 const TITLED_FROM: f32 = 40.0;
@@ -187,16 +188,15 @@ pub struct Star {
     pub r: f32,
 }
 
-/// The star of `block`.
-pub fn star(block: &Block) -> Star {
-    let energy = (block.h / ENERGY_H).clamp(0.0, 1.0);
-    Star { x: block.x + block.w / 2.0, y: PLOT_H - block.h, r: STAR_MIN + (STAR_MAX - STAR_MIN) * energy }
+/// The star of `block` on the night `laid` out.
+pub fn star(block: &Block, laid: &Layout) -> Star {
+    Star { x: block.x + block.w / 2.0, y: laid.y_at(block.energy), r: STAR_MIN + (STAR_MAX - STAR_MIN) * block.energy }
 }
 
 /// The line drawn between the stars of a transition's two tracks, from and
 /// to, when both are on the night.
-pub fn link(blocks: &[Block], bar: &Bar) -> Option<(Star, Star)> {
-    let of = |track: i64| blocks.iter().find(|block| block.track == track).map(star);
+pub fn link(laid: &Layout, bar: &Bar) -> Option<(Star, Star)> {
+    let of = |track: i64| laid.blocks.iter().find(|block| block.track == track).map(|block| star(block, laid));
     Some((of(bar.from)?, of(bar.to)?))
 }
 
@@ -272,14 +272,16 @@ pub(crate) fn Timeline(
     let mut origin = use_signal(|| None::<(f64, f64)>);
 
     let (handles, path) = match (dragging(), laid.slot_seconds) {
-        (Some((_, curve)), Some(slot)) => curve_marks(&curve, slot, laid.per_second),
+        (Some((_, curve)), Some(slot)) => curve_marks(&curve, slot, laid.per_second, laid.plot_h),
         _ => (laid.handles.clone(), laid.curve.clone()),
     };
     let width = laid.width.max(1.0);
+    let (plot_h, lane_y, axis_y, height) = (laid.plot_h, laid.lane_y(), laid.axis_y(), laid.height());
     let held = laid.clone();
     // The block being dragged: its track, where the pointer went down on
     // screen, and how far it has gone.
     let can_move = moving;
+    let can_drag = moving && !shaping;
     let mut moving = use_signal(|| None::<(i64, f64, f32)>);
     // A block let go somewhere new, drawn there until the redraft lands;
     // and whether that redraft has been seen under way, so the block goes
@@ -321,7 +323,7 @@ pub(crate) fn Timeline(
     let dropping = held.clone();
     let mut let_go = move || {
         let Some((track, _, dx)) = moving.take() else { return };
-        match let_go_as(dx, can_move, choosing) {
+        match let_go_as(dx, can_drag, choosing) {
             LetGo::Nothing => return,
             LetGo::Card => {
                 *LOOKED.write() = Some(Looked::Track(track));
@@ -353,14 +355,15 @@ pub(crate) fn Timeline(
     rsx! {
         svg {
             class: format!(
-                "prep-night{}{}{}",
+                "prep-night{}{}{}{}",
+                if shaping { " shaping" } else { "" },
                 if dragging().is_some() { " dragging" } else { "" },
-                if can_move { "" } else { " fixed" },
+                if can_drag { "" } else { " fixed" },
                 if choosing { "" } else { " unchosen" }
             ),
             width: "{width}",
-            height: "{HEIGHT}",
-            view_box: "0 0 {width} {HEIGHT}",
+            height: "{height}",
+            view_box: "0 0 {width} {height}",
             onpointermove: move |event| {
                 if let Some((track, from, _)) = moving() {
                     let dx = (event.client_coordinates().x - from) as f32;
@@ -390,20 +393,20 @@ pub(crate) fn Timeline(
                 }
             }
             // The clock.
-            line { class: "prep-axis", x1: "0", x2: "{width}", y1: "{PLOT_H}", y2: "{PLOT_H}" }
+            line { class: "prep-axis", x1: "0", x2: "{width}", y1: "{plot_h}", y2: "{plot_h}" }
             for tick in laid.ticks.iter() {
-                line { class: "prep-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{AXIS_Y}", y2: "{AXIS_Y + 4.0}" }
-                text { class: "prep-clock", x: "{tick.x + 2.0}", y: "{HEIGHT - 4.0}", "{tick.label}" }
+                line { class: "prep-tick", x1: "{tick.x}", x2: "{tick.x}", y1: "{axis_y}", y2: "{axis_y + 4.0}" }
+                text { class: "prep-clock", x: "{tick.x + 2.0}", y: "{height - 4.0}", "{tick.label}" }
             }
             // The night's grid: a meridian at every mark of the clock.
             for tick in laid.ticks.iter() {
-                line { class: "prep-meridian", x1: "{tick.x}", x2: "{tick.x}", y1: "0", y2: "{PLOT_H}" }
+                line { class: "prep-meridian", x1: "{tick.x}", x2: "{tick.x}", y1: "0", y2: "{plot_h}" }
             }
             // The constellation: a line between each transition's two
             // stars in its level, a ring on a risky one and on the one
             // chosen. Only drawn: the row under the night takes the clicks.
             for bar in laid.bars.iter() {
-                if let Some((from, to)) = link(&laid.blocks, bar) {
+                if let Some((from, to)) = link(&laid, bar) {
                     g {
                         key: "link-{bar.from}-{bar.to}",
                         class: format!(
@@ -433,14 +436,14 @@ pub(crate) fn Timeline(
                         (false, false) => "prep-block-g",
                     },
                     transform: match (moving(), landing_shift(landing(), block.track, block.x)) {
-                        (Some((track, _, dx)), _) if track == block.track && can_move => format!("translate({dx} 0)"),
+                        (Some((track, _, dx)), _) if track == block.track && can_drag => format!("translate({dx} 0)"),
                         (_, Some(dx)) => format!("translate({dx} 0)"),
                         _ => String::new(),
                     },
                     onpointerdown: {
                         let track = block.track;
                         move |event: Event<PointerData>| {
-                            if !can_move && !choosing {
+                            if !can_drag && !choosing {
                                 return;
                             }
                             event.stop_propagation();
@@ -448,7 +451,7 @@ pub(crate) fn Timeline(
                         }
                     },
                     {
-                        let lit = star(block);
+                        let lit = star(block, &laid);
                         let gone = unplayable.contains(&block.track);
                         let class = block_class(block.known, gone, block.mine, off_vibe.contains(&block.track));
                         let top = (lit.y - lit.r - 6.0).max(0.0);
@@ -458,7 +461,7 @@ pub(crate) fn Timeline(
                                 x: "{block.x}",
                                 y: "{top}",
                                 width: "{block.w}",
-                                height: "{PLOT_H - top}",
+                                height: "{plot_h - top}",
                                 title {
                                     {format!(
                                         "{}{}{}{}{}",
@@ -466,7 +469,7 @@ pub(crate) fn Timeline(
                                         if gone { " · can't be fetched: swap it" } else { "" },
                                         if block.mine { " · yours" } else { " · Stelly's pick" },
                                         if off_vibe.contains(&block.track) { " · off the feel" } else { "" },
-                                        match (can_move, choosing) {
+                                        match (can_drag, choosing) {
                                             (true, true) => " · drag to move it, click for its card",
                                             (true, false) => " · drag to move it",
                                             (false, true) => " · click for its card",
@@ -497,10 +500,10 @@ pub(crate) fn Timeline(
             // a star, where the chart is emptier than over the curve.
             for block in laid.blocks.iter() {
                 {
-                    let lit = star(block);
+                    let lit = star(block, &laid);
                     let gone = unplayable.contains(&block.track);
                     let shift = landing_shift(landing(), block.track, block.x).unwrap_or(0.0);
-                    let stars: Vec<Star> = laid.blocks.iter().map(star).collect();
+                    let stars: Vec<Star> = laid.blocks.iter().map(|block| star(block, &laid)).collect();
                     rsx! {
                         if let Some(name) = names.get(&block.track).filter(|_| named(block.mine, gone, picked == Some(block.track), block.w)) {
                             text {
@@ -516,7 +519,7 @@ pub(crate) fn Timeline(
             }
             // Where the set splits into runs.
             for bar in laid.bars.iter().filter(|bar| bar.seam) {
-                line { class: "prep-seam", x1: "{bar.x + BAR_W / 2.0}", x2: "{bar.x + BAR_W / 2.0}", y1: "0", y2: "{PLOT_H}",
+                line { class: "prep-seam", x1: "{bar.x + BAR_W / 2.0}", x2: "{bar.x + BAR_W / 2.0}", y1: "0", y2: "{plot_h}",
                     title { "a new run starts here" }
                 }
             }
@@ -548,11 +551,11 @@ pub(crate) fn Timeline(
                         {if bar.fine { " · fine as is" } else { "" }}
                     }
                     {
-                        let (x, y, w, h) = hit_rect((hit_x, hit_w));
+                        let (x, y, w, h) = hit_rect((hit_x, hit_w), &laid);
                         let (lane_x, lane_w) = lane_piece((hit_x, hit_w));
                         rsx! {
                             rect { class: "prep-bar-hit", x: "{x}", y: "{y}", width: "{w}", height: "{h}" }
-                            rect { class: "prep-bar-line {level_class(bar.level)}", x: "{lane_x}", y: "{LANE_Y}", width: "{lane_w}", height: "{LANE_H}", rx: "2" }
+                            rect { class: "prep-bar-line {level_class(bar.level)}", x: "{lane_x}", y: "{lane_y}", width: "{lane_w}", height: "{LANE_H}", rx: "2" }
                         }
                     }
                 }
@@ -602,11 +605,11 @@ pub(crate) fn Timeline(
             for (at, x, mark) in markers {
                 g { key: "gap-{at}", class: "drop-gap prep-gap {mark.class}", "data-at": "{at}",
                     title { "{mark.label}: {mark.hint}" }
-                    rect { x: "{x - 7.0}", y: "{PLOT_H - 26.0}", width: "14", height: "26", rx: "3" }
+                    rect { x: "{x - 7.0}", y: "{plot_h - 26.0}", width: "14", height: "26", rx: "3" }
                 }
             }
             if let Some(x) = now_x {
-                line { class: "prep-now", x1: "{x}", x2: "{x}", y1: "0", y2: "{AXIS_Y + AXIS_H / 2.0}" }
+                line { class: "prep-now", x1: "{x}", x2: "{x}", y1: "0", y2: "{axis_y + AXIS_H / 2.0}" }
             }
         }
     }
@@ -627,7 +630,7 @@ fn Playhead(set: i64, laid: Layout) -> Element {
     let x = x.map(|x| x.clamp(PLAYHEAD_W, (laid.width - PLAYHEAD_W).max(PLAYHEAD_W)));
     rsx! {
         if let Some(x) = x {
-            line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "4", y2: "{HEIGHT}" }
+            line { class: "prep-playhead", x1: "{x}", x2: "{x}", y1: "4", y2: "{laid.height()}" }
             path { class: "prep-playhead-top", d: "M {x - PLAYHEAD_W} 3 h {PLAYHEAD_W * 2.0} l {-PLAYHEAD_W} 10 z" }
         }
     }
@@ -648,13 +651,13 @@ fn heard_x(session: &Session, position: f64, set: i64, laid: &Layout) -> Option<
 /// something else.
 #[component]
 pub fn Press(laid: Layout, #[props(default)] whole: bool, at: EventHandler<f64>) -> Element {
-    let top = if whole { 0.0 } else { SEEK_Y };
+    let top = if whole { 0.0 } else { laid.seek_y() };
     let per_second = f64::from(laid.per_second.max(f32::MIN_POSITIVE));
     rsx! {
         div {
             class: if whole { "night-press" } else { "night-press strip" },
             title: "Rehearse from here",
-            style: "top: {top}px; height: {HEIGHT - top}px; width: {laid.width}px",
+            style: "top: {top}px; height: {laid.height() - top}px; width: {laid.width}px",
             onclick: move |event: Event<MouseData>| at.call(event.element_coordinates().x.max(0.0) / per_second),
         }
     }
@@ -666,29 +669,30 @@ mod tests {
     /// short, and answers a click there and down the clock's strip, never
     /// over the blocks.
     #[test]
-    #[allow(clippy::assertions_on_constants)]
     fn a_transition_is_drawn_and_clicked_under_the_blocks() {
         assert_eq!(lane_piece((88.0, 24.0)), (89.0, 22.0));
         assert_eq!(lane_piece((99.0, 6.0)), (99.0, BAR_W), "never narrower than a bar");
-        assert_eq!(hit_rect((88.0, 24.0)), (88.0, PLOT_H, 24.0, SEEK_Y - PLOT_H));
-        assert!(SEEK_Y > LANE_Y + LANE_H + 4.0 && SEEK_Y < HEIGHT, "a near miss below a transition is still the transition");
-        assert!(LANE_Y >= PLOT_H && LANE_Y + LANE_H <= AXIS_Y && AXIS_Y + AXIS_H == HEIGHT);
+        for plot_h in [PLOT_H, LOW_PLOT_H] {
+            let laid = Layout { plot_h, ..Layout::default() };
+            assert_eq!(hit_rect((88.0, 24.0), &laid), (88.0, plot_h, 24.0, laid.seek_y() - plot_h));
+            assert!(laid.seek_y() > laid.lane_y() + LANE_H + 4.0 && laid.seek_y() < laid.height(), "a near miss below a transition is still the transition");
+            assert!(laid.lane_y() >= plot_h && laid.lane_y() + LANE_H <= laid.axis_y());
+        }
     }
 
     /// A track's star stands at the middle of its time, as high as its
     /// energy, and grows with it; a transition's line joins its two stars.
     #[test]
     fn a_track_is_a_star_and_a_transition_a_line_between_two() {
-        let block = |track: i64, x: f32, h: f32| Block { track, x, w: 40.0, h, mine: false, open: true, known: true, asked_x: None };
-        let low = star(&block(1, 0.0, 0.0));
-        let high = star(&block(2, 40.0, ENERGY_H));
+        let block = |track: i64, x: f32, energy: f32| Block { track, x, w: 40.0, energy, mine: false, open: true, known: true, asked_x: None };
+        let laid = Layout { plot_h: PLOT_H, blocks: vec![block(1, 0.0, 0.0), block(2, 40.0, 1.0)], ..Layout::default() };
+        let [low, high] = [0, 1].map(|at| star(&laid.blocks[at], &laid));
         assert_eq!((low.x, low.y, low.r), (20.0, PLOT_H, STAR_MIN));
-        assert_eq!((high.x, high.y, high.r), (60.0, PLOT_H - ENERGY_H, STAR_MAX));
+        assert_eq!((high.x, high.y, high.r), (60.0, laid.y_at(1.0), STAR_MAX));
         assert!(high.y - high.r > 0.0, "the brightest star stays inside the plate");
-        let blocks = [block(1, 0.0, 0.0), block(2, 40.0, ENERGY_H)];
         let bar = |from: i64, to: i64| Bar { from, to, x: 38.0, level: Level::Risky, why: None, seam: false, fine: false };
-        assert_eq!(link(&blocks, &bar(1, 2)), Some((low, high)));
-        assert_eq!(link(&blocks, &bar(1, 9)), None, "a track not on the night");
+        assert_eq!(link(&laid, &bar(1, 2)), Some((low, high)));
+        assert_eq!(link(&laid, &bar(1, 9)), None, "a track not on the night");
     }
 
     /// A name goes over its star when under it is crowded, else under.
@@ -723,7 +727,7 @@ mod tests {
         assert_eq!(block_class(true, false, false, true), "prep-block off-vibe");
     }
 
-    use super::super::layout::{layout, Zoom};
+    use super::super::layout::{layout, Zoom, LOW_PLOT_H, PLOT_H};
     use super::super::tests::{set, Fake};
     use super::super::fixing::move_to;
     use super::super::undo::PrepUndo;
@@ -764,7 +768,7 @@ mod tests {
             lengths: vec![Some(240.0); 4],
             ..set()
         };
-        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), Zoom::Night, 1800.0);
+        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), Zoom::Night, 1800.0, PLOT_H);
         // Three hours across 1800 px: ten pixels a minute. Block 3 starts at
         // minute 8; dragged 300 px on, it is asked for minute 38.
         let block = &laid.blocks[2];
@@ -783,7 +787,7 @@ mod tests {
         assert_eq!((row.asked_at, row.mine), (Some(38), true));
         assert_eq!(edited.crate_tracks, vec![CrateEntry { track: 3, anchor: Some(38) }]);
         // The block shows where it was asked to play, beside where it starts.
-        let again = layout(&edited, &starts(&edited), &|_| Some(0.5), Zoom::Night, 1800.0);
+        let again = layout(&edited, &starts(&edited), &|_| Some(0.5), Zoom::Night, 1800.0, PLOT_H);
         assert_eq!(again.blocks[3].asked_x, Some(again.x_at(38.0 * 60.0)));
     }
 
@@ -803,8 +807,8 @@ mod tests {
         assert_eq!(drop_marker(&drag, &[1, 9], spots[1], &fits).label, "in the set");
     }
 
-    /// Plan's night is only for shaping: there a block neither moves nor shows
-    /// its card.
+    /// The player's night neither moves its blocks nor shows their cards; while
+    /// Plan is open they only show their cards.
     #[test]
     fn a_block_let_go_moves_or_shows_its_card_only_where_the_night_allows() {
         assert_eq!(let_go_as(1.0, true, true), LetGo::Card);
@@ -827,7 +831,7 @@ mod tests {
     fn a_note_past_the_night_is_marked_at_its_edge() {
         use stelly_core::sets::Note;
         let doc = SetDoc { tracks: [1, 2].map(|id| SetTrack { id, open: true, ..SetTrack::default() }).to_vec(), lengths: vec![Some(240.0); 2], ..set() };
-        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), Zoom::Night, 1800.0);
+        let laid = layout(&doc, &starts(&doc), &|_| Some(0.5), Zoom::Night, 1800.0, PLOT_H);
         let notes = [
             Note { id: 1, minute: 30, text: Some("muddy".into()), done: false },
             Note { id: 2, minute: 9_000, text: None, done: true },

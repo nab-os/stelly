@@ -4,7 +4,7 @@
 //! are beside each other and *Plan* opens over the second.
 
 use super::crate_panel::{my_tracks, MyTracks};
-use super::layout::Zoom;
+use super::layout::{Zoom, LOW_PLOT_H, PLOT_H};
 use super::left::{ready_done, to_check, ToCheck};
 use super::plan::{since_words, Plan};
 use super::running::Running;
@@ -14,7 +14,7 @@ use super::place_sheet::{looked_now, shown_on_night, shut, x_of, Looked, PlaceSh
 use super::undo::UNDO;
 use super::{line_left, note_line_left, reveal, use_night, use_reveal, NightScroll, Prepping, ZoomPicker};
 use crate::ui::icons;
-use crate::ui::library::{Library, View};
+use crate::ui::library::{scroll_to, Library, View};
 use crate::ui::player::Player;
 use crate::ui::rehearse::{self, At};
 use crate::ui::sets::{slot_words, SetMenu, StartButton};
@@ -92,13 +92,44 @@ fn zoom_on(looked: Option<&Looked>) -> Zoom {
     if looked.is_some() { Zoom::Minutes(20) } else { Zoom::Night }
 }
 
+/// What a column shows, where there are two.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Side {
+    Todo,
+    Mine,
+    Plan,
+    Place,
+}
+
+/// The two columns of a set, `empty` or not, with `tab` open, and a place when
+/// `looked`: with no tracks there is nothing to do yet but plan.
+fn sides(empty: bool, tab: Tab, looked: bool) -> [Side; 2] {
+    let beside = match tab {
+        _ if looked => Side::Place,
+        Tab::Plan if !empty => Side::Plan,
+        _ => Side::Mine,
+    };
+    [if empty { Side::Plan } else { Side::Todo }, beside]
+}
+
+/// Whether Plan is in view, and so the night's energy drawn by its handles.
+fn planning(wide: bool, empty: bool, tab: Tab, looked: bool) -> bool {
+    if wide { sides(empty, tab, looked).contains(&Side::Plan) } else { tab == Tab::Plan && !looked }
+}
+
+/// Whether the page goes back to its top: another tab, or a build begun.
+fn to_the_top(was: (Tab, bool), now: (Tab, bool)) -> bool {
+    was.0 != now.0 || (now.1 && !was.1)
+}
+
 #[component]
 pub(super) fn SetPage(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
     let player = use_context::<Player>();
     let mut width = use_signal(|| None::<f64>);
     let wide = width().is_some_and(|width| width >= TWO_COLUMNS);
-    let night = use_night(&doc);
+    let narrow = width().is_some() && !wide;
+    let night = use_night(&doc, if narrow { LOW_PLOT_H } else { PLOT_H });
     let zoom = night.zoom;
     let laid = &night.laid;
     let left = to_check(&doc, prepping.last_summary(&doc).as_ref());
@@ -113,9 +144,14 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             was_at.set(at);
         }
     }));
-    let narrow = width().is_some() && !wide;
-    use_effect(use_reactive!(|narrow, looked| {
+    let tab = TAB().unwrap_or_else(|| lands_on(&doc));
+    let empty = doc.tracks.is_empty();
+    let planning = planning(wide, empty, tab, looked.is_some());
+    use_effect(use_reactive!(|narrow, looked, planning| {
         let mut zoom = zoom;
+        if planning {
+            zoom.set(Zoom::Night);
+        }
         if !narrow {
             return;
         }
@@ -141,7 +177,13 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
     let still = building || cut_off;
     let busy = still || (prepping.fixing)().is_some_and(|under| under.id == doc.id) || (prepping.moving)();
     let (off, off_feel) = use_off_feel(&doc);
-    let tab = TAB().unwrap_or_else(|| lands_on(&doc));
+    let mut was = use_signal(|| (tab, building));
+    use_effect(use_reactive!(|tab, building| {
+        if to_the_top(*was.peek(), (tab, building)) {
+            scroll_to(0.0);
+        }
+        was.set((tab, building));
+    }));
     let mine = my_tracks(&doc, &night.starts).len();
     let rehearsed = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.set == Some(doc.id));
     let todo = rsx! {
@@ -216,10 +258,10 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                         off_vibe: off,
                         notes: note_marks(&doc.notes, laid),
                         rehearsed: Some(doc.id),
-                        shaping: false,
+                        shaping: planning && !still,
                         moving: !still,
                     }
-                    if rehearsed {
+                    if rehearsed && !planning {
                         Press {
                             laid: laid.clone(),
                             whole: true,
@@ -230,56 +272,62 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                         }
                     }
                 }
-            }
-            if wide || rehearsed {
-                div { class: "set-under-night",
-                    if wide { rehearse::OnStep { doc: doc.clone(), room: true } }
-                    if rehearsed {
-                        span { class: "muted", "Press anywhere on the night to hear it from there." }
+                Running { doc: doc.clone(), cut_off }
+                if !wide {
+                    div { class: "segmented set-tabs", role: "tablist",
+                        for (each, name, count) in [(Tab::Todo, "To do", left.len()), (Tab::Mine, "My tracks", mine), (Tab::Plan, "Plan", 0)] {
+                            button {
+                                class: if tab == each { "active" } else { "" },
+                                role: "tab",
+                                "aria-selected": tab == each,
+                                onclick: move |_| {
+                                    shut();
+                                    *TAB.write() = Some(each);
+                                },
+                                "{name}"
+                                if count > 0 { span { class: "set-count", " {count}" } }
+                                if each == Tab::Plan { PlanDot { doc: doc.clone() } }
+                            }
+                        }
                     }
-                    if wide { ZoomPicker { zoom } }
                 }
             }
-            Running { doc: doc.clone(), cut_off }
+            if (wide && !empty) || (rehearsed && !planning) {
+                div { class: "set-under-night",
+                    if wide { rehearse::OnStep { doc: doc.clone(), room: true } }
+                    if rehearsed && !planning {
+                        span { class: "muted", "Press anywhere on the night to hear it from there." }
+                    }
+                    if wide && !planning { ZoomPicker { zoom } }
+                }
+            }
             if wide {
                 div { class: "set-cols",
-                    section { {todo} }
-                    if let Some(place) = place {
-                        div { class: "place-beside", style: "--set-top: {top}px", {place} }
-                    } else if tab == Tab::Plan {
-                        section {
-                            div { class: "set-part-head",
-                                h3 { "Plan" }
-                                button { class: "icon-btn", "aria-label": "Close the plan", onclick: move |_| *TAB.write() = Some(Tab::Todo), {icons::close()} }
+                    for side in sides(empty, tab, place.is_some()) {
+                        div { key: "{side:?}", class: if side == Side::Place { "place-beside" } else { "set-side" }, style: "--set-top: {top}px",
+                            match side {
+                                Side::Todo => rsx! { {todo.clone()} },
+                                Side::Place => rsx! { {place.clone()} },
+                                Side::Plan => rsx! {
+                                    div { class: "set-part-head",
+                                        h3 { "Plan" }
+                                        if !empty {
+                                            button { class: "icon-btn", "aria-label": "Close the plan", onclick: move |_| *TAB.write() = Some(Tab::Todo), {icons::close()} }
+                                        }
+                                    }
+                                    {plan.clone()}
+                                },
+                                Side::Mine => rsx! {
+                                    div { class: "set-part-head",
+                                        h3 { "My tracks" if mine > 0 { span { class: "set-count", " {mine}" } } }
+                                    }
+                                    {my_tracks.clone()}
+                                },
                             }
-                            {plan}
-                        }
-                    } else {
-                        section {
-                            div { class: "set-part-head",
-                                h3 { "My tracks" if mine > 0 { span { class: "set-count", " {mine}" } } }
-                            }
-                            {my_tracks}
                         }
                     }
                 }
             } else {
-                div { class: "segmented set-tabs", role: "tablist",
-                    for (each, name, count) in [(Tab::Todo, "To do", left.len()), (Tab::Mine, "My tracks", mine), (Tab::Plan, "Plan", 0)] {
-                        button {
-                            class: if tab == each { "active" } else { "" },
-                            role: "tab",
-                            "aria-selected": tab == each,
-                            onclick: move |_| {
-                                shut();
-                                *TAB.write() = Some(each);
-                            },
-                            "{name}"
-                            if count > 0 { span { class: "set-count", " {count}" } }
-                            if each == Tab::Plan { PlanDot { doc: doc.clone() } }
-                        }
-                    }
-                }
                 match tab {
                     Tab::Todo => todo,
                     Tab::Mine => my_tracks,
@@ -326,7 +374,7 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
                 if let Some(tracks) = tracks_words(&doc) { "{tracks} · " }
                 span { class: if state == "ready" { "is-ready" } else { "" }, "{state}" }
             }
-            if wide {
+            if wide && !doc.tracks.is_empty() {
                 button {
                     class: if planning { "on" } else { "" },
                     "aria-expanded": planning,
@@ -364,7 +412,7 @@ mod tests {
     fn a_place_opened_on_a_phone_is_seen_close() {
         let doc = night([0.9, 0.1]);
         let starts = super::super::starts(&doc);
-        let wide = |looked: Option<&Looked>| layout(&doc, &starts, &|_| None, zoom_on(looked), 390.0).width;
+        let wide = |looked: Option<&Looked>| layout(&doc, &starts, &|_| None, zoom_on(looked), 390.0, LOW_PLOT_H).width;
         let place = Looked::Place(ToCheck::Risky { from: 2, to: 3 });
         assert_eq!((wide(None), wide(Some(&place))), (390.0, 3.0 * 390.0));
     }
@@ -400,6 +448,34 @@ mod tests {
             open_notes: open_notes(doc).len(),
             ..SetSummary::default()
         }
+    }
+
+    /// With no tracks a computer has Plan where To do goes, My tracks beside it.
+    #[test]
+    fn an_empty_set_is_planned_beside_my_tracks() {
+        for tab in [Tab::Todo, Tab::Mine, Tab::Plan] {
+            assert_eq!(sides(true, tab, false), [Side::Plan, Side::Mine]);
+        }
+        assert_eq!(sides(false, Tab::Todo, false), [Side::Todo, Side::Mine]);
+        assert_eq!(sides(false, Tab::Plan, false), [Side::Todo, Side::Plan]);
+        assert_eq!(sides(false, Tab::Plan, true), [Side::Todo, Side::Place]);
+    }
+
+    #[test]
+    fn the_night_has_handles_only_while_plan_is_in_view() {
+        for wide in [true, false] {
+            assert!(planning(wide, false, Tab::Plan, false));
+            assert!(!planning(wide, false, Tab::Plan, true), "a place is open over it");
+            assert!(!planning(wide, false, Tab::Todo, false) && !planning(wide, false, Tab::Mine, false));
+        }
+        assert!(planning(true, true, Tab::Todo, false) && !planning(false, true, Tab::Todo, false));
+    }
+
+    #[test]
+    fn the_page_goes_to_its_top_for_another_tab_or_a_build() {
+        assert!(to_the_top((Tab::Plan, true), (Tab::Todo, false)));
+        assert!(to_the_top((Tab::Plan, false), (Tab::Plan, true)));
+        assert!(!to_the_top((Tab::Plan, true), (Tab::Plan, false)) && !to_the_top((Tab::Mine, true), (Tab::Mine, true)));
     }
 
     #[test]

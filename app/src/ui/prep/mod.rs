@@ -986,9 +986,9 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
 
 /// The open set `doc`'s night: its tracks' energy, key and titles, asked for,
 /// when each starts, and the night laid out at the zoom chosen and the width
-/// measured; with its summary, the tracks that can't play, and a line at the
+/// measured, on a floor at `plot_h`; with its summary, the tracks that can't play, and a line at the
 /// clock time while it is the set playing.
-pub(crate) fn use_night(doc: &SetDoc) -> NightData {
+pub(crate) fn use_night(doc: &SetDoc, plot_h: f32) -> NightData {
     // None in the player, which has no set open to ask about.
     let prepping = try_use_context::<Prepping>();
     let player = use_context::<Player>();
@@ -1016,7 +1016,7 @@ pub(crate) fn use_night(doc: &SetDoc) -> NightData {
 
     let starts = starts(doc);
     let energy = |id: i64| briefs.iter().find(|brief| brief.track_id == id).and_then(|brief| brief.energy);
-    let laid = layout(doc, &starts, &energy, zoom(), width());
+    let laid = layout(doc, &starts, &energy, zoom(), width(), plot_h);
     let summary = prepping.and_then(|prepping| prepping.summary_for(doc));
     let unplayable = left::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
     let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
@@ -1170,7 +1170,7 @@ pub(super) mod tests {
     fn the_now_line_is_drawn_only_while_the_set_plays() {
         let doc = set();
         let slot = doc.slot.clone().expect("a slot");
-        let laid = layout(&doc, &starts(&doc), &|_| None, Zoom::Night, 1000.0);
+        let laid = layout(&doc, &starts(&doc), &|_| None, Zoom::Night, 1000.0, layout::PLOT_H);
         // Ten minutes into the slot, which starts on 19 Dec 2026.
         let dec_19 = 1_797_638_400;
         let unix = (dec_19..dec_19 + 2 * 86_400).step_by(60).find(|&unix| slot.minute_now(unix) == Some(10)).expect("a minute of the slot");
