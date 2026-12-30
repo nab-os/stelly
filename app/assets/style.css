@@ -92,7 +92,7 @@ code {
 /* Every field and slider the app draws, dark like the rest: the webview's
    own are light and native-looking. Early in the file and by element, so a
    field's own rule further down still wins. */
-input[type="text"], input[type="time"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
+input[type="text"], input[type="time"], input[type="date"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
   -webkit-appearance: none;
   appearance: none;
   background: var(--row);
@@ -103,8 +103,8 @@ input[type="text"], input[type="time"], input[type="number"], input[type="search
   font: inherit;
 }
 input::placeholder, textarea::placeholder { color: var(--muted); }
-input[type="text"]:focus, input[type="time"]:focus, input[type="number"]:focus, input[type="search"]:focus, input:not([type]):focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
-input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(0.8); }
+input[type="text"]:focus, input[type="time"]:focus, input[type="date"]:focus, input[type="number"]:focus, input[type="search"]:focus, input:not([type]):focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+:is(input[type="time"], input[type="date"])::-webkit-calendar-picker-indicator { filter: invert(0.8); }
 input[type="range"] { -webkit-appearance: none; appearance: none; background: transparent; height: 18px; }
 input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--row-hover); }
 input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: none; border-radius: 50%; background: var(--text); }
@@ -2643,6 +2643,9 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-ring-chosen { fill: none; stroke: var(--text); stroke-width: 1; }
 .prep-link.chosen line { opacity: 1; stroke-width: 2.4; }
 .prep-curve { stroke-width: 1.5; stroke-dasharray: 1 5; stroke-linecap: round; }
+/* While it is shaped, the energy over the tracks rather than among them. */
+.prep-night.shaping .prep-curve { stroke-width: 2; stroke-dasharray: none; }
+.prep-night.shaping :is(.prep-block-g, .prep-link) { opacity: .3; }
 .prep-bar-line.high { fill: var(--star); opacity: .55; }
 .prep-now { stroke: var(--text); stroke-width: 1.5; }
 

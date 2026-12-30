@@ -931,7 +931,7 @@ pub(super) fn DayField(date: Signal<String>, #[props(default = "day")] name: &'s
     }
     rsx! {
         span { class: "muted new-set-day", "{name}"
-            input { r#type: "date", value: "{date}", autofocus: true, oninput: move |event| date.set(event.value()) }
+            input { r#type: "date", value: "{date}", autofocus: picking(), oninput: move |event| date.set(event.value()) }
             button {
                 class: "chip",
                 onclick: move |_| {
