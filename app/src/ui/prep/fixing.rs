@@ -7,7 +7,7 @@
 
 use super::left::{to_check, ToCheck};
 use super::undo::{cut_short, edit_with_undo, moved_by, Made, PrepUndo, HALFWAY};
-use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, OPEN_SET, SAVING};
+use super::{failure, keep_undo, pressed, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::mix_next::level_words;
@@ -55,6 +55,8 @@ pub enum Suggest {
     Keep(Fix),
     /// Only the person can, and why; no words from a server that knows no fixes.
     Open(String),
+    /// Not known this time, and why: asked again.
+    Later(String),
 }
 
 pub fn suggest_of(answer: &Answer) -> Suggest {
@@ -64,6 +66,7 @@ pub fn suggest_of(answer: &Answer) -> Suggest {
         Answer::Found(Fixes { fixes, costly, unfixed }) => match (fixes.first(), costly.first().and_then(|fix| fix.asked.first())) {
             (Some(best), _) => Suggest::Keep(best.clone()),
             (None, Some(asked)) => Suggest::Open(format!("The only fix takes out one asked for from {}", asked.from)),
+            (None, None) if *unfixed == Some(Unfixed::Reading) => Suggest::Later(super::todo::capital(&why_words(Unfixed::Reading))),
             (None, None) => Suggest::Open(match unfixed.unwrap_or(Unfixed::Other) {
                 Unfixed::Tempo { from, to, .. } => format!("{from:.0} to {to:.0} BPM: no track bridges it"),
                 why => {
@@ -88,10 +91,28 @@ pub async fn suggestions<S: SetStore>(store: &S, on: (i64, u64), places: Vec<Fix
         match answer {
             Ok(Answer::Stale(_)) => return false,
             Ok(answer) => told(at, suggest_of(&answer)),
-            Err(err) => told(at, Suggest::Open(failure(&err))),
+            Err(err) => told(at, Suggest::Later(failure(&err))),
         }
     }
     true
+}
+
+/// How long what was not known is left before it is asked again.
+const AGAIN: std::time::Duration = std::time::Duration::from_secs(10);
+
+/// Asks of `places` as `suggestions` does, and again every `again` of those only
+/// known `Later`, until all are; `known` is what is known so far.
+async fn all_suggestions<S: SetStore>(store: &S, on: (i64, u64), places: Vec<FixAt>, again: std::time::Duration, known: impl Fn(FixAt) -> Option<Suggest>, mut told: impl FnMut(FixAt, Suggest)) -> bool {
+    let left = || places.iter().copied().filter(|at| matches!(known(*at), None | Some(Suggest::Later(_)))).collect::<Vec<_>>();
+    loop {
+        if !suggestions(store, on, left(), &mut told).await {
+            return false;
+        }
+        if left().is_empty() {
+            return true;
+        }
+        tokio::time::sleep(again).await;
+    }
 }
 
 /// What is known of the places of a set at a revision, kept so that a tab left
@@ -105,7 +126,7 @@ struct Known {
 static KNOWN: GlobalSignal<Known> = Signal::global(Known::default);
 
 /// How each of `places` of `doc` may be fixed, asked as needed, but not while
-/// the set is being changed, `busy`.
+/// the set is being changed or there is no server, `busy`, and at once after.
 pub(super) fn use_suggestions(doc: &SetDoc, places: Vec<FixAt>, busy: bool) -> HashMap<FixAt, Suggest> {
     let on = (doc.id, doc.revision);
     // Dropped, and so stopped, when the set changes or is left.
@@ -116,8 +137,8 @@ pub(super) fn use_suggestions(doc: &SetDoc, places: Vec<FixAt>, busy: bool) -> H
         if KNOWN.peek().on != on {
             *KNOWN.write() = Known { on, of: HashMap::new() };
         }
-        let left = places.into_iter().filter(|at| !KNOWN.peek().of.contains_key(at)).collect();
-        if !suggestions(backend(), on, left, |at, suggest| _ = KNOWN.write().of.insert(at, suggest)).await {
+        let known = |at| KNOWN.peek().of.get(&at).cloned();
+        if !all_suggestions(backend(), on, places, AGAIN, known, |at, suggest| _ = KNOWN.write().of.insert(at, suggest)).await {
             KNOWN.write().of.clear();
         }
     }));
@@ -442,7 +463,8 @@ impl Prepping {
         let (mut fixing, mut came) = (self.fixing, self.came);
         came.set(None);
         fixing.set(Some(Under { id, at: 1, of: 1, stop: false }));
-        let summary = self.summary_for(&doc);
+        // The same as its button counted by.
+        let summary = self.last_summary(&doc);
         let mut undo = undo_of(id);
         let shown = |doc: &SetDoc, undo: &PrepUndo| {
             keep_undo(id, undo.clone());
@@ -568,7 +590,7 @@ fn Suggestion(fix: Fix, doc: SetDoc, titles: HashMap<i64, TrackMeta>, first: boo
                     disabled: off,
                     onclick: move |_| {
                         let was = was.clone();
-                        prepping.edits_on(&on, edits.clone(), move |now| if let Some((was, at)) = &was { super::place_sheet::go_on(prepping, now, was, *at) });
+                        pressed(|| prepping.edits_on(&on, edits.clone(), move |now| if let Some((was, at)) = &was { super::place_sheet::go_on(prepping, now, was, *at) }));
                     },
                     "Keep it"
                 }
@@ -762,6 +784,51 @@ mod tests {
             wanted.revision = back.revision;
             assert_eq!(back, wanted, "after {after}");
         }
+    }
+
+    /// A request that failed, or a library still being read, is asked about
+    /// again, but not what is known, nor in a tight loop.
+    #[tokio::test]
+    async fn what_was_not_known_is_asked_again() {
+        let place = |from| FixAt::Transition { from, to: from + 1 };
+        let store = Fake::new(set());
+        store.failing.set(1);
+        store.fixes.borrow_mut().insert(place(2), Fixes { unfixed: Some(Unfixed::Reading), ..Fixes::default() });
+        let known = std::cell::RefCell::new(HashMap::new());
+        let again = std::time::Duration::from_millis(60);
+        let asks = all_suggestions(&store, (3, 5), vec![place(1), place(2), place(3)], again, |at| known.borrow().get(&at).cloned(), |at, suggest| _ = known.borrow_mut().insert(at, suggest));
+        let meanwhile = async {
+            tokio::time::sleep(again / 2).await;
+            assert_eq!(store.asked.borrow().len(), 3, "not at once");
+            store.fixes.borrow_mut().remove(&place(2));
+        };
+        let (whole, ()) = futures_util::future::join(asks, meanwhile).await;
+        assert!(whole);
+        let of = |from| store.asked.borrow().iter().filter(|asked| **asked == format!("fixes of {:?}", place(from))).count();
+        assert_eq!((of(1), of(2), of(3)), (2, 2, 1));
+        assert!(known.borrow().values().all(|suggest| *suggest == Suggest::Open("Nothing found".into())));
+    }
+
+    /// Pressed right after an edit, whose summary is not in yet, *Fix N for me*
+    /// goes through the N it counted, a track that can't play among them.
+    #[tokio::test]
+    async fn fixing_all_does_what_it_counted() {
+        in_app(async {
+            let mut doc = night();
+            doc.plan.ways.retain(|way| way.to != 6);
+            let store = Fake::new(doc.clone());
+            let mut prepping = Prepping::of_app();
+            *OPEN_SET.write() = Some(3);
+            let gone = stelly_core::api::Unplayable { track: 2, why: stelly_core::api::Unavailable::Gone };
+            prepping.summary.set(Some((doc.revision - 1, SetSummary { id: 3, unplayables: vec![gone], ..SetSummary::default() })));
+            prepping.doc.set(Some(doc.clone()));
+            let counted = places(&doc, prepping.last_summary(&doc).as_ref());
+            prepping.fixed_all(&store, OfSet::of(&doc)).await;
+            let asked: Vec<String> = counted.iter().map(|at| format!("fixes of {at:?}")).collect();
+            assert_eq!(asked.len(), 2);
+            assert_eq!(*store.asked.borrow(), asked);
+        })
+        .await;
     }
 
     /// Cut short by an edit from elsewhere, before a fix or in the middle of one,

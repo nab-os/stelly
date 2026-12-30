@@ -911,6 +911,16 @@ pub fn risky_transitions(doc: &SetDoc) -> Vec<(i64, i64)> {
         .collect()
 }
 
+/// The places where a set mixes badly that are left to look at, and the risky
+/// transitions called fine as is. A silence is left to look at even where the
+/// cut was called fine: that was not said of it.
+pub fn risky_and_fine(doc: &SetDoc) -> [Vec<(i64, i64)>; 2] {
+    let silent: Vec<(i64, i64)> = silences(doc).into_iter().map(|(from, to, _)| (from, to)).collect();
+    let (fine, mut left): (Vec<_>, Vec<_>) = risky_transitions(doc).into_iter().partition(|pair| doc.is_fine(pair.0, pair.1) && !silent.contains(pair));
+    left.extend(silent.into_iter().filter(|pair| !left.contains(pair)).collect::<Vec<_>>());
+    [left, fine]
+}
+
 /// The pieces a set is rendered and started in, a plan each: the rows are
 /// split at every seam and at every cut, a track with no way into it, so
 /// each piece is a chain of tracks joined by their ways. A piece may be one

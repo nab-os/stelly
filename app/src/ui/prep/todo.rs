@@ -6,7 +6,7 @@ use super::editor::at_words;
 use super::fixing::{fix_words, longer_words, place_of, places, use_suggestions, FixButton, FixCame, Suggest};
 use super::layout::silence_words;
 use super::left::ToCheck;
-use super::{go_to, Looked, LOOKED, Prepping, Tab, TAB};
+use super::{go_to, pressed, Looked, LOOKED, Prepping, Tab, TAB};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::dj_export::DjExport;
@@ -18,7 +18,7 @@ use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::api::{Fix, SetSummary, SetVibe};
 use stelly_core::checklist::cant_play;
-use stelly_core::sets::{risky_transitions, SetDoc, SetEdit, OFF_VIBE_BELOW};
+use stelly_core::sets::{risky_and_fine, SetDoc, SetEdit, OFF_VIBE_BELOW};
 
 /// How long before a note, in seconds, rehearsing from it starts.
 pub const NOTE_LEAD: f64 = 10.0;
@@ -82,7 +82,7 @@ pub fn line_of(item: &ToCheck, doc: &SetDoc, starts: &[f64], titles: &HashMap<i6
     let fixed = |why: Option<String>| match suggest {
         None | Some(Suggest::Looking) => (LOOKING.to_string(), Does::Open),
         Some(Suggest::Keep(fix)) => (std::iter::once(fix_words(fix, named)).chain(longer_words(fix)).collect::<Vec<_>>().join(", "), Does::Keep(fix.clone())),
-        Some(Suggest::Open(words)) => (why.unwrap_or_else(|| words.clone()), Does::Open),
+        Some(Suggest::Open(words) | Suggest::Later(words)) => (why.unwrap_or_else(|| words.clone()), Does::Open),
     };
     let unless_known = |words: String| match suggest {
         Some(Suggest::Open(known)) if known.is_empty() => Some(words),
@@ -110,7 +110,13 @@ pub fn keeps(lines: &[Line]) -> usize {
 
 /// The risky mixes of `doc` left as they are, each by its two tracks.
 pub fn left_as_they_are(doc: &SetDoc) -> Vec<(i64, i64)> {
-    risky_transitions(doc).into_iter().filter(|(from, to)| doc.is_fine(*from, *to)).collect()
+    let [_, fine] = risky_and_fine(doc);
+    fine
+}
+
+/// What one press does with an open note, by the button's name.
+pub fn note_does(id: u32) -> [(&'static str, SetEdit); 2] {
+    [("Done", SetEdit::NoteDone { id, done: true }), ("Remove this note", SetEdit::NoteRemove { id })]
 }
 
 /// What a set with nothing left to do comes to, each line with whether it is
@@ -267,10 +273,16 @@ fn TodoLine(line: Line, doc: SetDoc, off: bool, looked: bool, open: EventHandler
             }
             match does {
                 Does::Keep(fix) => rsx! {
-                    button { class: "todo-do", disabled: off, onclick: move |_| prepping.edits_on(&doc, fix.edits.clone(), |_| {}), "Keep" }
+                    button { class: "todo-do", disabled: off, onclick: move |_| pressed(|| prepping.edits_on(&doc, fix.edits.clone(), |_| {})), "Keep" }
                 },
                 Does::Open => rsx! { button { class: "todo-do plain", onclick: move |_| open.call(()), "Open" } },
-                Does::Done(id) => rsx! { button { class: "todo-do", disabled: off, onclick: move |_| prepping.edit(SetEdit::NoteDone { id, done: true }), "Done" } },
+                Does::Done(id) => {
+                    let [(done, does), (remove, removes)] = note_does(id);
+                    rsx! {
+                        button { class: "todo-do", disabled: off, onclick: move |_| pressed(|| prepping.edit(does.clone())), "{done}" }
+                        button { class: "icon-btn", title: remove, "aria-label": remove, disabled: off, onclick: move |_| pressed(|| prepping.edit(removes.clone())), {icons::close()} }
+                    }
+                }
                 Does::Plan => rsx! { button { class: "todo-do plain", onclick: move |_| *TAB.write() = Some(Tab::Plan), "Plan" } },
                 Does::Nothing => rsx! {},
             }
@@ -327,6 +339,18 @@ mod tests {
     use super::*;
     use stelly_core::api::{FixJoin, FixKind, FixTrack, MixPlan, MixWay, Unavailable, Unplayable};
     use stelly_core::sets::{CrateEntry, SetTrack, Slot};
+
+    /// An open note goes for good in one press too.
+    #[test]
+    fn a_note_is_done_or_removed_in_one_press() {
+        use stelly_core::sets::Note;
+        let [done, remove] = note_does(1).map(|(_, edit)| {
+            let mut doc = SetDoc { notes: vec![Note { id: 1, minute: 5, ..Note::default() }], ..set() };
+            doc.apply(edit).unwrap();
+            doc.notes
+        });
+        assert!(done[0].done && remove.is_empty());
+    }
 
     /// Three tracks of twenty minutes from 23:00.
     fn night() -> SetDoc {

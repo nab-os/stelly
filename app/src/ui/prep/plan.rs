@@ -446,8 +446,19 @@ fn StylePart(doc: SetDoc) -> Element {
 /// digit.
 const TYPED: std::time::Duration = std::time::Duration::from_millis(900);
 
+/// A day, a start and an end as their fields hold them, see `slot_fields`.
+type Fields = (String, String, String);
+
+/// What the fields hold once the set has `slot`: that, but for one typed in
+/// since they were `settled`, as last shown or sent.
+fn kept_typed(now: Fields, settled: &Fields, slot: &Slot) -> Fields {
+    let slot = slot_fields(slot);
+    let of = |now: String, settled: &String, slot| if now == *settled { slot } else { now };
+    (of(now.0, &settled.0, slot.0), of(now.1, &settled.1, slot.1), of(now.2, &settled.2, slot.2))
+}
+
 /// The slot `typed` in the form of set `doc`: none when it is the one it has.
-fn typed_slot(doc: &SetDoc, typed: &(String, String, String)) -> Result<Option<Slot>, &'static str> {
+fn typed_slot(doc: &SetDoc, typed: &Fields) -> Result<Option<Slot>, &'static str> {
     let asked = slot_from_form(&typed.0, &typed.1, &typed.2)?;
     // The same slot, its offset read again on this device or not.
     let same = doc.slot.as_ref().is_some_and(|slot| slot_fields(slot) == slot_fields(&asked));
@@ -471,22 +482,29 @@ fn use_saved_once_left(mut typing: Signal<Option<(OfSet, Slot)>>, save: impl FnO
 fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<Option<(OfSet, Slot)>>) -> Element {
     let prepping = use_context::<Prepping>();
     let (day, from, to) = slot_fields(&slot);
-    let mut date = use_signal(|| day);
+    let date = use_signal(|| day);
     let mut start = use_signal(|| from);
     let mut end = use_signal(|| to);
     let mut failed = use_signal(|| None::<&'static str>);
     // The slot asked for, with what it would leave outside, until it is
     // changed anyway or not.
     let mut asking = use_signal(|| None::<(Slot, String)>);
-    let mut show = move |slot: &Slot| {
-        let (day, from, to) = slot_fields(slot);
-        date.set(day);
-        start.set(from);
-        end.set(to);
+    let mut settled = use_signal(|| slot_fields(&slot));
+    let mut show = move |slot: &Slot, fields: Fields| {
+        for (mut field, now) in [(date, fields.0), (start, fields.1), (end, fields.2)] {
+            if *field.peek() != now {
+                field.set(now);
+            }
+        }
+        settled.set(slot_fields(slot));
     };
     use_saved_once_left(typing, move |of, slot| prepping.save_typed(of, SetEdit::Slot { slot: Some(slot) }));
-    // Undone, or changed on another device.
-    use_effect(use_reactive!(|slot| show(&slot)));
+    // Saved, undone, or changed on another device.
+    use_effect(use_reactive!(|slot| {
+        let now = (date.peek().clone(), start.peek().clone(), end.peek().clone());
+        let fields = kept_typed(now, &settled.peek(), &slot);
+        show(&slot, fields);
+    }));
     let names = use_signal(|| titles.clone());
     use_effect(use_reactive!(|titles| {
         let mut names = names;
@@ -508,7 +526,10 @@ fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<Option
                 Ok(None) => {}
                 Ok(Some(asked)) => match slot_warning(&doc, &asked, &names.peek()) {
                     Some(warning) => asking.set(Some((asked, warning))),
-                    None => prepping.save_typed(OfSet::of(&doc), SetEdit::Slot { slot: Some(asked) }),
+                    None => {
+                        settled.set(typed);
+                        prepping.save_typed(OfSet::of(&doc), SetEdit::Slot { slot: Some(asked) });
+                    }
                 },
                 Err(why) => failed.set(Some(why)),
             }
@@ -534,7 +555,7 @@ fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<Option
                     },
                     "Change it anyway"
                 }
-                button { onclick: move |_| show(&slot), "Never mind" }
+                button { onclick: move |_| show(&slot, slot_fields(&slot)), "Never mind" }
             }
         }
     }
@@ -574,6 +595,17 @@ mod tests {
             drop(dom);
             assert!(SAVED.take().is_empty(), "once");
         }
+    }
+
+    /// The first field's save comes back while the second is typed in.
+    #[test]
+    fn a_time_typed_while_another_is_saved_is_kept() {
+        let fields = |from: &str, to: &str| (String::new(), from.to_string(), to.to_string());
+        let slot = |start: u16, end: u16| Slot { date: None, start: start * 60, end: end * 60, utc_offset: 0 };
+        // 22:00 was sent for the start, then 04:00 typed.
+        assert_eq!(kept_typed(fields("22:00", "04:00"), &fields("22:00", "02:00"), &slot(22, 2)), fields("22:00", "04:00"));
+        assert_eq!(kept_typed(fields("22:00", "02:00"), &fields("22:00", "02:00"), &slot(21, 3)), fields("21:00", "03:00"), "undone, nothing typed since");
+        assert_eq!(kept_typed(fields("22:00", "04:00"), &fields("22:00", "02:00"), &slot(21, 3)), fields("21:00", "04:00"), "changed on another device meanwhile");
     }
 
     #[test]

@@ -8,8 +8,8 @@ use super::editor::{at_words, curve_at_row, make_mine, run_first, swap_edits, sw
 use super::fixing::{place_of, Suggested};
 use super::layout::{silence_words, Bar, Layout};
 use super::left::{to_check, ToCheck};
-use super::todo::{capital, line_of, row_at, title_of};
-use super::{go_to, reveal, Prepping, Tab, TAB};
+use super::todo::{capital, line_of, note_does, row_at, title_of};
+use super::{go_to, pressed, reveal, Prepping, Tab, TAB};
 use crate::api::{MixBrief, TrackMeta};
 use crate::ui::mix_edit::Opening;
 use crate::ui::mix_next::{level_class, level_words};
@@ -245,10 +245,12 @@ pub(super) fn PlaceSheet(
         let place = place.clone();
         move |_| {
             let place = place.clone();
-            prepping.edits_then(vec![edit.clone()], move |now| {
-                if let Some((was, at)) = &place {
-                    go_on(prepping, now, was, *at);
-                }
+            pressed(|| {
+                prepping.edits_then(vec![edit.clone()], move |now| {
+                    if let Some((was, at)) = &place {
+                        go_on(prepping, now, was, *at);
+                    }
+                })
             });
         }
     };
@@ -302,7 +304,9 @@ pub(super) fn PlaceSheet(
             }
             div { class: "place-does",
                 if let Some(id) = can.done {
-                    button { class: "primary", disabled: off, onclick: go(SetEdit::NoteDone { id, done: true }), "Done" }
+                    for (at, (name, edit)) in note_does(id).into_iter().enumerate() {
+                        button { key: "{name}", class: if at == 0 { "primary" } else { "" }, disabled: off, onclick: go(edit), "{name}" }
+                    }
                 }
                 if can.plan {
                     button { onclick: move |_| { shut(); *TAB.write() = Some(Tab::Plan); }, "Plan" }
@@ -444,7 +448,7 @@ fn TrackCard(track: i64, gone: Option<(ToCheck, usize)>, doc: SetDoc, starts: Ve
                 disabled: off,
                 onclick: move |_| {
                     let gone = gone.clone();
-                    prepping.edits_then(out.clone(), move |now| if let Some((was, at)) = &gone { go_on(prepping, now, was, *at) });
+                    pressed(|| prepping.edits_then(out.clone(), move |now| if let Some((was, at)) = &gone { go_on(prepping, now, was, *at) }));
                 },
                 "Take it out"
             }

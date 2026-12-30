@@ -1016,7 +1016,7 @@ pub struct SetSummary {
     /// The set's length in seconds, as far as the server knows it.
     pub seconds: f64,
     /// Transitions that are risky, a cut among them, leaving out those the
-    /// person marked fine as is.
+    /// person marked fine as is, but for a silence, see `sets::risky_and_fine`.
     pub risky: usize,
     /// Risky transitions the person marked fine as is.
     #[serde(skip_serializing_if = "is_zero")]

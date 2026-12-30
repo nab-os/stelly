@@ -60,12 +60,20 @@ static REVEALED: GlobalSignal<u64> = Signal::global(|| 0);
 /// that just pressed, with other buttons.
 static LINE_LEFT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
 
-/// How long after that a press that changes the set is taken for the second of
-/// two quick ones, and ignored.
+/// How long after that a press on one of those is taken for the second of two
+/// quick ones, and ignored.
 const SETTLING: std::time::Duration = std::time::Duration::from_millis(400);
 
 fn too_soon(left_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
     left_at.is_some_and(|at| now.duration_since(at) < SETTLING)
+}
+
+/// Does what a button that comes under the finger does, see `LINE_LEFT`. Only
+/// those: an edit is never dropped.
+fn pressed(does: impl FnOnce()) {
+    if !too_soon(*LINE_LEFT.lock().unwrap_or_else(|held| held.into_inner()), std::time::Instant::now()) {
+        does();
+    }
 }
 
 /// Whether a line of `was` is not in `now`.
@@ -510,16 +518,12 @@ impl Prepping {
     }
 
     fn save_of(self, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> + 'static, then: impl FnOnce(&SetDoc) + 'static) {
-        if too_soon(*LINE_LEFT.lock().unwrap_or_else(|held| held.into_inner()), std::time::Instant::now()) {
-            return;
-        }
         spawn_forever(self.saved(backend(), of, make, then));
     }
 
-    /// Makes `edit` to the set `of` it was typed for, whatever is open by now:
-    /// no press, so never too soon.
+    /// Makes `edit` to the set `of` it was typed for, whatever is open by now.
     fn save_typed(self, of: OfSet, edit: SetEdit) {
-        spawn_forever(self.saved(backend(), of, move |_| Some(vec![edit]), |_| {}));
+        self.save_of(of, move |_| Some(vec![edit]), |_| {});
     }
 
     async fn saved<S: SetStore>(mut self, store: &S, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>>, then: impl FnOnce(&SetDoc)) {
@@ -631,6 +635,13 @@ impl Prepping {
             return;
         };
         let started = store.draft(doc.id, doc.revision).await;
+        // Cancelled while it was asked for: even with no answer it may run.
+        if !self.drafting.peek().contains_key(&of.id) && !matches!(started, Ok(Some(_))) {
+            if let Err(err) = store.stop_draft(doc.id).await {
+                self.tell(&of, &failure(&err));
+            }
+            return;
+        }
         if matches!(started, Ok(None)) {
             let mut undo = undo_of(doc.id);
             undo.push(doc.clone());
@@ -1106,6 +1117,26 @@ pub(super) mod tests {
         assert!(!line_left(&both[..1], &both), "one more takes no other's place");
     }
 
+    /// Only the buttons that come under the finger wait: what is typed, dragged
+    /// or switched just after a line left is saved.
+    #[tokio::test]
+    async fn an_edit_just_after_a_line_left_is_made() {
+        in_app(async {
+            let store = Fake::new(set());
+            let mut prepping = Prepping::of_app();
+            *OPEN_SET.write() = Some(3);
+            prepping.doc.set(Some(set()));
+            note_line_left();
+            let mut kept = false;
+            pressed(|| kept = true);
+            assert!(!kept, "a second press on Keep");
+            let rename = SetEdit::Rename { name: "Late".into() };
+            prepping.saved(&store, prepping.shown().unwrap(), move |_| Some(vec![rename]), |_| {}).await;
+            assert_eq!(store.doc.borrow().name, "Late");
+        })
+        .await;
+    }
+
     /// A summary asked before the set was edited, or of another set, is
     /// not the set's: it reads as being checked until its own is in.
     #[test]
@@ -1327,6 +1358,8 @@ pub(super) mod tests {
         pub elsewhere: RefCell<Option<(usize, SetEdit)>>,
         /// What it finds for each place, nothing for the others.
         pub fixes: RefCell<HashMap<FixAt, stelly_core::api::Fixes>>,
+        /// How many of the places it is asked about next get no answer.
+        pub failing: std::cell::Cell<usize>,
         /// How many places it is asked about now, and the most at once.
         pub asked_about: std::cell::Cell<usize>,
         pub most_at_once: std::cell::Cell<usize>,
@@ -1334,7 +1367,7 @@ pub(super) mod tests {
 
     impl Fake {
         pub fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default(), asked_about: Default::default(), most_at_once: Default::default() }
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default(), failing: Default::default(), asked_about: Default::default(), most_at_once: Default::default() }
         }
     }
 
@@ -1365,6 +1398,7 @@ pub(super) mod tests {
 
         async fn draft(&self, _: i64, revision: u64) -> Result<Option<SetDoc>> {
             self.asked.borrow_mut().push(format!("draft at {revision}"));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             let doc = self.doc.borrow();
             Ok((revision != doc.revision).then(|| doc.clone()))
         }
@@ -1389,6 +1423,10 @@ pub(super) mod tests {
             self.most_at_once.set(self.most_at_once.get().max(self.asked_about.get()));
             tokio::time::sleep(std::time::Duration::from_millis(1)).await;
             self.asked_about.set(self.asked_about.get() - 1);
+            if self.failing.get() > 0 {
+                self.failing.set(self.failing.get() - 1);
+                anyhow::bail!("no answer");
+            }
             if revision != self.doc.borrow().revision {
                 return Ok(fixing::Answer::Stale(Box::new(self.doc.borrow().clone())));
             }
@@ -1518,6 +1556,28 @@ pub(super) mod tests {
             let prepping = one_after_the_other(set(), |prepping, of| prepping.drafted(&store, of), cancel).await;
             assert_eq!(prepping.building(3), None);
             assert!(store.asked.borrow().is_empty());
+        })
+        .await;
+    }
+
+    /// Cancelled before the server has answered, a build is stopped there as soon
+    /// as it has, and never shown as going on again.
+    #[tokio::test]
+    async fn a_build_cancelled_while_it_is_asked_for_is_stopped() {
+        in_app(async {
+            let store = Fake::new(set());
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, ..set() }), ..DraftStatus::default() }];
+            let asked = &store.asked;
+            let cancel = |prepping: Prepping, _| async move {
+                while asked.borrow().is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                prepping.stop_draft();
+            };
+            let prepping = one_after_the_other(set(), |prepping, of| prepping.drafted(&store, of), cancel).await;
+            assert_eq!(*store.asked.borrow(), ["draft at 5", "stop draft of 3"]);
+            assert_eq!((prepping.building(3), prepping.doc.peek().as_ref().unwrap().revision), (None, 5));
+            assert!(UNDO.peek().get(&3).is_none_or(PrepUndo::is_empty), "nothing to undo");
         })
         .await;
     }

@@ -356,7 +356,7 @@ mod tests {
     use super::super::tests::set;
     use super::*;
     use stelly_core::api::{MixPlan, MixWay, Unavailable, Unplayable};
-    use stelly_core::sets::{fit, open_notes, outside_the_slot, risky_transitions, without_a_place, CrateEntry, Note, SetTrack, Slot};
+    use stelly_core::sets::{fit, open_notes, outside_the_slot, risky_and_fine, without_a_place, CrateEntry, Music, Note, SetTrack, Slot};
 
     /// On a phone a place opened fills the width with the twenty minutes around
     /// it, and closed, the whole night fits again.
@@ -384,15 +384,14 @@ mod tests {
 
     /// Its summary as the server works it out, mixed as far as `render`.
     fn summary(doc: &SetDoc, render: Option<f32>) -> SetSummary {
-        let risky = risky_transitions(doc);
-        let accepted = risky.iter().filter(|(from, to)| doc.is_fine(*from, *to)).count();
+        let [risky, accepted] = risky_and_fine(doc);
         SetSummary {
             id: doc.id,
             slot: doc.slot.clone(),
             tracks: doc.tracks.len(),
             seconds: 3600.0,
-            risky: risky.len() - accepted,
-            accepted,
+            risky: risky.len(),
+            accepted: accepted.len(),
             render,
             short_by: fit(doc).short_by,
             over_by: fit(doc).over_by,
@@ -439,10 +438,15 @@ mod tests {
     #[test]
     fn everything_that_says_ready_says_it_together() {
         let good = night([0.8, 0.8]);
+        // Cut into 2, with a minute of silence there.
+        let mut silent = SetDoc { music: vec![Music { track: 1, starts: 0.0, ends: 1140.0, whole: true }], ..good.clone() };
+        silent.plan.ways.remove(0);
         let docs = [
             good.clone(),
             night([0.1, 0.8]),
             SetDoc { fine: vec![(1, 2)], ..night([0.1, 0.8]) },
+            silent.clone(),
+            SetDoc { fine: vec![(1, 2)], ..silent },
             SetDoc { notes: vec![Note { id: 1, minute: 5, ..Note::default() }], ..good.clone() },
             SetDoc { crate_tracks: vec![CrateEntry { track: 2, anchor: Some(900) }], ..good.clone() },
             SetDoc { crate_tracks: vec![CrateEntry { track: 9, anchor: None }], doesnt_fit: vec![9], ..good.clone() },

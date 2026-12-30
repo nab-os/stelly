@@ -23,7 +23,7 @@
 use anyhow::{Context, Result};
 use diesel::prelude::*;
 use stelly_core::api::{MixPlan, MixWay, SaveMix, SavedMix, SetSummary, Unavailable, Unplayable};
-use stelly_core::sets::{fit, open_notes, outside_the_slot, played_seconds, risky_transitions, without_a_place, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
+use stelly_core::sets::{fit, open_notes, outside_the_slot, played_seconds, risky_and_fine, without_a_place, Curve, Fit, SetDoc, SetEdit, SetTrack, Shape, Slot};
 
 // Made by schema.sql.
 diesel::table! {
@@ -296,14 +296,6 @@ impl SetRow {
     }
 }
 
-/// How many transitions are risky, a cut among them, as
-/// `sets::risky_transitions` says: (those not called fine, those called
-/// fine as is).
-fn risky_of(doc: &SetDoc) -> (usize, usize) {
-    let (fine, risky): (Vec<_>, Vec<_>) = risky_transitions(doc).into_iter().partition(|&(from, to)| doc.is_fine(from, to));
-    (risky.len(), fine.len())
-}
-
 /// A render's failure `failed` of `doc` as the set list says it: a track
 /// of the set that can't be fetched named, and why in a few words, rather
 /// than in all the provider said, which the keeper logs. Only one that is
@@ -344,7 +336,7 @@ fn summary(doc: &SetDoc) -> SetSummary {
     for &track in doc.gone.iter().filter(|&&track| !unplayables.iter().any(|known| known.track == track)).collect::<Vec<_>>() {
         unplayables.push(Unplayable { track, why: Unavailable::Gone });
     }
-    let (risky, accepted) = risky_of(doc);
+    let [risky, accepted] = risky_and_fine(doc);
     let Fit { short_by, over_by } = fit(doc);
     SetSummary {
         id: doc.id,
@@ -353,8 +345,8 @@ fn summary(doc: &SetDoc) -> SetSummary {
         slot: doc.slot.clone(),
         tracks: doc.tracks.len(),
         seconds: played_seconds(doc),
-        risky,
-        accepted,
+        risky: risky.len(),
+        accepted: accepted.len(),
         render,
         render_failed,
         unplayable: unplayables.first().copied(),
@@ -677,6 +669,15 @@ mod tests {
         edit_set(conn, 1, made.id, doc.revision, SetEdit::Slot { slot: Some(slot) }, &NoPlanning).unwrap();
         assert_eq!(set_summary(conn, 1, made.id).unwrap().unwrap().outside, 1);
         assert_eq!(sets(conn, 1, NOW).unwrap()[0].outside, 1, "the list says the same");
+    }
+
+    #[test]
+    fn a_silence_is_risky_even_where_its_cut_was_called_fine() {
+        use stelly_core::sets::Music;
+        let doc = SetDoc { tracks: [1, 2].map(|id| SetTrack { id, ..SetTrack::default() }).to_vec(), lengths: vec![Some(600.0); 2], fine: vec![(1, 2)], ..SetDoc::default() };
+        let counts = |doc: &SetDoc| (summary(doc).risky, summary(doc).accepted);
+        assert_eq!(counts(&doc), (0, 1));
+        assert_eq!(counts(&SetDoc { music: vec![Music { track: 1, starts: 0.0, ends: 540.0, whole: true }], ..doc }), (1, 0));
     }
 
     #[test]
