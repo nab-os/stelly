@@ -911,6 +911,16 @@ pub fn risky_transitions(doc: &SetDoc) -> Vec<(i64, i64)> {
         .collect()
 }
 
+/// The places where a set mixes badly that are left to look at, and the risky
+/// transitions called fine as is. A silence is left to look at even where the
+/// cut was called fine: that was not said of it.
+pub fn risky_and_fine(doc: &SetDoc) -> [Vec<(i64, i64)>; 2] {
+    let silent: Vec<(i64, i64)> = silences(doc).into_iter().map(|(from, to, _)| (from, to)).collect();
+    let (fine, mut left): (Vec<_>, Vec<_>) = risky_transitions(doc).into_iter().partition(|pair| doc.is_fine(pair.0, pair.1) && !silent.contains(pair));
+    left.extend(silent.into_iter().filter(|pair| !left.contains(pair)).collect::<Vec<_>>());
+    [left, fine]
+}
+
 /// The pieces a set is rendered and started in, a plan each: the rows are
 /// split at every seam and at every cut, a track with no way into it, so
 /// each piece is a chain of tracks joined by their ways. A piece may be one
@@ -1152,6 +1162,11 @@ pub fn outside_the_slot(doc: &SetDoc) -> Vec<(i64, u32)> {
         .collect();
     outside.sort_by_key(|&(_, minute)| minute);
     outside
+}
+
+/// The person's tracks the last build found no place for.
+pub fn without_a_place(doc: &SetDoc) -> Vec<i64> {
+    doc.doesnt_fit.iter().copied().filter(|&track| doc.row_of(track).is_none()).collect()
 }
 
 #[cfg(test)]
@@ -1675,10 +1690,13 @@ mod tests {
         let mut set = doc(&[1, 2]);
         set.crate_tracks = [7, 8, 9].map(|track| CrateEntry { track, anchor: None }).to_vec();
         set.doesnt_fit = vec![7, 8, 9];
+        assert_eq!(without_a_place(&set), [7, 8, 9]);
         set.apply(SetEdit::CrateRemove { track: 7 }).unwrap();
         set.apply(SetEdit::Place { track: 8, at: 0, stellys: false }).unwrap();
         set.apply(SetEdit::CratePin { track: 9, anchor: Some(30) }).unwrap();
         assert!(set.doesnt_fit.is_empty());
+        set.doesnt_fit = vec![2];
+        assert!(without_a_place(&set).is_empty(), "in the set all the same");
     }
 
     /// Five tracks in one run, each mixed out at 180 to 190 s of itself into
@@ -1735,6 +1753,27 @@ mod tests {
         assert_eq!(left(&doc), vec![(2, 3, 55.0)]);
         // An older app reads the set without them.
         assert!(!serde_json::to_string(&five()).unwrap().contains("music"));
+    }
+
+    /// A slow fade counts as silence from where the server says the music ends.
+    /// Cut out of there it is left out; what is still heard of it is counted
+    /// only at a cut, and only of a track that can't be rendered.
+    #[test]
+    fn a_slow_fade_before_a_cut_is_left_out_or_counted_as_silence() {
+        let mut doc = five();
+        doc.plan.ways.remove(2);
+        // Five seconds of fade, too quiet to be music.
+        let faded = |whole| vec![Music { track: 3, starts: 0.0, ends: 195.0, whole }];
+        doc.music = faded(false);
+        assert_eq!((silences(&doc), part(&doc, 2)), (vec![], (0.0, 195.3)));
+        doc.music = faded(true);
+        assert_eq!(silences(&doc), vec![(3, 4, 5.0)]);
+        // Not measured, nothing is known of it: it is heard, and not counted.
+        doc.music = vec![];
+        assert_eq!((silences(&doc), part(&doc, 2)), (vec![], (0.0, 200.0)));
+        // Nor is one under a way, which plays the track until it is out.
+        let doc = SetDoc { music: faded(true), ..five() };
+        assert_eq!(silences(&doc), vec![]);
     }
 
     #[test]

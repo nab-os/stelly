@@ -1338,7 +1338,7 @@ fn leaving(kind: &str, scroll: f64) -> Left {
 /// when this lands, too short to scroll that far until its fetch fills it.
 /// Given up as soon as the wheel, a finger or a key moves it instead, or a
 /// later page asks for a scroll of its own.
-fn scroll_to(top: f64) {
+pub(super) fn scroll_to(top: f64) {
     document::eval(&format!(
         r#"(() => {{
             const el = document.querySelector('.screen-body');
@@ -1676,53 +1676,56 @@ pub fn MainScreen() -> Element {
 
     rsx! {
         section { class: "screen",
-            nav { class: "topbar",
-                if has_history {
+            // A set's page has a head of its own.
+            if !matches!(view, View::Dj) {
+                nav { class: "topbar",
+                    if has_history {
+                        button {
+                            class: "icon-btn",
+                            title: "back",
+                            onclick: move |_| {
+                                map.close();
+                                library.back();
+                            },
+                            {icons::back()}
+                        }
+                    }
+                    h2 { class: "ellipsis", "{view.label()}" }
+                    span { class: "spacer" }
+                    // The places are the sidebar's and, on a phone, the tab
+                    // bar's; a phone keeps these three here, and what is going.
+                    super::gone::GoneMark { phone: true }
+                    super::nav::FailuresButton {}
+                    // Discover's, "just out"; a server without it has them here.
+                    if !super::discover::offered() {
+                        button {
+                            class: if releases { "icon-btn phone-only active" } else { "icon-btn phone-only" },
+                            title: "new releases",
+                            onclick: move |_| {
+                                map.close();
+                                library.toggle_releases();
+                            },
+                            {icons::releases()}
+                        }
+                    }
                     button {
-                        class: "icon-btn",
-                        title: "back",
+                        class: if searching { "icon-btn phone-only active" } else { "icon-btn phone-only" },
+                        title: if searching { "close search" } else { "search" },
                         onclick: move |_| {
                             map.close();
-                            library.back();
+                            library.toggle_search(search.text.peek().trim().to_string());
                         },
-                        {icons::back()}
+                        {icons::search()}
                     }
-                }
-                h2 { class: "ellipsis", "{view.label()}" }
-                span { class: "spacer" }
-                // The places are the sidebar's and, on a phone, the tab
-                // bar's; a phone keeps these three here, and what is going.
-                super::gone::GoneMark { phone: true }
-                super::nav::FailuresButton {}
-                // Discover's, "just out"; a server without it has them here.
-                if !super::discover::offered() {
                     button {
-                        class: if releases { "icon-btn phone-only active" } else { "icon-btn phone-only" },
-                        title: "new releases",
+                        class: if settings { "icon-btn phone-only active" } else { "icon-btn phone-only" },
+                        title: "settings",
                         onclick: move |_| {
                             map.close();
-                            library.toggle_releases();
+                            library.toggle_settings();
                         },
-                        {icons::releases()}
+                        {icons::settings()}
                     }
-                }
-                button {
-                    class: if searching { "icon-btn phone-only active" } else { "icon-btn phone-only" },
-                    title: if searching { "close search" } else { "search" },
-                    onclick: move |_| {
-                        map.close();
-                        library.toggle_search(search.text.peek().trim().to_string());
-                    },
-                    {icons::search()}
-                }
-                button {
-                    class: if settings { "icon-btn phone-only active" } else { "icon-btn phone-only" },
-                    title: "settings",
-                    onclick: move |_| {
-                        map.close();
-                        library.toggle_settings();
-                    },
-                    {icons::settings()}
                 }
             }
 

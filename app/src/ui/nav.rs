@@ -179,8 +179,8 @@ fn activity_lines(
         lines.push(("Crawling for new music".to_string(), false));
     }
     match render {
-        Some((_, Some(why))) => lines.push((format!("The mix render stopped: {why}"), true)),
-        Some((true, None)) => lines.push(("Rendering the mix".to_string(), false)),
+        Some((_, Some(why))) => lines.push((format!("The mixing stopped: {why}"), true)),
+        Some((true, None)) => lines.push(("Mixing".to_string(), false)),
         _ => {}
     }
     lines
@@ -318,9 +318,9 @@ mod tests {
             None,
         );
         let words: Vec<&str> = lines.iter().map(|(line, _)| line.as_str()).collect();
-        assert_eq!(words, ["Server starting: reading the mix library", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Rendering the mix"]);
+        assert_eq!(words, ["Server starting: reading the mix library", "Building Saturday 50%", "2 going into your space", "Analyse 42%", "Crawling for new music", "Mixing"]);
         let failed = activity_lines(None, None, None, 0, false, Some((false, Some("no audio".into()))), Some("layout".into()));
-        assert_eq!(failed, vec![("Layout failed on the server".to_string(), true), ("The mix render stopped: no audio".to_string(), true)]);
+        assert_eq!(failed, vec![("Layout failed on the server".to_string(), true), ("The mixing stopped: no audio".to_string(), true)]);
     }
     use crate::ui::library::View;
 

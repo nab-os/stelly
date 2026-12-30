@@ -24,14 +24,17 @@ phone can be the remote for your computer.
 
 ## Preparing a set
 
-![Prep: a set's slot, energy, style, vibe and tracks](docs/prep.png)
+![A set: its night, what is left to do and its tracks](docs/prep.png)
 
-1. **Brief**: choose the hours, the energy, the style, the vibe and your tracks.
-2. **Build**: Stelly picks the other tracks around yours.
-3. **Check**: every transition is rated smooth, ok or risky. Fix what you want.
-4. **Ready**: start it, or keep a copy on your device to play without a network.
+A set is one page: the night on top, what is left to do under it.
 
-You can leave the style on *auto*: Stelly works it out from your vibe and your
+1. **Plan**: choose the hours, the energy, the feel and the styles, add your
+   tracks, and Stelly picks the others around them.
+2. **To do**: what is left to look at, each with a fix to hear and keep. Every
+   transition is rated smooth, ok or risky.
+3. **Start** it, or keep a copy on your device to play without a network.
+
+You can leave the styles to Stelly: it works them out from the feel and your
 tracks. If you choose several, those that don't go together each get their own
 part of the night.
 

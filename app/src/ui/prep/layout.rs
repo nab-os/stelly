@@ -8,31 +8,27 @@
 use stelly_core::mixing::{level, level_why, CutWhy, Level};
 use stelly_core::sets::{last_plays_for, silences, Curve, SetDoc, Shape};
 
-/// Where the blocks stand, the night's floor.
+/// Where the blocks stand, the night's floor; on a phone, whose night leaves
+/// room for what is under it, 200 px in all with its border.
 pub const PLOT_H: f32 = 200.0;
+pub const LOW_PLOT_H: f32 = 198.0 - UNDER_H;
 /// Room kept over the highest energy, so its star and title stay inside.
 const TOP_PAD: f32 = 22.0;
-/// How tall a block of the highest energy is.
-pub const ENERGY_H: f32 = PLOT_H - TOP_PAD;
-/// The transitions' row under the blocks: where it starts, and how tall.
-pub const LANE_Y: f32 = PLOT_H + 4.0;
+/// How tall the transitions' row under the blocks is.
 pub const LANE_H: f32 = 8.0;
-/// The clock's strip under the transitions: where it starts, how tall.
-pub const AXIS_Y: f32 = LANE_Y + LANE_H + 4.0;
+/// How tall the clock's strip is.
 pub const AXIS_H: f32 = 22.0;
-/// Where a press on the clock's strip rehearses from: under the
-/// transitions' reach, so a click that just misses a transition does not
-/// move the playhead.
-pub const SEEK_Y: f32 = AXIS_Y + 8.0;
+/// All that is under the floor.
+const UNDER_H: f32 = 4.0 + LANE_H + 4.0 + AXIS_H;
 /// The whole drawing's height.
-pub const HEIGHT: f32 = AXIS_Y + AXIS_H;
+pub const HEIGHT: f32 = PLOT_H + UNDER_H;
 /// How wide a transition's bar is drawn, whatever the zoom.
 pub const BAR_W: f32 = 6.0;
 /// How far apart the clock's labels are at least.
 const TICK_APART: f32 = 64.0;
 /// The tick steps offered, in minutes.
 const TICK_STEPS: [u32; 9] = [1, 2, 5, 10, 15, 30, 60, 120, 240];
-/// How tall a block whose energy is not known yet is drawn.
+/// The energy a block is drawn at while its own is not known.
 const UNKNOWN_ENERGY: f32 = 0.15;
 /// How many points the curve is drawn through.
 const CURVE_SAMPLES: usize = 96;
@@ -52,8 +48,8 @@ pub struct Block {
     pub track: i64,
     pub x: f32,
     pub w: f32,
-    /// As tall as its energy, out of `ENERGY_H`.
-    pub h: f32,
+    /// Its energy, 0..1, which is how high it stands.
+    pub energy: f32,
     /// The person's own, in the accent; Stelly's are plain.
     pub mine: bool,
     /// A new draft may swap it.
@@ -76,43 +72,12 @@ pub struct Bar {
     pub why: Option<String>,
     /// A new run starts at `to`: the set is split here.
     pub seam: bool,
-    /// The user called it fine as is: drawn faint, and stepped over.
+    /// The user called it fine as is: drawn faint.
     pub fine: bool,
 }
 
-/// Closer than this, in pixels, two transition bars run together and can't
-/// be told apart to tap.
-pub const BARS_APART: f32 = 8.0;
 /// A timeline narrower than this is a phone's.
 pub const NARROW: f32 = 640.0;
-
-/// The zoom Prep opens on for a night whose bars, laid out whole at
-/// `width`, are `bars`: on a narrow screen, an hour at a time when any two
-/// would run together, else the whole night.
-pub fn first_zoom(bars: &[Bar], width: f32) -> Zoom {
-    let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
-    if crowded && width < NARROW {
-        Zoom::Minutes(60)
-    } else {
-        Zoom::Night
-    }
-}
-
-/// The track the next risky transition after the one into `from` goes
-/// into, `forward` or back, round from the last to the first; from none,
-/// the first, or back, the last; one called fine is stepped over. `None`
-/// when none is risky.
-pub fn step_risky(bars: &[Bar], from: Option<i64>, forward: bool) -> Option<i64> {
-    let risky: Vec<(usize, i64)> = bars.iter().enumerate().filter(|(_, bar)| bar.level == Level::Risky && !bar.fine).map(|(i, bar)| (i, bar.to)).collect();
-    let at = from.and_then(|to| bars.iter().position(|bar| bar.to == to));
-    let found = match (at, forward) {
-        (None, true) => risky.first(),
-        (None, false) => risky.last(),
-        (Some(at), true) => risky.iter().find(|(i, _)| *i > at).or(risky.first()),
-        (Some(at), false) => risky.iter().rev().find(|(i, _)| *i < at).or(risky.last()),
-    };
-    found.map(|(_, to)| *to)
-}
 
 /// How far either side of its middle a transition answers a click at most.
 pub const HIT_HALF: f32 = 12.0;
@@ -141,6 +106,44 @@ pub struct Handle {
     pub y: f32,
 }
 
+/// How far from its middle a handle answers a finger at most.
+pub const REACH: f32 = 22.0;
+
+/// Where handle `at` of `handles` answers a finger, in a drawing `size` wide and
+/// high: the corners of a circle `REACH` around it, stretched inwards at an edge
+/// to be as wide there, and cut halfway to the others, so a press goes to the
+/// nearest.
+pub fn reach(handles: &[Handle], at: usize, size: (f32, f32)) -> Vec<(f32, f32)> {
+    let here = &handles[at];
+    let inside = |middle: f32, size: f32| middle.min(size - REACH).max(REACH);
+    let (dx, dy) = (inside(here.x, size.0) - here.x, inside(here.y, size.1) - here.y);
+    let corner = |i: u8| {
+        let (sin, cos) = (f32::from(i) * std::f32::consts::TAU / 32.0).sin_cos();
+        let inwards = if dx * cos + dy * sin > 0.0 { 1.0 } else { 0.0 };
+        (here.x + dx * inwards + REACH * cos, here.y + dy * inwards + REACH * sin)
+    };
+    let mut corners: Vec<(f32, f32)> = (0..32).map(corner).collect();
+    for other in handles.iter().filter(|other| other.i != here.i) {
+        let (dx, dy) = (other.x - here.x, other.y - here.y);
+        // How far past the middle of the two, towards the other.
+        let past = |(x, y): (f32, f32)| (x - (here.x + other.x) / 2.0) * dx + (y - (here.y + other.y) / 2.0) * dy;
+        let mut kept = Vec::new();
+        for (i, &from) in corners.iter().enumerate() {
+            let to = corners[(i + 1) % corners.len()];
+            let (a, b) = (past(from), past(to));
+            if a <= 0.0 {
+                kept.push(from);
+            }
+            if (a <= 0.0) != (b <= 0.0) {
+                let part = a / (a - b);
+                kept.push((from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part));
+            }
+        }
+        corners = kept;
+    }
+    corners
+}
+
 /// A label on the clock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
@@ -153,6 +156,8 @@ pub struct Tick {
 pub struct Layout {
     /// How wide the drawing is: the width given at the whole-night zoom.
     pub width: f32,
+    /// Where the blocks stand, its floor.
+    pub plot_h: f32,
     /// Pixels a second of the night takes.
     pub per_second: f32,
     /// The slot's length in seconds, when the set has one.
@@ -167,6 +172,33 @@ pub struct Layout {
 }
 
 impl Layout {
+    /// Where the transitions' row starts.
+    pub fn lane_y(&self) -> f32 {
+        self.plot_h + 4.0
+    }
+
+    /// Where the clock's strip starts, under the transitions.
+    pub fn axis_y(&self) -> f32 {
+        self.lane_y() + LANE_H + 4.0
+    }
+
+    /// Where a press on the clock's strip rehearses from: under the
+    /// transitions' reach, so a click that just misses a transition does not
+    /// move the playhead.
+    pub fn seek_y(&self) -> f32 {
+        self.axis_y() + 8.0
+    }
+
+    /// The whole drawing's height.
+    pub fn height(&self) -> f32 {
+        self.axis_y() + AXIS_H
+    }
+
+    /// Where `energy`, 0..1, is drawn.
+    pub fn y_at(&self, energy: f32) -> f32 {
+        y_at(energy, self.plot_h)
+    }
+
     /// Where `seconds` into the set is drawn.
     pub fn x_at(&self, seconds: f64) -> f32 {
         (seconds * f64::from(self.per_second)) as f32
@@ -193,39 +225,24 @@ impl Layout {
     pub fn curve_point(&self, x: f32, y: f32) -> Option<(f32, f32)> {
         let slot = self.slot_seconds?;
         let along = f64::from(x) / f64::from(self.per_second) / slot;
-        Some(((along as f32).clamp(0.0, 1.0), ((PLOT_H - y) / ENERGY_H).clamp(0.0, 1.0)))
+        Some(((along as f32).clamp(0.0, 1.0), ((self.plot_h - y) / (self.plot_h - TOP_PAD)).clamp(0.0, 1.0)))
     }
 }
 
-/// What choosing a track on the timeline opens under it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Focus {
-    /// The editor of the transition into the track, by the track.
-    Transition(i64),
-    /// The track's card.
-    Card(i64),
-    Nothing,
-}
-
-/// Choosing `track` of `doc` to swap it: the transition into it, whose
-/// editor offers a swap, or the card of the first track, which has none
-/// into it; nothing for a track not in the set.
-pub fn focus_on(doc: &SetDoc, track: i64) -> Focus {
-    match doc.tracks.iter().position(|row| row.id == track) {
-        Some(0) => Focus::Card(track),
-        Some(_) => Focus::Transition(track),
-        None => Focus::Nothing,
-    }
+fn y_at(energy: f32, plot_h: f32) -> f32 {
+    plot_h - energy.clamp(0.0, 1.0) * (plot_h - TOP_PAD)
 }
 
 /// Lays the set out: `starts` from `sets::starts`, `energy` each
-/// track's, when known, across `width` pixels at the whole-night zoom.
+/// track's, when known, across `width` pixels at the whole-night zoom, on a
+/// floor at `plot_h`.
 pub fn layout(
     doc: &SetDoc,
     starts: &[f64],
     energy: &dyn Fn(i64) -> Option<f32>,
     zoom: Zoom,
     width: f32,
+    plot_h: f32,
 ) -> Layout {
     let count = doc.tracks.len().min(starts.len());
     let end_of = |i: usize| starts.get(i + 1).copied().unwrap_or_else(|| starts[i] + last_plays_for(doc));
@@ -250,7 +267,7 @@ pub fn layout(
                 track: row.id,
                 x: x(starts[i]),
                 w: (x(end_of(i)) - x(starts[i]) - 1.0).max(1.0),
-                h: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0) * ENERGY_H,
+                energy: known.unwrap_or(UNKNOWN_ENERGY).clamp(0.0, 1.0),
                 mine: doc.is_mine(row.id),
                 open: row.open,
                 known: known.is_some(),
@@ -282,12 +299,13 @@ pub fn layout(
         .collect();
 
     let (handles, curve) = match (slot_seconds, &doc.curve) {
-        (Some(slot), Some(curve)) => curve_marks(curve, slot, per_second as f32),
+        (Some(slot), Some(curve)) => curve_marks(curve, slot, per_second as f32, plot_h),
         _ => (Vec::new(), String::new()),
     };
 
     Layout {
         width: x(night),
+        plot_h,
         per_second: per_second as f32,
         slot_seconds,
         blocks,
@@ -304,10 +322,10 @@ pub fn silence_words(seconds: f64) -> String {
 }
 
 /// A curve's handles and its line as an SVG path, over a slot of
-/// `slot` seconds at `per_second` pixels a second.
-pub fn curve_marks(curve: &Curve, slot: f64, per_second: f32) -> (Vec<Handle>, String) {
+/// `slot` seconds at `per_second` pixels a second, on a floor at `plot_h`.
+pub fn curve_marks(curve: &Curve, slot: f64, per_second: f32, plot_h: f32) -> (Vec<Handle>, String) {
     let x = |along: f32| (f64::from(along) * slot * f64::from(per_second)) as f32;
-    let y = |energy: f32| PLOT_H - energy.clamp(0.0, 1.0) * ENERGY_H;
+    let y = |energy: f32| y_at(energy, plot_h);
     let handles = curve.points.iter().enumerate().map(|(i, &(along, energy))| Handle { i, x: x(along), y: y(energy) }).collect();
     let path = (0..=CURVE_SAMPLES)
         .map(|step| {
@@ -358,39 +376,44 @@ pub fn shape_of(curve: &Curve) -> Option<Shape> {
 mod tests {
     use super::*;
 
-    /// On a narrow screen, a night whose transition bars would crowd
-    /// together opens an hour at a time; a wide one, or a short night,
-    /// opens whole.
+    /// A phone's night is 200 px high in all, its energies still inside it and
+    /// read back as they are drawn.
     #[test]
-    fn a_crowded_narrow_night_opens_an_hour_at_a_time() {
-        let bars = |xs: &[f32]| -> Vec<Bar> { xs.iter().map(|&x| Bar { from: 0, to: 1, x, level: Level::Ok, why: None, seam: false, fine: false }).collect() };
-        let crowded = bars(&[10.0, 16.0, 30.0]);
-        let spaced = bars(&[10.0, 30.0, 50.0]);
-        assert_eq!(first_zoom(&crowded, 360.0), Zoom::Minutes(60));
-        assert_eq!(first_zoom(&spaced, 360.0), Zoom::Night);
-        assert_eq!(first_zoom(&crowded, 1000.0), Zoom::Night, "not on a wide screen");
-        assert_eq!(first_zoom(&[], 360.0), Zoom::Night);
+    fn a_phones_night_leaves_room_under_it() {
+        let doc = set(4, night());
+        let low = layout(&doc, &starts(&doc), &|_| Some(1.0), Zoom::Night, 360.0, LOW_PLOT_H);
+        assert_eq!(low.height() + 2.0, 200.0);
+        assert_eq!(low.y_at(1.0), TOP_PAD);
+        for handle in &low.handles {
+            let (_, energy) = low.curve_point(handle.x, handle.y).unwrap();
+            assert!((energy - doc.curve.as_ref().unwrap().points[handle.i].1).abs() < 0.001);
+        }
     }
 
-    fn levelled(levels: &[Level]) -> Vec<Bar> {
-        levels.iter().enumerate().map(|(i, &level)| Bar { from: i as i64, to: i as i64 + 1, x: i as f32 * 20.0, level, why: None, seam: false, fine: false }).collect()
-    }
-
-    /// ‹ and › go from risky transition to risky transition, by the track
-    /// each goes into, round from the last to the first.
+    /// A finger gets the nearest handle within reach, those at the edges reach as
+    /// far into the drawing as the others, and nothing else is a handle.
     #[test]
-    fn stepping_goes_from_risky_to_risky() {
-        use Level::{Ok, Risky, Smooth};
-        // Into 1 smooth, 2 risky, 3 ok, 4 risky.
-        let bars = levelled(&[Smooth, Risky, Ok, Risky]);
-        assert_eq!(step_risky(&bars, None, true), Some(2), "nothing chosen: the first");
-        assert_eq!(step_risky(&bars, None, false), Some(4), "nothing chosen, back: the last");
-        assert_eq!(step_risky(&bars, Some(2), true), Some(4));
-        assert_eq!(step_risky(&bars, Some(4), true), Some(2), "round to the first");
-        assert_eq!(step_risky(&bars, Some(2), false), Some(4), "round to the last");
-        assert_eq!(step_risky(&bars, Some(3), true), Some(4), "from one that is not risky");
-        assert_eq!(step_risky(&bars, Some(3), false), Some(2));
-        assert_eq!(step_risky(&levelled(&[Smooth, Ok]), None, true), None);
+    fn a_finger_gets_the_nearest_handle() {
+        let handles: Vec<Handle> = [(0.0, 90.0), (30.0, 60.0), (45.0, 100.0), (200.0, 10.0), (360.0, 80.0)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| Handle { i, x, y })
+            .collect();
+        let size = (360.0, 198.0);
+        let areas: Vec<_> = (0..handles.len()).map(|at| reach(&handles, at, size)).collect();
+        let holds = |area: &[(f32, f32)], (x, y): (f32, f32)| {
+            area.iter().zip(area.iter().cycle().skip(1)).all(|(a, b)| (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0) >= 0.0)
+        };
+        for (x, y) in (0..360).step_by(3).flat_map(|x| (0..198).step_by(3).map(move |y| (x as f32 + 0.4, y as f32 + 0.3))) {
+            let far = |handle: &Handle| (handle.x - x).hypot(handle.y - y);
+            let nearest = handles.iter().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+            let got: Vec<usize> = (0..handles.len()).filter(|&at| holds(&areas[at], (x, y))).collect();
+            assert!(got.is_empty() || got == [nearest.i], "{x},{y}: {got:?}");
+            if far(nearest) < REACH - 0.2 {
+                assert_eq!(got, [nearest.i], "{x},{y}");
+            }
+        }
+        assert!(holds(&areas[4], (317.0, 80.0)) && holds(&areas[3], (200.0, 43.0)), "44 px at the edges too");
     }
 
     /// A transition answers a click to halfway to the next, wider than it
@@ -437,7 +460,7 @@ mod tests {
     }
 
     fn laid(doc: &SetDoc, zoom: Zoom, width: f32) -> Layout {
-        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), zoom, width)
+        layout(doc, &starts(doc), &|id| Some(id as f32 / 100.0), zoom, width, PLOT_H)
     }
 
     #[test]
@@ -461,26 +484,14 @@ mod tests {
         assert!(night.blocks.windows(2).all(|pair| pair[0].x + pair[0].w <= pair[1].x + 0.01));
     }
 
-    /// A track that can't be fetched is chosen on the timeline by the
-    /// transition into it, whose editor offers to swap it; the first, with
-    /// none into it, by its card.
     #[test]
-    fn a_track_to_swap_is_chosen_by_the_way_into_it() {
+    fn a_block_has_its_energy_and_mine_is_solid() {
         let doc = set(4, night());
-        assert_eq!(focus_on(&doc, 3), Focus::Transition(3));
-        assert_eq!(focus_on(&doc, 1), Focus::Card(1));
-        assert_eq!(focus_on(&doc, 9), Focus::Nothing, "not in the set");
-    }
-
-    #[test]
-    fn block_height_follows_energy_and_mine_is_solid() {
-        let doc = set(4, night());
-        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), Zoom::Night, 1600.0);
+        let night = layout(&doc, &starts(&doc), &|id| (id != 3).then_some(id as f32 / 4.0), Zoom::Night, 1600.0, PLOT_H);
         let [one, two, three, four] = &night.blocks[..] else { panic!("four blocks") };
-        assert!((one.h - ENERGY_H / 4.0).abs() < 0.01);
-        assert!((four.h - ENERGY_H).abs() < 0.01);
-        assert!(two.h < four.h);
-        assert!(!three.known && three.h < one.h, "an unknown energy is drawn low");
+        assert_eq!((one.energy, four.energy), (0.25, 1.0));
+        assert!(two.energy < four.energy);
+        assert!(!three.known && three.energy < one.energy, "an unknown energy is drawn low");
         assert!(two.mine && !one.mine);
         assert!(one.open && !two.open);
         // A wider block plays longer.
@@ -552,7 +563,7 @@ mod tests {
     }
 
     #[test]
-    fn fine_transitions_are_drawn_apart_and_stepped_over() {
+    fn fine_transitions_are_drawn_apart() {
         let mut doc = set(4, night());
         doc.plan.ways = vec![way(2, 0.2), way(3, 0.2), way(4, 0.8)];
         doc.fine = vec![(2, 3)];
@@ -561,7 +572,6 @@ mod tests {
             laid.bars.iter().map(|bar| (bar.to, bar.level, bar.fine)).collect::<Vec<_>>(),
             vec![(2, Level::Risky, false), (3, Level::Risky, true), (4, Level::Smooth, false)]
         );
-        assert_eq!(step_risky(&laid.bars, Some(2), true), Some(2), "the fine one is passed over");
     }
 
     #[test]

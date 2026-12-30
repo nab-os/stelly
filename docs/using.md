@@ -77,13 +77,15 @@ something from it:
 
 ## Fixing a set
 
-*Check* lists what is left to look at. Press a risky transition and Stelly says what
-would fix it: another track in the place of one of the two, one or two in between, or
-one taken out. *Hear it* before you *Keep it*. *Fix all I can* does all of them, each
-one step to undo, and says which need you. Your own tracks are never touched.
+*To do*, under the night, lists what is left to look at, each line with its best fix:
+another track in the place of one of the two, one or two in between, or one taken out.
+*Keep* takes it. Press the line, or its red ring on the night, to *Hear it* first, to
+see other tracks, to edit the mix by hand or to leave it as it is; the next one opens
+after. *Fix* does all those with a fix, each one step to undo, and says which need you.
+Your own tracks are never touched.
 
 A track dragged to another time moves alone: the others stay, and only the two places
-around it are planned again. *Rebuild* is for a whole new night. Stelly picks at most
+around it are planned again. *Rebuild*, in *Plan*, is for a whole new night. Stelly picks at most
 three tracks an hour of one artist, unless you ask for that artist.
 
 ## While a set plays
@@ -121,7 +123,7 @@ told with the app closed, give an ntfy topic in *Settings → Messages*.
 
 ## Without a network
 
-A set in *Ready* can be kept on the device ("keep a copy here", a few hundred
+A set can be kept on the device (*Keep a copy here*, behind ⋯, a few hundred
 megabytes for a night): it then plays, and can be started, with no network at all,
 and is brought up to date by itself when the set changes. With or without a copy,
 a connection lost while a set plays does not stop it: the device that plays holds

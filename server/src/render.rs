@@ -251,7 +251,7 @@ impl Plan {
     pub fn of(mix: &Mix, request: &RenderRequest, music: &HashMap<i64, (f64, f64)>) -> Result<Self> {
         let RenderRequest { tracks: ids, ways } = request;
         ensure!(!ids.is_empty(), "a mix wants a track at least");
-        ensure!(ids.len() <= MAX_TRACKS, "a mix of {} tracks is over the {MAX_TRACKS} rendered", ids.len());
+        ensure!(ids.len() <= MAX_TRACKS, "a mix of {} tracks is over the {MAX_TRACKS} allowed", ids.len());
         ensure!(
             ways.len() + 1 == ids.len(),
             "a mix wants one way fewer than tracks, not {} for {}",
@@ -279,7 +279,7 @@ impl Plan {
 /// does: what a mixed queue asks of every track it adds to a run.
 pub fn renders(mix: &Mix, request: &RenderRequest) -> Result<()> {
     let RenderRequest { tracks: ids, ways } = request;
-    ensure!(!ids.is_empty() && ids.len() <= MAX_TRACKS, "a mix of {} tracks is not rendered", ids.len());
+    ensure!(!ids.is_empty() && ids.len() <= MAX_TRACKS, "a mix of {} tracks can't be made", ids.len());
     ensure!(ways.len() + 1 == ids.len(), "a mix wants one way fewer than tracks");
     let tracks = ids
         .iter()
@@ -615,7 +615,7 @@ fn render_track(plan: &Plan, k: usize, origin: u64, load: impl FnOnce() -> Resul
         }
     })?;
     let mut audio = rendered.audio;
-    ensure!(audio.rate == RATE, "track {} rendered at {} Hz", plan.ids[k], audio.rate);
+    ensure!(audio.rate == RATE, "track {} came out at {} Hz", plan.ids[k], audio.rate);
     // Its length as the timeline says, rather than as the render rounded it,
     // so the parts add up to the stream's length to the sample.
     let len = samples(timeline.leaves[k]).saturating_sub(origin) as usize;
@@ -1104,7 +1104,7 @@ impl Live {
     fn abandon(&self) {
         lock(&self.listening).abandoned = true;
         self.heard.notify_all();
-        self.progress.send_modify(|p| p.failed = Some("the render was set aside; ask for it again".into()));
+        self.progress.send_modify(|p| p.failed = Some("the mix was set aside; ask for it again".into()));
     }
 
     fn status(&self, at: Option<u64>) -> MixRender {
@@ -1586,13 +1586,13 @@ impl RenderService {
                     remove(&dir, &job.key, &meta.secret);
                 }
                 Ok(Err(err)) => job.progress.send_modify(|p| p.failed = Some(format!("{err:#}"))),
-                Err(_) => job.progress.send_modify(|p| p.failed = Some("the render panicked".into())),
+                Err(_) => job.progress.send_modify(|p| p.failed = Some("mixing it crashed".into())),
             }
         });
         if let Err(err) = spawned {
             forget(&self.live, &job);
             remove(&self.dir, &key, &job.meta.secret);
-            return Err(err).context("starting the render");
+            return Err(err).context("starting to mix");
         }
         let (stale, upcoming) = lock(&self.ranks).clone();
         self.evict(|key| match (stale.contains(key), upcoming.contains(key)) {
@@ -1828,10 +1828,10 @@ pub async fn respond(opened: Opened, range: Option<&str>, at: Option<f64>) -> Re
     let file = if from < opened.meta.audio_bytes {
         let mut file = match tokio::fs::File::open(&opened.path).await {
             Ok(file) => file,
-            Err(_) => return (StatusCode::NOT_FOUND, "the render is gone; ask for it again").into_response(),
+            Err(_) => return (StatusCode::NOT_FOUND, "the mix is gone; ask for it again").into_response(),
         };
         if file.seek(std::io::SeekFrom::Start(from)).await.is_err() {
-            return (StatusCode::INTERNAL_SERVER_ERROR, "could not read the render").into_response();
+            return (StatusCode::INTERNAL_SERVER_ERROR, "could not read the mix").into_response();
         }
         // Wanting it from here: the render goes on to here if it was resting.
         if let Some(live) = &opened.live {
@@ -1947,7 +1947,7 @@ pub(crate) mod tests {
         let timeout = said(5, "error sending request: operation timed out");
         assert_eq!(unplayable(&timeout), Some(Unplayable { track: 5, why: Unavailable::Unknown }));
         assert_eq!(unplayable("track 7 has no mix analysis"), None, "not a fetch");
-        assert_eq!(unplayable("the render panicked"), None);
+        assert_eq!(unplayable("mixing it crashed"), None);
     }
 
     /// The app speaks to the set planner and the render in its own types,

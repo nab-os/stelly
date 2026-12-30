@@ -3990,7 +3990,7 @@ const RENDER_BEHIND_EVERY: Duration = Duration::from_secs(3);
 /// waiting for it, seconds.
 const RENDER_MARGIN: f64 = 2.0;
 /// The player's word while the stream waits for the render.
-const RENDERING: &str = "rendering the mix…";
+const RENDERING: &str = "mixing…";
 
 /// Said when the element waits for more of a stream, to ask about the
 /// render at once.

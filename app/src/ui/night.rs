@@ -93,9 +93,9 @@ pub fn trouble_words(trouble: &Trouble, here: bool) -> Option<(bool, String, &'s
         Trouble::Silent => (true, "No sound".into(), "The device that plays is still trying: it starts again by itself."),
         Trouble::NothingPlays => (true, "Nothing in the queue can play".into(), "Queue something else, or press play to try again."),
         Trouble::Skipped { titles } => (false, skipped_words(titles)?, ""),
-        Trouble::Rendering => (false, "Rendering this transition".into(), "It starts by itself."),
+        Trouble::Rendering => (false, "Mixing this transition".into(), "It starts by itself."),
         Trouble::Unmixed { failed: false } => (false, "Not mixed yet".into(), "The track plays as it is until then."),
-        Trouble::Unmixed { failed: true } => (false, "This mix could not be rendered".into(), "The track plays as it is."),
+        Trouble::Unmixed { failed: true } => (false, "This mix could not be made".into(), "The track plays as it is."),
         // With the hour, see `away::back_line`.
         Trouble::Slept { .. } | Trouble::Other => return None,
     })

@@ -84,7 +84,7 @@ pub fn FromLine(artist: String) -> Element {
             let trouble = player.trouble.read().clone();
             let hour = session.rehearsal.as_ref().zip(session.night_second(player.position.read().0)).map(|(rehearsal, second)| format!(", {}", rehearsal.hour(second))).unwrap_or_default();
             let hour = match trouble {
-                Some(Trouble::Rendering) => ", rendering…".to_string(),
+                Some(Trouble::Rendering) => ", mixing…".to_string(),
                 Some(Trouble::Unmixed { .. }) => format!("{hour}, not mixed"),
                 _ => hour,
             };
@@ -109,7 +109,8 @@ pub fn FromLine(artist: String) -> Element {
 
 /// Escape shuts one thing, the topmost of those over the page: the question
 /// before a set is ended, the queue where it is a drawer over the player, the
-/// player, the queue beside it, and the map under them all. Menus shut
+/// player, the queue beside it, the map under them all, and what is looked at
+/// in a set. Menus shut
 /// themselves, see keys.js.
 fn use_escape(player: Player) {
     let (mut queue_open, mut full_open) = (player.queue_open, player.full_open);
@@ -129,10 +130,13 @@ fn use_escape(player: Player) {
         while let Ok(narrow) = handle.recv::<bool>().await {
             if *full_open.peek() && !(narrow && *queue_open.peek()) {
                 full_open.set(false);
-            } else if *queue_open.peek() {
+            } else if *queue_open.peek() && (narrow || *map_open.peek()) {
                 queue_open.set(false);
             } else if *map_open.peek() {
                 map_open.set(false);
+            // Beside the page, the queue is not over what is open on it.
+            } else if !super::prep::shut() {
+                queue_open.set(false);
             }
         }
     });

@@ -160,9 +160,9 @@ fn Alert(alert: SetAlert) -> Element {
             p { "{words}" }
             for offer in alert.offers.clone().unwrap_or_default() {
                 div { key: "{offer.track.track_id}", class: "gone-offer",
-                    Cover { url: offer.track.image.clone(), class: "for-set-cover" }
-                    div { class: "for-set-text",
-                        span { class: "for-set-title ellipsis", "{offer.track.title}" }
+                    Cover { url: offer.track.image.clone(), class: "gone-cover" }
+                    div { class: "gone-text",
+                        span { class: "gone-title ellipsis", "{offer.track.title}" }
                         span { class: "muted ellipsis", "{offer.track.artist}" }
                         span { "{offer.words()}" }
                     }

@@ -1,20 +1,17 @@
-//! Beside Prep's timeline, the set's crate: the tracks it is drafted from,
-//! each saying where it is in the night. One pinned to a time says the
-//! time, and whether the draft could use it; one the draft put in says
-//! when it plays; a loose one the draft found no place for, or that mixes
-//! into none of the set's gaps, says it doesn't fit; any other loose one
-//! says where it would fit best, the gap of the set it mixes into and out
-//! of best, asked as a drag asks, `/api/mix/fits`. That is a request a
-//! track, so only the first few loose ones are weighed, and each answer is
-//! kept by the track and the gaps asked about.
+//! My tracks: the ones the person asked for, those without a place first and
+//! then in the order of the night, each with when it is asked for, a way to
+//! change that and one to take it out; with a search to add more, and what the
+//! set takes a few from.
 //!
-//! A track is pinned to a time, or let loose, and taken out of the crate
-//! here; dragged onto the timeline it goes in at the gap it is let go on.
-//! Tracks come in from the search box under the crate, and from any
-//! track's menu, *Add to set …*.
+//! One the last build found no place for says why, and a loose one not in the
+//! night yet says where it would fit best, the gap of the set it mixes into and
+//! out of best, asked as a drag asks, `/api/mix/fits`. That is a request a
+//! track, so only the first few loose ones are weighed, and each answer is kept
+//! by the track and the gaps asked about. Dragged onto the timeline, a track
+//! goes in at the gap it is let go on.
 
 use super::editor::at_words;
-use super::Prepping;
+use super::{draftable, Prepping};
 use crate::api::{MixBridge, MixBrief, MixSpot, SpaceSort, TrackMeta};
 use crate::backend::backend;
 use crate::ui::{icons, Cover};
@@ -163,8 +160,9 @@ pub struct MyTrack {
     pub in_crate: bool,
 }
 
-/// The person's tracks: the crate in its order, then the rows not in the
-/// crate that are locked or placed by hand, in row order.
+/// The person's tracks, the crate's and the rows locked or placed by hand: first
+/// those with no place, then those not in the night yet, then the others in its
+/// order.
 pub fn my_tracks(doc: &SetDoc, starts: &[f64]) -> Vec<MyTrack> {
     let crate_ones = doc.crate_tracks.iter().map(|entry| MyTrack { track: entry.track, at: entry.anchor, in_crate: true });
     let rows = doc.tracks.iter().enumerate().filter(|(_, row)| (!row.open || row.mine) && !doc.crate_tracks.iter().any(|entry| entry.track == row.id)).map(|(at, row)| MyTrack {
@@ -172,7 +170,23 @@ pub fn my_tracks(doc: &SetDoc, starts: &[f64]) -> Vec<MyTrack> {
         at: Some((starts.get(at).copied().unwrap_or(0.0) / 60.0).round().max(0.0) as u32),
         in_crate: false,
     });
-    crate_ones.chain(rows).collect()
+    let mut mine: Vec<MyTrack> = crate_ones.chain(rows).collect();
+    mine.sort_by_key(|mine| match doc.row_of(mine.track) {
+        Some(row) => (2, row),
+        None if doc.doesnt_fit.contains(&mine.track) => (0, 0),
+        None => (1, 0),
+    });
+    mine
+}
+
+/// How many of the person's tracks a build could still put in the night.
+pub fn not_in_yet(doc: &SetDoc) -> usize {
+    doc.crate_tracks.iter().filter(|entry| doc.row_of(entry.track).is_none() && !doc.doesnt_fit.contains(&entry.track)).count()
+}
+
+/// What is said of those `count` tracks.
+pub fn not_in_words(count: usize) -> Option<String> {
+    (count > 0).then(|| format!("{count} not in the night yet"))
 }
 
 fn in_crate(doc: &SetDoc, track: i64) -> bool {
@@ -233,28 +247,24 @@ pub fn time_offered(doc: &SetDoc, starts: &[f64], mine: &MyTrack) -> String {
     }
 }
 
-/// What a row of the set not in the crate says of where it is.
-pub fn row_words(doc: &SetDoc, minute: u32) -> String {
-    format!("at ~{}", at_words(doc, minute))
-}
-
 /// How many minutes from the time it is asked for a track plays to have it said.
 const OFF: u32 = 3;
 
-/// What a crate track says of where it is.
-pub fn where_words(place: &Where, doc: &SetDoc) -> String {
-    match place {
-        Where::Pinned { minute, plays: Some(plays) } if plays.abs_diff(*minute) >= OFF => format!("plays {}, asked {}", at_words(doc, *plays), at_words(doc, *minute)),
-        Where::Pinned { minute, plays: Some(_) } => format!("at {}", at_words(doc, *minute)),
-        Where::Pinned { minute, plays: None } => format!("at {} · not in the set", at_words(doc, *minute)),
-        Where::Plays(minute) => format!("anywhere · plays {}", at_words(doc, *minute)),
-        Where::Fits(minute) => format!("anywhere · fits ~{}", at_words(doc, *minute)),
-        Where::DoesntFit => "doesn't fit".into(),
-        Where::Unanalysed => "not analysed for mixing".into(),
-        Where::Weighing => "weighing where it fits…".into(),
-        Where::NotWeighed => "anywhere · not in the set".into(),
+/// What a track of the crate says of where it is, when its time does not say it
+/// all.
+pub fn where_words(place: &Where, doc: &SetDoc) -> Option<String> {
+    Some(match place {
+        Where::Pinned { minute, .. } if !doc.holds(*minute) => "Asked for outside the night".into(),
+        Where::Pinned { minute, plays: Some(plays) } if plays.abs_diff(*minute) >= OFF => format!("plays {}", at_words(doc, *plays)),
+        Where::Pinned { plays: Some(_), .. } => return None,
+        Where::Pinned { plays: None, .. } | Where::NotWeighed => "Not in the night yet".into(),
+        Where::Plays(minute) => format!("plays {}", at_words(doc, *minute)),
+        Where::Fits(minute) => format!("Not in the night yet, fits about {}", at_words(doc, *minute)),
+        Where::DoesntFit => "No place yet: nothing around it mixes".into(),
+        Where::Unanalysed => "Not analysed for mixing yet".into(),
+        Where::Weighing => "Looking for its place…".into(),
         Where::Failed(err) => err.clone(),
-    }
+    })
 }
 
 /// The minute of the day a time input's value stands for: "HH:MM", with
@@ -305,7 +315,7 @@ pub fn minute_of_clock(doc: &SetDoc, text: &str) -> Option<u32> {
 /// to play anywhere or at about a time, or to take out, and to drag onto
 /// the timeline; with a search to add more.
 #[component]
-pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>) -> Element {
+pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let spots = gaps(&doc);
     let loose: Vec<i64> = doc
@@ -320,12 +330,11 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
     let done = use_resource(use_reactive!(|weighed, asked| async move { weigh(weighed, asked).await }));
     // Reading it is what draws again once the answers are in.
     let _ = done.read();
-    let rows: Vec<(MyTrack, String)> = my_tracks(&doc, &starts)
+    let rows: Vec<(MyTrack, Option<Where>)> = my_tracks(&doc, &starts)
         .into_iter()
         .map(|mine| {
             if !mine.in_crate {
-                let said = row_words(&doc, mine.at.unwrap_or(0));
-                return (mine, said);
+                return (mine, None);
             }
             let entry = doc.crate_tracks.iter().find(|entry| entry.track == mine.track).expect("a crate track is in the crate");
             let place = match loose.contains(&entry.track).then(|| cached(entry.track, &spots)) {
@@ -333,8 +342,7 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
                 Some(fits) => where_of(entry, &doc, &starts, fits.as_ref()),
                 None => where_of(entry, &doc, &starts, None),
             };
-            let said = where_words(&place, &doc);
-            (mine, said)
+            (mine, Some(place))
         })
         .collect();
     let mut query = use_signal(String::new);
@@ -359,14 +367,13 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
     let in_crate: Vec<i64> = doc.crate_tracks.iter().map(|entry| entry.track).collect();
 
     rsx! {
-        h4 { class: "muted", "My tracks" }
         // The search first, its results above the crate, so adding one
         // grows the crate below them rather than moving them.
         div { class: "prep-crate-search",
             span { class: "mix-pick-search-icon", {icons::search()} }
             input {
                 r#type: "search",
-                placeholder: "add a track: search by title",
+                placeholder: "Add a track",
                 value: "{query}",
                 oninput: move |event: Event<FormData>| query.set(event.value()),
             }
@@ -404,28 +411,28 @@ pub(super) fn MyTracks(doc: SetDoc, starts: Vec<f64>, titles: HashMap<i64, Track
             _ => rsx! {},
         }
         if rows.is_empty() {
-            p { class: "muted", "No tracks of yours yet: search above, or press + on any track." }
+            p { class: "muted", "Stelly picks everything. Add what you want to hear for sure." }
+        }
+        if let Some(words) = not_in_words(not_in_yet(&doc)) {
+            div { class: "my-tracks-wait",
+                span { "{words}" }
+                if draftable(&doc) {
+                    button { disabled: off, onclick: move |_| prepping.draft(), if doc.tracks.is_empty() { "Build" } else { "Rebuild" } }
+                }
+            }
         }
         ul { class: "prep-crate-list",
-            for (mine, said) in rows {
-                MyRow { key: "{mine.track}", offered: time_offered(&doc, &starts, &mine), mine: mine.clone(), said, meta: titles.get(&mine.track).cloned(), doc: doc.clone() }
+            for (mine, place) in rows {
+                MyRow { key: "{mine.track}", starts: starts.clone(), meta: titles.get(&mine.track).cloned(), mine, place, doc: doc.clone(), off }
             }
         }
         if !doc.sources.is_empty() {
-            h4 { class: "muted prep-sources-head", "A few from" }
+            h4 { class: "prep-sources-head", "A few from" }
             ul { class: "prep-sources",
                 for source in doc.sources.clone() {
                     SourceRow { key: "{source.id}", source }
                 }
             }
-        }
-        label { class: "prep-crate-only",
-            input {
-                r#type: "checkbox",
-                checked: doc.crate_only,
-                onchange: move |event: Event<FormData>| prepping.edit(SetEdit::CrateOnly { on: event.checked() }),
-            }
-            "Only my tracks (no Stelly's picks)"
         }
     }
 }
@@ -488,96 +495,101 @@ pub fn found_facts(brief: Option<&MixBrief>) -> String {
 
 /// The minute a crate track is pinned to at the clock time `text`, or why
 /// not: a time that doesn't read, or one outside the slot, which says
-/// which time and which slot ("22:50 is outside 23:00–02:00").
+/// which time and which slot ("22:50 is outside 23:00 to 02:00").
 pub fn pin_minute(doc: &SetDoc, text: &str) -> Result<u32, String> {
     let minute = minute_of_clock(doc, text).ok_or("give a time as HH:MM")?;
     match &doc.slot {
         Some(slot) if minute > slot.length() => {
             let clock = super::layout::clock;
             let asked = day_minute(text).map(clock).unwrap_or_default();
-            Err(format!("{asked} is outside {}–{}", clock(u32::from(slot.start)), clock(u32::from(slot.end))))
+            Err(format!("{asked} is outside {} to {}", clock(u32::from(slot.start)), clock(u32::from(slot.end))))
         }
         _ => Ok(minute),
     }
 }
 
-/// One of my tracks: its cover, title and where it is in the night, with
-/// an anywhere | at switch, and a way to take it out. It drags onto the
-/// timeline.
+/// When `mine` is asked for, or "anywhere": pressed, to ask for another time or
+/// none.
 #[component]
-fn MyRow(mine: MyTrack, said: String, offered: String, meta: Option<TrackMeta>, doc: SetDoc) -> Element {
+pub(super) fn AskedTime(mine: MyTrack, doc: SetDoc, starts: Vec<f64>, off: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let mut timing = use_signal(|| false);
     let track = mine.track;
-    let (title, image) = match &meta {
-        Some(meta) => (meta.title.clone(), meta.image.clone()),
-        None => ("…".to_string(), None),
-    };
-    let doesnt = said == "doesn't fit";
     let at = mine.at.is_some();
-    let (take_out, taken) = if mine.in_crate { ("take it out of my tracks", SetEdit::CrateRemove { track }) } else { ("take it out of the set", SetEdit::Remove { track }) };
+    let offered = time_offered(&doc, &starts, &mine);
+    let anywhere = anywhere_click(&doc, track, at);
+    rsx! {
+        if timing() {
+            span { class: "asked-time-set",
+                input {
+                    r#type: "time",
+                    "aria-label": "When it plays",
+                    value: "{offered}",
+                    onchange: move |event: Event<FormData>| {
+                        timing.set(false);
+                        // What an earlier try said is over, either way.
+                        let mut said = prepping.said;
+                        match pin_minute(&doc, &event.value()) {
+                            Ok(minute) => {
+                                said.set(None);
+                                match at_edit(&doc, track, minute) {
+                                    _ if doc.row_of(track).is_some() => prepping.move_to(track, minute),
+                                    edit => prepping.edit(edit),
+                                }
+                            }
+                            Err(why) => said.set(Some(why)),
+                        }
+                    },
+                }
+                button {
+                    onclick: move |_| {
+                        timing.set(false);
+                        if !anywhere.is_empty() {
+                            prepping.edits(anywhere.clone());
+                        }
+                    },
+                    "Anywhere"
+                }
+            }
+        } else {
+            button {
+                class: if at { "asked-time at" } else { "asked-time" },
+                title: "Change when it plays",
+                disabled: off,
+                onclick: move |_| timing.set(true),
+                {mine.at.map_or_else(|| "anywhere".to_string(), |minute| at_words(&doc, minute))}
+            }
+        }
+    }
+}
+
+/// One of my tracks: its cover, title and artist, where it is when its time does
+/// not say it, when it is asked for, and a way to take it out. It drags onto the
+/// timeline.
+#[component]
+fn MyRow(mine: MyTrack, place: Option<Where>, starts: Vec<f64>, meta: Option<TrackMeta>, doc: SetDoc, off: bool) -> Element {
+    let prepping = use_context::<Prepping>();
+    let track = mine.track;
+    let (title, artist, image) = match &meta {
+        Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
+        None => ("…".to_string(), String::new(), None),
+    };
+    // In the night, its artist first; out of it, only why.
+    let under = match place.as_ref().and_then(|place| where_words(place, &doc)) {
+        Some(said) if doc.row_of(track).is_some() && !artist.is_empty() => format!("{artist}, {said}"),
+        Some(said) => said,
+        None => artist,
+    };
+    let (take_out, taken) = if mine.in_crate { ("Take it out of my tracks", SetEdit::CrateRemove { track }) } else { ("Take it out of the set", SetEdit::Remove { track }) };
     rsx! {
         li { class: "prep-crate-row", "data-mix-drag": "", "data-track": "{track}",
             Cover { url: image, class: "prep-crate-cover" }
             span { class: "prep-crate-name",
                 span { class: "title ellipsis", "{title}" }
-                span { class: if doesnt { "prep-crate-where risky" } else { "prep-crate-where muted" }, "{said}" }
+                span { class: if place == Some(Where::DoesntFit) { "prep-crate-where risky" } else { "prep-crate-where muted" }, "{under}" }
             }
-            div { class: "segmented", role: "radiogroup",
-                button {
-                    role: "radio",
-                    aria_checked: !at && !timing(),
-                    class: if !at && !timing() { "active" } else { "" },
-                    onclick: {
-                        let doc = doc.clone();
-                        move |_| {
-                            timing.set(false);
-                            let edits = anywhere_click(&doc, track, at);
-                            if !edits.is_empty() {
-                                prepping.edits(edits);
-                            }
-                        }
-                    },
-                    "anywhere"
-                }
-                button {
-                    role: "radio",
-                    aria_checked: at || timing(),
-                    class: if at || timing() { "active" } else { "" },
-                    onclick: move |_| {
-                        let mut said = prepping.said;
-                        said.set(None);
-                        timing.set(true);
-                    },
-                    "at"
-                }
-            }
-            if timing() {
-                input {
-                    r#type: "time",
-                    class: "prep-crate-time",
-                    value: "{offered}",
-                    onchange: {
-                        let doc = doc.clone();
-                        move |event: Event<FormData>| {
-                            timing.set(false);
-                            // What an earlier try said is over, either way.
-                            let mut said = prepping.said;
-                            match pin_minute(&doc, &event.value()) {
-                                Ok(minute) => {
-                                    said.set(None);
-                                    match at_edit(&doc, track, minute) {
-                                        _ if doc.row_of(track).is_some() => prepping.move_to(track, minute),
-                                        edit => prepping.edit(edit),
-                                    }
-                                }
-                                Err(why) => said.set(Some(why)),
-                            }
-                        }
-                    },
-                }
-            }
-            button { class: "icon-btn", title: take_out, onclick: move |_| prepping.edit(taken.clone()), {icons::close()} }
+            AskedTime { mine, doc, starts, off }
+            button { class: "icon-btn", title: take_out, "aria-label": take_out, disabled: off, onclick: move |_| prepping.edit(taken.clone()), {icons::close()} }
         }
     }
 }
@@ -620,20 +632,23 @@ mod tests {
     }
 
     #[test]
-    fn my_tracks_are_the_crate_and_the_rows_kept_by_hand() {
+    fn my_tracks_come_in_the_order_of_the_night_those_without_a_place_first() {
         let doc = doc();
         assert_eq!(
             my_tracks(&doc, &starts(&doc)),
             vec![
-                MyTrack { track: 2, at: Some(4), in_crate: true },
-                MyTrack { track: 3, at: None, in_crate: true },
                 MyTrack { track: 7, at: None, in_crate: true },
                 MyTrack { track: 8, at: None, in_crate: true },
                 MyTrack { track: 9, at: Some(90), in_crate: true },
                 MyTrack { track: 1, at: Some(0), in_crate: false },
-            ]
+                MyTrack { track: 2, at: Some(4), in_crate: true },
+                MyTrack { track: 3, at: None, in_crate: true },
+            ],
+            "the one with no place, those not in yet, then the night"
         );
-        assert_eq!(row_words(&doc, 8), "at ~23:08");
+        // A build has tried the one with no place already.
+        assert_eq!(not_in_words(not_in_yet(&doc)).as_deref(), Some("2 not in the night yet"));
+        assert_eq!(not_in_words(0), None);
     }
 
     #[test]
@@ -647,7 +662,7 @@ mod tests {
         for edit in edits {
             doc.apply(edit).unwrap();
         }
-        assert_eq!(my_tracks(&doc, &starts(&doc)).last(), Some(&MyTrack { track: 1, at: None, in_crate: true }));
+        assert!(my_tracks(&doc, &starts(&doc)).contains(&MyTrack { track: 1, at: None, in_crate: true }));
         assert_eq!(doc.tracks[0].id, 1, "still in the set");
     }
 
@@ -697,26 +712,28 @@ mod tests {
     fn a_crate_entry_says_where_it_fits_or_that_it_doesnt() {
         let doc = doc();
         let starts = starts(&doc);
-        let said = |entry: usize, fits: Option<&Fits>| where_words(&where_of(&doc.crate_tracks[entry], &doc, &starts, fits), &doc);
-        assert_eq!(said(0, None), "at 23:04");
+        let said = |entry: usize, fits: Option<&Fits>| where_words(&where_of(&doc.crate_tracks[entry], &doc, &starts, fits), &doc).unwrap_or_default();
+        assert_eq!(said(0, None), "", "its time says it");
         let off = CrateEntry { anchor: Some(12), ..doc.crate_tracks[0].clone() };
-        assert_eq!(where_words(&where_of(&off, &doc, &starts, None), &doc), "plays 23:04, asked 23:12");
-        assert_eq!(said(1, None), "anywhere · plays 23:08");
-        assert_eq!(said(2, None), "doesn't fit", "the draft found no place for it");
-        assert_eq!(said(4, None), "at 00:30 · not in the set");
+        assert_eq!(where_words(&where_of(&off, &doc, &starts, None), &doc).as_deref(), Some("plays 23:04"));
+        let late = CrateEntry { anchor: Some(400), ..doc.crate_tracks[0].clone() };
+        assert_eq!(where_words(&where_of(&late, &doc, &starts, None), &doc).as_deref(), Some("Asked for outside the night"));
+        assert_eq!(said(1, None), "plays 23:08");
+        assert_eq!(said(2, None), "No place yet: nothing around it mixes", "the draft found no place for it");
+        assert_eq!(said(4, None), "Not in the night yet");
         // Loose: best between 2 and 3, which comes in at 23:08.
         let spots = gaps(&doc);
         assert_eq!(spots.len(), 3);
         let fits: Fits = Ok(Some(vec![fit(Some(0.5), Some(0.5), 0.5), fit(Some(0.8), Some(0.7), 0.75), fit(Some(0.9), None, 0.6)]));
-        assert_eq!(said(3, Some(&fits)), "anywhere · fits ~23:08");
+        assert_eq!(said(3, Some(&fits)), "Not in the night yet, fits about 23:08");
         // At the end there is nothing to mix out into: after 3, at 23:12.
         let end: Fits = Ok(Some(vec![fit(Some(0.5), None, 0.0), fit(None, None, 0.0), fit(Some(0.6), None, 0.6)]));
-        assert_eq!(said(3, Some(&end)), "anywhere · fits ~23:12");
+        assert_eq!(said(3, Some(&end)), "Not in the night yet, fits about 23:12");
         // Mixing into none of the gaps, or not analysed.
         let nowhere: Fits = Ok(Some(vec![fit(Some(0.9), None, 0.0), fit(None, Some(0.9), 0.0), fit(None, None, 0.0)]));
-        assert_eq!(said(3, Some(&nowhere)), "doesn't fit");
-        assert_eq!(said(3, Some(&Ok(None))), "not analysed for mixing");
-        assert_eq!(said(3, None), "anywhere · not in the set");
+        assert_eq!(said(3, Some(&nowhere)), "No place yet: nothing around it mixes");
+        assert_eq!(said(3, Some(&Ok(None))), "Not analysed for mixing yet");
+        assert_eq!(said(3, None), "Not in the night yet");
     }
 
     #[test]
@@ -727,7 +744,7 @@ mod tests {
         assert_eq!(minute_of_clock(&doc, "nonsense"), None);
         // Before the start is nearly a day in: outside the slot, which says
         // which time and which slot.
-        assert_eq!(pin_minute(&doc, "22:50"), Err("22:50 is outside 23:00–02:00".to_string()));
+        assert_eq!(pin_minute(&doc, "22:50"), Err("22:50 is outside 23:00 to 02:00".to_string()));
         assert_eq!(pin_minute(&doc, "01:30"), Ok(150));
         assert_eq!(pin_minute(&doc, "nonsense"), Err("give a time as HH:MM".to_string()));
         let unslotted = SetDoc { slot: None, ..doc };

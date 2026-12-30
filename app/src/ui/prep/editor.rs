@@ -1,37 +1,20 @@
-//! Under Prep's timeline, what was chosen on it: a transition, edited on
-//! its two waveforms, or a track's card.
+//! A transition edited by hand, on its two waveforms.
 //!
-//! A transition shows the track going out over its whole length and,
-//! under it, the one coming in, lined up where the chosen way mixes them,
-//! both at the run's tempo. The ways between the two, the chosen one and
-//! the best few others, are mix points on the waveforms: where each mixes
-//! out of the first, and where it comes into the second, the two marks of
-//! a way in one colour and the chosen one drawn bolder. A click on one
-//! chooses it. Under the waveforms, the blend, to hear the transition, to
-//! swap the track coming in for another that goes between its neighbours,
-//! see `mix_pick`, to call a risky one fine as is, and to make the track
-//! coming in the person's, when it is Stelly's pick, see `make_mine`.
-//!
-//! Nothing chosen, it says how to choose one, see `ChosenEditor`.
-//!
-//! A track's card shows its cover, title and artist, its tempo, key and
-//! energy and when it plays, to remove it or make it the person's.
+//! It shows the track going out over its whole length and, under it, the one
+//! coming in, lined up where the chosen way mixes them, both at the run's
+//! tempo. The ways between the two, the chosen one and the best few others, are
+//! mix points on the waveforms: where each mixes out of the first, and where it
+//! comes into the second, the two marks of a way in one colour and the chosen
+//! one drawn bolder. A click on one chooses it. Under the waveforms, the blend.
 
-use super::layout::{clock, Bar};
-use super::{Prepping, BLOCK, CHOSEN, SWAPPED};
-use crate::api::{Blend, MixBrief, MixState, MixWay, TrackMeta};
+use super::layout::clock;
+use super::Prepping;
+use crate::api::{Blend, MixState, MixWay};
 use crate::ui::dj_ways::ranked;
-use crate::ui::mix_edit::Opening;
-use crate::ui::mix_next::{level_class, level_words};
-use crate::ui::mix_pick::{Picked, SetPick};
-use crate::ui::player::Player;
-use crate::ui::rehearse::{self, At, Hear};
+use crate::ui::mix_pick::Picked;
 use crate::ui::screens::use_mix_state;
 use crate::ui::waveform::{Coming, Incoming, MixWave, WavePoint};
-use crate::ui::Cover;
 use dioxus::prelude::*;
-use std::collections::HashMap;
-use stelly_core::mixing::Level;
 use stelly_core::sets::{SetDoc, SetEdit};
 
 /// How many ways besides the chosen one are offered as mix points.
@@ -90,10 +73,10 @@ pub fn run_first(doc: &SetDoc, row: usize) -> Option<i64> {
 /// `picked`, with `after` the row after it: the new one put in and the old
 /// one taken out, then the picker's ways into and out of it, those it was
 /// weighed by, in place of the best ones the server plans there.
-pub fn swap_edits(from: i64, to: i64, at: usize, after: Option<i64>, picked: Picked) -> Vec<SetEdit> {
+pub fn swap_edits(from: Option<i64>, to: i64, at: usize, after: Option<i64>, picked: Picked) -> Vec<SetEdit> {
     let track = picked.id;
     let mut edits = vec![SetEdit::Place { track, at, stellys: false }, SetEdit::Remove { track: to }];
-    if let Some(way) = picked.into {
+    if let (Some(from), Some(way)) = (from, picked.into) {
         edits.push(SetEdit::Way { from, to: track, way: MixWay { to: track, ..way } });
     }
     if let (Some(after), Some(way)) = (after, picked.out) {
@@ -132,23 +115,6 @@ pub fn make_mine(doc: &SetDoc, track: i64) -> Vec<SetEdit> {
     edits
 }
 
-/// The edit calling the transition `bar` of `doc` fine as is, for a risky
-/// one, or no longer, for one called so, whatever it is now.
-pub fn fine_edit(doc: &SetDoc, bar: &Bar) -> Option<SetEdit> {
-    let (from, to) = (bar.from, bar.to);
-    if doc.is_fine(from, to) {
-        Some(SetEdit::Fine { from, to, fine: false })
-    } else {
-        (bar.level == Level::Risky).then_some(SetEdit::Fine { from, to, fine: true })
-    }
-}
-
-/// The transition to choose once a swap for `track` settled as `doc`: the
-/// one into it when it went in, none when the swap was refused.
-pub fn swapped_in(doc: &SetDoc, track: i64) -> Option<i64> {
-    doc.tracks.iter().any(|row| row.id == track).then_some(track)
-}
-
 /// A time into the set, as a clock time with a slot, else from 0:00.
 pub fn at_words(doc: &SetDoc, minute: u32) -> String {
     match &doc.slot {
@@ -174,8 +140,8 @@ pub fn swap_heading(doc: &SetDoc, to: i64, title: &str) -> String {
     let crated = doc.crate_tracks.iter().any(|entry| entry.track == to);
     match (mine || crated, crated) {
         (false, _) => format!("In place of {title}"),
-        (true, true) => format!("Replacing your pick {title} — it stays in My tracks"),
-        (true, false) => format!("Replacing your pick {title} — it leaves the set"),
+        (true, true) => format!("Replacing your pick {title}: it stays in My tracks"),
+        (true, false) => format!("Replacing your pick {title}: it leaves the set"),
     }
 }
 
@@ -188,36 +154,18 @@ pub fn ways_hint(asking: Option<String>, chosen: bool, offered: usize) -> Option
         (Some(asking), _, _) => return Some(asking),
         (None, true, 0 | 1) => return None,
         (None, true, _) => "Each colour is a way to mix them: click one to mix there.",
-        (None, false, 0) => "No way to mix these two: they cut here. Swap one of the tracks, or call it fine as is.",
-        (None, false, _) => "They cut here for now: click a colour to mix them there instead, or swap one of the tracks.",
+        (None, false, 0) => "No way to mix these two: they cut here.",
+        (None, false, _) => "They cut here for now: click a colour to mix them there instead.",
     };
     Some(words.to_string())
 }
 
-/// What a swap came to, the track `track` called `title` put in: "swapped
-/// in Tune · in: smooth · out: risky", by the transitions into it and out
-/// of it among `bars`.
-pub fn swap_note(title: &str, bars: &[Bar], track: i64) -> String {
-    let mut words = format!("swapped in {title}");
-    if let Some(bar) = bars.iter().find(|bar| bar.to == track) {
-        words.push_str(&format!(" · in: {}", level_words(bar.level)));
-    }
-    if let Some(bar) = bars.iter().find(|bar| bar.from == track) {
-        words.push_str(&format!(" · out: {}", level_words(bar.level)));
-    }
-    words
-}
-
-/// The transition `bar` of `doc`, with its two waveforms, blend, hearing,
-/// swapping, fine as is and making the track coming in the person's; over
-/// it, what a swap just came to, `swapped`.
+/// The transition from `from` into `to` of `doc`: its two waveforms and its
+/// blend.
 #[component]
-pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String, next_title: Option<String>, swapped: Option<String>) -> Element {
+pub(super) fn Editor(from: i64, to: i64, doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
-    let player = use_context::<Player>();
-    let Bar { from, to, level, .. } = bar;
-    let why = bar.why.clone();
-    let row = doc.tracks.iter().position(|row| row.id == from).unwrap_or(0);
+    let row = doc.row_of(from).unwrap_or(0);
     let tempo = run_first(&doc, row).filter(|first| *first != from);
     let chosen = doc.plan.ways.iter().find(|way| way.to == to).cloned();
     let ways = use_resource(use_reactive!(|from, to, tempo| async move { ranked(from, to, tempo, None, false, POINTS + 1).await.map(|(ways, _)| ways) }));
@@ -226,44 +174,18 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
         _ => points(chosen.as_ref(), &[]),
     };
     let asking = match &*ways.read() {
-        None => Some("finding other mix points…".to_string()),
+        None => Some("Finding other mix points…".to_string()),
         Some(Err(err)) => Some(err.clone()),
         Some(Ok(_)) => None,
     };
     let hint = ways_hint(asking, chosen.is_some(), offered.len());
-    let fine = fine_edit(&doc, &bar);
-    let called_fine = doc.is_fine(from, to);
-    let mine = make_mine(&doc, to);
-    let mut swapping = use_signal(|| false);
-    let why = why.map(|why| format!(": {why}")).unwrap_or_default();
-
-    // The picker for the track coming in: between the one before it and
-    // the one after, none of the set's tracks.
-    let after = doc.tracks.iter().position(|row| row.id == to).and_then(|at| doc.tracks.get(at + 1)).map(|row| row.id);
-    let opened = Opening { gap: None, from: Some(from), to: after, except: doc.tracks.iter().map(|row| row.id).collect() };
-    let at = doc.tracks.iter().position(|row| row.id == to).unwrap_or(0);
-    let place = match next_title {
-        Some(next) => format!("between {from_title} and {next}"),
-        None => format!("after {from_title}, at the end of the set"),
-    };
-    let anchor = run_first(&doc, row);
-
     rsx! {
-        if let Some(swapped) = swapped {
-            p { class: "prep-swapped", "{swapped}" }
-        }
-        div { class: "prep-editor-head",
-            span { class: "prep-dot {level_class(level)}" }
-            b { class: "ellipsis", "{from_title} → {to_title}" }
-            span { class: "muted", "{level_words(level)}{why}" }
-        }
         Waves { from, to, points: offered.clone() }
         if let Some(hint) = hint {
             p { class: "muted prep-editor-note", "{hint}" }
         }
-        div { class: "prep-editor-actions",
-            // How the two blend: one of three, a choice, not an action.
-            div { class: "segmented prep-blend",
+        // How the two blend: one of three, a choice, not an action.
+        div { class: "segmented prep-blend",
             for (blend, words) in BLENDS {
                 button {
                     // With no way chosen the two cut: cut is lit, as what happens.
@@ -279,66 +201,6 @@ pub(super) fn Editor(bar: Bar, doc: SetDoc, from_title: String, to_title: String
                     },
                     "{words}"
                 }
-            }
-            }
-            if let Some(way) = chosen.clone() {
-                Hear { from, way, named: true }
-            }
-            if *player.rehearses.read() {
-                button {
-                    onclick: {
-                        let doc = doc.clone();
-                        move |_| rehearse::set(player, doc.clone(), At::Into(to), Some(false))
-                    },
-                    "Rehearse the night from here"
-                }
-            }
-            button {
-                class: match (swapping(), level == Level::Risky) {
-                    (true, _) => "on",
-                    (false, true) => "primary",
-                    (false, false) => "",
-                },
-                onclick: move |_| swapping.toggle(),
-                "Swap the track…"
-            }
-            if let Some(edit) = fine {
-                button {
-                    class: if called_fine { "on" } else { "" },
-                    onclick: move |_| prepping.edit(edit.clone()),
-                    "Fine as is"
-                }
-            }
-            if !mine.is_empty() {
-                button {
-                    onclick: move |_| prepping.edits(mine.clone()),
-                    "Make it mine"
-                }
-            }
-        }
-        if swapping() {
-            SetPick {
-                opened,
-                heading: swap_heading(&doc, to, &to_title),
-                place,
-                anchor,
-                curve: curve_at_row(&doc, at),
-                vibe_of: doc.vibe.is_some().then_some(doc.id),
-                chosen: move |picked: Picked| {
-                    swapping.set(false);
-                    // Once in, the transition into the new track is chosen,
-                    // shown on the timeline, with a note of what came of
-                    // it; refused, the one chosen stays.
-                    let track = picked.id;
-                    prepping.edits_on(&doc, swap_edits(from, to, at, after, picked), move |now| {
-                        if let Some(chosen) = swapped_in(now, track) {
-                            *super::CHOSEN.write() = Some(chosen);
-                            *super::SWAPPED.write() = Some(chosen);
-                            super::reveal();
-                        }
-                    });
-                },
-                close: move |_| swapping.set(false),
             }
         }
     }
@@ -384,111 +246,6 @@ fn Waves(from: i64, to: i64, points: Vec<Point>) -> Element {
     }
 }
 
-/// A track's card: cover, title and artist, tempo, key and energy, when it
-/// plays, and to remove it; one of Stelly's picks, to make it the
-/// person's, see `make_mine`; theirs, saying so.
-#[component]
-pub(super) fn BlockCard(track: i64, mine: bool, at: String, start: f64, meta: Option<TrackMeta>, brief: Option<MixBrief>) -> Element {
-    let prepping = use_context::<Prepping>();
-    let player = use_context::<Player>();
-    let (title, artist, image) = match &meta {
-        Some(meta) => (meta.title.clone(), meta.artist.clone(), meta.image.clone()),
-        None => ("…".to_string(), String::new(), None),
-    };
-    let bpm = brief.as_ref().and_then(|brief| brief.bpm).map(|bpm| format!("{bpm:.0} BPM"));
-    let key = brief.as_ref().and_then(|brief| brief.camelot.clone());
-    let facts = [bpm, key].into_iter().flatten().collect::<Vec<_>>().join(" · ");
-    let energy = brief.as_ref().and_then(|brief| brief.energy);
-    rsx! {
-        div { class: "prep-card",
-            Cover { url: image, class: "prep-card-cover" }
-            div { class: "prep-card-text",
-                span { class: "title ellipsis", "{title}" }
-                span { class: "muted ellipsis", "{artist}" }
-                span { class: "muted", "plays {at}" if !facts.is_empty() { " · {facts}" } }
-                if let Some(energy) = energy {
-                    span { class: "prep-energy", 
-                        span { class: "muted", "energy" }
-                        span { class: "prep-energy-bar", span { style: "width: {energy.clamp(0.0, 1.0) * 100.0:.0}%" } }
-                    }
-                }
-            }
-            div { class: "prep-card-actions",
-                if *player.rehearses.read() {
-                    button {
-                        onclick: move |_| {
-                            let doc = prepping.doc.peek().clone();
-                            if let Some(doc) = doc {
-                                rehearse::set(player, doc, At::Second(start), Some(false));
-                            }
-                        },
-                        "Rehearse the night from here"
-                    }
-                }
-                if mine {
-                    span { class: "muted prep-card-yours", "yours" }
-                } else {
-                    button {
-                        onclick: move |_| {
-                            let edits = prepping.doc.peek().as_ref().map(|doc| make_mine(doc, track)).unwrap_or_default();
-                            if !edits.is_empty() {
-                                prepping.edits(edits);
-                            }
-                        },
-                        "Make it mine"
-                    }
-                }
-                button {
-                    class: "danger",
-                    onclick: move |_| {
-                        *super::BLOCK.write() = None;
-                        prepping.edit(SetEdit::Remove { track });
-                    },
-                    "Remove"
-                }
-            }
-        }
-    }
-}
-
-/// Under the night, what is chosen on it: the card of the track clicked,
-/// while it is still in the set, or the editor of the transition chosen,
-/// with what a swap just came to; else `hint`, how to choose one.
-#[component]
-pub(super) fn ChosenEditor(doc: SetDoc, bars: Vec<Bar>, starts: Vec<f64>, titles: HashMap<i64, TrackMeta>, briefs: Vec<MixBrief>, hint: String) -> Element {
-    let title = |id: i64| titles.get(&id).map(|meta| meta.title.clone()).unwrap_or_else(|| "…".into());
-    let chosen = CHOSEN().and_then(|to| bars.iter().find(|bar| bar.to == to).cloned());
-    let picked = BLOCK().filter(|id| doc.tracks.iter().any(|row| row.id == *id));
-    let card = picked.and_then(|id| {
-        let row = doc.tracks.iter().position(|row| row.id == id)?;
-        let start = starts.get(row).copied().unwrap_or(0.0);
-        let at = at_words(&doc, (start / 60.0).round() as u32);
-        let brief = briefs.iter().find(|brief| brief.track_id == id).cloned();
-        Some((id, doc.is_mine(id), at, start, titles.get(&id).cloned(), brief))
-    });
-    // What a swap just came to, while the track it put in is chosen.
-    let swapped = SWAPPED().filter(|track| CHOSEN() == Some(*track)).map(|track| swap_note(&title(track), &bars, track));
-    rsx! {
-        div { class: "prep-editor",
-            if let Some((track, mine, at, start, meta, brief)) = card {
-                BlockCard { key: "{track}", track, mine, at, start, meta, brief }
-            } else if let Some(bar) = chosen {
-                Editor {
-                    swapped,
-                    key: "{bar.from}-{bar.to}",
-                    from_title: title(bar.from),
-                    to_title: title(bar.to),
-                    next_title: doc.tracks.iter().position(|row| row.id == bar.to).and_then(|at| doc.tracks.get(at + 1)).map(|row| title(row.id)),
-                    bar,
-                    doc: doc.clone(),
-                }
-            } else {
-                p { class: "muted", "{hint}" }
-            }
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::super::tests::{set, Fake};
@@ -524,8 +281,8 @@ mod tests {
             ..SetDoc::default()
         };
         assert_eq!(swap_heading(&doc, 1, "Intro"), "In place of Intro");
-        assert_eq!(swap_heading(&doc, 2, "Tune"), "Replacing your pick Tune — it stays in My tracks");
-        assert_eq!(swap_heading(&doc, 3, "Other"), "Replacing your pick Other — it leaves the set");
+        assert_eq!(swap_heading(&doc, 2, "Tune"), "Replacing your pick Tune: it stays in My tracks");
+        assert_eq!(swap_heading(&doc, 3, "Other"), "Replacing your pick Other: it leaves the set");
     }
 
     /// The curve's energy where row `at` starts, what the swap picker
@@ -551,31 +308,18 @@ mod tests {
     /// mix the two, not to click a colour that is not there.
     #[test]
     fn the_hint_says_what_there_is_to_click() {
-        assert_eq!(ways_hint(Some("finding other mix points…".into()), true, 0).as_deref(), Some("finding other mix points…"));
+        assert_eq!(ways_hint(Some("Finding other mix points…".into()), true, 0).as_deref(), Some("Finding other mix points…"));
         assert_eq!(ways_hint(None, true, 3).as_deref(), Some("Each colour is a way to mix them: click one to mix there."));
         assert_eq!(ways_hint(None, true, 1), None, "the one chosen alone");
-        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: they cut here. Swap one of the tracks, or call it fine as is."));
-        assert_eq!(ways_hint(None, false, 2).as_deref(), Some("They cut here for now: click a colour to mix them there instead, or swap one of the tracks."));
-    }
-
-    /// After a swap, what came of it: the track swapped in and how it mixes
-    /// either side.
-    #[test]
-    fn a_swap_says_how_the_new_track_mixes() {
-        use super::super::layout::Bar;
-        use stelly_core::mixing::Level;
-        let bar = |from, to, level| Bar { from, to, x: 0.0, level, why: None, seam: false, fine: false };
-        let bars = [bar(1, 9, Level::Smooth), bar(9, 3, Level::Risky)];
-        assert_eq!(swap_note("Tune", &bars, 9), "swapped in Tune · in: smooth · out: risky");
-        assert_eq!(swap_note("Tune", &bars[..1], 9), "swapped in Tune · in: smooth", "at the end, nothing after it");
-        assert_eq!(swap_note("Tune", &[], 9), "swapped in Tune");
+        assert_eq!(ways_hint(None, false, 0).as_deref(), Some("No way to mix these two: they cut here."));
+        assert_eq!(ways_hint(None, false, 2).as_deref(), Some("They cut here for now: click a colour to mix them there instead."));
     }
 
     #[test]
     fn a_swap_sends_the_pickers_ways_in_and_out() {
         let mut doc = three();
         let (into, out) = (way(0, 170.0, 8.0, 0.7), way(0, 190.0, 24.0, 0.65));
-        let edits = swap_edits(1, 2, 1, Some(3), Picked { id: 9, into: Some(into.clone()), out: Some(out.clone()) });
+        let edits = swap_edits(Some(1), 2, 1, Some(3), Picked { id: 9, into: Some(into.clone()), out: Some(out.clone()) });
         for edit in edits {
             doc.apply(edit).unwrap();
         }
@@ -583,24 +327,8 @@ mod tests {
         assert_eq!(doc.plan.ways, vec![MixWay { to: 9, ..into }, MixWay { to: 3, ..out }]);
         // One that doesn't mix there goes in as a cut either side, for the
         // server to plan what it can.
-        let edits = swap_edits(1, 2, 1, Some(3), Picked { id: 9, into: None, out: None });
+        let edits = swap_edits(Some(1), 2, 1, Some(3), Picked { id: 9, into: None, out: None });
         assert_eq!(edits, vec![SetEdit::Place { track: 9, at: 1, stellys: false }, SetEdit::Remove { track: 2 }]);
-    }
-
-    /// A swap the server made chooses the new track's transition; one it
-    /// refused, the set changed meanwhile, keeps the one chosen, as the
-    /// new track is not in the set.
-    #[tokio::test]
-    async fn a_refused_swap_keeps_the_choice() {
-        let picked = || Picked { id: 9, into: None, out: None };
-        let fake = Fake::new(three());
-        let (now, _) = edit_with_undo(&fake, &mut PrepUndo::default(), &three(), swap_edits(1, 2, 1, Some(3), picked())).await;
-        assert_eq!(swapped_in(&now, 9), Some(9));
-        let moved_on = SetDoc { revision: three().revision + 1, ..three() };
-        let fake = Fake::new(moved_on);
-        let (now, said) = edit_with_undo(&fake, &mut PrepUndo::default(), &three(), swap_edits(1, 2, 1, Some(3), picked())).await;
-        assert!(said.is_some(), "refused: {now:?}");
-        assert_eq!(swapped_in(&now, 9), None);
     }
 
     #[tokio::test]
@@ -683,19 +411,6 @@ mod tests {
         }
         assert!(mine.is_mine(2));
         assert_eq!(mine.plan.ways, doc.plan.ways, "where and how it plays unchanged");
-    }
-
-    #[test]
-    fn a_risky_transition_can_be_called_fine_and_back() {
-        use stelly_core::mixing::Level;
-        let mut doc = three();
-        doc.plan.ways[1].score = 0.2;
-        let bar = |level| Bar { from: 2, to: 3, x: 0.0, level, why: None, seam: false, fine: false };
-        assert_eq!(fine_edit(&doc, &bar(Level::Smooth)), None);
-        let edit = fine_edit(&doc, &bar(Level::Risky)).unwrap();
-        assert_eq!(edit, SetEdit::Fine { from: 2, to: 3, fine: true });
-        doc.apply(edit).unwrap();
-        assert_eq!(fine_edit(&doc, &bar(Level::Risky)), Some(SetEdit::Fine { from: 2, to: 3, fine: false }));
     }
 
     #[test]

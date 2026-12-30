@@ -7,7 +7,7 @@ use super::night::trouble_words;
 use super::generate::{as_remote, failure, mix_rows};
 use super::place::{say, Since};
 use super::player::{hear_only, rehearse, rehearse_to, toggle, Player};
-use super::prep::layout::NARROW;
+use super::prep::layout::{NARROW, PLOT_H};
 use super::prep::{check_transition, edit_apart, note_marks, use_night, NightScroll, Press, Timeline, BUILDING, RELOAD};
 use super::sets::pieces_of;
 use super::{icons, Library, View};
@@ -18,9 +18,6 @@ use dioxus::core::spawn_forever;
 use dioxus::prelude::*;
 use std::collections::HashMap;
 use stelly_core::sets::{last_plays_for, render_runs, starts, SetDoc, SetEdit};
-
-/// What an older server is said to lack, over a set's steps.
-const OLD_SERVER: &str = "Update the server to rehearse here.";
 
 /// Where a set is rehearsed from.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -289,17 +286,18 @@ fn Hour(before: String, #[props(default)] after: String) -> Element {
     }
 }
 
-/// Over the steps of set `doc` that show its night: what puts it on, and while
-/// it is rehearsed where it is and what is done with it.
+/// What puts set `doc` on to rehearse, all of it or, where there is `room`, its
+/// transitions only; and while it is rehearsed where it is and what is done
+/// with it, the transitions only too.
 #[component]
-pub fn OnStep(doc: SetDoc) -> Element {
+pub fn OnStep(doc: SetDoc, room: bool) -> Element {
     let player = use_context::<Player>();
     use_effect(use_reactive!(|doc| read_now(&doc)));
     if doc.tracks.is_empty() {
         return rsx! {};
     }
     if old_server(player) {
-        return rsx! { p { class: "muted rehearse-bar", "{OLD_SERVER}" } };
+        return rsx! {};
     }
     let session = player.session();
     let coming = on_its_way(&Asked::Set(doc.id));
@@ -315,13 +313,15 @@ pub fn OnStep(doc: SetDoc) -> Element {
                     {icons::play()}
                     if coming { "Getting it ready…" } else { "Rehearse" }
                 }
-                button {
-                    disabled: coming,
-                    onclick: {
-                        let doc = doc.clone();
-                        move |_| set(player, doc.clone(), At::Second(0.0), Some(true))
-                    },
-                    "Rehearse the transitions only"
+                if room {
+                    button {
+                        disabled: coming,
+                        onclick: {
+                            let doc = doc.clone();
+                            move |_| set(player, doc.clone(), At::Second(0.0), Some(true))
+                        },
+                        "Transitions only"
+                    }
                 }
             }
         };
@@ -414,7 +414,7 @@ pub fn Does(set: i64) -> Element {
             match kept {
                 Ok(()) => {
                     let _ = noting.try_write().map(|mut noting| *noting = None);
-                    say(player, "Noted, in the set's Check");
+                    say(player, "Noted, in the set's To do");
                 }
                 Err(why) => say(player, format!("The note could not be kept: {why}")),
             }
@@ -511,7 +511,7 @@ pub fn Rehearsed(set: i64) -> Element {
 fn WholeNight(doc: SetDoc) -> Element {
     let player = use_context::<Player>();
     use_effect(use_reactive!(|doc| read_now(&doc)));
-    let night = use_night(&doc, true);
+    let night = use_night(&doc, PLOT_H);
     let guest = *player.may.read() == May::Request;
     let only = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.only);
     rsx! {

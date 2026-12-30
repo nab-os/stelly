@@ -88,6 +88,11 @@ fn fits(s: &SetSummary) -> Item {
         1 => return Item::new(Check::Fits, Mark::Todo, "1 track set outside the slot"),
         n => return Item::new(Check::Fits, Mark::Todo, format!("{n} tracks set outside the slot")),
     }
+    match s.no_place {
+        0 => {}
+        1 => return Item::new(Check::Fits, Mark::Todo, "1 track has no place"),
+        n => return Item::new(Check::Fits, Mark::Todo, format!("{n} tracks have no place")),
+    }
     match short_or_over(s) {
         Some(words) => Item::new(Check::Fits, Mark::Todo, words),
         None => Item::new(Check::Fits, Mark::Done, "fits the slot"),
@@ -121,24 +126,24 @@ fn plays(s: &SetSummary) -> Item {
         1 => Item::new(Check::CantPlay, Mark::Todo, "1 track can't play"),
         n if n > 1 => Item::new(Check::CantPlay, Mark::Todo, format!("{n} tracks can't play")),
         _ if s.render.is_some_and(|done| done >= 1.0) && s.render_failed.is_none() => Item::new(Check::CantPlay, Mark::Done, "every track plays"),
-        _ => Item::new(Check::CantPlay, Mark::Waiting, "known once rendered"),
+        _ => Item::new(Check::CantPlay, Mark::Waiting, "known once mixed"),
     }
 }
 
 fn rendered(s: &SetSummary) -> Item {
     if s.tracks == 0 {
-        return Item::new(Check::Rendered, Mark::Waiting, "nothing to render");
+        return Item::new(Check::Rendered, Mark::Waiting, "nothing to mix");
     }
     if s.render_failed.is_some() {
-        return Item::new(Check::Rendered, Mark::Todo, "can't render");
+        return Item::new(Check::Rendered, Mark::Todo, "can't be mixed");
     }
     match s.render {
-        Some(done) if done >= 1.0 => Item::new(Check::Rendered, Mark::Done, "rendered"),
-        // Begun but not to 1%: not "0% rendered".
-        Some(done) if done > 0.0 && done < 0.01 => Item::new(Check::Rendered, Mark::Waiting, "rendering…"),
-        Some(done) if done > 0.0 => Item::new(Check::Rendered, Mark::Waiting, format!("{}% rendered", (done * 100.0).floor() as u32)),
-        Some(_) => Item::new(Check::Rendered, Mark::Waiting, "waiting to render"),
-        None => Item::new(Check::Rendered, Mark::Todo, "not rendered ahead"),
+        Some(done) if done >= 1.0 => Item::new(Check::Rendered, Mark::Done, "mixed"),
+        // Begun but not to 1%: not "0% mixed".
+        Some(done) if done > 0.0 && done < 0.01 => Item::new(Check::Rendered, Mark::Waiting, "mixing…"),
+        Some(done) if done > 0.0 => Item::new(Check::Rendered, Mark::Waiting, format!("{}% mixed", (done * 100.0).floor() as u32)),
+        Some(_) => Item::new(Check::Rendered, Mark::Waiting, "waiting to be mixed"),
+        None => Item::new(Check::Rendered, Mark::Todo, "not mixed yet"),
     }
 }
 
@@ -168,7 +173,7 @@ mod tests {
                 (Check::Fits, Mark::Done, "fits the slot"),
                 (Check::Risky, Mark::Done, "no risky transitions"),
                 (Check::CantPlay, Mark::Done, "every track plays"),
-                (Check::Rendered, Mark::Done, "rendered"),
+                (Check::Rendered, Mark::Done, "mixed"),
                 (Check::Offline, Mark::Unavailable, "no offline copy"),
             ]
         );
@@ -198,7 +203,7 @@ mod tests {
                 (Mark::Todo, "12 min short".into()),
                 (Mark::Todo, "2 risky".into()),
                 (Mark::Todo, "2 tracks can't play".into()),
-                (Mark::Todo, "can't render".into()),
+                (Mark::Todo, "can't be mixed".into()),
                 (Mark::Unavailable, "no offline copy".into())
             ]
         );
@@ -220,8 +225,8 @@ mod tests {
     fn a_failed_render_does_not_say_every_track_plays() {
         let s = SetSummary { render_failed: Some("track 3 has no mix analysis".into()), ..summary() };
         let list = checklist(&s);
-        assert_eq!((list[2].mark, list[2].words.as_str()), (Mark::Waiting, "known once rendered"));
-        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Todo, "can't render"));
+        assert_eq!((list[2].mark, list[2].words.as_str()), (Mark::Waiting, "known once mixed"));
+        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Todo, "can't be mixed"));
         assert!(!all_done(&list) && !ready_to_start(&s));
     }
 
@@ -229,13 +234,13 @@ mod tests {
     fn a_set_not_rendered_ahead_is_not_ready_and_says_so() {
         let s = SetSummary { render: None, ..summary() };
         let list = checklist(&s);
-        assert_eq!((list[2].mark, list[2].words.as_str()), (Mark::Waiting, "known once rendered"));
-        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Todo, "not rendered ahead"));
+        assert_eq!((list[2].mark, list[2].words.as_str()), (Mark::Waiting, "known once mixed"));
+        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Todo, "not mixed yet"));
         assert!(!all_done(&list) && !ready_to_start(&s));
-        assert_eq!(checklist(&SetSummary { render: Some(0.5), ..summary() })[3].words, "50% rendered");
-        assert_eq!(checklist(&SetSummary { render: Some(0.0), ..summary() })[3].words, "waiting to render");
-        assert_eq!(checklist(&SetSummary { render: Some(0.004), ..summary() })[3].words, "rendering…");
-        assert_eq!(checklist(&SetSummary { render: Some(0.01), ..summary() })[3].words, "1% rendered");
+        assert_eq!(checklist(&SetSummary { render: Some(0.5), ..summary() })[3].words, "50% mixed");
+        assert_eq!(checklist(&SetSummary { render: Some(0.0), ..summary() })[3].words, "waiting to be mixed");
+        assert_eq!(checklist(&SetSummary { render: Some(0.004), ..summary() })[3].words, "mixing…");
+        assert_eq!(checklist(&SetSummary { render: Some(0.01), ..summary() })[3].words, "1% mixed");
     }
 
     #[test]
@@ -243,7 +248,7 @@ mod tests {
         let empty = SetSummary { tracks: 0, seconds: 0.0, render: None, ..summary() };
         let list = checklist(&empty);
         assert_eq!((list[0].mark, list[0].words.as_str()), (Mark::Todo, "no tracks yet"));
-        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Waiting, "nothing to render"));
+        assert_eq!((list[3].mark, list[3].words.as_str()), (Mark::Waiting, "nothing to mix"));
         assert!(!all_done(&list) && !ready_to_start(&empty));
         let unslotted = SetSummary { slot: None, ..summary() };
         assert_eq!(checklist(&unslotted)[0], Item { check: Check::Fits, mark: Mark::Todo, words: "no slot".into() });
@@ -260,6 +265,19 @@ mod tests {
         assert!(!all_done(&checklist(&one)));
         assert_eq!(checklist(&SetSummary { outside: 2, short_by: Some(5), ..summary() })[0].words, "2 tracks set outside the slot");
         assert_eq!(checklist(&SetSummary { outside: 1, slot: None, ..summary() })[0].words, "no slot");
+    }
+
+    /// A track with no place keeps a set from being ready; an old server, which
+    /// says nothing of it, says none.
+    #[test]
+    fn a_track_with_no_place_keeps_a_set_from_being_ready() {
+        let one = SetSummary { no_place: 1, ..summary() };
+        assert_eq!(checklist(&one)[0].words, "1 track has no place");
+        assert!(!all_done(&checklist(&one)));
+        assert_eq!(checklist(&SetSummary { no_place: 2, ..summary() })[0].words, "2 tracks have no place");
+        let old = serde_json::to_value(summary()).unwrap();
+        assert!(old.get("no_place").is_none());
+        assert_eq!(serde_json::from_value::<SetSummary>(old).unwrap().no_place, 0);
     }
 
     /// `outside` is new: an old server's summary has none, and a summary

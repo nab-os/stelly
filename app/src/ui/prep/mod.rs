@@ -1,10 +1,7 @@
-//! Prep, the Set screen's planning, at the step chosen on the steps bar,
-//! see `steps`: Brief, Build, Check and Ready, each a view of its own, see
-//! `brief`, `build`, `check` and `ready`, under a head with the set's name
-//! and its checklist, see `checks`. The steps that show the set's night lay
-//! it out against the clock, see `timeline`. A set without a slot, a former
-//! saved mix, counts from 0:00 and has no curve to draft to until it is
-//! given one.
+//! The open set's page, see `page`: its night on top, laid out against the
+//! clock by `timeline`, and under it what is left to do, My tracks and Plan.
+//! A set without a slot, a former saved mix, counts from 0:00 and has no
+//! curve to draft to until it is given one.
 //!
 //! Prep edits the saved set, never what is playing: every change is one
 //! `SetEdit` sent with the revision the set was read at, and a set changed
@@ -14,21 +11,20 @@
 //! is done. All of it goes through a `SetStore`, the server's sets in the
 //! app and a fake in the tests.
 
-mod brief;
-mod build;
-mod check;
-pub mod checks;
 mod crate_panel;
 mod editor;
 mod fixing;
 pub mod layout;
-mod ready;
-pub mod steps;
+mod left;
+mod page;
+mod place_sheet;
+mod plan;
+mod running;
 mod timeline;
+mod todo;
 pub(crate) use timeline::{note_marks, Press, Timeline};
 pub mod undo;
 
-use crate::ui::icons;
 use super::dj_shape::briefs_of;
 use super::player::Player;
 use crate::api::{MixBrief, SetEditRequest, TrackMeta};
@@ -37,14 +33,14 @@ use crate::backend::{backend, Remote};
 use anyhow::Result;
 use dioxus::prelude::*;
 use dioxus::core::spawn_forever;
-use layout::{first_zoom, layout, step_risky, Bar, Zoom, BARS_APART};
+use layout::{layout, Zoom};
 use std::collections::HashMap;
 use stelly_core::api::{FixAt, FixRequest, SetSummary};
-use stelly_core::mixing::Level;
 use stelly_core::sets::{starts, Curve, SetDoc, SetEdit, Shape, Slot};
 use undo::{edit_with_undo, undo_last, PrepUndo, UNDO};
 
-pub use steps::{Step, StepsBar, STEP};
+pub use page::{Tab, TAB};
+pub use place_sheet::{shut, Looked, LOOKED};
 
 /// The open set, by its id: the one Prep shows, and every + in the app adds
 /// to, see `working`. Kept from one start to the next.
@@ -54,60 +50,68 @@ pub static OPEN_SET: GlobalSignal<Option<i64>> = Signal::global(|| None);
 /// the activity list, which is beside every screen, not only Prep's.
 pub static BUILDING: GlobalSignal<Option<(String, f32)>> = Signal::global(|| None);
 
-/// The transition chosen on the timeline, by the track it goes into; the
-/// editor under the timeline works on it.
-pub static CHOSEN: GlobalSignal<Option<i64>> = Signal::global(|| None);
-
-/// The track a swap just put in, while the transition into it is the one
-/// chosen: the editor says what came of the swap.
-pub static SWAPPED: GlobalSignal<Option<i64>> = Signal::global(|| None);
-
-/// Counted up to have the timeline scrolled to the chosen transition once
-/// it is laid out, when stepping to it or swapping a track; `REVEALED` is
+/// Counted up to have the timeline scrolled to what is looked at once it is
+/// laid out; `REVEALED` is
 /// the count last tried, so each ask is tried once, shown or not.
 static REVEAL: GlobalSignal<u64> = Signal::global(|| 0);
 static REVEALED: GlobalSignal<u64> = Signal::global(|| 0);
 
-/// Has the timeline scrolled to the chosen transition.
+/// When a line last left To do. The next thing to do comes under the finger
+/// that just pressed, with other buttons.
+static LINE_LEFT: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+
+/// How long after that a press on one of those is taken for the second of two
+/// quick ones, and ignored.
+const SETTLING: std::time::Duration = std::time::Duration::from_millis(400);
+
+fn too_soon(left_at: Option<std::time::Instant>, now: std::time::Instant) -> bool {
+    left_at.is_some_and(|at| now.duration_since(at) < SETTLING)
+}
+
+/// Does what a button that comes under the finger does, see `LINE_LEFT`. Only
+/// those: an edit is never dropped.
+fn pressed(does: impl FnOnce()) {
+    if !too_soon(*LINE_LEFT.lock().unwrap_or_else(|held| held.into_inner()), std::time::Instant::now()) {
+        does();
+    }
+}
+
+/// Whether a line of `was` is not in `now`.
+fn line_left(was: &[left::ToCheck], now: &[left::ToCheck]) -> bool {
+    was.iter().any(|item| !now.iter().any(|each| each.same(item)))
+}
+
+/// Notes that a line left To do.
+fn note_line_left() {
+    *LINE_LEFT.lock().unwrap_or_else(|held| held.into_inner()) = Some(std::time::Instant::now());
+}
+
+/// Has the timeline scrolled to what is looked at.
 pub fn reveal() {
     *REVEAL.write() += 1;
 }
 
-/// Where to scroll the timeline to, the chosen transition at `x` when laid
+/// Where to scroll the timeline to, what is looked at being at `x` when laid
 /// out, with reveals `asked` and `tried` so far: only when one is asked
 /// that was not tried.
 fn to_reveal(x: Option<f32>, asked: u64, tried: u64) -> Option<f32> {
     x.filter(|_| asked != tried)
 }
 
-/// Chooses the transition into `to` from elsewhere than the timeline, and
-/// has the timeline show it.
-fn choose(to: i64) {
-    *CHOSEN.write() = Some(to);
-    *BLOCK.write() = None;
-    *SWAPPED.write() = None;
-    reveal();
-}
-
 /// A transition to choose once a set is open, by the set and the track it
 /// goes into.
 static CHOOSE_ON_OPEN: GlobalSignal<Option<(i64, i64)>> = Signal::global(|| None);
 
-/// Opens set `set` in Check with the transition into `to` chosen on its
-/// night.
+/// Opens set `set` on the transition into `to`.
 pub fn check_transition(set: i64, to: i64) {
-    *STEP.write() = Some(Step::Check);
-    if *OPEN_SET.peek() == Some(set) {
-        choose(to);
-    } else {
-        // Chosen once it is open, see `use_prepping`.
-        *CHOOSE_ON_OPEN.write() = Some((set, to));
+    *TAB.write() = Some(Tab::Todo);
+    *CHOOSE_ON_OPEN.write() = Some((set, to));
+    if *OPEN_SET.peek() != Some(set) {
         *OPEN_SET.write() = Some(set);
     }
+    // Open already, it is read again, which chooses it.
+    *RELOAD.write() += 1;
 }
-
-/// The track whose card shows under the timeline, clicked on it.
-pub static BLOCK: GlobalSignal<Option<i64>> = Signal::global(|| None);
 
 /// A track dragged from a list and let go on a gap of the timeline: the
 /// track, and the row it goes in before. Prep puts it there.
@@ -143,7 +147,7 @@ pub async fn edit_apart(id: i64, edit: SetEdit) -> Result<(), String> {
 static SAVING: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 /// What Prep says when an edit was refused because the set had changed.
-pub const CHANGED_ELSEWHERE: &str = "changed elsewhere — reloaded";
+pub const CHANGED_ELSEWHERE: &str = "Changed on another device, so this is the new version.";
 
 /// Said when what was chosen was worked out on the set before it changed.
 const CHANGED_SINCE: &str = "The set has changed since. Look again and choose.";
@@ -314,42 +318,29 @@ pub fn shape_words(shape: Shape) -> &'static str {
 pub const SHAPES: [Shape; 7] =
     [Shape::WarmUp, Shape::PeakTime, Shape::Closing, Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
-/// The count the risky stepper says beside its arrows: `risky_words`,
-/// unless the checklist row of the set's `summary` already says how many
-/// are risky.
-pub fn stepper_count(bars: &[Bar], summary: Option<&SetSummary>) -> Option<String> {
-    risky_words(bars).filter(|_| summary.is_none_or(|s| s.risky == 0))
-}
-
-/// How many of the transitions are risky and not fine as is, "2 risky", when any are: the
-/// header's button that steps to the next.
-pub fn risky_words(bars: &[Bar]) -> Option<String> {
-    let risky = bars.iter().filter(|bar| bar.level == Level::Risky && !bar.fine).count();
-    (risky > 0).then(|| format!("{risky} risky"))
-}
-
 /// The open set, what Prep says of it, how far its draft has got, and its
-/// summary: shared by the steps bar, the timeline, the editor and the crate.
+/// summary: shared by the parts of its page.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Prepping {
     pub doc: Signal<Option<SetDoc>>,
     pub said: Signal<Option<String>>,
-    /// The sets a draft runs of and how far each is, 0..1; read through
-    /// `building`.
-    drafting: Signal<HashMap<i64, f32>>,
+    /// The sets a draft is asked of and how far each is, 0..1, none while it
+    /// waits its turn; read through `building`.
+    drafting: Signal<HashMap<i64, Option<f32>>>,
     /// The open set's summary, as last asked of the server, with the
     /// revision of the set it was asked at; read through `summary_for`.
     pub summary: Signal<Option<(u64, SetSummary)>>,
-    /// How many times the open set's summary has been asked for since it
-    /// was opened, answered or not.
-    pub summary_asked: Signal<u32>,
     /// The last draft that ended with the set drafted, and what it changed.
-    pub built: Signal<Option<build::Built>>,
-    /// How far *Fix all I can* is, while it runs, and what the last came to.
+    pub built: Signal<Option<running::Built>>,
+    /// The last that failed.
+    pub broke: Signal<Option<running::Broke>>,
+    /// How far *Fix N for me* is, while it runs, and what the last came to.
     pub fixing: Signal<Option<fixing::Under>>,
     pub came: Signal<Option<fixing::Came>>,
     /// A track is on its way to another time.
     pub moving: Signal<bool>,
+    /// Times typed in Plan but not saved yet, and the set they are for.
+    typing: Signal<Option<(OfSet, Slot)>>,
 }
 
 /// The set a change was asked of: another may be open once it has its turn.
@@ -371,7 +362,7 @@ impl OfSet {
 struct Kept(Prepping);
 
 impl Prepping {
-    /// The app's one: a build, a move or *Fix all I can* goes on after its page
+    /// The app's one: a build, a move or *Fix N for me* goes on after its page
     /// is left, and what it writes to must still be there.
     fn of_app() -> Self {
         if let Some(Kept(prepping)) = try_consume_context() {
@@ -382,11 +373,12 @@ impl Prepping {
             said: Signal::new_in_scope(None, ScopeId::ROOT),
             drafting: Signal::new_in_scope(HashMap::new(), ScopeId::ROOT),
             summary: Signal::new_in_scope(None, ScopeId::ROOT),
-            summary_asked: Signal::new_in_scope(0, ScopeId::ROOT),
             built: Signal::new_in_scope(None, ScopeId::ROOT),
+            broke: Signal::new_in_scope(None, ScopeId::ROOT),
             fixing: Signal::new_in_scope(None, ScopeId::ROOT),
             came: Signal::new_in_scope(None, ScopeId::ROOT),
             moving: Signal::new_in_scope(false, ScopeId::ROOT),
+            typing: Signal::new_in_scope(None, ScopeId::ROOT),
         };
         dioxus::core::provide_root_context(Kept(prepping));
         prepping
@@ -405,14 +397,15 @@ impl Prepping {
         }
         self.doc.set(None);
         self.summary.set(None);
-        self.summary_asked.set(0);
     }
 
     /// Its page left, or another set opened: what was said there was read.
     fn left(mut self) {
         self.said.set(None);
         self.built.set(None);
+        self.broke.set(None);
         self.came.set(None);
+        shut();
     }
 }
 
@@ -461,6 +454,13 @@ impl Prepping {
         summary_at(self.summary.read().as_ref(), doc)
     }
 
+    /// Set `doc`'s summary as last asked, maybe before its last edits: which of
+    /// its tracks can't play is still so, and a list drawn without it would
+    /// lose them for as long as it is asked again.
+    pub fn last_summary(&self, doc: &SetDoc) -> Option<SetSummary> {
+        self.summary.read().as_ref().filter(|(_, summary)| summary.id == doc.id).map(|(_, summary)| summary.clone())
+    }
+
     /// Set `id`'s summary when Prep holds that set, see `held_for`.
     pub fn held(&self, id: i64) -> Option<Option<SetSummary>> {
         held_for(self.doc.read().as_ref(), self.summary.read().as_ref(), id)
@@ -488,20 +488,21 @@ impl Prepping {
     /// Makes `edits`, worked out on `doc`, as `edits_then` does; none of them on
     /// that set changed since, nor on another, which they do not fit.
     pub fn edits_on(self, doc: &SetDoc, edits: Vec<SetEdit>, then: impl FnOnce(&SetDoc) + 'static) {
+        self.save_of(OfSet::of(doc), self.worked_out_on(doc, edits), then);
+    }
+
+    /// `edits` while the set is still `doc`; none, said, once it has changed.
+    fn worked_out_on(self, doc: &SetDoc, edits: Vec<SetEdit>) -> impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> {
         let (of, on) = (OfSet::of(doc), (doc.id, doc.revision));
-        self.save_of(
-            of.clone(),
-            move |now| {
-                // Pressed twice, it is there already.
-                let there = is_there(&edits, now);
-                let made = made_on(on, edits, now);
-                if made.is_none() && !there {
-                    self.tell(&of, CHANGED_SINCE);
-                }
-                made
-            },
-            then,
-        );
+        move |now| {
+            // Pressed twice, it is there already.
+            let there = is_there(&edits, now);
+            let made = made_on(on, edits, now);
+            if made.is_none() && !there {
+                self.tell(&of, CHANGED_SINCE);
+            }
+            made
+        }
     }
 
     /// Makes the edit `make` gives of the open set as it is when the edit is
@@ -521,6 +522,11 @@ impl Prepping {
 
     fn save_of(self, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>> + 'static, then: impl FnOnce(&SetDoc) + 'static) {
         spawn_forever(self.saved(backend(), of, make, then));
+    }
+
+    /// Makes `edit` to the set `of` it was typed for, whatever is open by now.
+    fn save_typed(self, of: OfSet, edit: SetEdit) {
+        self.save_of(of, move |_| Some(vec![edit]), |_| {});
     }
 
     async fn saved<S: SetStore>(mut self, store: &S, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>>, then: impl FnOnce(&SetDoc)) {
@@ -601,7 +607,7 @@ impl Prepping {
             self.said.set(said);
         } else if let Some(said) = said {
             let words = match said {
-                said if said == CHANGED_ELSEWHERE => "Your last change was not made: it had changed elsewhere.".into(),
+                said if said == CHANGED_ELSEWHERE => "Your last change was not made: it had changed on another device.".into(),
                 said if said.contains(undo::HALFWAY) => said,
                 why => format!("Your last change was not made. {why}"),
             };
@@ -609,25 +615,73 @@ impl Prepping {
         }
     }
 
-    /// Drafts the open set again, following the draft until it is done; the
-    /// set before it is one undo step. Followed outside the step that asked,
-    /// which may be left while it runs.
+    /// Drafts the open set again once the changes under way are saved, and what
+    /// is still typed in Plan, following the draft until it is done; the set
+    /// before it is one undo step. Followed outside the page, which may be left
+    /// while it runs.
     pub fn draft(self) {
-        let Some(doc) = self.doc.peek().clone() else { return };
-        spawn_forever(async move {
-            let started = backend().draft(doc.id, doc.revision).await;
-            if matches!(started, Ok(None)) {
-                let mut undo = undo_of(doc.id);
-                undo.push(doc.clone());
-                keep_undo(doc.id, undo);
-            }
-            self.follow(backend(), doc, started).await;
-        });
+        let Some(of) = self.shown() else { return };
+        spawn_forever(self.drafted(backend(), of));
     }
 
-    /// Stops the open set's draft, if one runs.
-    pub fn stop_draft(self) {
+    /// What is typed is taken at once, not when this is first polled: its form
+    /// would save it too, after the build began, which stops it.
+    fn drafted<S: SetStore>(mut self, store: &S, of: OfSet) -> impl std::future::Future<Output = ()> + '_ {
+        let begins = !self.drafting.peek().contains_key(&of.id);
+        let mut typed = None;
+        if begins {
+            self.drafting.write().insert(of.id, None);
+            typed = self.typing.write().take_if(|(typed_for, _)| typed_for.id == of.id).map(|(_, slot)| slot);
+        }
+        async move {
+            if begins {
+                self.drafted_with(store, of, typed).await;
+            }
+        }
+    }
+
+    async fn drafted_with<S: SetStore>(mut self, store: &S, of: OfSet, typed: Option<Slot>) {
+        if let Some(slot) = typed.clone() {
+            self.saved(store, of.clone(), move |_| Some(vec![SetEdit::Slot { slot: Some(slot) }]), |_| {}).await;
+        }
+        let saving = SAVING.lock().await;
+        // Cancelled while it waited, and maybe asked for again and begun.
+        if self.drafting.peek().get(&of.id) != Some(&None) {
+            return;
+        }
+        let Some(doc) = self.at_its_turn(store, &of).await else {
+            self.drafting.write().remove(&of.id);
+            return;
+        };
+        // The times were not saved, which is said: it would build on the old ones.
+        if typed.is_some() && typed != doc.slot {
+            self.drafting.write().remove(&of.id);
+            return;
+        }
+        let started = store.draft(doc.id, doc.revision).await;
+        // Cancelled while it was asked for: even with no answer it may run.
+        if !self.drafting.peek().contains_key(&of.id) && !matches!(started, Ok(Some(_))) {
+            if let Err(err) = store.stop_draft(doc.id).await {
+                self.tell(&of, &failure(&err));
+            }
+            return;
+        }
+        if matches!(started, Ok(None)) {
+            let mut undo = undo_of(doc.id);
+            undo.push(doc.clone());
+            keep_undo(doc.id, undo);
+        }
+        drop(saving);
+        self.follow(store, doc, started).await;
+    }
+
+    /// Stops the open set's draft, if one runs or waits.
+    pub fn stop_draft(mut self) {
         let Some(of) = self.shown() else { return };
+        if self.drafting.peek().get(&of.id) == Some(&None) {
+            self.drafting.write().remove(&of.id);
+            return;
+        }
         spawn_forever(async move {
             if let Err(err) = stop_draft(backend(), of.id).await {
                 self.tell(&of, &failure(&err));
@@ -635,9 +689,21 @@ impl Prepping {
         });
     }
 
+    /// Says that the build of `before` failed: with the set while it is open,
+    /// over the bar otherwise.
+    fn build_failed(mut self, before: &SetDoc, err: &anyhow::Error) {
+        let why = failure(err);
+        let why = if why.starts_with("the build failed") { todo::capital(&why) } else { format!("The build failed. {why}") };
+        if *OPEN_SET.peek() == Some(before.id) {
+            self.broke.set(Some(running::Broke { id: before.id, revision: before.revision, why }));
+        } else {
+            self.tell(&OfSet::of(before), &why);
+        }
+    }
+
     /// How far the draft that runs of set `id` is, 0..1.
     pub fn building(self, id: i64) -> Option<f32> {
-        self.drafting.read().get(&id).copied()
+        self.drafting.read().get(&id).map(|done| done.unwrap_or(0.0))
     }
 
     /// Whether one runs of the set shown.
@@ -651,11 +717,13 @@ impl Prepping {
         let id = before.id;
         match started {
             Err(err) => {
-                self.said.set(Some(failure(&err)));
+                self.drafting.write().remove(&id);
+                self.build_failed(&before, &err);
                 return;
             }
             // Changed elsewhere since: reloaded, as a stale edit is.
             Ok(Some(current)) => {
+                self.drafting.write().remove(&id);
                 let mut undo = undo_of(id);
                 undo.forget();
                 keep_undo(id, undo);
@@ -666,7 +734,8 @@ impl Prepping {
         }
         // Another set may be opened while it is built.
         let open = move || *OPEN_SET.peek() == Some(id);
-        self.drafting.write().insert(id, 0.0);
+        self.broke.set(None);
+        self.drafting.write().insert(id, Some(0.0));
         let name = before.name.clone();
         *BUILDING.write() = Some((name.clone(), 0.0));
         let mut drafting = self.drafting;
@@ -675,7 +744,7 @@ impl Prepping {
             store,
             id,
             |done| {
-                drafting.write().insert(id, done);
+                drafting.write().insert(id, Some(done));
                 *BUILDING.write() = Some((name.clone(), done));
             },
             |words| {
@@ -694,13 +763,16 @@ impl Prepping {
         match drafted {
             Ok(Some(doc)) if *OPEN_SET.peek() == Some(doc.id) => {
                 if built {
-                    self.built.set(Some(build::Built { id, revision: doc.revision, changed: build::what_changed(&before, &doc) }));
+                    self.built.set(Some(running::Built { id, revision: doc.revision, changed: running::what_changed(&before, &doc) }));
+                    // On to what is left to do.
+                    if *TAB.peek() == Some(Tab::Plan) {
+                        *TAB.write() = Some(Tab::Todo);
+                    }
                 }
                 self.doc.set(Some(doc));
             }
             Ok(_) => {}
-            Err(err) if open() => self.said.set(Some(failure(&err))),
-            Err(_) => {}
+            Err(err) => self.build_failed(&before, &err),
         }
     }
 }
@@ -756,10 +828,8 @@ pub async fn summary_of(id: i64) -> Option<SetSummary> {
 }
 
 /// The open set, read whenever another is opened or it changed elsewhere,
-/// and its summary, asked again on every edit and every `SUMMARY_POLL`;
-/// once both are in, with no step chosen, Prep lands on the step with
-/// something to do, see `steps::lands_on`. Provided to the Set screen, so the steps bar, Prep and
-/// its parts share it.
+/// and its summary, asked again on every edit and every `SUMMARY_POLL`.
+/// Provided to the Set screen, so all its parts share it.
 pub fn use_prepping() -> Prepping {
     let prepping = use_context_provider(|| {
         let prepping = Prepping::of_app();
@@ -767,20 +837,27 @@ pub fn use_prepping() -> Prepping {
         prepping
     });
     use_drop(move || prepping.left());
-    let Prepping { doc, summary, summary_asked, .. } = prepping;
+    let Prepping { doc, .. } = prepping;
+    // Read again once the server is back.
+    let offline = use_context::<super::Space>().offline;
+    let cut_off = use_memo(move || offline.read().is_some());
+    // The summary told of an edit made on another device.
+    let mut elsewhere = use_signal(|| false);
     use_effect(move || {
-        let Some(id) = OPEN_SET() else { return };
-        let _ = RELOAD();
+        let Some(id) = OPEN_SET() else {
+            shut();
+            return;
+        };
+        let _ = (RELOAD(), cut_off());
         let mut prepping = prepping;
         let again = prepping.doc.peek().is_some();
-        // Nothing chosen on a set just opened, but what was asked for from elsewhere.
+        // Nothing looked at in a set just opened, but what was asked for from elsewhere.
         let asked = CHOOSE_ON_OPEN.peek().filter(|(set, _)| *set == id).map(|(_, to)| to);
         *CHOOSE_ON_OPEN.write() = None;
-        // Read again, it keeps what is chosen on it.
+        // Read again, it keeps what is looked at.
         let another = prepping.doc.peek().as_ref().map(|doc| doc.id) != Some(id);
         if another || asked.is_some() {
-            *CHOSEN.write() = asked;
-            *BLOCK.write() = None;
+            *LOOKED.write() = asked.map(Looked::Between);
         }
         if asked.is_some() {
             reveal();
@@ -788,7 +865,6 @@ pub fn use_prepping() -> Prepping {
         // Another set: its summary is not in yet.
         if another {
             prepping.summary.set(None);
-            prepping.summary_asked.set(0);
         }
         spawn(async move {
             match open_set(backend(), id).await {
@@ -797,11 +873,22 @@ pub fn use_prepping() -> Prepping {
                 Ok(loaded) if *OPEN_SET.peek() == Some(id) => {
                     note_revision(&loaded, false);
                     prepping.doc.set(Some(loaded));
+                    let moved = std::mem::take(&mut *elsewhere.write());
                     if again {
-                        prepping.said.set(None);
+                        prepping.said.set(moved.then(|| CHANGED_ELSEWHERE.into()));
                     }
                 }
                 Ok(_) => {}
+                // Shown as last known, or as the copy kept here has it.
+                Err(err) if crate::backend::is_unreachable(&err) && *OPEN_SET.peek() == Some(id) => {
+                    if prepping.doc.peek().as_ref().is_some_and(|held| held.id == id) {
+                        return;
+                    }
+                    match crate::offline::of(id) {
+                        Some(kept) => prepping.doc.set(Some(kept.doc)),
+                        None => prepping.said.set(Some(failure(&err))),
+                    }
+                }
                 Err(err) => prepping.said.set(Some(failure(&err))),
             }
         });
@@ -838,6 +925,7 @@ pub fn use_prepping() -> Prepping {
                 // build of this one is under way, which reads it itself.
                 let moved = asked.as_ref().and_then(|asked| asked.revision).is_some_and(|now| now > revision);
                 if current && moved && !prepping.drafting.peek().contains_key(&id) && SAVING.try_lock().is_ok() {
+                    elsewhere.set(true);
                     *RELOAD.write() += 1;
                     return;
                 }
@@ -847,61 +935,50 @@ pub fn use_prepping() -> Prepping {
                     card.set(Some(asked.clone()));
                     prepping.summary.set(Some((revision, asked)));
                 }
-                *prepping.summary_asked.write() += 1;
             }
         });
     });
-    // Once the open set and its summary are in, with no step chosen, land
-    // where there is something to do, see `steps::lands_on`.
+    // Kept while the set stays open, see `page::lands_on`.
     use_effect(move || {
-        if STEP().is_some() {
-            return;
-        }
-        let asked = summary_asked();
         let open = OPEN_SET();
-        let doc = doc.read();
-        let Some(doc) = doc.as_ref().filter(|doc| Some(doc.id) == open) else { return };
-        let summary = summary_at(summary.read().as_ref(), doc);
-        if let Some(step) = steps::lands_on(doc, summary.as_ref(), asked) {
-            *STEP.write() = Some(step);
+        if let Some(doc) = doc.read().as_ref().filter(|doc| Some(doc.id) == open && TAB().is_none()) {
+            *TAB.write() = Some(page::lands_on(doc));
         }
     });
     prepping
 }
 
-/// Prep: the open set at the step chosen, each step's own view, see
-/// `brief`, `build`, `check` and `ready`; "Loading…" until it lands on one.
-/// Shown only with a set open, see `dj::DjScreen`.
+/// The open set's page. Shown only with a set open, see `dj::DjScreen`.
 #[component]
 pub fn Prep() -> Element {
     let Prepping { doc, said, .. } = use_context::<Prepping>();
     let open = OPEN_SET();
     match doc() {
-        Some(doc) if Some(doc.id) == open => match STEP() {
-            Some(Step::Brief) => rsx! { brief::BriefStep { doc } },
-            Some(Step::Build) => rsx! { build::BuildStep { doc } },
-            Some(Step::Check) => rsx! { check::CheckStep { doc } },
-            Some(Step::Ready) => rsx! { ready::ReadyStep { doc } },
-            // Not landed yet: waiting on the summary.
-            None => rsx! {
-                div { class: "prep",
-                    p { class: "muted prep-empty", "Loading…" }
-                }
-            },
-        },
+        Some(doc) if Some(doc.id) == open => rsx! { page::SetPage { doc } },
         _ => rsx! {
             div { class: "prep",
-                if let Some(said) = said() {
-                    p { class: "section-status error", "{said}" }
+                if let Some(why) = said() {
+                    p { class: "section-status error", "{why}" }
+                    button {
+                        onclick: move |_| {
+                            let mut said = said;
+                            said.set(None);
+                            *RELOAD.write() += 1;
+                        },
+                        "Try again"
+                    }
                 } else {
-                    p { class: "muted prep-empty", "Loading the set…" }
+                    div { class: "set-wait", role: "status", "aria-label": "Loading the set",
+                        div { class: "set-wait-night", style: "height: {layout::HEIGHT}px" }
+                        for line in 0..3 { div { key: "{line}", class: "set-wait-line" } }
+                    }
                 }
             }
         },
     }
 }
 
-/// What a step showing the open set's night works from, see `use_night`.
+/// What the open set's night is drawn from, see `use_night`.
 pub(crate) struct NightData {
     /// The energy and key of the set's tracks and its crate's.
     pub briefs: Vec<MixBrief>,
@@ -913,8 +990,6 @@ pub(crate) struct NightData {
     pub starts: Vec<f64>,
     pub laid: layout::Layout,
     pub zoom: Signal<Zoom>,
-    /// Whether the person has chosen a zoom, which Prep then keeps.
-    pub zoom_chosen: Signal<bool>,
     /// The timeline's width, measured by `NightScroll`.
     pub width: Signal<f32>,
     /// The set's summary, when the one asked is this set's.
@@ -933,14 +1008,11 @@ fn now_x_of(doc: &SetDoc, laid: &layout::Layout, now: Option<i64>, playing: bool
     Some(laid.x_at(f64::from(minute) * 60.0))
 }
 
-/// The open set `doc`'s night, for any step that shows it: its tracks'
-/// energy, key and titles, asked for, when each starts, and the night laid
-/// out at the zoom chosen and the width measured, which on a phone, for a
-/// night whose bars would run together, opens an hour at a time until a
-/// zoom is chosen, unless the step keeps the `whole_night` in view; with
-/// its summary, the tracks that can't play, and a line at the clock time
-/// while it is the set playing.
-pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
+/// The open set `doc`'s night: its tracks' energy, key and titles, asked for,
+/// when each starts, and the night laid out at the zoom chosen and the width
+/// measured, on a floor at `plot_h`; with its summary, the tracks that can't play, and a line at the
+/// clock time while it is the set playing.
+pub(crate) fn use_night(doc: &SetDoc, plot_h: f32) -> NightData {
     // None in the player, which has no set open to ask about.
     let prepping = try_use_context::<Prepping>();
     let player = use_context::<Player>();
@@ -952,8 +1024,7 @@ pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
             tokio::time::sleep(std::time::Duration::from_secs(30)).await;
         }
     });
-    let mut zoom = use_signal(|| Zoom::Night);
-    let zoom_chosen = use_signal(|| false);
+    let zoom = use_signal(|| Zoom::Night);
     let width = use_signal(|| FIRST_WIDTH);
 
     let mut ids: Vec<i64> = doc.tracks.iter().map(|row| row.id).chain(doc.crate_tracks.iter().map(|entry| entry.track)).collect();
@@ -969,34 +1040,12 @@ pub(crate) fn use_night(doc: &SetDoc, whole_night: bool) -> NightData {
 
     let starts = starts(doc);
     let energy = |id: i64| briefs.iter().find(|brief| brief.track_id == id).and_then(|brief| brief.energy);
-    let laid = layout(doc, &starts, &energy, zoom(), width());
-    // On a phone, a night whose bars would run together opens an hour at
-    // a time, once the timeline's width is known, until a zoom is chosen.
-    let opening = opens_on(whole_night, zoom(), width(), &laid.bars);
-    use_effect(use_reactive!(|opening| {
-        if let Some(first) = opening {
-            if !*zoom_chosen.peek() {
-                zoom.set(first);
-            }
-        }
-    }));
-
+    let laid = layout(doc, &starts, &energy, zoom(), width(), plot_h);
     let summary = prepping.and_then(|prepping| prepping.summary_for(doc));
-    let unplayable = steps::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
+    let unplayable = left::unplayables_in(doc, summary.as_ref()).into_iter().map(|unplayable| unplayable.track).collect();
     let playing = player.set.read().as_ref().is_some_and(|set| set.id == doc.id && !set.ended);
     let now_x = now_x_of(doc, &laid, now(), playing);
-    NightData { briefs, titles, names, starts, laid, zoom, zoom_chosen, width, summary, unplayable, now_x }
-}
-
-/// The zoom a night at `zoom`, its bars laid out as `bars` at a measured
-/// `width`, opens on instead: on a phone, a night whose bars would run
-/// together an hour at a time; never for a step that keeps the
-/// `whole_night` in view. `None` to stay.
-fn opens_on(whole_night: bool, zoom: Zoom, width: f32, bars: &[Bar]) -> Option<Zoom> {
-    if whole_night || zoom != Zoom::Night || width == FIRST_WIDTH {
-        return None;
-    }
-    Some(first_zoom(bars, width)).filter(|first| *first != Zoom::Night)
+    NightData { briefs, titles, names, starts, laid, zoom, width, summary, unplayable, now_x }
 }
 
 /// The timeline's scroller, which measures the width the night is laid out
@@ -1008,6 +1057,8 @@ pub(crate) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> E
         div {
             class: if fit { "prep-scroll fit" } else { "prep-scroll" },
             onresize: move |event| {
+                // The page measures itself too.
+                event.stop_propagation();
                 if let Ok(size) = event.get_content_box_size() {
                     if size.width > 0.0 {
                         width.set(size.width as f32);
@@ -1019,20 +1070,16 @@ pub(crate) fn NightScroll(width: Signal<f32>, fit: bool, children: Element) -> E
     }
 }
 
-/// The zooms of a step's night, `zoom`; choosing one is kept, see
-/// `use_night`.
+/// The zooms of the night, `zoom`.
 #[component]
-pub(super) fn ZoomPicker(zoom: Signal<Zoom>, zoom_chosen: Signal<bool>) -> Element {
-    let (mut zoom, mut zoom_chosen) = (zoom, zoom_chosen);
+pub(super) fn ZoomPicker(zoom: Signal<Zoom>) -> Element {
+    let mut zoom = zoom;
     rsx! {
         div { class: "segmented prep-zoom",
             for (each, name) in ZOOMS {
                 button {
                     class: if zoom() == each { "active" } else { "" },
-                    onclick: move |_| {
-                        zoom_chosen.set(true);
-                        zoom.set(each);
-                    },
+                    onclick: move |_| zoom.set(each),
                     "{name}"
                 }
             }
@@ -1040,64 +1087,14 @@ pub(super) fn ZoomPicker(zoom: Signal<Zoom>, zoom_chosen: Signal<bool>) -> Eleme
     }
 }
 
-/// Chooses the transition into `to` from elsewhere than the timeline, as
-/// `choose` does; on a night at `zoom` whose transitions `bars` run
-/// together, an hour at a time first, so it can be told apart.
-pub(super) fn go_to(mut zoom: Signal<Zoom>, bars: &[Bar], to: i64) {
-    let crowded = bars.windows(2).any(|pair| (pair[1].x - pair[0].x).abs() < BARS_APART);
-    if *zoom.peek() == Zoom::Night && crowded {
-        zoom.set(Zoom::Minutes(60));
-    }
-    choose(to);
+/// Looks at `looked` from elsewhere than the timeline, and has the timeline
+/// show it.
+pub(super) fn go_to(looked: Looked) {
+    *LOOKED.write() = Some(looked);
+    reveal();
 }
 
-/// ‹ › to step through the risky transitions of `bars`, each chosen in
-/// turn, see `go_to`, with how many there are between them unless the
-/// checklist row of the set's `summary` says it, see `stepper_count`;
-/// nothing while none are.
-#[component]
-pub(super) fn RiskyStepper(bars: Vec<Bar>, zoom: Signal<Zoom>, summary: Option<SetSummary>) -> Element {
-    if risky_words(&bars).is_none() {
-        return rsx! {};
-    }
-    let count = stepper_count(&bars, summary.as_ref());
-    let step = move |bars: &[Bar], forward: bool| {
-        if let Some(to) = step_risky(bars, CHOSEN(), forward) {
-            go_to(zoom, bars, to);
-        }
-    };
-    rsx! {
-        span { class: "prep-risky",
-            button {
-                class: "chip prep-risky-step",
-                title: "previous risky transition",
-                onclick: {
-                    let bars = bars.clone();
-                    move |_| step(&bars, false)
-                },
-                span { class: "chev chev-left", {icons::chevron()} }
-            }
-            if let Some(count) = count {
-                button {
-                    class: "chip prep-risky-count",
-                    onclick: {
-                        let bars = bars.clone();
-                        move |_| step(&bars, true)
-                    },
-                    "{count}"
-                }
-            }
-            button {
-                class: "chip prep-risky-step",
-                title: "next risky transition",
-                onclick: move |_| step(&bars, true),
-                span { class: "chev chev-right", {icons::chevron()} }
-            }
-        }
-    }
-}
-
-/// Once the chosen transition is laid out at `chosen_x` where it is asked
+/// Once what is looked at is laid out at `chosen_x` where it is asked
 /// to be shown, see `reveal`, scrolls the timeline to have it in the
 /// middle, once an ask.
 pub(super) fn use_reveal(chosen_x: Option<f32>) {
@@ -1114,50 +1111,6 @@ pub(super) fn use_reveal(chosen_x: Option<f32>) {
     }));
 }
 
-/// The head of every step: the set's name, what is done with it as a whole,
-/// see `sets::SetMenu`, its checklist, see `checks::ChecklistRow`, what the
-/// step puts beside them, undo, then `end`; and under it what Prep last said.
-#[component]
-pub(super) fn PrepHead(doc: SetDoc, children: Element, end: Option<Element>) -> Element {
-    let prepping = use_context::<Prepping>();
-    let drafting = prepping.building(doc.id).is_some();
-    let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
-    let summary = prepping.summary_for(&doc);
-    rsx! {
-        div { class: "prep-head",
-            h3 { class: "prep-name ellipsis", "{doc.name}" }
-            crate::ui::sets::SetMenu { key: "{doc.id}", id: doc.id, name: doc.name.clone(), empty: doc.tracks.is_empty() }
-            if let Some(words) = slot_line(&doc, summary.as_ref()) {
-                span { class: "prep-slot", "{words}" }
-            }
-            checks::ChecklistRow { summary }
-            {children}
-            button {
-                class: "chip prep-undo",
-                disabled: !undoable || drafting,
-                onclick: move |_| prepping.undo(),
-                "undo"
-            }
-            {end}
-        }
-        if let Some(said) = (prepping.said)() {
-            p { class: "section-status muted", "{said}" }
-        }
-    }
-}
-
-/// The line beside the set's name: its slot and, once known, its size and
-/// length, "21:00–23:00 · 49 tracks · 2 h 05 min".
-fn slot_line(doc: &SetDoc, summary: Option<&SetSummary>) -> Option<String> {
-    let slot = doc.slot.as_ref().map(|slot| crate::ui::sets::slot_words(slot, None));
-    let size = summary.map(crate::ui::sets::size_words);
-    match (slot, size) {
-        (None, None) => None,
-        (Some(one), None) | (None, Some(one)) => Some(one),
-        (Some(slot), Some(size)) => Some(format!("{slot} · {size}")),
-    }
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
@@ -1172,6 +1125,40 @@ pub(super) mod tests {
         assert_eq!(to_reveal(Some(40.0), 1, 1), None, "tried: a click elsewhere does not scroll");
         assert_eq!(to_reveal(None, 2, 1), None, "not laid out");
         assert_eq!(to_reveal(Some(40.0), 3, 2), Some(40.0), "asked again for the same bar");
+    }
+
+    /// A press right after a line left To do is the second of two quick ones.
+    #[test]
+    fn a_press_just_after_a_line_left_changes_nothing() {
+        use left::ToCheck;
+        let now = std::time::Instant::now();
+        let ago = |millis| now.checked_sub(std::time::Duration::from_millis(millis));
+        assert!(!too_soon(None, now));
+        assert!(too_soon(ago(0), now) && too_soon(ago(399), now) && !too_soon(ago(400), now));
+        let both = [ToCheck::Risky { from: 1, to: 2 }, ToCheck::Risky { from: 2, to: 3 }];
+        assert!(line_left(&both, &both[1..]));
+        assert!(line_left(&both[..1], &both[1..]), "one in its place");
+        assert!(!line_left(&both[..1], &both), "one more takes no other's place");
+    }
+
+    /// Only the buttons that come under the finger wait: what is typed, dragged
+    /// or switched just after a line left is saved.
+    #[tokio::test]
+    async fn an_edit_just_after_a_line_left_is_made() {
+        in_app(async {
+            let store = Fake::new(set());
+            let mut prepping = Prepping::of_app();
+            *OPEN_SET.write() = Some(3);
+            prepping.doc.set(Some(set()));
+            note_line_left();
+            let mut kept = false;
+            pressed(|| kept = true);
+            assert!(!kept, "a second press on Keep");
+            let rename = SetEdit::Rename { name: "Late".into() };
+            prepping.saved(&store, prepping.shown().unwrap(), move |_| Some(vec![rename]), |_| {}).await;
+            assert_eq!(store.doc.borrow().name, "Late");
+        })
+        .await;
     }
 
     /// A summary asked before the set was edited, or of another set, is
@@ -1207,7 +1194,7 @@ pub(super) mod tests {
     fn the_now_line_is_drawn_only_while_the_set_plays() {
         let doc = set();
         let slot = doc.slot.clone().expect("a slot");
-        let laid = layout(&doc, &starts(&doc), &|_| None, Zoom::Night, 1000.0);
+        let laid = layout(&doc, &starts(&doc), &|_| None, Zoom::Night, 1000.0, layout::PLOT_H);
         // Ten minutes into the slot, which starts on 19 Dec 2026.
         let dec_19 = 1_797_638_400;
         let unix = (dec_19..dec_19 + 2 * 86_400).step_by(60).find(|&unix| slot.minute_now(unix) == Some(10)).expect("a minute of the slot");
@@ -1356,13 +1343,13 @@ pub(super) mod tests {
             *store.elsewhere.borrow_mut() = Some((1, SetEdit::Rename { name: "Late".into() }));
             opened_meanwhile(|prepping, of| prepping.saved(&store, of, |_| Some(edits), |_| {})).await;
             let said = crate::ui::place::last_said().expect("said");
-            assert_eq!(said, "«Late»: Your last change stopped halfway, and Undo takes it back. The set was changed elsewhere.");
+            assert_eq!(said, "«Late»: Your last change stopped halfway, and Undo takes it back. The set was changed on another device.");
         })
         .await;
     }
 
-    /// A move asked for behind another change goes on in its own set; *Fix all I
-    /// can*, which stops once its set is left, says that it did not start.
+    /// A move asked for behind another change goes on in its own set; *Fix N for
+    /// me*, which stops once its set is left, says that it did not start.
     #[tokio::test]
     async fn a_move_and_a_fix_of_all_that_wait_stay_with_their_set() {
         in_app(async {
@@ -1395,11 +1382,16 @@ pub(super) mod tests {
         pub elsewhere: RefCell<Option<(usize, SetEdit)>>,
         /// What it finds for each place, nothing for the others.
         pub fixes: RefCell<HashMap<FixAt, stelly_core::api::Fixes>>,
+        /// How many of the places it is asked about next get no answer.
+        pub failing: std::cell::Cell<usize>,
+        /// How many places it is asked about now, and the most at once.
+        pub asked_about: std::cell::Cell<usize>,
+        pub most_at_once: std::cell::Cell<usize>,
     }
 
     impl Fake {
         pub fn new(doc: SetDoc) -> Self {
-            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default() }
+            Fake { doc: RefCell::new(doc), asked: RefCell::default(), edits: RefCell::default(), drafts: RefCell::default(), elsewhere: RefCell::default(), fixes: RefCell::default(), failing: Default::default(), asked_about: Default::default(), most_at_once: Default::default() }
         }
     }
 
@@ -1430,6 +1422,7 @@ pub(super) mod tests {
 
         async fn draft(&self, _: i64, revision: u64) -> Result<Option<SetDoc>> {
             self.asked.borrow_mut().push(format!("draft at {revision}"));
+            tokio::time::sleep(std::time::Duration::from_millis(5)).await;
             let doc = self.doc.borrow();
             Ok((revision != doc.revision).then(|| doc.clone()))
         }
@@ -1449,6 +1442,15 @@ pub(super) mod tests {
         }
 
         async fn fixes(&self, _: i64, revision: u64, at: FixAt) -> Result<fixing::Answer> {
+            self.asked.borrow_mut().push(format!("fixes of {at:?}"));
+            self.asked_about.set(self.asked_about.get() + 1);
+            self.most_at_once.set(self.most_at_once.get().max(self.asked_about.get()));
+            tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            self.asked_about.set(self.asked_about.get() - 1);
+            if self.failing.get() > 0 {
+                self.failing.set(self.failing.get() - 1);
+                anyhow::bail!("no answer");
+            }
             if revision != self.doc.borrow().revision {
                 return Ok(fixing::Answer::Stale(Box::new(self.doc.borrow().clone())));
             }
@@ -1532,6 +1534,143 @@ pub(super) mod tests {
         .await;
     }
 
+    /// Two changes asked of set 3 open, as `doc`, the second while the first runs.
+    async fn one_after_the_other<A, B>(doc: SetDoc, first: impl FnOnce(Prepping, OfSet) -> A, second: impl FnOnce(Prepping, OfSet) -> B) -> Prepping
+    where
+        A: std::future::Future<Output = ()>,
+        B: std::future::Future<Output = ()>,
+    {
+        let mut prepping = Prepping::of_app();
+        *OPEN_SET.write() = Some(3);
+        prepping.doc.set(Some(doc));
+        let of = || prepping.shown().unwrap();
+        futures_util::future::join(first(prepping, of()), second(prepping, of())).await;
+        prepping
+    }
+
+    /// Asked for while a track is moved, a build runs after it, on the set as the
+    /// move left it.
+    #[tokio::test]
+    async fn a_build_waits_for_a_move_under_way() {
+        in_app(async {
+            let night = SetDoc { tracks: (1..=4).map(|id| SetTrack { id, open: true, ..SetTrack::default() }).collect(), lengths: vec![Some(240.0); 4], ..set() };
+            let store = Fake::new(night.clone());
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, ..night.clone() }), ..DraftStatus::default() }];
+            let prepping = one_after_the_other(night, |prepping, of| prepping.moved(&store, of, 1, 60), |prepping, of| prepping.drafted(&store, of)).await;
+            let moved = store.doc.borrow().clone();
+            assert_eq!(moved.row_of(1), Some(3));
+            assert_eq!(store.asked.borrow().last(), Some(&format!("draft at {}", moved.revision)));
+            assert_eq!(prepping.doc.peek().as_ref().unwrap().revision, 90);
+            assert_eq!(UNDO.peek()[&3].len(), 2, "the move, then the build");
+            assert_eq!((prepping.building(3), prepping.said.peek().clone()), (None, None));
+        })
+        .await;
+    }
+
+    /// Times typed and a build pressed at once, from anywhere: they are saved
+    /// first, and nothing is left for their form to save.
+    #[tokio::test]
+    async fn a_build_saves_the_times_typed_and_builds_on_them() {
+        in_app(async {
+            let later = Slot { end: 4 * 60, ..set().slot.unwrap() };
+            let store = Fake::new(set());
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, slot: Some(later.clone()), ..set() }), ..DraftStatus::default() }];
+            let typed = |mut prepping: Prepping, of: OfSet| {
+                prepping.typing.set(Some((of.clone(), later.clone())));
+                let built = prepping.drafted(&store, of);
+                assert!(prepping.typing.peek().is_none());
+                built
+            };
+            let prepping = one_after_the_other(set(), typed, |prepping, of| prepping.drafted(&store, of)).await;
+            assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
+            assert_eq!(store.doc.borrow().slot, Some(later.clone()));
+            assert_eq!(UNDO.peek()[&3].len(), 2, "the times, then the build");
+            assert_eq!((prepping.building(3), prepping.said.peek().clone()), (None, None));
+        })
+        .await;
+    }
+
+    /// Times that can't be saved are not built without, and those of another set
+    /// are left to it.
+    #[tokio::test]
+    async fn a_build_never_runs_on_times_that_were_not_saved() {
+        in_app(async {
+            let later = Slot { end: 4 * 60, ..set().slot.unwrap() };
+            let store = Fake::new(SetDoc { revision: 7, ..set() });
+            let typed = |mut prepping: Prepping, of: OfSet| {
+                prepping.typing.set(Some((of.clone(), later.clone())));
+                prepping.drafted(&store, of)
+            };
+            let mut prepping = one_after_the_other(set(), typed, |_, _| async {}).await;
+            assert_eq!(*store.asked.borrow(), ["edit at 5"]);
+            assert_eq!((prepping.building(3), prepping.said.peek().as_deref()), (None, Some(CHANGED_ELSEWHERE)));
+
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, ..set() }), ..DraftStatus::default() }];
+            prepping.typing.set(Some((OfSet { id: 8, name: "Friday".into() }, later.clone())));
+            prepping.drafted(&store, prepping.shown().unwrap()).await;
+            assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 7"]);
+            assert!(prepping.typing.peek().is_some());
+        })
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_build_cancelled_while_it_waits_never_starts() {
+        in_app(async {
+            let store = Fake::new(set());
+            let working = SAVING.lock().await;
+            let cancel = |prepping: Prepping, _| async move {
+                assert_eq!(prepping.building(3), Some(0.0));
+                prepping.stop_draft();
+                drop(working);
+            };
+            let prepping = one_after_the_other(set(), |prepping, of| prepping.drafted(&store, of), cancel).await;
+            assert_eq!(prepping.building(3), None);
+            assert!(store.asked.borrow().is_empty());
+        })
+        .await;
+    }
+
+    /// Cancelled before the server has answered, a build is stopped there as soon
+    /// as it has, and never shown as going on again.
+    #[tokio::test]
+    async fn a_build_cancelled_while_it_is_asked_for_is_stopped() {
+        in_app(async {
+            let store = Fake::new(set());
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, ..set() }), ..DraftStatus::default() }];
+            let asked = &store.asked;
+            let cancel = |prepping: Prepping, _| async move {
+                while asked.borrow().is_empty() {
+                    tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+                }
+                prepping.stop_draft();
+            };
+            let prepping = one_after_the_other(set(), |prepping, of| prepping.drafted(&store, of), cancel).await;
+            assert_eq!(*store.asked.borrow(), ["draft at 5", "stop draft of 3"]);
+            assert_eq!((prepping.building(3), prepping.doc.peek().as_ref().unwrap().revision), (None, 5));
+            assert!(UNDO.peek().get(&3).is_none_or(PrepUndo::is_empty), "nothing to undo");
+        })
+        .await;
+    }
+
+    /// A build that fails says why with its set, or over the bar once that is
+    /// closed.
+    #[tokio::test]
+    async fn a_build_that_fails_is_never_lost_in_silence() {
+        in_app(async {
+            let failed = || vec![DraftStatus { state: DraftState::Failed, said: Some("the disk is full".into()), ..DraftStatus::default() }];
+            let store = Fake::new(set());
+            *store.drafts.borrow_mut() = failed();
+            let prepping = one_after_the_other(set(), |prepping, of| prepping.drafted(&store, of), |_, _| async {}).await;
+            let why = "The build failed: the disk is full".to_string();
+            assert_eq!(*prepping.broke.peek(), Some(running::Broke { id: 3, revision: 5, why }));
+            *store.drafts.borrow_mut() = failed();
+            opened_meanwhile(|prepping, of| prepping.drafted(&store, of)).await;
+            assert_eq!(crate::ui::place::last_said().as_deref(), Some("«Saturday»: The build failed: the disk is full"));
+        })
+        .await;
+    }
+
     #[tokio::test]
     async fn a_build_says_what_the_server_could_not_follow() {
         let store = Fake::new(set());
@@ -1595,34 +1734,5 @@ pub(super) mod tests {
         assert_eq!(drop_edit(&doc, 3, 3), None);
         // A track from outside goes in at the gap.
         assert_eq!(dropped(2, 9), vec![1, 2, 9, 3, 4, 5]);
-    }
-
-    /// A crowded night on a phone opens an hour at a time, except on
-    /// Brief, which keeps the whole night in view to shape it.
-    #[test]
-    fn brief_keeps_the_whole_night_in_view() {
-        let bar = |x| Bar { from: 1, to: 2, x, level: Level::Ok, why: None, seam: false, fine: false };
-        let crowded = [bar(0.0), bar(3.0)];
-        assert_eq!(opens_on(false, Zoom::Night, 360.0, &crowded), Some(Zoom::Minutes(60)));
-        assert_eq!(opens_on(true, Zoom::Night, 360.0, &crowded), None);
-        assert_eq!(opens_on(false, Zoom::Night, FIRST_WIDTH, &crowded), None, "not measured yet");
-        assert_eq!(opens_on(false, Zoom::Minutes(20), 360.0, &crowded), None, "a zoom already taken");
-        assert_eq!(opens_on(false, Zoom::Night, 360.0, &[bar(0.0), bar(300.0)]), None);
-    }
-
-    /// The risky transitions are counted on Check's head, to step through;
-    /// one called fine is not.
-    #[test]
-    fn the_risky_transitions_are_counted() {
-        let bar = |level| Bar { from: 1, to: 2, x: 0.0, level, why: None, seam: false, fine: false };
-        let fine = Bar { fine: true, ..bar(Level::Risky) };
-        let bars = [bar(Level::Smooth), bar(Level::Risky), bar(Level::Ok), bar(Level::Risky), fine];
-        assert_eq!(risky_words(&bars), Some("2 risky".to_string()), "one called fine is not counted");
-        assert_eq!(risky_words(&bars[..1]), None);
-        // Said once: not beside the arrows when the checklist row says it.
-        let counted = SetSummary { risky: 2, ..SetSummary::default() };
-        assert_eq!(stepper_count(&bars, Some(&counted)), None);
-        assert_eq!(stepper_count(&bars, None), Some("2 risky".to_string()), "while the summary is checked");
-        assert_eq!(stepper_count(&bars, Some(&SetSummary::default())), Some("2 risky".to_string()), "a summary from before the edit");
     }
 }

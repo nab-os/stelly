@@ -92,7 +92,7 @@ code {
 /* Every field and slider the app draws, dark like the rest: the webview's
    own are light and native-looking. Early in the file and by element, so a
    field's own rule further down still wins. */
-input[type="text"], input[type="time"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
+input[type="text"], input[type="time"], input[type="date"], input[type="number"], input[type="search"], input:not([type]), select, textarea {
   -webkit-appearance: none;
   appearance: none;
   background: var(--row);
@@ -103,8 +103,8 @@ input[type="text"], input[type="time"], input[type="number"], input[type="search
   font: inherit;
 }
 input::placeholder, textarea::placeholder { color: var(--muted); }
-input[type="text"]:focus, input[type="time"]:focus, input[type="number"]:focus, input[type="search"]:focus, input:not([type]):focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
-input[type="time"]::-webkit-calendar-picker-indicator { filter: invert(0.8); }
+input[type="text"]:focus, input[type="time"]:focus, input[type="date"]:focus, input[type="number"]:focus, input[type="search"]:focus, input:not([type]):focus, select:focus, textarea:focus { outline: none; border-color: var(--accent); }
+:is(input[type="time"], input[type="date"])::-webkit-calendar-picker-indicator { filter: invert(0.8); }
 input[type="range"] { -webkit-appearance: none; appearance: none; background: transparent; height: 18px; }
 input[type="range"]::-webkit-slider-runnable-track { height: 4px; border-radius: 2px; background: var(--row-hover); }
 input[type="range"]::-webkit-slider-thumb { -webkit-appearance: none; width: 14px; height: 14px; margin-top: -5px; border: none; border-radius: 50%; background: var(--text); }
@@ -2302,18 +2302,60 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .mix-wave-legend i.mix-out { height: 8px; background: color-mix(in srgb, var(--accent) 50%, transparent); }
 .mix-wave-legend i.swap { background: var(--path-a); }
 
-/* A set's page: its steps over it. */
+/* A set's page. Its head and its night stay in view while what is under them
+   scrolls. */
 .set { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
-.set-tabs { display: flex; gap: 4px; }
-.set-tab { padding: 6px 18px; border: none; border-radius: 6px; background: var(--row); color: var(--text); font: inherit; font-weight: 600; cursor: pointer; }
-/* The tab chosen stays lit under the pointer too: `button:hover` would
-   otherwise grey it, the pointer still over it from the click. */
-.set-tab.active, .set-tab.active:hover:not(:disabled) { background: var(--accent); color: var(--on-accent); }
-.set-tab .step-name { margin-left: 6px; }
-/* No room lost to the side: the bar fits a 360 px phone. */
-.set-tabs { min-width: 0; }
-.set-tab { min-width: 0; white-space: nowrap; }
-.set-tab .step-done { margin-left: 4px; }
+.set-top { position: sticky; top: 0; z-index: 3; display: flex; flex-direction: column; gap: 8px; padding-bottom: 4px; background: var(--panel); }
+/* Over what scrolls in the padding above it. */
+.set-top::before { content: ""; position: absolute; inset: auto 0 100%; height: 24px; background: var(--panel); }
+.set-head { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px; min-width: 0; }
+.set-head > button { flex: none; min-height: 36px; }
+.set-head > button.on { color: var(--accent); }
+.set-head .live-btn { width: auto; min-height: 36px; padding: 6px 16px; }
+.set-head .live-said { flex-basis: 100%; order: 2; }
+.set-line { order: 1; flex-basis: 100%; margin: 0; font-size: 13px; }
+.set-line .is-ready { color: var(--path-a); }
+.set-head.wide .set-line { order: 0; flex: 1 1 0; }
+.set-under-night { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.set-under-night .prep-zoom { margin-left: auto; }
+.set-tabs button { flex: 1; min-height: 40px; white-space: nowrap; }
+.set-count { font-weight: 400; opacity: .75; }
+.set-side { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.set-cols { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px 24px; align-items: start; }
+.set-part-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 44px; }
+.set-part-head h3 { margin: 0; font-size: 16px; }
+/* What is looked at: from the bottom of a phone, the night still in view, or
+   beside what is left to do. */
+.place-sheet { position: fixed; inset: auto 0 0; z-index: 29; display: flex; flex-direction: column; gap: 10px; max-height: 56dvh; overflow-y: auto; box-sizing: border-box; padding: 0 16px max(16px, env(safe-area-inset-bottom)); border-radius: 16px 16px 0 0; border-top: 1px solid var(--tray-edge); background: var(--panel); box-shadow: 0 -8px 28px rgba(0, 0, 0, 0.45); }
+.place-sheet.grown { max-height: none; height: calc(100dvh - 24px); }
+.app:has(.playing-now) .place-sheet { z-index: 26; }
+.app:has(.place-sheet:not(.wide)) .added-line { z-index: 45; }
+.place-sheet.wide { position: static; max-height: none; padding: 0; border: 0; border-radius: 0; box-shadow: none; }
+.place-beside { position: sticky; top: calc(var(--set-top) + 8px); max-height: calc(100vh - var(--set-top) - 250px); min-height: 200px; overflow-y: auto; min-width: 0; }
+.place-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; gap: 4px; min-height: 48px; background: var(--panel); }
+.place-head > span { flex: 1; min-width: 0; font-size: 13px; }
+.place-head .icon-btn { width: 44px; height: 44px; flex: none; }
+.place-sheet h3 { margin: 0; font-size: 18px; overflow-wrap: anywhere; }
+.place-sheet h3 .prep-dot { display: inline-block; margin-right: 8px; vertical-align: middle; }
+.place-sheet p { margin: 0; }
+.place-words { font-size: 14px; line-height: 1.4; }
+.place-does { display: flex; flex-wrap: wrap; gap: 8px; }
+.place-does > button { flex: 1 1 auto; min-height: 40px; }
+.place-does > button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.place-does > .place-leave { flex-basis: 100%; }
+.asked-time { flex: none; min-height: 36px; padding: 0 10px; font-size: 13px; font-variant-numeric: tabular-nums; color: var(--muted); }
+.asked-time.at { color: var(--amber); }
+.asked-time-set { display: flex; align-items: center; gap: 6px; flex: none; }
+.asked-time-set input { width: 96px; min-height: 36px; box-sizing: border-box; padding: 2px 6px; font-size: 13px; }
+@media (max-width: 900px) {
+  .place-does > button, .asked-time, .asked-time-set > * { min-height: 44px; }
+}
+/* A phone lying on its side has no room for both. */
+@media (max-height: 600px) {
+  .set-top, .plan-build { position: static; }
+  .place-sheet:not(.wide) { max-height: 88dvh; }
+  .place-beside { position: static; max-height: none; }
+}
 
 /* An action, or a choice among actions. */
 .live-btn {
@@ -2327,17 +2369,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .live-said { margin: 0; }
 @media (max-width: 900px) {
   .live-btn { min-height: 48px; width: 100%; border-radius: 12px; }
-  .set-tab { min-height: 44px; flex: 1; }
-}
-
-/* A phone's width: less padding and gap, Live a compact button, so the
-   four steps and Live fit across 360 px with nothing clipped. */
-@media (max-width: 480px) {
-  .set-tabs { gap: 2px; }
-  .set-tab { padding: 6px 6px; }
-  .set-tab .step-name { margin-left: 4px; }
-  .set-tabs-gap { margin: 4px 2px; }
-  .set-tab.set-live { flex: none; padding: 6px 10px; }
+  .set-head > button, .set-head .live-btn, .set-tabs button { min-height: 44px; }
 }
 
 /* Prep: a set's night against the clock. The header sums it up; under it
@@ -2346,25 +2378,19 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    map button never sits over it, the scroller's own padding not always
    being scrolled to. */
 .prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 84px; min-width: 0; }
-.prep-empty { margin: 12px 0; }
-.prep-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; padding: 8px 10px; border-radius: 10px; background: var(--panel); }
-.prep-name { margin: 0; font-size: 15px; font-weight: 600; max-width: 30%; }
-.prep-risky { display: inline-flex; align-items: center; gap: 2px; }
-.prep-risky .chip { padding: 2px 8px; }
-.prep-risky .prep-risky-count { color: var(--danger); }
-.prep-swapped { font-size: 12px; color: var(--accent); }
-.prep-shape { width: auto; }
+.prep-name { margin: 0; font-weight: 600; }
+.set-head:not(.wide) .prep-name { flex: 1 1 0; min-width: 0; }
+.set-head.wide .prep-name { max-width: 34%; }
 .prep-zoom { margin-left: auto; }
 .prep .section-status { margin: 0; border-radius: 8px; }
-/* The night across the whole width, the work on it under it: My tracks
-   on Build, To check on Check, each in columns as wide as fit. */
-.prep-body { display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; align-items: start; }
-.prep-main { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
 .prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
 .prep-scroll.fit { overflow-x: hidden; }
 /* Zoomed in, it scrolls: room under the clock for the scrollbar, which
    would otherwise sit over the bottom of its labels. */
 .prep-scroll:not(.fit) { padding-bottom: 10px; }
+/* On a phone it is as high zoomed in as not: a finger needs no bar. */
+.prep.narrow .prep-scroll { padding-bottom: 0; scrollbar-width: none; }
+.prep.narrow .prep-scroll::-webkit-scrollbar { display: none; }
 
 /* The night: blocks as tall as their energy, coloured by key; Stelly's
    lighter, one whose energy is not known outlined; the transitions' bars
@@ -2382,8 +2408,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block.mine { fill: var(--accent); stroke: none; }
 .prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.5; }
 .prep-block.mine.unknown:not(.unplayable) { stroke: var(--accent); }
-.prep-block-title { fill: var(--text); font-size: 10px; pointer-events: none; }
-.prep-block.mine:not(.unknown) ~ .prep-block-title { fill: var(--on-accent); }
 .prep-asked { fill: var(--text); }
 .prep-seam { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
 .prep-bar { cursor: pointer; }
@@ -2395,91 +2419,88 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-bar:hover .prep-bar-line, .prep-bar.chosen .prep-bar-line { stroke: var(--text); stroke-width: 1.5; }
 .prep-bar.fine .prep-bar-line { opacity: 0.45; }
 .prep-curve { fill: none; stroke: var(--amber); stroke-width: 2; pointer-events: none; }
+/* A finger that shapes it scrolls nothing. */
+.prep-night.shaping { touch-action: none; }
 .prep-handle { fill: var(--amber); stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
 .prep-handle:hover { stroke: var(--text); }
+/* A finger has more to press than the dot, and gets the nearest one. */
+.prep-handle-reach { fill: transparent; pointer-events: none; }
+@media (any-pointer: coarse) {
+  .prep-handle { pointer-events: none; }
+  .prep-handle-reach { pointer-events: all; touch-action: none; cursor: grab; }
+}
 .prep-now { stroke: var(--accent); stroke-width: 2; }
 
 /* Under the timeline, the transition chosen; beside it, the crate. */
-.prep-editor { padding: 10px 12px; border-radius: 10px; background: var(--panel); }
-.prep-editor p { margin: 0; }
-.prep-editor-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .prep-dot { flex: none; width: 8px; height: 8px; border-radius: 50%; }
-.prep-crate { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.prep-crate h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
+.prep-crate { min-width: 0; }
+.prep-crate h4 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 .prep-crate p { margin: 0; }
 .prep-crate ul { margin: 0; padding: 0; list-style: none; }
-.prep-crate-list, .prep-crate-found { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); column-gap: 16px; align-items: start; }
 /* The crate scrolls on its own, so the night stays in view above it. */
-.prep-crate-list { max-height: max(180px, calc(100vh - 560px)); overflow-y: auto; overflow-x: hidden; }
-.prep-crate-row { display: flex; align-items: center; gap: 6px; padding: 4px 0; border-bottom: 1px solid var(--row); font-size: 12px; min-width: 0; }
+.prep-crate-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 14px; min-width: 0; }
 .prep-crate-row[data-mix-drag] { cursor: grab; }
-.prep-crate-cover { flex: none; width: 28px; height: 28px; border-radius: 4px; object-fit: cover; }
+.prep-crate-cover { flex: none; width: 44px; height: 44px; border-radius: 4px; object-fit: cover; }
 .prep-crate-name { display: flex; flex-direction: column; flex: 1; min-width: 0; }
-.prep-crate-where { font-size: 11px; }
+.prep-crate-where { font-size: 13px; overflow-wrap: anywhere; }
 .prep-crate-where.risky { color: var(--danger); }
-.prep-crate-only { display: flex; align-items: center; gap: 6px; margin-top: 8px; font-size: 12px; }
 .prep-sources-head { margin: 12px 0 4px; }
 .prep-sources { list-style: none; margin: 0; padding: 0; }
-.prep-source { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 13px; }
+.prep-source { display: flex; align-items: center; gap: 8px; padding: 3px 0; font-size: 14px; }
 .prep-source > .ellipsis { flex: 1; min-width: 0; }
 .prep-source-count { display: flex; align-items: center; gap: 2px; font-variant-numeric: tabular-nums; }
 .prep-source-count span { min-width: 1.5em; text-align: center; }
-.brief-lyrics { margin-top: 14px; font-size: 13px; }
-.prep-crate .segmented button { padding: 2px 8px; font-size: 11px; }
-.prep-crate-time { width: 86px; padding: 2px 4px; font-size: 12px; }
-.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; max-width: 420px; }
+.prep-crate-search { display: flex; align-items: center; gap: 6px; margin-bottom: 6px; }
 .prep-crate .prep-crate-found { margin-bottom: 10px; }
 .prep-crate-found .prep-energy { margin-left: 6px; }
 .prep-crate-found .prep-energy-bar { width: 40px; height: 4px; }
 .prep-crate-search .icon { width: 14px; height: 14px; }
-.prep-crate-search input { flex: 1; min-width: 0; padding: 3px 8px; font-size: 12px; user-select: text; -webkit-user-select: text; }
-.prep-undo { margin-left: auto; }
+.prep-crate-search input { flex: 1; min-width: 0; min-height: 40px; box-sizing: border-box; padding: 3px 10px; font-size: 14px; user-select: text; -webkit-user-select: text; }
 
-/* Brief: the slot and the energy over the night, My tracks beside them;
-   one column on a narrow screen, see the `@media` block. */
-.brief { display: grid; grid-template-columns: minmax(0, 1fr) 280px; gap: 10px; align-items: start; }
-.brief-main { display: flex; flex-direction: column; gap: 10px; min-width: 0; }
-.brief-part { display: flex; flex-direction: column; gap: 8px; padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.brief-part h4 { margin: 0; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-.brief-part p { margin: 0; }
-.brief-part .new-set { margin: 0; }
-.brief-shapes { display: flex; flex-wrap: wrap; gap: 6px; }
-.brief-split { flex: 0 0 1px; align-self: stretch; margin: 2px 4px; background: var(--row); }
-.brief-part .prep-scroll { background: var(--row); }
-.brief-hint { font-size: 12px; }
-.brief-vibe-words { width: 100%; box-sizing: border-box; }
-.brief-vibe-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.brief-vibe-strength input { flex: 1 1 120px; min-width: 0; }
-.brief-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.brief-warning p { flex-basis: 100%; color: var(--amber); font-size: 13px; }
 
-/* Build: the build button with what it says beside it, and what the last
-   build changed, with undo. */
-.build-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.build-hint { font-size: 12px; }
-.build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
-.prep-undo + .prep-zoom { margin-left: 0; }
+.my-tracks-wait { display: flex; align-items: center; justify-content: space-between; gap: 8px; min-height: 40px; font-size: 13px; }
+/* Plan. */
+.plan { display: flex; flex-direction: column; gap: 18px; min-width: 0; }
+.plan-part { display: flex; flex-direction: column; gap: 8px; min-width: 0; }
+.plan h4 { margin: 0; font-size: 14px; font-weight: 600; }
+.plan p { margin: 0; }
+.plan-slot { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px 12px; }
+.plan-slot > label, .plan-slot .new-set-day { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; font-size: 13px; }
+.plan-slot input { min-height: 40px; box-sizing: border-box; }
+.plan-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+.plan-split { flex: 0 0 1px; align-self: stretch; margin: 2px 4px; background: var(--row); }
+.plan-hint { font-size: 13px; }
+.plan-words { width: 100%; min-height: 40px; box-sizing: border-box; }
+.plan-strength { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-strength input { flex: 1 1 120px; min-width: 0; }
+.plan-warning { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.plan-warning p { flex-basis: 100%; color: var(--amber); font-size: 13px; }
+.plan-build { position: sticky; bottom: 0; z-index: 2; padding: 10px 0; border-top: 1px solid var(--row); background: var(--panel); }
+/* The padding under the page would leave it short of the bottom. */
+.screen-body:has(.prep .plan), .prep:has(.plan) { padding-bottom: 0; }
+.plan-build .primary { min-height: 48px; }
+.plan-dot { display: inline-block; width: 7px; height: 7px; margin-left: 6px; border-radius: 50%; background: var(--amber); vertical-align: middle; }
+@media (max-width: 900px) {
+  .plan-chips .chip, .plan-slot input, .plan-slot .chip, .plan-words, .plan-warning button, .prep-crate-search input { min-height: 44px; }
+}
+.build-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; box-sizing: border-box; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--row); font-size: 13px; }
+.build-bar > span { flex: 1; min-width: 0; }
+.build-bar button { min-height: 36px; background: var(--row-hover); }
+.prep fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.set-top.building .prep-scroll { opacity: .45; }
+.set-wait { display: flex; flex-direction: column; gap: 10px; }
+.set-wait-night, .set-wait-line { border-radius: 10px; background: var(--row); }
+.set-wait-line { height: 48px; }
+@media (max-width: 900px) { .set-wait-night { max-height: 200px; } }
+@media (max-width: 900px) { .build-bar button { min-height: 44px; } }
 
-/* Check: what is left to check beside the night, each a line to click to
-   go to it, with room under it for a suggested fix. */
-.to-check { padding: 10px 12px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.to-check h4 { margin: 0 0 6px; font-size: 11px; font-weight: 600; letter-spacing: 0.04em; text-transform: uppercase; }
-.to-check p { margin: 0; }
-.to-check ul { margin: 0; padding: 0; list-style: none; display: grid; grid-template-columns: repeat(auto-fill, minmax(280px, 1fr)); column-gap: 16px; align-items: start; }
-.to-check-item { padding: 2px 0; border-bottom: 1px solid var(--row); }
-.to-check-go { display: block; width: 100%; min-height: 32px; padding: 4px 6px; border: none; border-radius: 6px; background: none; color: inherit; font: inherit; font-size: 13px; text-align: left; overflow-wrap: anywhere; cursor: pointer; }
-.to-check-go:hover { background: var(--row-hover); }
-.to-check-fix:empty { display: none; }
-.prep-card-yours { font-size: 12px; align-self: center; }
 
 /* The transition editor: the two waveforms with the ways as mix points on
    them, a colour a way, the chosen one bolder; the blend, hearing, swapping
    and locking under them. */
-.prep-editor { display: flex; flex-direction: column; gap: 8px; }
 .prep-editor-note { font-size: 12px; }
 .prep-waves .mix-wave { height: 72px; }
 .prep-waves .mix-wave-in { height: 40px; }
-.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
 .mix-wave .mix-point { cursor: pointer; }
 .mix-wave .mix-point-hit { fill: transparent; stroke: none; pointer-events: all; }
 .mix-wave .mix-point line { stroke-width: 2; stroke-opacity: 0.75; pointer-events: none; }
@@ -2494,7 +2515,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-card { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .prep-card-cover { flex: none; width: 56px; height: 56px; border-radius: 6px; object-fit: cover; }
 .prep-card-text { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; font-size: 12px; }
-.prep-card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
 .prep-energy { display: inline-flex; align-items: center; gap: 6px; }
 .prep-energy-bar { display: inline-block; width: 80px; height: 6px; border-radius: 3px; background: var(--row); overflow: hidden; }
 .prep-energy-bar span { display: block; height: 100%; background: var(--amber); }
@@ -2504,7 +2524,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block-g { cursor: grab; }
 .prep-block-g.picked .prep-block { stroke: var(--text); stroke-width: 1.5; }
 .prep-block-g.landing { opacity: 0.6; }
-/* Where blocks don't move and nothing is chosen by a click (Brief). */
+/* Where blocks don't move and nothing is chosen by a click. */
 .prep-night.fixed .prep-block-g { cursor: default; }
 .prep-night.unchosen .prep-bar { cursor: default; }
 .prep-gap.drop-gap { position: static; transform: none; padding: 0; border: 0; background: none; pointer-events: none; }
@@ -2512,36 +2532,15 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-gap.drop-gap.target { transform: none; }
 .prep-gap.target rect { fill-opacity: 0.85; }
 
-/* A set's checklist: a dot per item, on every step's head as a row of
-   buttons to where each is fixed, and in full on Ready. */
+/* The mark of a track that can't play. */
 .check-dot { width: 8px; height: 8px; border-radius: 50%; display: inline-block; }
-.check-dot.done { background: var(--path-a); }
 .check-dot.todo { background: var(--danger); }
-.check-dot.waiting { background: var(--amber); }
-.check-dot.na { background: var(--row-hover); }
-.checklist-row { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; min-width: 0; }
-.checklist-item { display: inline-flex; align-items: center; gap: 5px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; white-space: nowrap; }
-.checklist-item.todo { color: var(--text); }
-.checklist-item:disabled { cursor: default; opacity: 1; }
-.ready { display: flex; flex-direction: column; gap: 10px; padding: 12px 14px; border-radius: 10px; background: var(--panel); min-width: 0; }
-.ready-heading { margin: 0; color: var(--path-a); font-size: 17px; }
-.ready p { margin: 0; }
-.ready-list { display: flex; flex-direction: column; margin: 0; padding: 0; list-style: none; }
-.ready-item { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-height: 32px; padding: 2px 0; border-bottom: 1px solid var(--row); }
-.ready-words { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.ready-start { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.ready-start > .actions, .ready-start > .live-said { flex-basis: 100%; }
+.check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 
 @media (max-width: 900px) {
-  .brief { grid-template-columns: minmax(0, 1fr); }
-  .checklist-row { flex-basis: 100%; order: 1; }
-  .checklist-item { min-height: 36px; }
-  .ready-item { min-height: 44px; }
-  .prep-name { max-width: 100%; }
   .prep-zoom { margin-left: 0; }
   .prep-handle { r: 8px; }
   .prep-card { flex-wrap: wrap; }
-  .to-check-go { min-height: 44px; }
 }
 
 /* Library, Sets: a set's line over its actions. */
@@ -2551,7 +2550,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* A set's track that can't be fetched to render: its block hatched in red. */
 .prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
-.prep-block-hatch { pointer-events: none; }
 .prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }
 
 /* A set of the list: one press opens it. Its name over its line of words,
@@ -2573,20 +2571,10 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .set-asks input { flex: 0 1 320px; min-width: 0; }
 
 .prep-block.off-vibe { fill-opacity: 0.55; }
-.vibe-note { font-size: 12px; margin: 6px 0 0; }
 
 .prep-note.open { fill: var(--accent); }
 .prep-note.done { fill: var(--muted); opacity: .45; }
-.to-check-item { display: flex; flex-wrap: wrap; align-items: center; }
-.to-check-item .to-check-go { flex: 1 1 8em; width: auto; }
-.to-check-item .to-check-fix { flex-basis: 100%; }
-.to-check-note { min-height: 28px; padding: 2px 8px; border: none; border-radius: 6px; background: none; color: var(--muted); font: inherit; font-size: 12px; cursor: pointer; }
-.to-check-note:hover { background: var(--row-hover); color: inherit; }
-.to-check-done { margin-top: 6px; }
-.to-check-done-item .to-check-go { color: var(--muted); cursor: default; }
-@media (max-width: 900px) { .to-check-note { min-height: 44px; } }
-
-/* Rehearsing the set, over its steps and in the player: what is done with it,
+/* Rehearsing the set, on its page and in the player: what is done with it,
    the playhead on the night, and where the night is pressed, which on a step
    leaves the transitions' own hit areas to them. */
 .rehearse-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; }
@@ -2655,34 +2643,41 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-ring-chosen { fill: none; stroke: var(--text); stroke-width: 1; }
 .prep-link.chosen line { opacity: 1; stroke-width: 2.4; }
 .prep-curve { stroke-width: 1.5; stroke-dasharray: 1 5; stroke-linecap: round; }
+/* While it is shaped, the energy over the tracks rather than among them. */
+.prep-night.shaping .prep-curve { stroke-width: 2; stroke-dasharray: none; }
+.prep-night.shaping :is(.prep-block-g, .prep-link) { opacity: .3; }
 .prep-bar-line.high { fill: var(--star); opacity: .55; }
 .prep-now { stroke: var(--text); stroke-width: 1.5; }
 
-/* Check: the night across the top, then the chosen transition and To check
-   side by side, To check an index of what needs the eye, each entry wearing
-   the night's own mark. */
-.prep-body.check { grid-template-columns: minmax(0, 1fr) 400px; gap: 12px 16px; }
-.prep-body.check > .prep-main { display: contents; }
-.prep-body.check > .prep-main > * { grid-column: 1; }
-.prep-body.check > .prep-main > .prep-scroll { grid-column: 1 / -1; }
-.prep-body.check > .to-check { grid-column: 2; grid-row: 2; }
-.prep-body.check .to-check ul { display: block; }
-.to-check-item { display: flex; align-items: center; gap: 4px; }
-.to-check-item::before { content: ""; flex: none; width: 12px; height: 12px; margin-left: 6px; border-radius: 50%; border: 1.5px solid var(--muted); box-sizing: border-box; }
-.to-check-item.mark-risky::before { border-color: var(--danger); }
-.to-check-item.mark-gone::before { border-color: var(--danger); background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; }
-.to-check-item.mark-note::before { border-color: var(--amber); background: var(--amber); }
-/* What would fix the place chosen, and all of them: see fixing.rs. */
-.fix-all { display: grid; gap: 8px; margin-bottom: 8px; }
-.fix-all:empty { display: none; }
-.fix-all > button { justify-self: start; min-height: 36px; }
+/* To do: a line each, its time, what it is with its fix under it, and the
+   button that does it. As high while its fix is looked for. */
+.todo, .todo-none ul { margin: 0; padding: 0; list-style: none; }
+.todo-does { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.todo-does > button { flex: 1; min-height: 44px; }
+.todo-does > .rehearse-bar { flex: 1 1 0; }
+.todo-line { display: flex; align-items: center; gap: 8px; min-height: 60px; border-top: 1px solid var(--row); }
+.todo-line.opens { margin: 0 -8px; padding: 0 8px; }
+.todo-line.looked, .todo-line:has(> .todo-what:hover) { border-radius: 8px; background: var(--row-hover); }
+.todo-line > .todo-what:hover:not(:disabled) { background: none; }
+.todo-what { flex: 1; min-width: 0; display: flex; align-items: flex-start; justify-content: flex-start; gap: 12px; padding: 8px 0; background: none; text-align: left; white-space: normal; }
+.todo-at { flex: none; width: 40px; color: var(--amber); font-variant-numeric: tabular-nums; }
+.todo-text { flex: 1; min-width: 0; display: flex; flex-direction: column; overflow-wrap: anywhere; }
+.todo-text .title { font-size: 14px; font-weight: 600; }
+.todo-under { font-size: 13px; line-height: 1.4; }
+.todo-do { flex: none; min-width: 64px; min-height: 40px; background: var(--row); }
+.todo-do.plain { background: none; color: var(--accent); }
+.todo-more { align-self: flex-start; min-height: 40px; background: none; color: var(--muted); }
+.todo-none { display: flex; flex-direction: column; gap: 10px; }
+.todo-none h3 { margin: 0; font-size: 16px; }
+.todo-none li { display: flex; align-items: center; gap: 8px; min-height: 48px; border-top: 1px solid var(--row); color: var(--muted); }
+.todo-none li.done { color: var(--text); }
+.todo-tick { flex: none; width: 18px; color: var(--path-a); }
+@media (max-width: 900px) { .todo-do, .todo-more { min-height: 44px; } }
+/* What would fix the place chosen: see fixing.rs. */
 .fix-came { padding: 8px 10px; border-radius: 8px; background: var(--row); font-size: 13px; }
 .fix-came-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .fix-came > p { line-height: 1.4; }
 .fix-came > button { margin-top: 6px; min-height: 32px; background: var(--row-hover); }
-.to-check-item:has(.to-check-fix) { flex-wrap: wrap; }
-.to-check-fix { flex: 1 0 100%; padding: 0 6px 8px 22px; }
-.to-check-why { display: block; margin-top: 2px; color: var(--muted); font-size: 12px; line-height: 1.4; overflow-wrap: anywhere; }
 .fix-said { font-size: 13px; line-height: 1.4; }
 .fixes { display: grid; gap: 10px; }
 .fix { display: grid; gap: 4px; padding: 8px 10px; border-radius: 8px; background: var(--row); }
@@ -2692,20 +2687,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .fix-does button { min-height: 32px; }
 .fix-does button:not(.primary) { background: var(--row-hover); }
 .fix-does .hear-named { min-width: 112px; }
-.fix-more { justify-self: start; }
 @media (max-width: 900px) {
-  .fix-all > button, .fix-came > button, .fix-does button, .fix-more { min-height: 44px; }
+  .fix-came > button, .fix-does button { min-height: 44px; }
 }
-.to-check-item .to-check-go { flex: 1; }
-.prep-head .prep-name, .prep-name { font-size: 20px; letter-spacing: 0.005em; }
-@media (max-width: 900px) {
-  .prep-body.check { grid-template-columns: minmax(0, 1fr); }
-  .prep-body.check > .to-check { grid-column: 1; grid-row: auto; }
-}
+.prep-name { font-size: 20px; letter-spacing: 0.005em; }
 /* The transition editor: the blend a segmented choice, the rest actions,
    rectangles; a toggled action lit with the accent ring. */
-.prep-editor-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.prep-editor-actions > button.on { color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
 .prep-blend button:disabled { opacity: .45; }
 
 /* Finish review: the sky plate drawn as a plate, its edge a neatline over
@@ -2713,27 +2700,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    night's marks; the slot beside the set's name; icons, not glyphs. */
 .prep-scroll { background: radial-gradient(ellipse 70% 90% at 50% 35%, var(--glow) 0%, var(--sky) 75%); border: 1px solid var(--neatline); }
 .prep-ring { fill: var(--glow); }
-.check-dot.todo.check-risky, .checklist-item.check-risky.todo .check-dot { background: none; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.checklist-item.todo.check-cant-play .check-dot { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.prep-slot { color: var(--amber); font-size: 13px; white-space: nowrap; }
 .chev { display: inline-flex; }
 .chev .icon { width: 14px; height: 14px; }
 .chev-left .icon { transform: rotate(90deg); }
 .chev-right .icon { transform: rotate(-90deg); }
-.step-done { display: inline-flex; }
-.step-done .icon { width: 14px; height: 14px; }
 @media (max-width: 900px) {
-  .prep-body.check > .prep-main > .prep-scroll { order: 0; }
-  .prep-body.check > .to-check { order: 1; }
-  .prep-body.check > .prep-main > :not(.prep-scroll) { order: 2; }
   .prep { padding-bottom: 72px; }
-  .set-tab .step-name { font-size: 12px; }
-}
-/* Can't render: a broken ring, apart from can't play's crosshair. */
-.checklist-item.todo.check-rendered .check-dot { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-@media (max-width: 900px) {
-  .set-tab { padding-left: 8px; padding-right: 8px; gap: 2px; }
-  .set-tab .step-done { margin-right: 2px; }
 }
 
 /* --------------------------------------------------------------- the night
@@ -2990,8 +2962,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* ---------------------------------------------------------------- sets list */
 .set-item { max-width: 1040px; }
-.check-dot.todo.check-cant-play { background: linear-gradient(var(--danger), var(--danger)) center / 100% 1.5px no-repeat, linear-gradient(var(--danger), var(--danger)) center / 1.5px 100% no-repeat; border: 1.5px solid var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
-.check-dot.todo.check-rendered { background: none; border: 1.5px dashed var(--danger); width: 10px; height: 10px; box-sizing: border-box; }
 
 /* ------------------------------------------------- track and album pages
    Cover, names and what to do with it in a column kept in view; what there
@@ -3450,8 +3420,6 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .tab:hover:not(:disabled) { background: transparent; }
 
 /* Beside Build, while the server is still starting: why a build waits. */
-.build-waiting { display: inline-flex; align-items: center; gap: 8px; color: var(--amber); font-size: 13px; }
-.build-waiting .activity-dot { background: var(--amber); }
 
 /* A track's tempo and key in a list, in columns of their own. */
 .row-bpm, .row-key { flex: none; text-align: right; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
@@ -3540,6 +3508,9 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .gone-one { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 12px; }
 .gone-one + .gone-one { border-top: 1px solid var(--neatline); }
 .gone-offer { display: flex; align-items: center; gap: 10px; min-height: 60px; }
+.gone-cover { width: 48px; height: 48px; flex: none; border-radius: 4px; }
+.gone-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
+.gone-title { font-size: 15px; font-weight: 600; }
 .gone-swap { flex: none; min-height: 36px; font-weight: 600; }
 /* The best one. */
 .gone-one > p + .gone-offer .gone-swap { background: var(--accent); color: var(--on-accent); }

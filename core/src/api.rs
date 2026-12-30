@@ -1016,7 +1016,7 @@ pub struct SetSummary {
     /// The set's length in seconds, as far as the server knows it.
     pub seconds: f64,
     /// Transitions that are risky, a cut among them, leaving out those the
-    /// person marked fine as is.
+    /// person marked fine as is, but for a silence, see `sets::risky_and_fine`.
     pub risky: usize,
     /// Risky transitions the person marked fine as is.
     #[serde(skip_serializing_if = "is_zero")]
@@ -1050,6 +1050,11 @@ pub struct SetSummary {
     /// holds, as `sets::outside_the_slot` finds them.
     #[serde(skip_serializing_if = "is_zero")]
     pub outside: usize,
+    /// How many of the person's tracks the last build found no place for, as
+    /// `sets::without_a_place` finds them. Missing from servers older than it,
+    /// as none.
+    #[serde(skip_serializing_if = "is_zero")]
+    pub no_place: usize,
     /// How many tracks the person put in it to be placed. Missing from
     /// servers older than it, as none.
     #[serde(skip_serializing_if = "is_zero")]
