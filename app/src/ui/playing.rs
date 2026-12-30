@@ -84,7 +84,7 @@ pub fn FromLine(artist: String) -> Element {
             let trouble = player.trouble.read().clone();
             let hour = session.rehearsal.as_ref().zip(session.night_second(player.position.read().0)).map(|(rehearsal, second)| format!(", {}", rehearsal.hour(second))).unwrap_or_default();
             let hour = match trouble {
-                Some(Trouble::Rendering) => ", rendering…".to_string(),
+                Some(Trouble::Rendering) => ", mixing…".to_string(),
                 Some(Trouble::Unmixed { .. }) => format!("{hour}, not mixed"),
                 _ => hour,
             };

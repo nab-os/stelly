@@ -7,7 +7,7 @@
 use super::editor::at_words;
 use super::layout::{clock, shape_of};
 use super::timeline::Timeline;
-use super::{draftable, shape_words, slot_edits, use_night, NightScroll, Prepping, SHAPES};
+use super::{draftable, shape_words, slot_edits, use_night, NightScroll, OfSet, Prepping, SHAPES};
 use crate::api::TrackMeta;
 use crate::backend::backend;
 use crate::ui::sets::{slot_from_form, DayField, SlotForm};
@@ -225,7 +225,7 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
     // Times typed but not saved yet, which a build now would miss.
-    let typing = use_signal(|| false);
+    let typing = use_signal(|| None);
     let (build, why_not) = build_words(&doc);
     rsx! {
         div { class: "plan",
@@ -362,7 +362,7 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
             }
             section { class: "plan-part plan-build",
                 p { "{will_words(&doc, mine)}" }
-                button { class: "primary", disabled: off || typing() || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
+                button { class: "primary", disabled: off || typing.read().is_some() || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
                 if let Some(why) = &why_not {
                     p { class: "muted plan-hint", "{why}" }
                 } else if let Some(since) = since_words(&doc) {
@@ -446,10 +446,29 @@ fn StylePart(doc: SetDoc) -> Element {
 /// digit.
 const TYPED: std::time::Duration = std::time::Duration::from_millis(900);
 
+/// The slot `typed` in the form of set `doc`: none when it is the one it has.
+fn typed_slot(doc: &SetDoc, typed: &(String, String, String)) -> Result<Option<Slot>, &'static str> {
+    let asked = slot_from_form(&typed.0, &typed.1, &typed.2)?;
+    // The same slot, its offset read again on this device or not.
+    let same = doc.slot.as_ref().is_some_and(|slot| slot_fields(slot) == slot_fields(&asked));
+    Ok((!same).then_some(asked))
+}
+
+/// Saves what is still `typing` when its form goes: its tab, its panel or its
+/// set left.
+fn use_saved_once_left(mut typing: Signal<Option<(OfSet, Slot)>>, save: impl FnOnce(OfSet, Slot) + 'static) {
+    let mut save = Some(save);
+    use_drop(move || {
+        if let Some(((of, slot), save)) = typing.take().zip(save.take()) {
+            save(of, slot);
+        }
+    });
+}
+
 /// The times of a set that has them, saved once changed; first asked, when that
 /// would leave tracks of the person's outside.
 #[component]
-fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<bool>) -> Element {
+fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<Option<(OfSet, Slot)>>) -> Element {
     let prepping = use_context::<Prepping>();
     let (day, from, to) = slot_fields(&slot);
     let mut date = use_signal(|| day);
@@ -465,6 +484,7 @@ fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<bool>)
         start.set(from);
         end.set(to);
     };
+    use_saved_once_left(typing, move |of, slot| prepping.save_typed(of, SetEdit::Slot { slot: Some(slot) }));
     // Undone, or changed on another device.
     use_effect(use_reactive!(|slot| show(&slot)));
     let names = use_signal(|| titles.clone());
@@ -477,19 +497,18 @@ fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<bool>)
         // Changed while it is asked, it is a slot the ask did not warn of.
         asking.set(None);
         failed.set(None);
-        let saved = prepping.doc.peek().as_ref().and_then(|doc| doc.slot.as_ref().map(slot_fields));
-        typing.set(saved.is_some_and(|saved| saved != typed));
+        let of = |doc: &SetDoc| Some((OfSet::of(doc), typed_slot(doc, &typed).ok()??));
+        typing.set(prepping.doc.peek().as_ref().and_then(of));
         spawn(async move {
             tokio::time::sleep(TYPED).await;
             let now = (date.peek().clone(), start.peek().clone(), end.peek().clone());
             let Some(doc) = prepping.doc.peek().clone().filter(|_| now == typed) else { return };
-            typing.set(false);
-            match slot_from_form(&typed.0, &typed.1, &typed.2) {
-                // The same slot, its offset read again on this device or not.
-                Ok(asked) if doc.slot.as_ref().is_some_and(|slot| slot_fields(slot) == slot_fields(&asked)) => {}
-                Ok(asked) => match slot_warning(&doc, &asked, &names.peek()) {
+            typing.set(None);
+            match typed_slot(&doc, &typed) {
+                Ok(None) => {}
+                Ok(Some(asked)) => match slot_warning(&doc, &asked, &names.peek()) {
                     Some(warning) => asking.set(Some((asked, warning))),
-                    None => prepping.edit(SetEdit::Slot { slot: Some(asked) }),
+                    None => prepping.save_typed(OfSet::of(&doc), SetEdit::Slot { slot: Some(asked) }),
                 },
                 Err(why) => failed.set(Some(why)),
             }
@@ -526,6 +545,46 @@ mod tests {
     use super::super::undo::{edit_with_undo, PrepUndo};
     use super::*;
     use stelly_core::sets::{CrateEntry, SetTrack};
+
+    /// A time typed just before its form goes, with all of Plan or alone, is
+    /// saved then, once, for the set it was typed for.
+    #[test]
+    fn a_time_typed_is_saved_when_its_form_is_left() {
+        use std::cell::RefCell;
+        thread_local!(static SAVED: RefCell<Vec<(i64, u16)>> = const { RefCell::new(Vec::new()) });
+        static SHOWN: GlobalSignal<(bool, bool)> = Signal::global(|| (true, true));
+        #[component]
+        fn Form(typing: Signal<Option<(OfSet, Slot)>>) -> Element {
+            use_saved_once_left(typing, |of, slot| SAVED.with_borrow_mut(|saved| saved.push((of.id, slot.end))));
+            rsx! {}
+        }
+        #[component]
+        fn Around(form: bool, typed: Option<u16>) -> Element {
+            let typing = use_signal(|| typed.map(|end| (OfSet::of(&super::super::tests::set()), Slot { end, ..Slot::default() })));
+            rsx! { if form { Form { typing } } }
+        }
+        for (then, typed, saved) in [((true, false), Some(240), vec![(3, 240)]), ((false, false), Some(240), vec![(3, 240)]), ((false, false), None, vec![])] {
+            SAVED.take();
+            let mut dom = VirtualDom::new_with_props(|typed: Option<u16>| rsx! { if SHOWN().0 { Around { form: SHOWN().1, typed } } }, typed);
+            dom.rebuild_in_place();
+            assert!(SAVED.with_borrow(Vec::is_empty));
+            dom.in_scope(ScopeId::ROOT, || *SHOWN.write() = then);
+            dom.render_immediate(&mut dioxus::core::NoOpMutations);
+            assert_eq!(SAVED.take(), saved);
+            drop(dom);
+            assert!(SAVED.take().is_empty(), "once");
+        }
+    }
+
+    #[test]
+    fn a_slot_typed_is_none_while_it_is_the_one_there() {
+        let doc = super::super::tests::set();
+        let there = slot_fields(doc.slot.as_ref().unwrap());
+        assert_eq!(typed_slot(&doc, &there), Ok(None));
+        let later = (there.0.clone(), there.1.clone(), "04:00".to_string());
+        assert_eq!(typed_slot(&doc, &later).unwrap().map(|slot| slot.end), Some(240));
+        assert!(typed_slot(&doc, &(there.0, there.1, String::new())).is_err());
+    }
 
     #[test]
     fn shortening_the_slot_warns_about_tracks_set_at_a_time_outside() {

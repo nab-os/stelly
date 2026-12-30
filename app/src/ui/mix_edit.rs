@@ -395,7 +395,7 @@ fn edit(
     spawn_forever(async move {
         let done = async {
             let plan = plan.await?;
-            generator.doing("rendering it…");
+            generator.doing("mixing it…");
             land(player, group, &old, plan, label, put).await
         };
         if let Err(message) = done.await {

@@ -171,7 +171,7 @@ impl CutWhy {
             CutWhy::Picked => "cut here by you",
             CutWhy::PickDoesNotFit => "your pick does not fit here",
             CutWhy::Playing => "playing whole, mixed from the next",
-            CutWhy::RenderFailed => "the mix would not render",
+            CutWhy::RenderFailed => "the mix could not be made",
             CutWhy::Unknown => "no way to mix",
         }
     }

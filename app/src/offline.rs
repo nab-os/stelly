@@ -164,7 +164,7 @@ pub async fn keep(playing: Playing, doc: SetDoc, pieces: Vec<SetPiece>, progress
                 });
                 let status = backend().mix_render_status(key, None).await?;
                 if !status.as_ref().is_some_and(|status| status.done) {
-                    bail!("the set is not rendered whole yet");
+                    bail!("the set is not mixed whole yet");
                 }
                 let stream = status.map(|status| status.stream).or(render).unwrap_or_default();
                 format!("{}{stream}", backend().base())

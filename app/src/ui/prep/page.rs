@@ -54,7 +54,7 @@ pub fn state_words(doc: &SetDoc, summary: Option<&SetSummary>, left: &[ToCheck])
     let Some(summary) = summary else { return "checking…".into() };
     let count = |of: fn(&ToCheck) -> bool| left.iter().filter(|item| of(item)).count();
     if count(|item| matches!(item, ToCheck::CantRender { .. } | ToCheck::RenderFailed { .. })) > 0 {
-        return "can't mix".into();
+        return "can't be mixed".into();
     }
     let cant_play = count(|item| matches!(item, ToCheck::CantPlay(_)));
     if cant_play > 0 {
@@ -86,6 +86,12 @@ fn tracks_words(doc: &SetDoc) -> Option<String> {
     }
 }
 
+/// How close a phone, which has no room for the zooms, shows the night: about
+/// twenty minutes around what is `looked` at, all of it once that is closed.
+fn zoom_on(looked: Option<&Looked>) -> Zoom {
+    if looked.is_some() { Zoom::Minutes(20) } else { Zoom::Night }
+}
+
 #[component]
 pub(super) fn SetPage(doc: SetDoc) -> Element {
     let prepping = use_context::<Prepping>();
@@ -107,15 +113,13 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             was_at.set(at);
         }
     }));
-    // A phone has no room for the zooms: what is looked at is seen close, and
-    // the whole night otherwise.
     let narrow = width().is_some() && !wide;
     use_effect(use_reactive!(|narrow, looked| {
         let mut zoom = zoom;
         if !narrow {
             return;
         }
-        zoom.set(if looked.is_some() { Zoom::Minutes(20) } else { Zoom::Night });
+        zoom.set(zoom_on(looked.as_ref()));
         if looked.is_some() {
             reveal();
         }
@@ -348,10 +352,22 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
 
 #[cfg(test)]
 mod tests {
+    use super::super::layout::layout;
     use super::super::tests::set;
     use super::*;
     use stelly_core::api::{MixPlan, MixWay, Unavailable, Unplayable};
     use stelly_core::sets::{fit, open_notes, outside_the_slot, risky_transitions, without_a_place, CrateEntry, Note, SetTrack, Slot};
+
+    /// On a phone a place opened fills the width with the twenty minutes around
+    /// it, and closed, the whole night fits again.
+    #[test]
+    fn a_place_opened_on_a_phone_is_seen_close() {
+        let doc = night([0.9, 0.1]);
+        let starts = super::super::starts(&doc);
+        let wide = |looked: Option<&Looked>| layout(&doc, &starts, &|_| None, zoom_on(looked), 390.0).width;
+        let place = Looked::Place(ToCheck::Risky { from: 2, to: 3 });
+        assert_eq!((wide(None), wide(Some(&place))), (390.0, 3.0 * 390.0));
+    }
 
     /// A night of one hour that fits its slot, each track of twenty minutes
     /// mixed into the next as `scores` say.
@@ -411,7 +427,7 @@ mod tests {
         assert_eq!(said(&risky, Some(&SetSummary { short_by: None, over_by: Some(9), ..short.clone() })), "9 min over");
         let gone = SetSummary { unplayables: vec![Unplayable { track: 2, why: Unavailable::Gone }], ..short };
         assert_eq!(said(&risky, Some(&gone)), "1 can't play");
-        assert_eq!(said(&risky, Some(&SetSummary { render_failed: Some("the disk is full".into()), ..gone })), "can't mix");
+        assert_eq!(said(&risky, Some(&SetSummary { render_failed: Some("the disk is full".into()), ..gone })), "can't be mixed");
         let noted = SetDoc { notes: vec![Note { id: 1, minute: 5, ..Note::default() }], ..good.clone() };
         assert_eq!(said(&noted, Some(&summary(&noted, Some(1.0)))), "1 to do");
         let timeless = SetDoc { slot: None, ..good };

@@ -83,7 +83,7 @@ pub fn check(mix: &SaveMix) -> Result<(), String> {
         return Err("a mix wants a track at least".into());
     }
     if tracks.len() > crate::render::MAX_TRACKS {
-        return Err(format!("a mix of {} tracks is over the {} rendered", tracks.len(), crate::render::MAX_TRACKS));
+        return Err(format!("a mix of {} tracks is over the {} allowed", tracks.len(), crate::render::MAX_TRACKS));
     }
     if ways.len() + 1 != tracks.len() {
         return Err(format!("a mix wants one way fewer than tracks, not {} for {}", ways.len(), tracks.len()));

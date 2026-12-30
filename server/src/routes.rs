@@ -2289,7 +2289,7 @@ async fn mix_render_status(
     })
         .await
         .map_err(anyhow::Error::from)?;
-    found.map(Json).map_err(|key| Failure::not_found(format!("no render {key}; ask for the mix again")))
+    found.map(Json).map_err(|key| Failure::not_found(format!("no mix {key}; ask for it again")))
 }
 
 /// The stream itself, by byte range. No bearer token: an `<audio>` element

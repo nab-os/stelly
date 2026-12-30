@@ -630,7 +630,7 @@ with nothing to lay them out again.
 
 - **Now and Next.** The track playing with its waveform and how long until it
   mixes out, and the track after it with how it comes in: *✓ ready* once
-  rendered, *rendering…* while it is or while the mixer has not laid the
+  rendered, *mixing…* while it is or while the mixer has not laid the
   queue out, *mixed* on a remote, which does not know whether the render is
   done, and *cuts:* with the reason, *not mixed* when it plays whole. This
   narrows the spec's first goal, acknowledged: Next has no waveform lined up
@@ -851,7 +851,7 @@ optional day, a start, an end and a shape, and sends the slot and then the
 shape's curve. Opening a set tells the server (`POST /api/sets/{id}/opened`).
 
 - **Library → Sets.** A line a set: name, then "Sat 23:00–02:00 · 41 tracks
-  · 2 risky · rendered to 00:04", "Tonight" for a slot that is on, "ends 01:20 ·
+  · 2 risky", "Tonight" for a slot that is on, "ends 01:20 ·
   40 min short" when it falls short. Actions: *Start set*, open, rename,
   duplicate (a copy named "<name> copy", starting again at revision 0),
   delete, and the DJ export. *New set* asks for a name, an optional day,
@@ -927,11 +927,11 @@ pieces are no longer the ones it asked for (a render takes over from the old
 one what agrees with it), and checks that a render it counted done is still
 there. A piece that fails, or that the render refuses (a track not
 analysed, or analysed again since), is tried again after 10 minutes, then
-20, doubling to two hours, and the set's line says "can't render: …". The
+20, doubling to two hours, and the set's line says "can't be mixed". The
 set list and the set's page say how far it is: the stretch from its
 start that is rendered or plays as plain rows, in seconds, over its length,
-"mixing 40%" on the page, in the list "rendered to 23:48", "waiting to render" before any of it is or
-when the set changed since the keeper looked, nothing for a set with no
+"mixing 40%" on the page, "mixing, 40%" in the list, and in Live "mixed to
+23:48", "waiting to be mixed" before any of it is or when the set changed since the keeper looked, nothing for a set with no
 tracks. What the keeper saw is said only of the set as it is now.
 
 Only sets that have been opened as one are rendered: one made or copied, or

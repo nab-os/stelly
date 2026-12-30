@@ -516,6 +516,12 @@ impl Prepping {
         spawn_forever(self.saved(backend(), of, make, then));
     }
 
+    /// Makes `edit` to the set `of` it was typed for, whatever is open by now:
+    /// no press, so never too soon.
+    fn save_typed(self, of: OfSet, edit: SetEdit) {
+        spawn_forever(self.saved(backend(), of, move |_| Some(vec![edit]), |_| {}));
+    }
+
     async fn saved<S: SetStore>(mut self, store: &S, of: OfSet, make: impl FnOnce(&SetDoc) -> Option<Vec<SetEdit>>, then: impl FnOnce(&SetDoc)) {
         let _saving = SAVING.lock().await;
         let Some(doc) = self.at_its_turn(store, &of).await else { return };

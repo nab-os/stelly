@@ -123,14 +123,14 @@ pub fn start_label(s: &SetSummary, named: Option<&(String, String)>) -> String {
         };
         parts.push(format!("{track} can't play \u{2014} swap it in the set"));
     } else if s.render_failed.is_some() {
-        parts.push("can't render".to_string());
+        parts.push("can't be mixed".to_string());
     } else {
         parts.push(match s.render {
             Some(done) if done >= 1.0 && ready_to_start(s) => "ready".to_string(),
-            Some(done) if done >= 1.0 => "rendered".to_string(),
-            Some(done) if done > 0.0 => format!("rendered to {}", rendered_to(s, done)),
-            Some(_) => "waiting to render".to_string(),
-            None => "not rendered ahead".to_string(),
+            Some(done) if done >= 1.0 => "mixed".to_string(),
+            Some(done) if done > 0.0 => format!("mixed to {}", rendered_to(s, done)),
+            Some(_) => "waiting to be mixed".to_string(),
+            None => "not mixed yet".to_string(),
         });
     }
     parts.extend(live_warnings(s));
@@ -1196,12 +1196,12 @@ mod tests {
         assert_eq!(start_label(&set, None), "ready");
         assert_eq!(start_label(&SetSummary { risky: 2, ..set.clone() }, None), "ready · 2 risky");
         let partly = SetSummary { render: Some(0.25), ..set.clone() };
-        assert_eq!(start_label(&partly, None), "rendered to 00:15");
-        assert_eq!(start_label(&SetSummary { render: Some(0.0), ..set.clone() }, None), "waiting to render");
-        assert_eq!(start_label(&SetSummary { render: None, ..set.clone() }, None), "not rendered ahead");
+        assert_eq!(start_label(&partly, None), "mixed to 00:15");
+        assert_eq!(start_label(&SetSummary { render: Some(0.0), ..set.clone() }, None), "waiting to be mixed");
+        assert_eq!(start_label(&SetSummary { render: None, ..set.clone() }, None), "not mixed yet");
         assert_eq!(start_label(&SetSummary { short_by: Some(12), risky: 2, ..set.clone() }, None), "ready · 2 risky · 12 min short");
         assert_eq!(start_label(&SetSummary { over_by: Some(40), ..set.clone() }, None), "ready · 40 min over");
-        assert_eq!(start_label(&SetSummary { render: None, short_by: Some(12), ..set.clone() }, None), "not rendered ahead · 12 min short");
+        assert_eq!(start_label(&SetSummary { render: None, short_by: Some(12), ..set.clone() }, None), "not mixed yet · 12 min short");
         assert_eq!(start_label(&SetSummary { accepted: 3, ..set.clone() }, None), "ready", "fine as is is no warning");
         let gone = SetSummary {
             render_failed: Some("track 7 is no longer available".into()),
@@ -1212,7 +1212,7 @@ mod tests {
         assert_eq!(start_label(&gone, Some(&named)), "«Fascinating» can't play \u{2014} swap it in the set");
         assert_eq!(start_label(&SetSummary { risky: 1, ..gone.clone() }, None), "track 7 can't play \u{2014} swap it in the set · 1 risky");
         let failed = SetSummary { render_failed: Some("track 7 can't be fetched".into()), unplayable: None, ..partly };
-        assert_eq!(start_label(&failed, None), "can't render");
+        assert_eq!(start_label(&failed, None), "can't be mixed");
     }
 
     #[test]
