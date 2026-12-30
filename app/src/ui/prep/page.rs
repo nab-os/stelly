@@ -3,11 +3,11 @@
 //! where there is room for two side by side: there *To do* and *My tracks*
 //! are beside each other and *Plan* opens over the second.
 
-use super::build::BuildBar;
 use super::crate_panel::{my_tracks, MyTracks};
 use super::layout::Zoom;
 use super::left::{ready_done, to_check, ToCheck};
 use super::plan::{since_words, Plan};
+use super::running::Running;
 use super::timeline::{note_marks, Press, Timeline};
 use super::todo::{use_off_feel, ToDo};
 use super::place_sheet::{looked_now, shown_on_night, shut, x_of, Looked, PlaceSheet, LOOKED};
@@ -130,7 +130,12 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
         listed.set(left);
     }));
     let mut top = use_signal(|| 0.0);
-    let busy = prepping.building(doc.id).is_some() || (prepping.fixing)().is_some_and(|under| under.id == doc.id) || (prepping.moving)();
+    let building = prepping.building(doc.id).is_some();
+    let cut_off = use_context::<crate::ui::Space>().offline.read().is_some();
+    // Nothing is changed while it is built, nor with no server; what was worked
+    // out on the set as it is waits for a fix or a move too.
+    let still = building || cut_off;
+    let busy = still || (prepping.fixing)().is_some_and(|under| under.id == doc.id) || (prepping.moving)();
     let (off, off_feel) = use_off_feel(&doc);
     let tab = TAB().unwrap_or_else(|| lands_on(&doc));
     let mine = my_tracks(&doc, &night.starts).len();
@@ -143,12 +148,13 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             titles: night.titles.clone(),
             off_feel,
             busy,
+            cut_off,
             wide,
         }
     };
     let my_tracks = rsx! {
-        section { class: "prep-crate",
-            MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone(), off: busy }
+        fieldset { class: "prep-crate", disabled: still,
+            MyTracks { doc: doc.clone(), starts: night.starts.clone(), titles: night.titles.clone(), off: still }
         }
     };
     let place = looked.map(|looked| {
@@ -166,7 +172,11 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
             }
         }
     });
-    let plan = rsx! { Plan { doc: doc.clone(), titles: night.titles.clone(), mine, off: busy } };
+    let plan = rsx! {
+        fieldset { disabled: still,
+            Plan { doc: doc.clone(), titles: night.titles.clone(), mine, off: still }
+        }
+    };
     rsx! {
         div {
             class: if narrow { "prep narrow" } else { "prep" },
@@ -179,14 +189,14 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                 }
             },
             div {
-                class: "set-top",
+                class: if building { "set-top building" } else { "set-top" },
                 onresize: move |event| {
                     event.stop_propagation();
                     if let Ok(size) = event.get_border_box_size() {
                         top.set(size.height);
                     }
                 },
-                Head { doc: doc.clone(), summary: night.summary.clone(), left: left.clone(), wide }
+                Head { doc: doc.clone(), summary: night.summary.clone(), left: left.clone(), wide, still }
                 if let Some(said) = (prepping.said)() {
                     p { class: "section-status muted", role: "status", "{said}" }
                 }
@@ -203,6 +213,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                         notes: note_marks(&doc.notes, laid),
                         rehearsed: Some(doc.id),
                         shaping: false,
+                        moving: !still,
                     }
                     if rehearsed {
                         Press {
@@ -225,7 +236,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                     if wide { ZoomPicker { zoom } }
                 }
             }
-            BuildBar { doc: doc.clone() }
+            Running { doc: doc.clone(), cut_off }
             if wide {
                 div { class: "set-cols",
                     section { {todo} }
@@ -288,11 +299,10 @@ fn PlanDot(doc: SetDoc) -> Element {
 
 /// Back, the name, ⋯, Undo and Start, and the line that says how it stands.
 #[component]
-fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool) -> Element {
+fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool, still: bool) -> Element {
     let prepping = use_context::<Prepping>();
     let library = use_context::<Library>();
     let undoable = UNDO.read().get(&doc.id).is_some_and(|undo| !undo.is_empty());
-    let building = prepping.building(doc.id).is_some();
     let ready = ready_done(summary.as_ref(), &left);
     let state = state_words(&doc, summary.as_ref(), &left);
     let slot = doc.slot.as_ref().map(|slot| slot_words(slot, None));
@@ -325,7 +335,7 @@ fn Head(doc: SetDoc, summary: Option<SetSummary>, left: Vec<ToCheck>, wide: bool
                 }
             }
             if wide || undoable {
-                button { class: "set-undo", disabled: !undoable || building, onclick: move |_| prepping.undo(), "Undo" }
+                button { class: "set-undo", disabled: !undoable || still, onclick: move |_| prepping.undo(), "Undo" }
             }
             if doc.tracks.is_empty() {
                 button { class: "live-btn", disabled: true, if wide { "Start this set" } else { "Start" } }

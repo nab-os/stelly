@@ -171,6 +171,8 @@ pub(super) fn ToDo(
     off_feel: Option<String>,
     /// The set is being changed: nothing else is to change it.
     busy: bool,
+    /// The server does not answer.
+    cut_off: bool,
     /// Beside My tracks, under a heading of its own.
     wide: bool,
 ) -> Element {
@@ -178,7 +180,9 @@ pub(super) fn ToDo(
     let player = use_context::<Player>();
     let summary = prepping.summary_for(&doc);
     let known = use_suggestions(&doc, places(&doc, prepping.last_summary(&doc).as_ref()), busy);
-    let lines: Vec<Line> = left.iter().map(|item| line_of(item, &doc, &starts, &titles, place_of(item, &doc).and_then(|at| known.get(&at)))).collect();
+    // With no server, what is wrong rather than a fix looked for in vain.
+    let unknown = cut_off.then(|| Suggest::Open(String::new()));
+    let lines: Vec<Line> = left.iter().map(|item| line_of(item, &doc, &starts, &titles, place_of(item, &doc).and_then(|at| known.get(&at)).or(unknown.as_ref()))).collect();
     let keeps = keeps(&lines);
     let rehearsed = player.rehearsal.read().as_ref().is_some_and(|rehearsal| rehearsal.set == Some(doc.id));
     let rendered = summary.as_ref().is_some_and(|summary| summary.render.is_some_and(|done| done >= 1.0));
@@ -193,6 +197,9 @@ pub(super) fn ToDo(
                 if !rehearsed { FixButton { id: doc.id, keeps, off: busy } }
                 rehearse::OnStep { doc: doc.clone(), room: false }
             }
+        }
+        if cut_off {
+            p { class: "muted", "Fixes need the server." }
         }
         FixCame { doc: doc.clone(), off: busy }
         if doc.tracks.is_empty() {

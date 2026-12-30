@@ -6,7 +6,7 @@
 //! time, which leaves the others where they are.
 
 use super::left::{to_check, ToCheck};
-use super::undo::{edit_with_undo, Made, PrepUndo, HALFWAY};
+use super::undo::{cut_short, edit_with_undo, moved_by, Made, PrepUndo, HALFWAY};
 use super::{failure, keep_undo, undo_of, OfSet, Prepping, SetStore, CHANGED_ELSEWHERE, OPEN_SET, SAVING};
 use crate::api::TrackMeta;
 use crate::backend::backend;
@@ -255,10 +255,13 @@ pub fn came_words(came: &Came) -> String {
 
 /// Keeps the best fix of each place left in `doc`, each its own step of `undo`,
 /// telling `shown` of the set after each and `under` how far it is; ends when
-/// `under` says to stop, or the set was changed elsewhere.
+/// `under` says to stop, or the set was changed elsewhere, all of them then one
+/// step.
 pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDoc, summary: Option<SetSummary>, mut shown: impl FnMut(&SetDoc, &PrepUndo), mut under: impl FnMut(usize, usize) -> bool) -> (SetDoc, Came) {
     let mut came = Came { id: doc.id, ..Came::default() };
     let mut tried: HashSet<FixAt> = HashSet::new();
+    let start = doc.clone();
+    let mut moved: Vec<i64> = Vec::new();
     let of = places(&doc, summary.as_ref()).len();
     // What is mended is no longer listed, but for a track that can't play,
     // which the summary of before still has.
@@ -272,6 +275,7 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
             Ok(Answer::Found(fixes)) => fixes,
             Ok(Answer::Stale(now)) => {
                 undo.forget();
+                cut_short(undo, &start, &doc, &now, &moved, CHANGED_ELSEWHERE);
                 doc = *now;
                 came.ended = Some(CHANGED_ELSEWHERE.into());
                 break;
@@ -291,7 +295,12 @@ pub async fn fix_all<S: SetStore>(store: &S, undo: &mut PrepUndo, mut doc: SetDo
             continue;
         };
         let before = places(&doc, summary.as_ref()).len();
+        let puts = moved_by(&best.edits);
         let (now, said) = edit_with_undo(store, undo, &doc, best.edits).await;
+        if let Some(said) = &said {
+            cut_short(undo, &start, &doc, &now, &moved, said);
+        }
+        moved.extend(puts);
         doc = now;
         shown(&doc, undo);
         if let Some(said) = said {
@@ -410,7 +419,7 @@ impl Prepping {
         let (now, said) = move_to(store, &mut undo, &doc, track, minute).await;
         keep_undo(doc.id, undo);
         if said.is_none() {
-            self.built.set(Some(super::build::Built { id: now.id, revision: now.revision, changed: super::build::what_changed(&doc, &now) }));
+            self.built.set(Some(super::running::Built { id: now.id, revision: now.revision, changed: super::running::what_changed(&doc, &now) }));
         }
         self.settle(now, said);
         self.moving.set(false);
@@ -453,7 +462,7 @@ impl Prepping {
         } else {
             self.settle(now, None);
             if said.is_some() {
-                self.tell(&of, "Fixing it stopped: the set was changed elsewhere.");
+                self.tell(&of, "Fixing it stopped: the set was changed on another device.");
             }
         }
         came.set(Some(ended));
@@ -753,6 +762,38 @@ mod tests {
             wanted.revision = back.revision;
             assert_eq!(back, wanted, "after {after}");
         }
+    }
+
+    /// Cut short by an edit from elsewhere, before a fix or in the middle of one,
+    /// Undo takes back all the fixes made and nothing of the other's.
+    #[tokio::test]
+    async fn fixing_all_cut_short_from_elsewhere_can_be_undone() {
+        let mut doc = night();
+        doc.plan.ways.retain(|way| way.to != 3 && way.to != 6);
+        let fixes = || HashMap::from([
+            (FixAt::Transition { from: 2, to: 3 }, Fixes { fixes: vec![swap(3, 9, 2, 4, 2)], ..Fixes::default() }),
+            (FixAt::Transition { from: 5, to: 6 }, Fixes { fixes: vec![swap(5, 10, 4, 6, 4)], ..Fixes::default() }),
+        ]);
+        for after in 4..8 {
+            let store = Fake::new(doc.clone());
+            *store.fixes.borrow_mut() = fixes();
+            let other = SetEdit::Rename { name: "Late".into() };
+            *store.elsewhere.borrow_mut() = Some((after, other.clone()));
+            let mut undo = PrepUndo::default();
+            let (now, came) = fix_all(&store, &mut undo, doc.clone(), None, |_, _| {}, |_, _| true).await;
+            assert!(came.ended.is_some() && came.fixed == 1, "{after}: {came:?}");
+            assert_eq!((undo.len(), now.name.as_str()), (1, "Late"));
+            let (back, _) = undo_last(&store, &mut undo, &now).await.expect("a step to undo");
+            let mut wanted = doc.clone();
+            wanted.apply(other).unwrap();
+            wanted.revision = back.revision;
+            assert_eq!(back, wanted, "after {after}");
+        }
+        // Nothing made yet, there is nothing to take back.
+        let store = Fake::new(SetDoc { revision: 9, ..doc.clone() });
+        let mut undo = PrepUndo::default();
+        fix_all(&store, &mut undo, doc, None, |_, _| {}, |_, _| true).await;
+        assert!(undo.is_empty());
     }
 
     #[tokio::test]

@@ -224,12 +224,14 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
     let night = use_night(&doc);
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
+    // Times typed but not saved yet, which a build now would miss.
+    let typing = use_signal(|| false);
     let (build, why_not) = build_words(&doc);
     rsx! {
         div { class: "plan",
             section { class: "plan-part",
                 if let Some(slot) = doc.slot.clone() {
-                    SlotChange { slot, titles: titles.clone() }
+                    SlotChange { slot, titles: titles.clone(), typing }
                 } else if giving() {
                     SlotForm {
                         chosen: move |(slot, shape): (Slot, Shape)| {
@@ -360,7 +362,7 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
             }
             section { class: "plan-part plan-build",
                 p { "{will_words(&doc, mine)}" }
-                button { class: "primary", disabled: off || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
+                button { class: "primary", disabled: off || typing() || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
                 if let Some(why) = &why_not {
                     p { class: "muted plan-hint", "{why}" }
                 } else if let Some(since) = since_words(&doc) {
@@ -447,7 +449,7 @@ const TYPED: std::time::Duration = std::time::Duration::from_millis(900);
 /// The times of a set that has them, saved once changed; first asked, when that
 /// would leave tracks of the person's outside.
 #[component]
-fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>) -> Element {
+fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<bool>) -> Element {
     let prepping = use_context::<Prepping>();
     let (day, from, to) = slot_fields(&slot);
     let mut date = use_signal(|| day);
@@ -475,10 +477,13 @@ fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>) -> Element {
         // Changed while it is asked, it is a slot the ask did not warn of.
         asking.set(None);
         failed.set(None);
+        let saved = prepping.doc.peek().as_ref().and_then(|doc| doc.slot.as_ref().map(slot_fields));
+        typing.set(saved.is_some_and(|saved| saved != typed));
         spawn(async move {
             tokio::time::sleep(TYPED).await;
             let now = (date.peek().clone(), start.peek().clone(), end.peek().clone());
             let Some(doc) = prepping.doc.peek().clone().filter(|_| now == typed) else { return };
+            typing.set(false);
             match slot_from_form(&typed.0, &typed.1, &typed.2) {
                 // The same slot, its offset read again on this device or not.
                 Ok(asked) if doc.slot.as_ref().is_some_and(|slot| slot_fields(slot) == slot_fields(&asked)) => {}

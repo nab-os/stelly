@@ -78,10 +78,7 @@ pub type Outcome = (SetDoc, Option<String>);
 /// now, saying so; any other failure stops there too, with the set as far
 /// as the edits got.
 pub async fn edit_with_undo<S: SetStore>(store: &S, undo: &mut PrepUndo, doc: &SetDoc, edits: Vec<SetEdit>) -> Outcome {
-    let moved: Vec<i64> = edits.iter().filter_map(|edit| match edit {
-        SetEdit::Place { track, .. } | SetEdit::Move { track, .. } => Some(*track),
-        _ => None,
-    }).collect();
+    let moved = moved_by(&edits);
     let mut made = Made::from(doc);
     made.makes(store, edits).await;
     made.kept(undo, doc, &moved, "Your last change")
@@ -140,13 +137,40 @@ impl Made {
         }
         let said = match self.said {
             Some(why) if any => {
-                let why = if elsewhere { "The set was changed elsewhere." } else { &why };
+                let why = if elsewhere { ELSEWHERE } else { &why };
                 Some(format!("{what}{HALFWAY}, and Undo takes it back. {why}"))
             }
             said => said,
         };
         (self.now, said)
     }
+}
+
+/// Why such a step stopped, when that is why.
+const ELSEWHERE: &str = "The set was changed on another device.";
+
+/// Keeps one step that takes back all that made `own` out of `start`, several
+/// steps cut short by an edit from elsewhere, which forgot them: `now` is the
+/// set since, `moved` the tracks they put elsewhere, and `said` why they
+/// stopped.
+pub fn cut_short(undo: &mut PrepUndo, start: &SetDoc, own: &SetDoc, now: &SetDoc, moved: &[i64], said: &str) {
+    let elsewhere = said == CHANGED_ELSEWHERE || said.ends_with(ELSEWHERE);
+    if elsewhere && own.revision != start.revision {
+        // What the last one did before it stopped halfway is taken back in the
+        // step it kept.
+        let now = undo.pop().unwrap_or_else(|| now.clone());
+        undo.forget();
+        undo.push(put_back(start, own, &now, moved));
+    }
+}
+
+/// The tracks `edits` put elsewhere.
+pub fn moved_by(edits: &[SetEdit]) -> Vec<i64> {
+    let moved = |edit: &SetEdit| match edit {
+        SetEdit::Place { track, .. } | SetEdit::Move { track, .. } => Some(*track),
+        _ => None,
+    };
+    edits.iter().filter_map(moved).collect()
 }
 
 /// In what is said of a step of which only some edits were made.

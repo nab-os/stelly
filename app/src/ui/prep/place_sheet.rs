@@ -330,7 +330,7 @@ pub(super) fn PlaceSheet(
                 (Some(More::Others), Some(track), _) => rsx! {
                     Others { key: "{track}", track, doc: doc.clone(), titles: titles.clone(), was: place.clone(), off, close: move |_| opened.set(None) }
                 },
-                (Some(More::ByHand), _, Some((from, to))) => rsx! { Editor { key: "{from}-{to}", from, to, doc: doc.clone() } },
+                (Some(More::ByHand), _, Some((from, to))) => rsx! { fieldset { disabled: off, Editor { key: "{from}-{to}", from, to, doc: doc.clone() } } },
                 _ => rsx! {},
             }
         }

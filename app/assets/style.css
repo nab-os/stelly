@@ -2378,7 +2378,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
    map button never sits over it, the scroller's own padding not always
    being scrolled to. */
 .prep { display: flex; flex-direction: column; gap: 10px; padding: 4px 0 84px; min-width: 0; }
-.prep-empty { margin: 12px 0; }
 .prep-name { margin: 0; font-weight: 600; }
 .set-head:not(.wide) .prep-name { flex: 1 1 0; min-width: 0; }
 .set-head.wide .prep-name { max-width: 34%; }
@@ -2480,8 +2479,15 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 @media (max-width: 900px) {
   .plan-chips .chip, .plan-slot input, .plan-slot .chip, .plan-words, .plan-warning button, .prep-crate-search input { min-height: 44px; }
 }
-.build-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-.build-changed { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 8px 10px; border-radius: 10px; background: var(--panel); font-size: 13px; }
+.build-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; min-height: 48px; box-sizing: border-box; padding: 6px 6px 6px 12px; border-radius: 10px; background: var(--row); font-size: 13px; }
+.build-bar > span { flex: 1; min-width: 0; }
+.build-bar button { min-height: 36px; background: var(--row-hover); }
+.prep fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.set-top.building .prep-scroll { opacity: .45; }
+.set-wait { display: flex; flex-direction: column; gap: 10px; }
+.set-wait-night, .set-wait-line { border-radius: 10px; background: var(--row); }
+.set-wait-line { height: 48px; }
+@media (max-width: 900px) { .build-bar button { min-height: 44px; } }
 
 
 /* The transition editor: the two waveforms with the ways as mix points on
