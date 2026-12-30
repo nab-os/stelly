@@ -311,7 +311,7 @@ pub const SHAPES: [Shape; 7] =
     [Shape::WarmUp, Shape::PeakTime, Shape::Closing, Shape::WarmUpPeakClose, Shape::Steady, Shape::BuildAllNight, Shape::TwoPeaks];
 
 /// The open set, what Prep says of it, how far its draft has got, and its
-/// summary: shared by the steps bar, the timeline, the editor and the crate.
+/// summary: shared by the parts of its page.
 #[derive(Clone, Copy, PartialEq)]
 pub struct Prepping {
     pub doc: Signal<Option<SetDoc>>,

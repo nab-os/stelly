@@ -463,7 +463,7 @@ pub(crate) fn Timeline(
                                     {format!(
                                         "{}{}{}{}{}",
                                         names.get(&block.track).map(String::as_str).unwrap_or("…"),
-                                        if gone { " · can't be fetched to render: swap it" } else { "" },
+                                        if gone { " · can't be fetched: swap it" } else { "" },
                                         if block.mine { " · yours" } else { " · Stelly's pick" },
                                         if off_vibe.contains(&block.track) { " · off the feel" } else { "" },
                                         match (can_move, choosing) {
@@ -594,7 +594,7 @@ pub(crate) fn Timeline(
                             let at = event.client_coordinates();
                             origin.set(Some(drawing_origin((at.x, at.y), (handle.x, handle.y))));
                         },
-                        title { "drag to reshape the night; letting go saves the curve" }
+                        title { "drag to reshape the night; letting go saves it" }
                     }
                 }
             }
@@ -803,10 +803,10 @@ mod tests {
         assert_eq!(drop_marker(&drag, &[1, 9], spots[1], &fits).label, "in the set");
     }
 
-    /// Brief's night is only for shaping: there a block neither moves nor
-    /// shows its card; Build's moves but has no card to show.
+    /// Plan's night is only for shaping: there a block neither moves nor shows
+    /// its card.
     #[test]
-    fn a_block_let_go_moves_or_shows_its_card_only_where_the_step_allows() {
+    fn a_block_let_go_moves_or_shows_its_card_only_where_the_night_allows() {
         assert_eq!(let_go_as(1.0, true, true), LetGo::Card);
         assert_eq!(let_go_as(30.0, true, true), LetGo::Move);
         assert_eq!(let_go_as(-30.0, true, false), LetGo::Move);

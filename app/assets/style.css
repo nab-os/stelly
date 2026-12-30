@@ -2381,7 +2381,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-name { margin: 0; font-weight: 600; }
 .set-head:not(.wide) .prep-name { flex: 1 1 0; min-width: 0; }
 .set-head.wide .prep-name { max-width: 34%; }
-.prep-shape { width: auto; }
 .prep-zoom { margin-left: auto; }
 .prep .section-status { margin: 0; border-radius: 8px; }
 .prep-scroll { overflow-x: auto; overflow-y: hidden; border-radius: 10px; background: var(--panel); }
@@ -2409,8 +2408,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-block.mine { fill: var(--accent); stroke: none; }
 .prep-block.unknown { stroke: var(--muted); stroke-dasharray: 2 2; fill-opacity: 0.5; }
 .prep-block.mine.unknown:not(.unplayable) { stroke: var(--accent); }
-.prep-block-title { fill: var(--text); font-size: 10px; pointer-events: none; }
-.prep-block.mine:not(.unknown) ~ .prep-block-title { fill: var(--on-accent); }
 .prep-asked { fill: var(--text); }
 .prep-seam { stroke: var(--muted); stroke-width: 1; stroke-dasharray: 4 3; }
 .prep-bar { cursor: pointer; }
@@ -2545,7 +2542,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 /* A set's track that can't be fetched to render: its block hatched in red. */
 .prep-block.unplayable { stroke: var(--danger); stroke-width: 2; }
-.prep-block-hatch { pointer-events: none; }
 .prep-hatch-line { stroke: var(--danger); stroke-width: 2; opacity: 0.7; }
 
 /* A set of the list: one press opens it. Its name over its line of words,
@@ -2570,7 +2566,7 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 
 .prep-note.open { fill: var(--accent); }
 .prep-note.done { fill: var(--muted); opacity: .45; }
-/* Rehearsing the set, over its steps and in the player: what is done with it,
+/* Rehearsing the set, on its page and in the player: what is done with it,
    the playhead on the night, and where the night is pressed, which on a step
    leaves the transitions' own hit areas to them. */
 .rehearse-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 0; }

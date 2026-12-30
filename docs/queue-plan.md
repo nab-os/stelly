@@ -866,48 +866,48 @@ shape's curve. Opening a set tells the server (`POST /api/sets/{id}/opened`).
   *ok* or *risky* as in Live, a cut being risky, with the reason the
   transition carries on hover or tap ("key clash", "no way to mix"). A dashed line marks a seam. While the set plays, a line at the clock
   time.
-- **The curve.** Drawn over the blocks with its handles; releasing one saves
-  the curve and drafts the set again as one undo step. The shape select in
-  the header does the same with a preset.
-- **The header.** "23:00–02:00 · 41 tracks · 2 risky · rendered to 23:48",
-  the shape, *Draft the set* or *Draft again* (showing the draft's progress,
-  how much of the slot is planned, chunk by chunk, with *cancel* beside it
-  while it runs), *crate only*, undo, and the zoom: the whole night, an
-  hour, about 20 minutes. The night fits the width without scrolling
-  sideways; the others scroll. On a phone, a night whose transition bars
-  would be closer than 8 px opens on the hour until a zoom is chosen.
+- **The page.** The night stays on top. Under it are *To do*, *My tracks* and
+  *Plan*: tabs on a phone or in a narrow window, elsewhere To do and My
+  tracks side by side with Plan opened by a button.
+- **The head.** The name, ⋯, undo, *Start*, and one line: "23:00–02:00 · 41
+  tracks" and the one thing that matters most ("mixing 40%", "9 risky",
+  "ready"). Under the night, one bar says what goes on: a build and how far
+  it is, with *Cancel*, what the last one changed or why it failed, or that
+  the server can't be reached.
+- **Plan.** The slot, the energy, drawn over the night with its handles or
+  taken from a shape, the feel, the styles, no lyrics, only my tracks. All
+  is saved as it is changed; only *Build the night* or *Rebuild* changes the
+  night.
+- **To do.** What `left::to_check` finds, in the order of the night, each
+  with its best fix to keep; *Fix N for me* keeps them one after the other.
 - **Undo.** The last 20 edits to the set, kept in the app per open set. A
   swapped track's place and remove, and a draft, are one step. Undoing sends
   the document as it was as a `Replace` against the revision now, so it is
   one more edit; a set changed elsewhere forgets what could be undone, since
   restoring it would throw that change away.
 - **Two devices.** Edits go one at a time, each against the set as the one
-  before left it. One refused as stale reloads the set, says "changed
-  elsewhere — reloaded" and is not retried.
-- **The editor.** A click on a bar opens the transition under the timeline:
-  the two waveforms lined up at the run's tempo, mix points marked on both
-  and drawn bolder for the chosen way, the best few other ways as mix points
-  to click, the blend (*bass swap*, *crossfade*, *cut*), *hear 30 s*,
-  *swap the track…* for another that goes between its neighbours, and *open*
-  or *locked*. A click on a block shows its card: cover, title and artist,
-  tempo, key and energy, when it plays, remove, *open* or *locked*.
+  before left it, a build among them. One refused as stale reloads the set,
+  says "Changed on another device, so this is the new version." and is not
+  retried.
+- **A place.** A click on a bar, a gap or a line of To do opens it, over the
+  lower half on a phone, in the place of My tracks elsewhere: what is wrong,
+  the best fix to hear and keep, other tracks, leave it as it is, and *Edit by
+  hand*: the two waveforms lined up at the run's tempo, mix points marked on
+  both and drawn bolder for the chosen way, the best few other ways as mix
+  points to click, and the blend (*bass swap*, *crossfade*, *cut*). Once kept
+  or left, the next one opens. A click on a block opens its card there: cover,
+  title and artist, tempo, key and energy, when it plays, make it mine or take
+  it out.
 - **Editing tracks.** A block dragged along the clock asks its track to play
   where it is let go, which makes it an anchor, and drafts the set again
   around it. A swapped track goes in with the ways the picker weighed it
   by. A track dragged from the
   crate or search over the timeline makes each gap glow by how well it goes
   in (`/api/mix/fits`), and goes in where it is let go.
-- **The crate.** Beside the timeline, each crate track says where it is:
-  "pinned 23:40", "pinned 23:40 · not in the set" when the draft could not
-  use it, "plays 00:10" when the draft put it in, "not in the set · fits
-  ~00:30" for a loose one (weighed against the set's gaps for the first few
-  only), *doesn't fit*. Pin a time (any form a time input gives; one outside
-  the slot is said as "22:50 is outside 23:00–02:00"), unpin, take out, or
-  search above it to add more, each song once with its tempo, key and
-  energy. Swapping out one of the person's picks says so in the picker,
-  which lists each candidate's energy against the curve there, those near
-  it first. Beside the
-  timeline on a wide window, below it on a narrow one.
+- **My tracks.** Those with no place first, with why, then those not in the
+  night yet with where they would fit, then the rest in the order of the
+  night. The time of a track is a button: a time, or anywhere. A search above
+  adds more, each song once with its tempo, key and energy.
 
 ### Readiness
 
@@ -928,9 +928,9 @@ one what agrees with it), and checks that a render it counted done is still
 there. A piece that fails, or that the render refuses (a track not
 analysed, or analysed again since), is tried again after 10 minutes, then
 20, doubling to two hours, and the set's line says "can't render: …". The
-set list and Prep's header say how far it is ready: the stretch from its
+set list and the set's page say how far it is: the stretch from its
 start that is rendered or plays as plain rows, in seconds, over its length,
-both as "rendered to 23:48", "waiting to render" before any of it is or
+"mixing 40%" on the page, in the list "rendered to 23:48", "waiting to render" before any of it is or
 when the set changed since the keeper looked, nothing for a set with no
 tracks. What the keeper saw is said only of the set as it is now.
 

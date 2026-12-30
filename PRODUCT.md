@@ -20,7 +20,7 @@ Stelly is a music player for DJs to discover tracks and to prepare sets that pla
 
 Three jobs carry equal weight, and no screen may sacrifice one for another:
 - **Discover:** the map, radio, paths, search, what to play next, new releases from liked artists.
-- **Prepare:** a set in four steps (Brief, Build, Check, Ready): a slot, an energy curve and a vibe, the DJ's own tracks placed, Stelly's picks around them, every transition checked, the whole night rendered and listened to.
+- **Prepare:** a set on one page, the night on top and To do, My tracks and Plan under it: a slot, its energy and its feel, the DJ's own tracks placed, Stelly's picks around them, each thing left to do with its fix, the whole night mixed and listened to.
 - **Run the night:** Live, what plays now and next, steering, starting a prepared set, a queue that mixes itself.
 
 Success: a DJ walks into an event with a set they trust, rendered and checked, and spends the night steering instead of fixing.
@@ -41,9 +41,9 @@ The acoustic analysis is computed from the audio itself (tempo, key, energy, phr
 - Library: favourites, playlists, albums, artists, tracks with credits and mixing analysis, search in the analysed space or the provider's whole catalogue, new releases.
 - Generate: radio, path from A to B, waves, drifts, mood from words; a mixed queue.
 - Map: a 2D projection of the analysed space coloured by genre.
-- Sets: My tracks and Stelly's picks, energy curve, vibe, transitions rated smooth / ok / risky, "fine as is", notes, listen to the rendered night or transitions only, a checklist (fits the slot, risky count, tracks that can't play, rendered, offline copy), Start this set, Live.
+- Sets: My tracks and Stelly's picks, energy, feel, transitions rated smooth / ok / risky, To do (each line with its fix, "leave it as it is"), rehearse the mixed night or its transitions only, Start, a copy kept on the device, Live.
 - Multi-device: one queue across devices; devices have roles (admin, play).
-- Terminology in use: My tracks, Stelly's pick, set, run, transition, smooth / ok / risky, fine as is, Brief / Build / Check / Ready, Live, the space, the map, radio, path.
+- Terminology in use: My tracks, Stelly's pick, set, run, transition, smooth / ok / risky, To do, Plan, Feel, Energy, rehearse, mixed, Live, the space, the map, radio, path.
 - Must work at desktop sizes and at phone width (360px and up), with pointer and touch.
 - Old apps and servers drift apart; the app says when its server is too old for a feature.
 - A set can be kept on a device to play with no network; the copy is optional, so a set is ready without one.
