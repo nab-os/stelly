@@ -2423,6 +2423,12 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-night.shaping { touch-action: none; }
 .prep-handle { fill: var(--amber); stroke: var(--panel); stroke-width: 2; cursor: grab; touch-action: none; }
 .prep-handle:hover { stroke: var(--text); }
+/* A finger has more to press than the dot, and gets the nearest one. */
+.prep-handle-reach { fill: transparent; pointer-events: none; }
+@media (any-pointer: coarse) {
+  .prep-handle { pointer-events: none; }
+  .prep-handle-reach { pointer-events: all; touch-action: none; cursor: grab; }
+}
 .prep-now { stroke: var(--accent); stroke-width: 2; }
 
 /* Under the timeline, the transition chosen; beside it, the crate. */
@@ -2431,7 +2437,6 @@ body.mix-dragging, body.mix-dragging * { cursor: grabbing !important; user-selec
 .prep-crate h4 { margin: 0 0 6px; font-size: 14px; font-weight: 600; }
 .prep-crate p { margin: 0; }
 .prep-crate ul { margin: 0; padding: 0; list-style: none; }
-.prep-crate-list, .prep-crate-found { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(260px, 100%), 1fr)); column-gap: 16px; align-items: start; }
 /* The crate scrolls on its own, so the night stays in view above it. */
 .prep-crate-row { display: flex; align-items: center; gap: 10px; padding: 5px 0; font-size: 14px; min-width: 0; }
 .prep-crate-row[data-mix-drag] { cursor: grab; }

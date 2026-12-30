@@ -538,6 +538,12 @@ pub(super) fn FixCame(doc: SetDoc, off: bool) -> Element {
     }
 }
 
+/// What is said with no fix to show of `was`: nothing of a note, which asked for
+/// none.
+fn said_of(was: Option<&ToCheck>, words: String) -> Option<String> {
+    (!matches!(was, Some(ToCheck::Note { .. }))).then_some(words)
+}
+
 /// The best fix of `place` of `doc`, to hear and to keep, with the others when
 /// `more`; or why there is none. Nothing against a server that knows none. Kept,
 /// it goes on from `was`, the thing left to do and where it was listed.
@@ -547,17 +553,19 @@ pub(super) fn Suggested(place: FixAt, doc: SetDoc, titles: HashMap<i64, TrackMet
     let found = use_resource(use_reactive!(|(id, revision, place)| async move { SetStore::fixes(backend(), id, revision, place).await.map_err(|err| crate::ui::generate::failure(&err)) }));
     // Read first, or it is not drawn again once it is in.
     let answer = found.read().clone().filter(|_| found.finished());
+    let item = was.as_ref().map(|(item, _)| item);
+    let said = |words: String| rsx! { if let Some(words) = said_of(item, words) { p { class: "muted fix-said", role: "status", "{words}" } } };
     let fixes = match answer {
-        None => return rsx! { p { class: "muted fix-said", role: "status", "Looking for a fix…" } },
+        None => return said("Looking for a fix…".into()),
         Some(Ok(Answer::Found(fixes))) => fixes,
-        Some(Err(why)) => return rsx! { p { class: "muted fix-said", "{why}" } },
+        Some(Err(why)) => return said(why),
         // Changed meanwhile, it is read again; an older server has none.
         _ => return rsx! {},
     };
     let mut fixes_left = fixes.fixes.into_iter().chain(fixes.costly);
     let Some(best) = fixes_left.next() else {
         let why = why_words(fixes.unfixed.unwrap_or(Unfixed::Other));
-        return rsx! { p { class: "muted fix-said", "No fix: {why}." } };
+        return said(format!("No fix: {why}."));
     };
     let others: Vec<Fix> = fixes_left.collect();
     rsx! {
@@ -879,6 +887,14 @@ mod tests {
         assert_eq!(said, None);
         let plays = starts(&now)[now.row_of(2).unwrap()] / 60.0;
         assert!((plays - 25.0).abs() <= 2.0, "plays {plays}");
+    }
+
+    #[test]
+    fn a_note_with_no_fix_says_nothing_of_it() {
+        let none = || "No fix: nothing found.".to_string();
+        assert_eq!(said_of(Some(&ToCheck::Note { id: 1, minute: 5, text: None }), none()), None);
+        assert_eq!(said_of(Some(&ToCheck::Risky { from: 1, to: 2 }), none()), Some(none()));
+        assert_eq!(said_of(None, none()), Some(none()));
     }
 
     #[test]

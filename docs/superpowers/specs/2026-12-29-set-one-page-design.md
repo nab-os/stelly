@@ -95,7 +95,8 @@ The night of, from, to. Energy: the shapes and the handles. Feel: the words, you
 - One button: **Build the night**, or **Rebuild the night**. Above it, what will happen: "Your 8 tracks stay. Stelly picks the others again, and you can undo it."
 - Something changed since the last build puts a dot on the Plan tab and says what under the button: "energy and feel changed since".
 - Without a slot, the button is off and says "Give the night a time first".
-- While Plan is open the energy handles are on the night on top, the whole of it in view, on the phone and the computer. Outside Plan the night has none.
+- While Plan is open the energy handles are on the night on top, the whole of it in view, on the phone and the computer. A press that misses them does nothing, and Plan stays. On touch each answers 22 px around it, the nearest one where two overlap. Outside Plan the night has none.
+- A build pressed anywhere first saves the times typed in Plan, then builds on them.
 - The button and the sentence over it stay in view at the bottom while the rest scrolls.
 
 ## While something runs

@@ -106,6 +106,44 @@ pub struct Handle {
     pub y: f32,
 }
 
+/// How far from its middle a handle answers a finger at most.
+pub const REACH: f32 = 22.0;
+
+/// Where handle `at` of `handles` answers a finger, in a drawing `size` wide and
+/// high: the corners of a circle `REACH` around it, stretched inwards at an edge
+/// to be as wide there, and cut halfway to the others, so a press goes to the
+/// nearest.
+pub fn reach(handles: &[Handle], at: usize, size: (f32, f32)) -> Vec<(f32, f32)> {
+    let here = &handles[at];
+    let inside = |middle: f32, size: f32| middle.min(size - REACH).max(REACH);
+    let (dx, dy) = (inside(here.x, size.0) - here.x, inside(here.y, size.1) - here.y);
+    let corner = |i: u8| {
+        let (sin, cos) = (f32::from(i) * std::f32::consts::TAU / 32.0).sin_cos();
+        let inwards = if dx * cos + dy * sin > 0.0 { 1.0 } else { 0.0 };
+        (here.x + dx * inwards + REACH * cos, here.y + dy * inwards + REACH * sin)
+    };
+    let mut corners: Vec<(f32, f32)> = (0..32).map(corner).collect();
+    for other in handles.iter().filter(|other| other.i != here.i) {
+        let (dx, dy) = (other.x - here.x, other.y - here.y);
+        // How far past the middle of the two, towards the other.
+        let past = |(x, y): (f32, f32)| (x - (here.x + other.x) / 2.0) * dx + (y - (here.y + other.y) / 2.0) * dy;
+        let mut kept = Vec::new();
+        for (i, &from) in corners.iter().enumerate() {
+            let to = corners[(i + 1) % corners.len()];
+            let (a, b) = (past(from), past(to));
+            if a <= 0.0 {
+                kept.push(from);
+            }
+            if (a <= 0.0) != (b <= 0.0) {
+                let part = a / (a - b);
+                kept.push((from.0 + (to.0 - from.0) * part, from.1 + (to.1 - from.1) * part));
+            }
+        }
+        corners = kept;
+    }
+    corners
+}
+
 /// A label on the clock.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Tick {
@@ -350,6 +388,32 @@ mod tests {
             let (_, energy) = low.curve_point(handle.x, handle.y).unwrap();
             assert!((energy - doc.curve.as_ref().unwrap().points[handle.i].1).abs() < 0.001);
         }
+    }
+
+    /// A finger gets the nearest handle within reach, those at the edges reach as
+    /// far into the drawing as the others, and nothing else is a handle.
+    #[test]
+    fn a_finger_gets_the_nearest_handle() {
+        let handles: Vec<Handle> = [(0.0, 90.0), (30.0, 60.0), (45.0, 100.0), (200.0, 10.0), (360.0, 80.0)]
+            .iter()
+            .enumerate()
+            .map(|(i, &(x, y))| Handle { i, x, y })
+            .collect();
+        let size = (360.0, 198.0);
+        let areas: Vec<_> = (0..handles.len()).map(|at| reach(&handles, at, size)).collect();
+        let holds = |area: &[(f32, f32)], (x, y): (f32, f32)| {
+            area.iter().zip(area.iter().cycle().skip(1)).all(|(a, b)| (b.0 - a.0) * (y - a.1) - (b.1 - a.1) * (x - a.0) >= 0.0)
+        };
+        for (x, y) in (0..360).step_by(3).flat_map(|x| (0..198).step_by(3).map(move |y| (x as f32 + 0.4, y as f32 + 0.3))) {
+            let far = |handle: &Handle| (handle.x - x).hypot(handle.y - y);
+            let nearest = handles.iter().min_by(|a, b| far(a).total_cmp(&far(b))).unwrap();
+            let got: Vec<usize> = (0..handles.len()).filter(|&at| holds(&areas[at], (x, y))).collect();
+            assert!(got.is_empty() || got == [nearest.i], "{x},{y}: {got:?}");
+            if far(nearest) < REACH - 0.2 {
+                assert_eq!(got, [nearest.i], "{x},{y}");
+            }
+        }
+        assert!(holds(&areas[4], (317.0, 80.0)) && holds(&areas[3], (200.0, 43.0)), "44 px at the edges too");
     }
 
     /// A transition answers a click to halfway to the next, wider than it

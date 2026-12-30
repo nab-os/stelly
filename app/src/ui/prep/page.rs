@@ -260,6 +260,7 @@ pub(super) fn SetPage(doc: SetDoc) -> Element {
                         rehearsed: Some(doc.id),
                         shaping: planning && !still,
                         moving: !still,
+                        choosing: !planning,
                     }
                     if rehearsed && !planning {
                         Press {

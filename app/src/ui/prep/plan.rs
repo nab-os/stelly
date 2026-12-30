@@ -222,14 +222,12 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
     let prepping = use_context::<Prepping>();
     let shape = doc.curve.as_ref().and_then(shape_of);
     let mut giving = use_signal(|| false);
-    // Times typed but not saved yet, which a build now would miss.
-    let typing = use_signal(|| None);
     let (build, why_not) = build_words(&doc);
     rsx! {
         div { class: "plan",
             section { class: "plan-part",
                 if let Some(slot) = doc.slot.clone() {
-                    SlotChange { slot, titles: titles.clone(), typing }
+                    SlotChange { slot, titles: titles.clone() }
                 } else if giving() {
                     SlotForm {
                         chosen: move |(slot, shape): (Slot, Shape)| {
@@ -347,7 +345,7 @@ pub(super) fn Plan(doc: SetDoc, titles: HashMap<i64, TrackMeta>, mine: usize, of
             }
             section { class: "plan-part plan-build",
                 p { "{will_words(&doc, mine)}" }
-                button { class: "primary", disabled: off || typing.read().is_some() || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
+                button { class: "primary", disabled: off || why_not.is_some(), onclick: move |_| prepping.draft(), "{build}" }
                 if let Some(why) = &why_not {
                     p { class: "muted plan-hint", "{why}" }
                 } else if let Some(since) = since_words(&doc) {
@@ -464,8 +462,9 @@ fn use_saved_once_left(mut typing: Signal<Option<(OfSet, Slot)>>, save: impl FnO
 /// The times of a set that has them, saved once changed; first asked, when that
 /// would leave tracks of the person's outside.
 #[component]
-fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<Option<(OfSet, Slot)>>) -> Element {
+fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>) -> Element {
     let prepping = use_context::<Prepping>();
+    let mut typing = prepping.typing;
     let (day, from, to) = slot_fields(&slot);
     let date = use_signal(|| day);
     let mut start = use_signal(|| from);
@@ -506,16 +505,17 @@ fn SlotChange(slot: Slot, titles: HashMap<i64, TrackMeta>, typing: Signal<Option
             tokio::time::sleep(TYPED).await;
             let now = (date.peek().clone(), start.peek().clone(), end.peek().clone());
             let Some(doc) = prepping.doc.peek().clone().filter(|_| now == typed) else { return };
-            typing.set(None);
+            // Taken by a build, they are saved already.
+            let unsaved = typing.take().is_some();
             match typed_slot(&doc, &typed) {
-                Ok(None) => {}
-                Ok(Some(asked)) => match slot_warning(&doc, &asked, &names.peek()) {
+                Ok(Some(asked)) if unsaved => match slot_warning(&doc, &asked, &names.peek()) {
                     Some(warning) => asking.set(Some((asked, warning))),
                     None => {
                         settled.set(typed);
                         prepping.save_typed(OfSet::of(&doc), SetEdit::Slot { slot: Some(asked) });
                     }
                 },
+                Ok(_) => {}
                 Err(why) => failed.set(Some(why)),
             }
         });

@@ -17,7 +17,7 @@
 //! moved or clicked into (`moving`, `choosing`), and while Plan is open its
 //! curve is shaped (`shaping`) rather than its blocks moved.
 
-use super::layout::{curve_marks, hit_spans, Bar, Block, Layout, AXIS_H, BAR_W, LANE_H};
+use super::layout::{curve_marks, hit_spans, reach, Bar, Block, Layout, AXIS_H, BAR_W, LANE_H};
 use stelly_core::mixing::Level;
 use super::{Looked, Prepping, Tab, LOOKED, TAB};
 use crate::api::{MixBridge, MixSpot};
@@ -34,8 +34,9 @@ use stelly_core::sets::{Curve, Note, SetEdit};
 const MOVE_SLOP: f32 = 4.0;
 
 /// Where the drawing's corner is on screen, from a handle pressed at
-/// `client` on screen that is drawn at `at` in the drawing. Worked out from
-/// the press itself: the webview cannot always say where an SVG element is
+/// `client` on screen that is drawn at `at` in the drawing; pressed beside its
+/// middle, off by as much, so that the handle does not jump there. Worked out
+/// from the press itself: the webview cannot always say where an SVG element is
 /// (asking it fails with "FailedToQuery"), and a drag needs it at once.
 pub fn drawing_origin(client: (f64, f64), at: (f32, f32)) -> (f64, f64) {
     (client.0 - f64::from(at.0), client.1 - f64::from(at.1))
@@ -578,26 +579,31 @@ pub(crate) fn Timeline(
                 path { class: "prep-curve", d: "{path}" }
             }
             if shaping && !path.is_empty() {
-                for (handle, start) in handles.into_iter().map(|handle| (handle, curve.clone())) {
-                    circle {
+                for (at, handle) in handles.iter().cloned().enumerate() {
+                    g {
                         key: "{handle.i}",
-                        class: "prep-handle",
-                        cx: "{handle.x}",
-                        cy: "{handle.y}",
-                        r: "5",
-                        onpointerdown: move |event| {
-                            event.stop_propagation();
-                            // A draft under way is left to finish first.
-                            if prepping.is_some_and(|prepping| prepping.is_building()) {
-                                return;
+                        onpointerdown: {
+                            let start = curve.clone();
+                            move |event: Event<PointerData>| {
+                                event.stop_propagation();
+                                // A draft under way is left to finish first.
+                                if prepping.is_some_and(|prepping| prepping.is_building()) {
+                                    return;
+                                }
+                                let Some(curve) = start.clone() else { return };
+                                dragging.set(Some((handle.i, curve)));
+                                moved.set(false);
+                                let at = event.client_coordinates();
+                                origin.set(Some(drawing_origin((at.x, at.y), (handle.x, handle.y))));
                             }
-                            let Some(curve) = start.clone() else { return };
-                            dragging.set(Some((handle.i, curve)));
-                            moved.set(false);
-                            let at = event.client_coordinates();
-                            origin.set(Some(drawing_origin((at.x, at.y), (handle.x, handle.y))));
                         },
-                        title { "drag to reshape the night; letting go saves it" }
+                        polygon {
+                            class: "prep-handle-reach",
+                            points: reach(&handles, at, (width, height)).iter().map(|(x, y)| format!("{x:.1},{y:.1}")).collect::<Vec<_>>().join(" "),
+                        }
+                        circle { class: "prep-handle", cx: "{handle.x}", cy: "{handle.y}", r: "5",
+                            title { "drag to reshape the night; letting go saves it" }
+                        }
                     }
                 }
             }
@@ -807,8 +813,8 @@ mod tests {
         assert_eq!(drop_marker(&drag, &[1, 9], spots[1], &fits).label, "in the set");
     }
 
-    /// The player's night neither moves its blocks nor shows their cards; while
-    /// Plan is open they only show their cards.
+    /// The player's night neither moves its blocks nor shows their cards, nor
+    /// does the page's while Plan is open.
     #[test]
     fn a_block_let_go_moves_or_shows_its_card_only_where_the_night_allows() {
         assert_eq!(let_go_as(1.0, true, true), LetGo::Card);

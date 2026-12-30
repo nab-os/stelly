@@ -339,6 +339,8 @@ pub struct Prepping {
     pub came: Signal<Option<fixing::Came>>,
     /// A track is on its way to another time.
     pub moving: Signal<bool>,
+    /// Times typed in Plan but not saved yet, and the set they are for.
+    typing: Signal<Option<(OfSet, Slot)>>,
 }
 
 /// The set a change was asked of: another may be open once it has its turn.
@@ -376,6 +378,7 @@ impl Prepping {
             fixing: Signal::new_in_scope(None, ScopeId::ROOT),
             came: Signal::new_in_scope(None, ScopeId::ROOT),
             moving: Signal::new_in_scope(false, ScopeId::ROOT),
+            typing: Signal::new_in_scope(None, ScopeId::ROOT),
         };
         dioxus::core::provide_root_context(Kept(prepping));
         prepping
@@ -612,19 +615,35 @@ impl Prepping {
         }
     }
 
-    /// Drafts the open set again once the changes under way are saved, following
-    /// the draft until it is done; the set before it is one undo step. Followed
-    /// outside the page, which may be left while it runs.
+    /// Drafts the open set again once the changes under way are saved, and what
+    /// is still typed in Plan, following the draft until it is done; the set
+    /// before it is one undo step. Followed outside the page, which may be left
+    /// while it runs.
     pub fn draft(self) {
         let Some(of) = self.shown() else { return };
         spawn_forever(self.drafted(backend(), of));
     }
 
-    async fn drafted<S: SetStore>(mut self, store: &S, of: OfSet) {
-        if self.drafting.peek().contains_key(&of.id) {
-            return;
+    /// What is typed is taken at once, not when this is first polled: its form
+    /// would save it too, after the build began, which stops it.
+    fn drafted<S: SetStore>(mut self, store: &S, of: OfSet) -> impl std::future::Future<Output = ()> + '_ {
+        let begins = !self.drafting.peek().contains_key(&of.id);
+        let mut typed = None;
+        if begins {
+            self.drafting.write().insert(of.id, None);
+            typed = self.typing.write().take_if(|(typed_for, _)| typed_for.id == of.id).map(|(_, slot)| slot);
         }
-        self.drafting.write().insert(of.id, None);
+        async move {
+            if begins {
+                self.drafted_with(store, of, typed).await;
+            }
+        }
+    }
+
+    async fn drafted_with<S: SetStore>(mut self, store: &S, of: OfSet, typed: Option<Slot>) {
+        if let Some(slot) = typed.clone() {
+            self.saved(store, of.clone(), move |_| Some(vec![SetEdit::Slot { slot: Some(slot) }]), |_| {}).await;
+        }
         let saving = SAVING.lock().await;
         // Cancelled while it waited, and maybe asked for again and begun.
         if self.drafting.peek().get(&of.id) != Some(&None) {
@@ -634,6 +653,11 @@ impl Prepping {
             self.drafting.write().remove(&of.id);
             return;
         };
+        // The times were not saved, which is said: it would build on the old ones.
+        if typed.is_some() && typed != doc.slot {
+            self.drafting.write().remove(&of.id);
+            return;
+        }
         let started = store.draft(doc.id, doc.revision).await;
         // Cancelled while it was asked for: even with no answer it may run.
         if !self.drafting.peek().contains_key(&of.id) && !matches!(started, Ok(Some(_))) {
@@ -1539,6 +1563,53 @@ pub(super) mod tests {
             assert_eq!(prepping.doc.peek().as_ref().unwrap().revision, 90);
             assert_eq!(UNDO.peek()[&3].len(), 2, "the move, then the build");
             assert_eq!((prepping.building(3), prepping.said.peek().clone()), (None, None));
+        })
+        .await;
+    }
+
+    /// Times typed and a build pressed at once, from anywhere: they are saved
+    /// first, and nothing is left for their form to save.
+    #[tokio::test]
+    async fn a_build_saves_the_times_typed_and_builds_on_them() {
+        in_app(async {
+            let later = Slot { end: 4 * 60, ..set().slot.unwrap() };
+            let store = Fake::new(set());
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, slot: Some(later.clone()), ..set() }), ..DraftStatus::default() }];
+            let typed = |mut prepping: Prepping, of: OfSet| {
+                prepping.typing.set(Some((of.clone(), later.clone())));
+                let built = prepping.drafted(&store, of);
+                assert!(prepping.typing.peek().is_none());
+                built
+            };
+            let prepping = one_after_the_other(set(), typed, |prepping, of| prepping.drafted(&store, of)).await;
+            assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 6"]);
+            assert_eq!(store.doc.borrow().slot, Some(later.clone()));
+            assert_eq!(UNDO.peek()[&3].len(), 2, "the times, then the build");
+            assert_eq!((prepping.building(3), prepping.said.peek().clone()), (None, None));
+        })
+        .await;
+    }
+
+    /// Times that can't be saved are not built without, and those of another set
+    /// are left to it.
+    #[tokio::test]
+    async fn a_build_never_runs_on_times_that_were_not_saved() {
+        in_app(async {
+            let later = Slot { end: 4 * 60, ..set().slot.unwrap() };
+            let store = Fake::new(SetDoc { revision: 7, ..set() });
+            let typed = |mut prepping: Prepping, of: OfSet| {
+                prepping.typing.set(Some((of.clone(), later.clone())));
+                prepping.drafted(&store, of)
+            };
+            let mut prepping = one_after_the_other(set(), typed, |_, _| async {}).await;
+            assert_eq!(*store.asked.borrow(), ["edit at 5"]);
+            assert_eq!((prepping.building(3), prepping.said.peek().as_deref()), (None, Some(CHANGED_ELSEWHERE)));
+
+            *store.drafts.borrow_mut() = vec![DraftStatus { state: DraftState::Done, doc: Some(SetDoc { revision: 90, ..set() }), ..DraftStatus::default() }];
+            prepping.typing.set(Some((OfSet { id: 8, name: "Friday".into() }, later.clone())));
+            prepping.drafted(&store, prepping.shown().unwrap()).await;
+            assert_eq!(*store.asked.borrow(), ["edit at 5", "draft at 7"]);
+            assert!(prepping.typing.peek().is_some());
         })
         .await;
     }
