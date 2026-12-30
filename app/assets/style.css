@@ -3508,6 +3508,9 @@ button.add-working.named.unset:hover:not(:disabled) { background: var(--row-hove
 .gone-one { display: flex; flex-direction: column; gap: 8px; padding: 10px 6px 12px; }
 .gone-one + .gone-one { border-top: 1px solid var(--neatline); }
 .gone-offer { display: flex; align-items: center; gap: 10px; min-height: 60px; }
+.gone-cover { width: 48px; height: 48px; flex: none; border-radius: 4px; }
+.gone-text { display: flex; flex-direction: column; flex: 1; min-width: 0; line-height: 1.35; }
+.gone-title { font-size: 15px; font-weight: 600; }
 .gone-swap { flex: none; min-height: 36px; font-weight: 600; }
 /* The best one. */
 .gone-one > p + .gone-offer .gone-swap { background: var(--accent); color: var(--on-accent); }
